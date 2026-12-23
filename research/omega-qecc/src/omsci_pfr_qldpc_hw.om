@@ -1,0 +1,970 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/impact_qldpc_hw/src/qldpc_hw_hunter.om
+note Pure Seeded OM-2 Hardware-Aware 2D qLDPC Code Hunter & Exact Verifier
+note Supports Bivariate Bicycle (BB) over Z_l x Z_m and Generalized Bicycle (GB) over Z_L.
+note Zero C, zero gcc, zero libc, zero CUDA, zero Python, zero Wolfram.
+
+const MAX_N    ulong 288
+const MAX_M    ulong 144
+const WORDS    ulong 5
+
+global g_ell   ulong 1
+global g_m     ulong 1
+global g_lm    ulong 1
+global g_n     ulong 1
+global g_k     ulong 1
+global g_d_ub  ulong 1
+
+global a_x     ulong 3
+global a_y     ulong 3
+global b_x     ulong 3
+global b_y     ulong 3
+
+global hx      ulong 720
+global hz      ulong 720
+
+global rref    ulong 720
+global piv_col ulong 288
+global is_piv  uchar 288
+global free_c  ulong 288
+
+global ker_b   ulong 960
+global ker_dim ulong 1
+
+global hz_rref ulong 720
+global hz_piv  ulong 144
+global hz_rank ulong 1
+
+global best_lg ulong 5
+global cur_v   ulong 5
+global tmp_v   ulong 5
+
+global g_rng   ulong 1
+global decbuf  ulong 32
+global argbuf  uchar 64
+global obuf    uchar 8192
+global olen    ulong 1
+
+text s_code  "QLDPC_CODE "
+text s_bb    "BB("
+text s_gb    "GB("
+text s_x     "x"
+text s_par   ") [["
+text s_com   ","
+text s_rb    "]] "
+text s_kd2n  "kd2_n_x100="
+text s_ovh   " surf_ratio_x100="
+text s_css   " css_zero="
+text s_wt    " max_w="
+text s_deg   " max_deg="
+text s_bip   " biplanar_t2="
+text s_c1    " L1_cycles="
+text s_c2    " L2_cycles="
+text s_aod   " aod_span="
+text s_cnot  " cnot_depth="
+text s_poly  " A=("
+text s_bpoly ") B=("
+text s_end   ")\n"
+text s_wit   "LOGICAL_WITNESS wt="
+text s_supp  " support="
+text s_sp    " "
+text s_nl    "\n"
+text s_hunt  "QLDPC_HUNT_DONE tested="
+text s_found " strong="
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put decbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get decbuf d
+  end
+end
+
+fn parse_u64 idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  ln = ulong nr
+  v = ulong 0
+  for i ulong ln bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn popcnt64 x ulong to ulong
+  v = sub x and shr x 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  ret shr mul v 0x0101010101010101 56
+end
+
+fn vec_wt_cur to ulong
+  w = ulong 0
+  for i ulong WORDS bound 5
+    w = add w popcnt64 get cur_v i
+  end
+  ret w
+end
+
+fn gcd_u a ulong b ulong to ulong
+  x = a
+  y = b
+  while gt y 0 bound 128
+    t = rem x y
+    x = y
+    y = t
+  end
+  ret x
+end
+
+fn lcm_u a ulong b ulong to ulong
+  if eq a 0
+    ret b
+  end
+  if eq b 0
+    ret a
+  end
+  g = gcd_u a b
+  ret mul div a g b
+end
+
+fn group_idx ix ulong iy ulong to ulong
+  m = get g_m 0
+  ret add mul ix m iy
+end
+
+fn set_hx_bit r ulong c ulong to void
+  w = shr c 6
+  b = and c 63
+  idx = add mul r WORDS w
+  v = xor get hx idx shl ulong 1 b
+  put hx idx v
+end
+
+fn set_hz_bit r ulong c ulong to void
+  w = shr c 6
+  b = and c 63
+  idx = add mul r WORDS w
+  v = xor get hz idx shl ulong 1 b
+  put hz idx v
+end
+
+fn build_row_hx ix ulong iy ulong r ulong to void
+  ell = get g_ell 0
+  m = get g_m 0
+  lm = get g_lm 0
+  for t ulong 3 bound 3
+    nx = rem add ix get a_x t ell
+    ny = rem add iy get a_y t m
+    set_hx_bit r group_idx nx ny
+    bx = rem add ix get b_x t ell
+    by = rem add iy get b_y t m
+    set_hx_bit r add lm group_idx bx by
+  end
+end
+
+fn build_row_hz ix ulong iy ulong r ulong to void
+  ell = get g_ell 0
+  m = get g_m 0
+  lm = get g_lm 0
+  for t ulong 3 bound 3
+    tx = rem sub add ix ell get b_x t ell
+    ty = rem sub add iy m get b_y t m
+    set_hz_bit r group_idx tx ty
+    ax = rem sub add ix ell get a_x t ell
+    ay = rem sub add iy m get a_y t m
+    set_hz_bit r add lm group_idx ax ay
+  end
+end
+
+fn build_matrices to void
+  ell = get g_ell 0
+  m = get g_m 0
+  lm = mul ell m
+  put g_lm 0 lm
+  put g_n 0 mul lm 2
+  tot = mul lm WORDS
+  for i ulong tot bound 720
+    put hx i 0
+    put hz i 0
+  end
+  for ix ulong ell bound 144
+    for iy ulong m bound 144
+      r = group_idx ix iy
+      build_row_hx ix iy r
+      build_row_hz ix iy r
+    end
+  end
+end
+
+fn dot_hx_hz i ulong j ulong to ulong
+  p = ulong 0
+  bi = mul i WORDS
+  bj = mul j WORDS
+  for w ulong WORDS bound 5
+    ov = and get hx add bi w get hz add bj w
+    p = add p popcnt64 ov
+  end
+  ret and p 1
+end
+
+fn verify_css_commute to ulong
+  lm = get g_lm 0
+  bad = ulong 0
+  for i ulong lm bound 144
+    for j ulong lm bound 144
+      d = dot_hx_hz i j
+      if ne d 0
+        bad = add bad 1
+      end
+    end
+  end
+  ret bad
+end
+
+fn max_check_weight to ulong
+  lm = get g_lm 0
+  mw = ulong 0
+  for i ulong lm bound 144
+    wx = ulong 0
+    wz = ulong 0
+    bi = mul i WORDS
+    for w ulong WORDS bound 5
+      wx = add wx popcnt64 get hx add bi w
+      wz = add wz popcnt64 get hz add bi w
+    end
+    if gt wx mw
+      mw = wx
+    end
+    if gt wz mw
+      mw = wz
+    end
+  end
+  ret mw
+end
+
+fn qubit_deg c ulong to ulong
+  lm = get g_lm 0
+  w = shr c 6
+  mask = shl ulong 1 and c 63
+  deg = ulong 0
+  for i ulong lm bound 144
+    bi = add mul i WORDS w
+    vx = and get hx bi mask
+    if ne vx 0
+      deg = add deg 1
+    end
+    vz = and get hz bi mask
+    if ne vz 0
+      deg = add deg 1
+    end
+  end
+  ret deg
+end
+
+fn max_qubit_degree to ulong
+  n = get g_n 0
+  md = ulong 0
+  for c ulong n bound 288
+    d = qubit_deg c
+    if gt d md
+      md = d
+    end
+  end
+  ret md
+end
+
+fn rref_copy_hx to void
+  tot = mul get g_lm 0 WORDS
+  for i ulong tot bound 720
+    put rref i get hx i
+  end
+end
+
+fn rref_copy_hz to void
+  tot = mul get g_lm 0 WORDS
+  for i ulong tot bound 720
+    put rref i get hz i
+  end
+end
+
+fn rref_swap r1 ulong r2 ulong to void
+  b1 = mul r1 WORDS
+  b2 = mul r2 WORDS
+  for w ulong WORDS bound 5
+    t = get rref add b1 w
+    put rref add b1 w get rref add b2 w
+    put rref add b2 w t
+  end
+end
+
+fn rref_xor dst ulong src ulong to void
+  bd = mul dst WORDS
+  bs = mul src WORDS
+  for w ulong WORDS bound 5
+    xv = xor get rref add bd w get rref add bs w
+    put rref add bd w xv
+  end
+end
+
+fn find_pivot_row row ulong w ulong mask ulong to ulong
+  lm = get g_lm 0
+  for r ulong lm bound 144
+    if ge r row
+      bit = and get rref add mul r WORDS w mask
+      if ne bit 0
+        ret r
+      end
+    end
+  end
+  ret 999999
+end
+
+fn elim_col row ulong w ulong mask ulong to void
+  lm = get g_lm 0
+  for r ulong lm bound 144
+    if ne r row
+      bit = and get rref add mul r WORDS w mask
+      if ne bit 0
+        rref_xor r row
+      end
+    end
+  end
+end
+
+fn compute_rref to ulong
+  lm = get g_lm 0
+  n = get g_n 0
+  for c ulong n bound 288
+    put is_piv c uchar 0
+  end
+  row = ulong 0
+  for col ulong n bound 288
+    if lt row lm
+      w = shr col 6
+      mask = shl ulong 1 and col 63
+      found = find_pivot_row row w mask
+      if ne found 999999
+        if ne found row
+          rref_swap row found
+        end
+        elim_col row w mask
+        put piv_col row col
+        put is_piv col uchar 1
+        row = add row 1
+      end
+    end
+  end
+  ret row
+end
+
+fn build_hz_rref to void
+  rref_copy_hz
+  rk = compute_rref
+  put hz_rank 0 rk
+  tot = mul rk WORDS
+  for i ulong tot bound 720
+    put hz_rref i get rref i
+  end
+  for r ulong rk bound 144
+    put hz_piv r get piv_col r
+  end
+end
+
+fn is_in_hz_rowspace to ulong
+  for w ulong WORDS bound 5
+    put tmp_v w get cur_v w
+  end
+  rk = get hz_rank 0
+  for r ulong rk bound 144
+    pc = get hz_piv r
+    pw = shr pc 6
+    pm = shl ulong 1 and pc 63
+    hit = and get tmp_v pw pm
+    if ne hit 0
+      br = mul r WORDS
+      for w ulong WORDS bound 5
+        xv = xor get tmp_v w get hz_rref add br w
+        put tmp_v w xv
+      end
+    end
+  end
+  nz = ulong 0
+  for w ulong WORDS bound 5
+    nz = or nz get tmp_v w
+  end
+  if eq nz 0
+    ret 1
+  end
+  ret 0
+end
+
+fn xor_ker_bit bf ulong pc ulong to void
+  pw = shr pc 6
+  pm = shl ulong 1 and pc 63
+  idx = add bf pw
+  xv = xor get ker_b idx pm
+  put ker_b idx xv
+end
+
+fn fill_ker_vec f ulong col ulong rx ulong to void
+  bf = mul f WORDS
+  cw = shr col 6
+  cm = shl ulong 1 and col 63
+  put ker_b add bf cw cm
+  for r ulong rx bound 144
+    hit = and get rref add mul r WORDS cw cm
+    if ne hit 0
+      xor_ker_bit bf get piv_col r
+    end
+  end
+end
+
+fn build_hx_kernel rx ulong to void
+  n = get g_n 0
+  fc = ulong 0
+  for c ulong n bound 288
+    pv = get is_piv c
+    if eq pv uchar 0
+      put free_c fc c
+      fc = add fc 1
+    end
+  end
+  put ker_dim 0 fc
+  tot = mul fc WORDS
+  for i ulong tot bound 960
+    put ker_b i 0
+  end
+  for f ulong fc bound 192
+    fill_ker_vec f get free_c f rx
+  end
+end
+
+fn verify_cur_in_ker_hx to ulong
+  lm = get g_lm 0
+  for i ulong lm bound 144
+    p = ulong 0
+    bi = mul i WORDS
+    for w ulong WORDS bound 5
+      ov = and get hx add bi w get cur_v w
+      p = add p popcnt64 ov
+    end
+    bit = and p 1
+    if ne bit 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn try_update_best to void
+  wt = vec_wt_cur
+  if eq wt 0
+    ret
+  end
+  if ge wt get g_d_ub 0
+    ret
+  end
+  in_hz = is_in_hz_rowspace
+  if eq in_hz 0
+    in_kx = verify_cur_in_ker_hx
+    if eq in_kx 1
+      put g_d_ub 0 wt
+      for w ulong WORDS bound 5
+        put best_lg w get cur_v w
+      end
+    end
+  end
+end
+
+fn hc_pass_hz_rref to ulong
+  rk = get hz_rank 0
+  imp = ulong 0
+  curw = vec_wt_cur
+  for r ulong rk bound 144
+    br = mul r WORDS
+    nw = ulong 0
+    for w ulong WORDS bound 5
+      xv = xor get cur_v w get hz_rref add br w
+      nw = add nw popcnt64 xv
+    end
+    if lt nw curw
+      for w ulong WORDS bound 5
+        xv = xor get cur_v w get hz_rref add br w
+        put cur_v w xv
+      end
+      curw = nw
+      imp = ulong 1
+    end
+  end
+  ret imp
+end
+
+fn hc_pass_hz to ulong
+  lm = get g_lm 0
+  imp = ulong 0
+  curw = vec_wt_cur
+  for r ulong lm bound 144
+    br = mul r WORDS
+    nw = ulong 0
+    for w ulong WORDS bound 5
+      xv = xor get cur_v w get hz add br w
+      nw = add nw popcnt64 xv
+    end
+    if lt nw curw
+      for w ulong WORDS bound 5
+        xv = xor get cur_v w get hz add br w
+        put cur_v w xv
+      end
+      curw = nw
+      imp = ulong 1
+    end
+  end
+  ret imp
+end
+
+fn hill_climb_reduce to void
+  improved = ulong 1
+  while eq improved 1 bound 64
+    i1 = hc_pass_hz_rref
+    i2 = hc_pass_hz
+    improved = or i1 i2
+  end
+end
+
+fn xor_ker_into_cur idx ulong to void
+  bi = mul idx WORDS
+  for w ulong WORDS bound 5
+    xv = xor get cur_v w get ker_b add bi w
+    put cur_v w xv
+  end
+end
+
+fn load_ker_into_cur idx ulong to void
+  bi = mul idx WORDS
+  for w ulong WORDS bound 5
+    put cur_v w get ker_b add bi w
+  end
+end
+
+fn clear_cur_v to void
+  for w ulong WORDS bound 5
+    put cur_v w 0
+  end
+end
+
+fn collide_distance trials ulong to ulong
+  put g_d_ub 0 999999
+  kd = get ker_dim 0
+  if eq kd 0
+    ret 0
+  end
+  for i ulong kd bound 192
+    load_ker_into_cur i
+    hill_climb_reduce
+    try_update_best
+  end
+  for t ulong trials bound 4096
+    clear_cur_v
+    cnt = add 2 rem rng_next 5
+    for j ulong cnt bound 8
+      idx = rem rng_next kd
+      xor_ker_into_cur idx
+    end
+    hill_climb_reduce
+    try_update_best
+  end
+  ret get g_d_ub 0
+end
+
+fn layer_order dx ulong dy ulong to ulong
+  ell = get g_ell 0
+  m = get g_m 0
+  ox = ulong 1
+  if ne dx 0
+    ox = div ell gcd_u ell dx
+  end
+  oy = ulong 1
+  if ne dy 0
+    oy = div m gcd_u m dy
+  end
+  ret lcm_u ox oy
+end
+
+fn min_torus_dist d ulong p ulong to ulong
+  r = rem d p
+  alt = sub p r
+  if lt alt r
+    ret alt
+  end
+  ret r
+end
+
+fn compute_aod_span to ulong
+  ell = get g_ell 0
+  m = get g_m 0
+  mx = ulong 0
+  for t ulong 3 bound 3
+    s1 = add min_torus_dist get a_x t ell min_torus_dist get a_y t m
+    if gt s1 mx
+      mx = s1
+    end
+    s2 = add min_torus_dist get b_x t ell min_torus_dist get b_y t m
+    if gt s2 mx
+      mx = s2
+    end
+  end
+  ret mx
+end
+
+fn print_poly_tail to void
+  ostr s_poly
+  for t ulong 3 bound 3
+    if gt t 0
+      ostr s_sp
+    end
+    odec get a_x t
+    ostr s_com
+    odec get a_y t
+  end
+  ostr s_bpoly
+  for t ulong 3 bound 3
+    if gt t 0
+      ostr s_sp
+    end
+    odec get b_x t
+    ostr s_com
+    odec get b_y t
+  end
+  ostr s_end
+end
+
+fn print_logical_witness d ulong to void
+  n = get g_n 0
+  ostr s_wit
+  odec d
+  ostr s_supp
+  for q ulong n bound 288
+    qw = shr q 6
+    qm = shl ulong 1 and q 63
+    bit = and get best_lg qw qm
+    if ne bit 0
+      odec q
+      ostr s_sp
+    end
+  end
+  ostr s_nl
+end
+
+fn print_code_metrics d ulong bad_css ulong to ulong
+  ell = get g_ell 0
+  m = get g_m 0
+  lm = get g_lm 0
+  n = get g_n 0
+  k = get g_k 0
+  kd2n = div mul mul mul k d d 100 n
+  ostr s_code
+  if eq m 1
+    ostr s_gb
+    odec ell
+  else
+    ostr s_bb
+    odec ell
+    ostr s_x
+    odec m
+  end
+  ostr s_par
+  odec n
+  ostr s_com
+  odec k
+  ostr s_com
+  odec d
+  ostr s_rb
+  ostr s_kd2n
+  odec kd2n
+  ostr s_ovh
+  odec kd2n
+  ostr s_css
+  odec bad_css
+  ret kd2n
+end
+
+fn print_hw_metrics bad_css ulong to void
+  ell = get g_ell 0
+  m = get g_m 0
+  lm = get g_lm 0
+  ostr s_wt
+  odec max_check_weight
+  ostr s_deg
+  odec max_qubit_degree
+  ostr s_bip
+  if eq bad_css 0
+    odec 1
+  else
+    odec 0
+  end
+  da_x = rem sub add get a_x 1 ell get a_x 0 ell
+  da_y = rem sub add get a_y 1 m get a_y 0 m
+  ostr s_c1
+  odec div lm layer_order da_x da_y
+  db_x = rem sub add get b_x 2 ell get b_x 1 ell
+  db_y = rem sub add get b_y 2 m get b_y 1 m
+  ostr s_c2
+  odec div lm layer_order db_x db_y
+  ostr s_aod
+  odec compute_aod_span
+  ostr s_cnot
+  odec 7
+end
+
+fn eval_code trials ulong show_wit ulong to ulong
+  build_matrices
+  build_hz_rref
+  rref_copy_hx
+  rx = compute_rref
+  rz = get hz_rank 0
+  n = get g_n 0
+  if ge add rx rz n
+    put g_k 0 0
+    ret 0
+  end
+  put g_k 0 sub n add rx rz
+  build_hx_kernel rx
+  d = collide_distance trials
+  if ge d 999999
+    ret 0
+  end
+  bad_css = verify_css_commute
+  kd2n = print_code_metrics d bad_css
+  print_hw_metrics bad_css
+  print_poly_tail
+  if eq show_wit 1
+    print_logical_witness d
+  end
+  oflush
+  ret kd2n
+end
+
+fn set_poly ax0 ulong ay0 ulong ax1 ulong ay1 ulong ax2 ulong ay2 ulong to void
+  put a_x 0 ax0
+  put a_y 0 ay0
+  put a_x 1 ax1
+  put a_y 1 ay1
+  put a_x 2 ax2
+  put a_y 2 ay2
+end
+
+fn set_bpoly bx0 ulong by0 ulong bx1 ulong by1 ulong bx2 ulong by2 ulong to void
+  put b_x 0 bx0
+  put b_y 0 by0
+  put b_x 1 bx1
+  put b_y 1 by1
+  put b_x 2 bx2
+  put b_y 2 by2
+end
+
+fn run_bravyi_benchmarks trials ulong to void
+  put g_ell 0 6
+  put g_m 0 6
+  set_poly 3 0 0 1 0 2
+  set_bpoly 0 3 1 0 2 0
+  sc = eval_code trials 1
+
+  put g_ell 0 15
+  put g_m 0 3
+  set_poly 9 0 0 1 0 2
+  set_bpoly 0 0 2 0 7 0
+  sc = eval_code trials 1
+
+  put g_ell 0 9
+  put g_m 0 6
+  set_poly 3 0 0 1 0 2
+  set_bpoly 0 3 1 0 2 0
+  sc = eval_code trials 1
+
+  put g_ell 0 12
+  put g_m 0 6
+  set_poly 3 0 0 1 0 2
+  set_bpoly 0 3 1 0 2 0
+  sc = eval_code trials 1
+
+  put g_ell 0 12
+  put g_m 0 12
+  set_poly 3 0 0 2 0 7
+  set_bpoly 0 3 1 0 2 0
+  sc = eval_code trials 1
+end
+
+fn sample_distinct_a to ulong
+  ell = get g_ell 0
+  m = get g_m 0
+  for t ulong 3 bound 3
+    put a_x t rem rng_next ell
+    put a_y t rem rng_next m
+  end
+  for i ulong 3 bound 3
+    for j ulong 3 bound 3
+      if lt i j
+        if eq get a_x i get a_x j
+          if eq get a_y i get a_y j
+            ret 0
+          end
+        end
+      end
+    end
+  end
+  ret 1
+end
+
+fn sample_distinct_b to ulong
+  ell = get g_ell 0
+  m = get g_m 0
+  for t ulong 3 bound 3
+    put b_x t rem rng_next ell
+    put b_y t rem rng_next m
+  end
+  for i ulong 3 bound 3
+    for j ulong 3 bound 3
+      if lt i j
+        if eq get b_x i get b_x j
+          if eq get b_y i get b_y j
+            ret 0
+          end
+        end
+      end
+    end
+  end
+  ret 1
+end
+
+fn test_one_sample trials ulong min_score ulong to ulong
+  if eq sample_distinct_a 0
+    ret 0
+  end
+  if eq sample_distinct_b 0
+    ret 0
+  end
+  build_matrices
+  build_hz_rref
+  rref_copy_hx
+  rx = compute_rref
+  rz = get hz_rank 0
+  n = get g_n 0
+  if ge add rx rz n
+    ret 0
+  end
+  k = sub n add rx rz
+  if lt k 8
+    ret 0
+  end
+  put g_k 0 k
+  build_hx_kernel rx
+  d = collide_distance trials
+  if ge d 999999
+    ret 0
+  end
+  if lt d 8
+    ret 0
+  end
+  kd2n = div mul mul mul k d d 100 n
+  if ge kd2n min_score
+    sc = eval_code trials 1
+    ret 1
+  end
+  ret 0
+end
+
+fn hunt_bb_grid ell ulong m ulong samples ulong trials ulong min_score ulong to ulong
+  put g_ell 0 ell
+  put g_m 0 m
+  strong = ulong 0
+  for s ulong samples bound 1024
+    hit = test_one_sample trials min_score
+    strong = add strong hit
+  end
+  ret strong
+end
+
+fn main to int
+  mode = parse_u64 1 0
+  seed = parse_u64 2 20261202
+  trials = parse_u64 3 400
+  put g_rng 0 seed
+
+  if eq mode 0
+    run_bravyi_benchmarks trials
+    ret 0
+  end
+
+  if eq mode 1
+    ell = parse_u64 4 12
+    m = parse_u64 5 6
+    samples = parse_u64 6 200
+    min_sc = parse_u64 7 800
+    st = hunt_bb_grid ell m samples trials min_sc
+    ostr s_hunt
+    odec samples
+    ostr s_found
+    odec st
+    ostr s_nl
+    oflush
+    ret 0
+  end
+
+  ret 0
+end

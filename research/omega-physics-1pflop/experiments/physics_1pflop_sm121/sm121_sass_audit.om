@@ -1,0 +1,887 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/physics_1pflop_sm121/sm121_sass_audit.om
+note Pure Seeded OM-2 Blackwell GB10 (SM121) Static SASS Hazard Auditor.
+note Verifies raw 128-bit SM121 SASS instruction streams against hardware safety invariants:
+note   1) GPR ceiling <= R61 (safe for both 64-reg and 128-reg ceilings)
+note   2) Zero uninitialized GPR reads
+note   3) Dependent ALU RAW stall separation >= 6 cycles
+note   4) OMMA.SF.SP.168128 same-accumulator RAW >= 29 cycles, 4-align, zero operand overlap
+note   5) HMMA.16816 same-accumulator RAW >= 22 cycles
+note   6) Async barrier RAW/WAR on LDC/S2R/LDG/STG/LDS/STS + drained before MEMBAR/EXIT
+note   7) Zero nested BSSY/BSYNC
+note   8) Cross-iteration BRA back-edge RAW/WAR verification
+note Includes 6 built-in broken-kernel negative controls (--selftest) plus raw stdin audit.
+
+const MAX_INSNS     ulong 4096
+const MAX_GPR_SAFE  ulong 61
+const RZ_REG        ulong 255
+const LAT_ALU       ulong 6
+const LAT_CMP       ulong 14
+const LAT_OMMA      ulong 29
+const LAT_HMMA      ulong 22
+
+const ERR_NONE      ulong 0
+const ERR_GPR_OOB   ulong 1
+const ERR_UNINIT    ulong 2
+const ERR_ALU_RAW   ulong 3
+const ERR_OMMA_RAW  ulong 4
+const ERR_HMMA_RAW  ulong 5
+const ERR_ALIGN     ulong 6
+const ERR_OVERLAP   ulong 7
+const ERR_ASYNC_RAW ulong 8
+const ERR_ASYNC_WAR ulong 9
+const ERR_NO_BAR    ulong 10
+const ERR_BSSY      ulong 11
+const ERR_DRAIN     ulong 12
+const ERR_UNKNOWN   ulong 13
+const ERR_BAD_CTRL  ulong 14
+
+const C_ALU_ST6     ulong 1043456
+const C_ALU_ST2     ulong 1041408
+const C_OMMA_ST4    ulong 1042432
+const C_WALL_ST6    ulong 67103744
+const C_LD_B01      ulong 140288
+const C_ST_B1       ulong 256000
+const C_LDC_B0      ulong 927744
+const C_ULDC_B2     ulong 960512
+
+global ins_w        uint  16384
+global ins_n        ulong 1
+global in_bytes     uchar 65536
+global arg_buf      uchar 64
+
+global gpr_init     ulong 128
+global gpr_ready    ulong 128
+global gpr_lat_k    ulong 128
+global gpr_wb       ulong 128
+global gpr_rbar     ulong 128
+global st_cur       ulong 16
+note st_cur: 0=cyc, 1=p0_init, 2=p0_ready, 3=bssy_d, 4=max_gpr, 5=err, 6=err_pc, 7=err_reg, 8=omma_cnt, 9=hmma_cnt, 10=min_omma_gap, 11=min_alu_gap, 12=backedge_ok
+
+global obuf         uchar 8192
+global olen         ulong 1
+
+text s_ok      "SM121_SASS_AUDIT: PASS insns="
+text s_mgpr    " max_gpr=R"
+text s_omma    " omma="
+text s_ogap    " min_omma_gap="
+text s_agap    " min_alu_gap="
+text s_be      " backedge_checked="
+text s_fail    "SM121_SASS_AUDIT: FAIL err="
+text s_pc      " pc=0x"
+text s_reg     " reg="
+text s_st_hdr  "SM121_SASS_AUDIT_SELFTEST_START\n"
+text s_st_n1   "  neg_ctrl_1_stall2_alu: CAUGHT err="
+text s_st_n2   "  neg_ctrl_2_uninit_reg: CAUGHT err="
+text s_st_n3   "  neg_ctrl_3_omma_short: CAUGHT err="
+text s_st_n4   "  neg_ctrl_4_gpr_r62: CAUGHT err="
+text s_st_n5   "  neg_ctrl_5_ldg_war: CAUGHT err="
+text s_st_n6   "  neg_ctrl_6_r6_clobber: CAUGHT err="
+text s_st_n7   "  neg_ctrl_7_opex_1f: CAUGHT err="
+text s_st_n8   "  neg_ctrl_8_isetp_st6_bra: CAUGHT err="
+text s_st_ok   "SM121_SASS_AUDIT_SELFTEST: PASS neg_ctrls=8/8\n"
+text s_st_bad  "SM121_SASS_AUDIT_SELFTEST: FAIL step="
+text s_nl      "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  cur = v
+  d = ulong 10000000000000000000
+  st = ulong 0
+  while gt d 0 bound 24
+    q = div cur d
+    cur = rem cur d
+    if or gt q 0 eq st 1
+      oput uchar add q 48
+      st = 1
+    end
+    d = div d 10
+  end
+end
+
+fn ohex32 v ulong to void
+  for i ulong 8
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn reset_state to void
+  for r ulong 128
+    put gpr_init r 0
+    put gpr_ready r 0
+    put gpr_lat_k r 0
+    put gpr_wb r 0
+    put gpr_rbar r 0
+  end
+  for k ulong 16
+    put st_cur k 0
+  end
+  put st_cur 10 9999
+  put st_cur 11 9999
+end
+
+fn set_err code ulong pc ulong reg ulong to void
+  if eq get st_cur 5 0
+    put st_cur 5 code
+    put st_cur 6 pc
+    put st_cur 7 reg
+  end
+end
+
+fn clear_barriers wt ulong to void
+  if eq wt 0
+    ret
+  end
+  inv = not wt
+  for r ulong 128
+    put gpr_wb r and get gpr_wb r inv
+    put gpr_rbar r and get gpr_rbar r inv
+  end
+end
+
+fn chk_gpr_num r ulong pc ulong to void
+  if eq r RZ_REG
+    ret
+  end
+  if gt r MAX_GPR_SAFE
+    set_err ERR_GPR_OOB pc r
+    ret
+  end
+  if gt r get st_cur 4
+    put st_cur 4 r
+  end
+end
+
+fn chk_read r ulong pc ulong to void
+  if eq r RZ_REG
+    ret
+  end
+  chk_gpr_num r pc
+  if ne get st_cur 5 0
+    ret
+  end
+  if eq get gpr_init r 0
+    set_err ERR_UNINIT pc r
+    ret
+  end
+  if ne get gpr_wb r 0
+    set_err ERR_ASYNC_RAW pc r
+    ret
+  end
+  cyc = get st_cur 0
+  rdy = get gpr_ready r
+  if gt rdy cyc
+    lk = get gpr_lat_k r
+    if eq lk 2
+      set_err ERR_OMMA_RAW pc r
+      ret
+    end
+    if eq lk 3
+      set_err ERR_HMMA_RAW pc r
+      ret
+    end
+    set_err ERR_ALU_RAW pc r
+    ret
+  end
+  if gt rdy 0
+    lk = get gpr_lat_k r
+    if eq lk 2
+      gap = add sub cyc rdy LAT_OMMA
+      if lt gap get st_cur 10
+        put st_cur 10 gap
+      end
+    else
+      if eq lk 1
+        gap = add sub cyc rdy LAT_ALU
+        if lt gap get st_cur 11
+          put st_cur 11 gap
+        end
+      end
+    end
+  end
+end
+
+fn chk_read_n base ulong cnt ulong pc ulong to void
+  if eq base RZ_REG
+    ret
+  end
+  for i ulong cnt bound 8
+    chk_read add base i pc
+  end
+end
+
+fn chk_write r ulong lat ulong lk ulong wb ulong pc ulong to void
+  if eq r RZ_REG
+    ret
+  end
+  chk_gpr_num r pc
+  if ne get st_cur 5 0
+    ret
+  end
+  if ne get gpr_rbar r 0
+    set_err ERR_ASYNC_WAR pc r
+    ret
+  end
+  put gpr_init r 1
+  cyc = get st_cur 0
+  if gt lat 0
+    put gpr_ready r add cyc lat
+    put gpr_lat_k r lk
+  else
+    put gpr_ready r 0
+    put gpr_lat_k r 0
+  end
+  if lt wb 6
+    put gpr_wb r or get gpr_wb r shl ulong 1 wb
+  end
+end
+
+fn chk_write_n base ulong cnt ulong lat ulong lk ulong pc ulong to void
+  if eq base RZ_REG
+    ret
+  end
+  for i ulong cnt bound 8
+    chk_write add base i lat lk 7 pc
+  end
+end
+
+fn mark_rbar r ulong rbar ulong to void
+  if eq r RZ_REG
+    ret
+  end
+  if lt rbar 6
+    if le r MAX_GPR_SAFE
+      put gpr_rbar r or get gpr_rbar r shl ulong 1 rbar
+    end
+  end
+end
+
+fn chk_all_drained pc ulong to void
+  for r ulong 128
+    if ne get gpr_wb r 0
+      set_err ERR_DRAIN pc r
+      ret
+    end
+    if ne get gpr_rbar r 0
+      set_err ERR_DRAIN pc r
+      ret
+    end
+  end
+end
+
+fn range_overlap a0 ulong alen ulong b0 ulong blen ulong to ulong
+  if eq a0 RZ_REG
+    ret 0
+  end
+  if eq b0 RZ_REG
+    ret 0
+  end
+  a1 = add a0 alen
+  b1 = add b0 blen
+  if le a1 b0
+    ret 0
+  end
+  if le b1 a0
+    ret 0
+  end
+  ret 1
+end
+
+fn audit_omma s0 ulong s1 ulong s2 ulong pc ulong to void
+  rd = and shr s0 16 255
+  ra = and shr s0 24 255
+  rb = and s1 255
+  rc = and s2 255
+  rm = and shr s1 8 255
+  rsb = and shr s1 20 255
+  if ne and rd 3 0
+    set_err ERR_ALIGN pc rd
+    ret
+  end
+  if ne and ra 3 0
+    set_err ERR_ALIGN pc ra
+    ret
+  end
+  if ne and rb 3 0
+    set_err ERR_ALIGN pc rb
+    ret
+  end
+  if and ne rc RZ_REG ne and rc 3 0
+    set_err ERR_ALIGN pc rc
+    ret
+  end
+  if ne and rm 1 0
+    set_err ERR_ALIGN pc rm
+    ret
+  end
+  if ne range_overlap rd 4 ra 4 0
+    set_err ERR_OVERLAP pc rd
+    ret
+  end
+  if ne range_overlap rd 4 rb 4 0
+    set_err ERR_OVERLAP pc rd
+    ret
+  end
+  if ne range_overlap rm 2 ra 4 0
+    set_err ERR_OVERLAP pc rm
+    ret
+  end
+  if ne range_overlap rm 2 rb 4 0
+    set_err ERR_OVERLAP pc rm
+    ret
+  end
+  if ne range_overlap rsb 1 ra 4 0
+    set_err ERR_OVERLAP pc rsb
+    ret
+  end
+  if ne range_overlap rsb 1 rb 4 0
+    set_err ERR_OVERLAP pc rsb
+    ret
+  end
+  if ne range_overlap rsb 1 rm 2 0
+    set_err ERR_OVERLAP pc rsb
+    ret
+  end
+  chk_read_n ra 4 pc
+  chk_read_n rb 4 pc
+  chk_read_n rc 4 pc
+  chk_read_n rm 2 pc
+  chk_read rsb pc
+  chk_write_n rd 4 LAT_OMMA 2 pc
+  put st_cur 8 add get st_cur 8 1
+end
+
+fn audit_ldg s0 ulong s2 ulong wb ulong rbar ulong pc ulong to void
+  rd = and shr s0 16 255
+  ra = and shr s0 24 255
+  if or ge wb 6 ge rbar 6
+    set_err ERR_NO_BAR pc rd
+    ret
+  end
+  if ne and ra 1 0
+    set_err ERR_ALIGN pc ra
+    ret
+  end
+  cnt = ulong 1
+  if eq and s2 4095 3328
+    cnt = ulong 4
+    if ne and rd 3 0
+      set_err ERR_ALIGN pc rd
+      ret
+    end
+  else
+    if eq and s2 4095 2816
+      cnt = ulong 2
+      if ne and rd 1 0
+        set_err ERR_ALIGN pc rd
+        ret
+      end
+    end
+  end
+  chk_read_n ra 2 pc
+  mark_rbar ra rbar
+  mark_rbar add ra 1 rbar
+  for i ulong cnt bound 4
+    chk_write add rd i 0 0 wb pc
+  end
+end
+
+fn audit_stg s0 ulong s1 ulong rbar ulong pc ulong to void
+  ra = and shr s0 24 255
+  rv = and s1 255
+  if ge rbar 6
+    set_err ERR_NO_BAR pc ra
+    ret
+  end
+  if ne and ra 1 0
+    set_err ERR_ALIGN pc ra
+    ret
+  end
+  chk_read_n ra 2 pc
+  chk_read rv pc
+  mark_rbar ra rbar
+  mark_rbar add ra 1 rbar
+  mark_rbar rv rbar
+end
+
+fn audit_alu_op op ulong s0 ulong s1 ulong s2 ulong pc ulong to ulong
+  rd = and shr s0 16 255
+  ra = and shr s0 24 255
+  rb = and s1 255
+  rc = and s2 255
+  if eq op 30722
+    chk_write rd LAT_ALU 1 7 pc
+    ret 1
+  end
+  if eq op 29220
+    chk_read ra pc
+    chk_read rb pc
+    chk_read rc pc
+    chk_write rd LAT_ALU 1 7 pc
+    ret 1
+  end
+  if eq op 30756
+    chk_read ra pc
+    chk_read rc pc
+    chk_write rd LAT_ALU 1 7 pc
+    ret 1
+  end
+  if eq op 29200
+    chk_read ra pc
+    chk_read rb pc
+    chk_write rd LAT_ALU 1 7 pc
+    ret 1
+  end
+  if eq op 30736
+    chk_read ra pc
+    chk_write rd LAT_ALU 1 7 pc
+    ret 1
+  end
+  if eq op 30738
+    chk_read ra pc
+    chk_write rd LAT_ALU 1 7 pc
+    ret 1
+  end
+  if eq op 29217
+    chk_read ra pc
+    chk_read rb pc
+    chk_write rd LAT_ALU 1 7 pc
+    ret 1
+  end
+  if eq op 29196
+    chk_read ra pc
+    chk_read rb pc
+    put st_cur 1 1
+    put st_cur 2 add get st_cur 0 LAT_CMP
+    ret 1
+  end
+  ret 0
+end
+
+fn audit_misc_op op ulong s0 ulong s1 ulong s2 ulong pc ulong to ulong
+  rd = and shr s0 16 255
+  ra = and shr s0 24 255
+  rb = and s1 255
+  rc = and s2 255
+  if eq op 29823
+    audit_omma s0 s1 s2 pc
+    ret 1
+  end
+  if or eq op 29244 eq op 29246
+    chk_read_n ra 4 pc
+    chk_read_n rb 2 pc
+    chk_read_n rc 4 pc
+    chk_write_n rd 4 LAT_HMMA 3 pc
+    put st_cur 9 add get st_cur 9 1
+    ret 1
+  end
+  if eq op 31045
+    d = add get st_cur 3 1
+    put st_cur 3 d
+    if gt d 1
+      set_err ERR_BSSY pc 0
+    end
+    ret 1
+  end
+  if eq op 31041
+    if eq get st_cur 3 0
+      set_err ERR_BSSY pc 0
+    else
+      put st_cur 3 sub get st_cur 3 1
+    end
+    ret 1
+  end
+  if or eq op 35143 eq op 31047
+    if eq op 35143
+      if eq get st_cur 1 0
+        set_err ERR_UNINIT pc 200
+        ret 1
+      end
+      if gt get st_cur 2 get st_cur 0
+        set_err ERR_ALU_RAW pc 200
+        ret 1
+      end
+    end
+    ret 1
+  end
+  if or eq op 31122 eq op 31053
+    chk_all_drained pc
+    ret 1
+  end
+  ret 0
+end
+
+fn audit_bar_op op ulong s0 ulong s1 ulong s2 ulong pc ulong to ulong
+  b = mul pc 4
+  s3 = ulong get ins_w add b 3
+  wb = and shr s3 14 7
+  rbar = and shr s3 17 7
+  rd = and shr s0 16 255
+  if eq op 31000
+    ret 1
+  end
+  if eq op 30636
+    ret 1
+  end
+  if eq op 31618
+    if ge wb 6
+      set_err ERR_NO_BAR pc rd
+      ret 1
+    end
+    chk_write rd 0 0 wb pc
+    if eq and s2 4095 2560
+      chk_write add rd 1 0 0 wb pc
+    end
+    ret 1
+  end
+  if eq op 31001
+    if ge wb 6
+      set_err ERR_NO_BAR pc rd
+      ret 1
+    end
+    chk_write rd 0 0 wb pc
+    ret 1
+  end
+  if eq op 31105
+    audit_ldg s0 s2 wb rbar pc
+    ret 1
+  end
+  if eq op 31110
+    audit_stg s0 s1 rbar pc
+    ret 1
+  end
+  ret 0
+end
+
+fn audit_one_insn pc ulong to void
+  b = mul pc 4
+  s0 = ulong get ins_w b
+  s1 = ulong get ins_w add b 1
+  s2 = ulong get ins_w add b 2
+  s3 = ulong get ins_w add b 3
+  if eq and shr s3 9 31 31
+    set_err ERR_BAD_CTRL pc 31
+    ret
+  end
+  st = and shr s3 9 15
+  wt = and shr s3 20 63
+  clear_barriers wt
+  op = and s0 65535
+  done = audit_bar_op op s0 s1 s2 pc
+  if eq done 0
+    done = audit_alu_op op s0 s1 s2 pc
+  end
+  if eq done 0
+    done = audit_misc_op op s0 s1 s2 pc
+  end
+  if eq done 0
+    set_err ERR_UNKNOWN pc op
+  end
+  put st_cur 0 add get st_cur 0 st
+end
+
+fn decode_bra_target pc ulong to long
+  b = mul pc 4
+  s0 = ulong get ins_w b
+  s1 = ulong get ins_w add b 1
+  lo = and shr s0 18 63
+  hi = and shr s1 2 67108863
+  raw = or lo shl hi 6
+  if ge raw 2147483648
+    off = sub long raw long 4294967296
+    ret add add long pc long 1 off
+  end
+  ret add add long pc long 1 long raw
+end
+
+fn audit_program to ulong
+  reset_state
+  n = get ins_n 0
+  for pc ulong n bound 4096
+    audit_one_insn pc
+    if ne get st_cur 5 0
+      ret get st_cur 5
+    end
+    b = mul pc 4
+    op = and ulong get ins_w b 65535
+    if eq op 35143
+      tgt = decode_bra_target pc
+      if and ge tgt long 0 lt ulong tgt pc
+        put st_cur 12 add get st_cur 12 1
+        cur_p = ulong tgt
+        while le cur_p pc bound 4096
+          audit_one_insn cur_p
+          if ne get st_cur 5 0
+            ret get st_cur 5
+          end
+          cur_p = add cur_p 1
+        end
+      end
+    end
+  end
+  ret ERR_NONE
+end
+
+fn em_reset to void
+  put ins_n 0 0
+end
+
+fn em_push s0 ulong s1 ulong s2 ulong s3 ulong to void
+  n = get ins_n 0
+  b = mul n 4
+  put ins_w b uint and s0 4294967295
+  put ins_w add b 1 uint and s1 4294967295
+  put ins_w add b 2 uint and s2 4294967295
+  put ins_w add b 3 uint and s3 4294967295
+  put ins_n 0 add n 1
+end
+
+fn run_neg_selftest to int
+  ostr s_st_hdr
+  oflush
+
+  note Neg 1: stall=2 dependent ALU (exact 00:50:50Z CW_ALU1 bug)
+  em_reset
+  em_push or ulong 30722 shl ulong 21 16 0 3840 C_ALU_ST2
+  em_push or or ulong 30756 shl ulong 22 16 shl ulong 21 24 16 or ulong 126747136 255 C_ALU_ST6
+  e1 = audit_program
+  if ne e1 ERR_ALU_RAW
+    ostr s_st_bad
+    odec 1
+    ostr s_nl
+    oflush
+    ret 11
+  end
+  ostr s_st_n1
+  odec e1
+  ostr s_nl
+
+  note Neg 2: uninitialized register read (R21 never written)
+  em_reset
+  em_push or or ulong 30756 shl ulong 22 16 shl ulong 21 24 16 or ulong 126747136 255 C_ALU_ST6
+  e2 = audit_program
+  if ne e2 ERR_UNINIT
+    ostr s_st_bad
+    odec 2
+    ostr s_nl
+    oflush
+    ret 12
+  end
+  ostr s_st_n2
+  odec e2
+  ostr s_nl
+
+  note Neg 3: OMMA.SF.SP.168128 short interleave (4 < 29 cycles)
+  em_reset
+  for r ulong 16
+    em_push or ulong 30722 shl r 16 0 3840 C_ALU_ST6
+  end
+  em_push or ulong 30722 shl ulong 58 16 0 3840 C_ALU_ST6
+  for r ulong 4
+    em_push or ulong 30722 shl add 16 r 16 0 3840 C_ALU_ST6
+  end
+  em_push or ulong 67138687 shl ulong 16 16 1939866124 or ulong 343552 16 C_OMMA_ST4
+  em_push or ulong 67138687 shl ulong 16 16 1939866124 or ulong 343552 16 C_OMMA_ST4
+  e3 = audit_program
+  if ne e3 ERR_OMMA_RAW
+    ostr s_st_bad
+    odec 3
+    ostr s_nl
+    oflush
+    ret 13
+  end
+  ostr s_st_n3
+  odec e3
+  ostr s_nl
+
+  note Neg 4: GPR out-of-range R62 (> R61 ceiling)
+  em_reset
+  em_push or ulong 30722 shl ulong 62 16 0 3840 C_ALU_ST6
+  e4 = audit_program
+  if ne e4 ERR_GPR_OOB
+    ostr s_st_bad
+    odec 4
+    ostr s_nl
+    oflush
+    ret 14
+  end
+  ostr s_st_n4
+  odec e4
+  ostr s_nl
+
+  note Neg 5: LDG.E.128 address-register WAR overwrite before barrier wait
+  em_reset
+  em_push or ulong 4278221698 shl ulong 0 16 and shl ulong 912 6 16776960 2560 C_LDC_B0
+  em_push 31000 0 0 C_WALL_ST6
+  em_push or or ulong 31105 shl ulong 4 16 shl ulong 0 24 4 203300096 C_LD_B01
+  em_push or or ulong 30736 shl ulong 0 16 shl ulong 0 24 64 134209791 C_ALU_ST6
+  e5 = audit_program
+  if ne e5 ERR_ASYNC_WAR
+    ostr s_st_bad
+    odec 5
+    ostr s_nl
+    oflush
+    ret 15
+  end
+  ostr s_st_n5
+  odec e5
+  ostr s_nl
+
+  note Neg 6: OMMA scale_B R6 overlapping A fragment R4..R7 (catches old template bug)
+  em_reset
+  for r ulong 16
+    em_push or ulong 30722 shl r 16 0 3840 C_ALU_ST6
+  end
+  for r ulong 4
+    em_push or ulong 30722 shl add 16 r 16 0 3840 C_ALU_ST6
+  end
+  em_push or ulong 67138687 shl ulong 16 16 1885340172 or ulong 343552 16 C_OMMA_ST4
+  e6 = audit_program
+  if ne e6 ERR_OVERLAP
+    ostr s_st_bad
+    odec 6
+    ostr s_nl
+    oflush
+    ret 16
+  end
+  ostr s_st_n6
+  odec e6
+  ostr s_nl
+
+  note Neg 7: illegal SM121 TABLES_opex_1 = 0x1f (stall=15 + yield=1)
+  em_reset
+  em_push 31000 0 0 67108352
+  e7 = audit_program
+  if ne e7 ERR_BAD_CTRL
+    ostr s_st_bad
+    odec 7
+    ostr s_nl
+    oflush
+    ret 17
+  end
+  ostr s_st_n7
+  odec e7
+  ostr s_nl
+
+  note Neg 8: ISETP -> BRA with st=6 (< 14 cycles SM121 predicate latency)
+  em_reset
+  em_push or ulong 30722 shl ulong 48 16 0 3840 C_ALU_ST6
+  em_push or ulong 30722 shl ulong 49 16 16 3840 C_ALU_ST6
+  em_push or ulong 29196 shl ulong 48 24 49 66084976 C_WALL_ST6
+  em_push or ulong 35143 shl ulong 62 18 4294967292 58982399 C_WALL_ST6
+  e8 = audit_program
+  if ne e8 ERR_ALU_RAW
+    ostr s_st_bad
+    odec 8
+    ostr s_nl
+    oflush
+    ret 18
+  end
+  ostr s_st_n8
+  odec e8
+  ostr s_nl
+
+  ostr s_st_ok
+  oflush
+  ret 0
+end
+
+fn read_stdin_sass to ulong
+  tot = ulong 0
+  while lt tot 65536 bound 4096
+    k = read 0 in_bytes tot sub 65536 tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  n = div tot 16
+  put ins_n 0 n
+  nw = mul n 4
+  for i ulong nw bound 16384
+    o = mul i 4
+    v = ulong get in_bytes o
+    v = or v shl ulong get in_bytes add o 1 8
+    v = or v shl ulong get in_bytes add o 2 16
+    v = or v shl ulong get in_bytes add o 3 24
+    put ins_w i uint v
+  end
+  ret n
+end
+
+fn main to int
+  ac = argcnt
+  if ge ac long 2
+    al = argread 1 arg_buf 0 64
+    if ge al long 10
+      if and eq get arg_buf 2 uchar 115 eq get arg_buf 3 uchar 101
+        ret run_neg_selftest
+      end
+    end
+  end
+  n = read_stdin_sass
+  if eq n 0
+    ret run_neg_selftest
+  end
+  rc = audit_program
+  if ne rc ERR_NONE
+    ostr s_fail
+    odec rc
+    ostr s_pc
+    ohex32 mul get st_cur 6 16
+    ostr s_reg
+    odec get st_cur 7
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  ostr s_ok
+  odec n
+  ostr s_mgpr
+  odec get st_cur 4
+  ostr s_omma
+  odec get st_cur 8
+  ostr s_ogap
+  odec get st_cur 10
+  ostr s_agap
+  odec get st_cur 11
+  ostr s_be
+  odec get st_cur 12
+  ostr s_nl
+  oflush
+  ret 0
+end

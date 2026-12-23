@@ -1,0 +1,586 @@
+note SPDX-License-Identifier: Apache-2.0
+note gate/om/tls_fetch.om -- Pure seeded-OM-2 TLS 1.3 (om/tls) + Streaming HTTP/1.1 Airlock Fetcher
+note Linux AArch64 (DGX Spark). Enforces post-DNS SSRF blocking before tcp_open4, TLS 1.3 + X.509
+note verification, zero cookies/referer, Accept-Encoding: identity, chunked decoding, safe HTTPS
+note redirects (max 2 hops), and O(N) streaming distillation into wg_title/wg_body.
+
+const HS_PHASE ulong 0
+const HS_LINEL ulong 1
+const HS_STATUS ulong 2
+const HS_CHUNKED ulong 3
+const HS_HAS_CLEN ulong 4
+const HS_CLEN ulong 5
+const HS_BREAD ulong 6
+const HS_CHREM ulong 7
+const HS_CHVAL ulong 8
+const HS_LOCL ulong 9
+const HS_SKIP_LF ulong 10
+const HS_CH_DIG ulong 11
+const HS_BAD_CLEN ulong 12
+
+const WG_MAX_RAW ulong 1048576
+const WG_MAX_CLEN ulong 16777216
+
+global wg_h_st ulong 16
+global wg_h_line uchar 1032
+
+text wh_get "GET "
+text wh_ver " HTTP/1.1"
+text wh_host "Host: "
+text wh_ua "User-Agent: OmegaWebGate/1.0"
+text wh_acc "Accept: text/html,text/plain;q=0.9,*/*;q=0.1"
+text wh_enc "Accept-Encoding: identity"
+text wh_con "Connection: close"
+text wh_te "transfer-encoding:"
+text wh_chk "chunked"
+text wh_cl "content-length:"
+text wh_loc "location:"
+
+fn wh_reset to void
+for i ulong 16
+put wg_h_st i 0
+end
+end
+
+fn wh_line_starts pref view uchar * to bool
+ll = get wg_h_st HS_LINEL
+pl = len pref
+if lt ll pl
+ret false
+end
+for i ulong pl bound 64
+if ne wg_low get wg_h_line i get pref i
+ret false
+end
+end
+ret true
+end
+
+fn wh_line_has subp view uchar * to bool
+ll = get wg_h_st HS_LINEL
+sl = len subp
+if lt ll sl
+ret false
+end
+lim = add sub ll sl 1
+for i ulong lim bound 1032
+m = true
+for j ulong sl bound 32
+if ne wg_low get wg_h_line add i j get subp j
+m = false
+break
+end
+end
+if m
+ret true
+end
+end
+ret false
+end
+
+fn wh_parse_status_line to void
+ll = get wg_h_st HS_LINEL
+note Expect "HTTP/1.x NNN ..." -> find first space then 3 digits
+i = ulong 0
+while lt i ll bound 1032
+if eq get wg_h_line i 32
+break
+end
+i = add i 1
+end
+while lt i ll bound 1032
+if ne get wg_h_line i 32
+break
+end
+i = add i 1
+end
+st = ulong 0
+for k ulong 3
+if lt add i k ll
+ch = get wg_h_line add i k
+if wg_is_digit ch
+st = add mul st 10 ulong sub ch 48
+end
+end
+end
+put wg_h_st HS_STATUS st
+put wg_u64 U_HTTP_ST st
+end
+
+fn wh_parse_header_line to void
+ll = get wg_h_st HS_LINEL
+if eq ll 0
+note Blank line: end of headers
+if eq get wg_h_st HS_CHUNKED 1
+put wg_h_st HS_PHASE 3
+put wg_h_st HS_CHVAL 0
+put wg_h_st HS_CH_DIG 0
+else
+put wg_h_st HS_PHASE 2
+end
+ret
+end
+if wh_line_starts wh_te
+if wh_line_has wh_chk
+put wg_h_st HS_CHUNKED 1
+end
+ret
+end
+if wh_line_starts wh_cl
+i = len wh_cl
+while lt i ll bound 1032
+if not wg_is_ws get wg_h_line i
+break
+end
+i = add i 1
+end
+v = ulong 0
+any = false
+ovf = false
+while lt i ll bound 1032
+if not wg_is_digit get wg_h_line i
+break
+end
+if gt v WG_MAX_CLEN
+ovf = true
+break
+end
+v = add mul v 10 ulong sub get wg_h_line i 48
+if gt v WG_MAX_CLEN
+ovf = true
+break
+end
+any = true
+i = add i 1
+end
+while lt i ll bound 1032
+if not wg_is_ws get wg_h_line i
+ovf = true
+break
+end
+i = add i 1
+end
+if or ovf not any
+put wg_h_st HS_BAD_CLEN 1
+ret
+end
+if eq get wg_h_st HS_HAS_CLEN 1
+if ne v get wg_h_st HS_CLEN
+put wg_h_st HS_BAD_CLEN 1
+ret
+end
+end
+put wg_h_st HS_HAS_CLEN 1
+put wg_h_st HS_CLEN v
+ret
+end
+if wh_line_starts wh_loc
+i = len wh_loc
+while lt i ll bound 1032
+if not wg_is_ws get wg_h_line i
+break
+end
+i = add i 1
+end
+k = ulong 0
+while lt i ll bound 1032
+ch = get wg_h_line i
+if or eq ch 13 eq ch 10
+break
+end
+if lt k 1020
+put wg_loc k ch
+k = add k 1
+end
+i = add i 1
+end
+while gt k 0 bound 1032
+if not wg_is_ws get wg_loc sub k 1
+break
+end
+k = sub k 1
+end
+put wg_h_st HS_LOCL k
+end
+end
+
+fn wh_hex_digit c uchar to long
+if and ge c 48 le c 57
+ret long sub c 48
+end
+lc = wg_low c
+if and ge lc 97 le lc 102
+ret long add 10 sub lc 97
+end
+ret -1
+end
+
+fn wh_feed_byte b uchar to void
+ph = get wg_h_st HS_PHASE
+if eq ph 6
+ret
+end
+note Phase 0 (status line) and Phase 1 (headers)
+if le ph 1
+if eq b 13
+ret
+end
+if eq b 10
+if eq ph 0
+wh_parse_status_line
+put wg_h_st HS_PHASE 1
+else
+wh_parse_header_line
+end
+put wg_h_st HS_LINEL 0
+ret
+end
+ll = get wg_h_st HS_LINEL
+if lt ll 1024
+put wg_h_line ll b
+put wg_h_st HS_LINEL add ll 1
+end
+ret
+end
+note Phase 2: raw body (Content-Length or EOF)
+if eq ph 2
+wg_distill_byte b
+br = add get wg_h_st HS_BREAD 1
+put wg_h_st HS_BREAD br
+if and eq get wg_h_st HS_HAS_CLEN 1 ge br get wg_h_st HS_CLEN
+put wg_h_st HS_PHASE 6
+end
+ret
+end
+note Phase 3: chunk size hex line
+if eq ph 3
+if eq b 13
+ret
+end
+if eq b 10
+if eq get wg_h_st HS_CH_DIG 0
+ret
+end
+sz = get wg_h_st HS_CHVAL
+if eq sz 0
+put wg_h_st HS_PHASE 6
+else
+put wg_h_st HS_CHREM sz
+put wg_h_st HS_PHASE 4
+end
+ret
+end
+if eq get wg_h_st HS_SKIP_LF 1
+ret
+end
+if or eq b 59 wg_is_ws b
+put wg_h_st HS_SKIP_LF 1
+ret
+end
+hv = wh_hex_digit b
+if ge hv 0
+cv = get wg_h_st HS_CHVAL
+if lt cv 16777216
+put wg_h_st HS_CHVAL add mul cv 16 ulong hv
+end
+put wg_h_st HS_CH_DIG 1
+end
+ret
+end
+note Phase 4: chunk data bytes
+if eq ph 4
+wg_distill_byte b
+put wg_h_st HS_BREAD add get wg_h_st HS_BREAD 1
+remb = sub get wg_h_st HS_CHREM 1
+put wg_h_st HS_CHREM remb
+if eq remb 0
+put wg_h_st HS_PHASE 5
+end
+ret
+end
+note Phase 5: trailing CRLF after chunk data
+if eq ph 5
+if eq b 10
+put wg_h_st HS_CHVAL 0
+put wg_h_st HS_CH_DIG 0
+put wg_h_st HS_SKIP_LF 0
+put wg_h_st HS_PHASE 3
+end
+end
+end
+
+fn wh_req_put b edit uchar * p ulong s view uchar * to ulong
+for i ulong len s bound 128
+put b add p i get s i
+end
+ret add p len s
+end
+
+fn wh_req_crlf b edit uchar * p ulong to ulong
+put b p 13
+put b add p 1 10
+ret add p 2
+end
+
+fn wh_build_http_req req edit uchar * to ulong
+p = ulong 0
+p = wh_req_put req p wh_get
+pl = get wg_u64 U_PLEN
+for i ulong pl bound 1024
+put req add p i get wg_path i
+end
+p = add p pl
+p = wh_req_put req p wh_ver
+p = wh_req_crlf req p
+p = wh_req_put req p wh_host
+hl = get wg_u64 U_HLEN
+for i ulong hl bound 260
+put req add p i get wg_host i
+end
+p = add p hl
+p = wh_req_crlf req p
+p = wh_req_put req p wh_ua
+p = wh_req_crlf req p
+p = wh_req_put req p wh_acc
+p = wh_req_crlf req p
+p = wh_req_put req p wh_enc
+p = wh_req_crlf req p
+p = wh_req_put req p wh_con
+p = wh_req_crlf req p
+p = wh_req_crlf req p
+ret p
+end
+
+fn wg_https_read_stream c edit uchar * to ulong
+wh_reset
+dt_reset
+rb = new uchar 16384 0
+raw = ulong 0
+for k ulong 128
+if or eq get wg_h_st HS_PHASE 6 ge raw WG_MAX_RAW
+break
+end
+rn = tls_read c part rb 0 16384
+if eq rn 0
+break
+end
+if lt rn 0
+note Fail closed on EVERY TLS error (TLS_ERR_BAD_RECORD_MAC, TLS_ERR_EOF without close_notify, etc.)
+put wg_u64 U_TLS_CODE ulong neg rn
+put wg_u64 U_TLS_DET tls_detail c
+ret OMN_TLS_ERR
+end
+for i ulong ulong rn bound 16384
+wh_feed_byte get rb i
+if eq get wg_h_st HS_BAD_CLEN 1
+ret OMN_TLS_ERR
+end
+if and ge get wg_h_st HS_PHASE 2 ge get wg_h_st HS_STATUS 300
+if lt get wg_h_st HS_STATUS 400
+break
+end
+end
+end
+raw = add raw ulong rn
+put wg_u64 U_RAW_BYTES raw
+if and ge get wg_h_st HS_PHASE 2 ge get wg_h_st HS_STATUS 300
+if lt get wg_h_st HS_STATUS 400
+break
+end
+end
+end
+if eq get wg_h_st HS_BAD_CLEN 1
+ret OMN_TLS_ERR
+end
+note Refuse premature clean EOF (headers incomplete, truncated chunked stream, or truncated Content-Length)
+if lt get wg_h_st HS_PHASE 2
+ret OMN_TLS_ERR
+end
+if wg_http_is_redir get wg_h_st HS_STATUS
+ret OMN_OK
+end
+if lt raw WG_MAX_RAW
+if and eq get wg_h_st HS_CHUNKED 1 ne get wg_h_st HS_PHASE 6
+ret OMN_TLS_ERR
+end
+if and eq get wg_h_st HS_HAS_CLEN 1 lt get wg_h_st HS_BREAD get wg_h_st HS_CLEN
+ret OMN_TLS_ERR
+end
+end
+ret OMN_OK
+end
+
+fn wg_https_send_req c edit uchar * to ulong
+req = new uchar 1600 0
+rlen = wh_build_http_req req
+wn = tls_write c part req 0 rlen
+if lt wn 0
+put wg_u64 U_TLS_CODE ulong neg wn
+put wg_u64 U_TLS_DET tls_detail c
+ret OMN_TLS_ERR
+end
+ret OMN_OK
+end
+
+fn wg_http_is_redir hst ulong to bool
+if or eq hst 301 eq hst 302
+ret true
+end
+if or eq hst 307 eq hst 308
+ret true
+end
+ret false
+end
+
+note Resolve DNS + post-DNS SSRF guard + tcp_open4(443).
+note Returns >= 0 fd on success, -1 on SSRF BLOCKED_HOST, -2 on DNS/TCP TLS_ERR.
+fn wg_https_resolve_dial to long
+hl = get wg_u64 U_HLEN
+hb = new uchar 260 0
+for i ulong hl bound 260
+put hb i get wg_host i
+end
+ip = new uchar 4 0
+if eq dns_ip4 part hb 0 hl ip 0
+de = dns_a4 part hb 0 hl ip
+if ne de 0
+put wg_u64 U_TLS_CODE de
+ret -2
+end
+end
+if wg_ssrf_ip4_blocked ulong get ip 0 ulong get ip 1 ulong get ip 2 ulong get ip 3
+ret -1
+end
+fd = tcp_open4 ip 443
+if lt fd 0
+put wg_u64 U_TLS_CODE ulong neg fd
+ret -2
+end
+ret fd
+end
+
+note Single HTTPS fetch via pure OM-2 om/tls. Returns 0=OK, 1=BLOCKED_HOST, 2=TLS_ERR, 10=REDIRECT.
+fn wg_https_fetch_one st view uchar * to ulong
+fd = wg_https_resolve_dial
+if eq fd -1
+ret OMN_BLOCKED_HOST
+end
+if lt fd 0
+ret OMN_TLS_ERR
+end
+hl = get wg_u64 U_HLEN
+hb = new uchar 260 0
+for i ulong hl bound 260
+put hb i get wg_host i
+end
+c = new uchar 121696 0
+ie = tls_init c part hb 0 hl 1
+if ne ie 0
+cf = fclose int fd
+put wg_u64 U_TLS_CODE ie
+ret OMN_TLS_ERR
+end
+tls_deadline c add monons 20000000000
+ce = tls_connect c st int fd
+if ne ce 0
+put wg_u64 U_TLS_CODE ce
+put wg_u64 U_TLS_DET tls_detail c
+tls_close c
+cf = fclose int fd
+ret OMN_TLS_ERR
+end
+rc = wg_https_send_req c
+if eq rc OMN_OK
+rc = wg_https_read_stream c
+end
+tls_close c
+cf = fclose int fd
+if ne rc OMN_OK
+ret rc
+end
+hst = get wg_h_st HS_STATUS
+if wg_http_is_redir hst
+if gt get wg_h_st HS_LOCL 0
+ret 10
+end
+end
+if or lt hst 200 ge hst 400
+ret OMN_TLS_ERR
+end
+ret OMN_OK
+end
+
+note Apply Location header into wg_url (either absolute https:// or relative /...) and re-classify
+fn wg_apply_redirect to ulong
+ll = get wg_h_st HS_LOCL
+if or eq ll 0 gt ll 1020
+ret RT_BAD_URL
+end
+if eq get wg_loc 0 47
+note Relative path on current host
+hl = get wg_u64 U_HLEN
+if gt add add 8 hl ll WG_MAX_URL
+ret RT_BAD_URL
+end
+for i ulong 8
+put wg_url i get wg_p_https i
+end
+for i ulong hl bound 260
+put wg_url add 8 i get wg_host i
+end
+for i ulong ll bound 1020
+put wg_url add add 8 hl i get wg_loc i
+end
+put wg_u64 U_ULEN add add 8 hl ll
+else
+for i ulong ll bound 1020
+put wg_url i get wg_loc i
+end
+put wg_u64 U_ULEN ll
+end
+ret wg_classify_url
+end
+
+note Full airlocked HTTPS fetch with up to 2 safe HTTPS/SSRF-checked redirects + OMEGA-MEMO store.
+fn wg_https_fetch st view uchar * to void
+for hop ulong 3
+wg_reset_doc
+rc = wg_https_fetch_one st
+if eq rc OMN_OK
+wg_distill_finish
+if eq get wg_u64 U_TLEN 0
+hl = get wg_u64 U_HLEN
+for i ulong hl bound 260
+wg_title_push get wg_host i
+end
+end
+wg_stat_inc ST_TLS_OK 1
+wg_stat_inc ST_SCRIPTS get wg_u64 U_SCRIPTS
+wg_stat_inc ST_TRACKERS get wg_u64 U_TRACKERS
+fl = or RSP_TLS13_VERIFIED get wg_u64 U_FLAGS
+wg_build_resp OMN_OK fl
+wg_memo_store
+ret
+end
+if eq rc OMN_BLOCKED_HOST
+note Post-DNS or redirect SSRF block from external host: refuse fail-closed WITHOUT poisoning Wall of Shame
+wg_render_blocked_ext
+ret
+end
+if eq rc 10
+rt = wg_apply_redirect
+if or eq rt RT_BLOCKED_HOST eq rt RT_BLOCKED_HTTP
+wg_render_blocked_ext
+ret
+end
+if ne rt RT_HTTPS
+wg_render_tls_err 0 0 get wg_u64 U_HTTP_ST
+ret
+end
+else
+wg_render_tls_err get wg_u64 U_TLS_CODE get wg_u64 U_TLS_DET get wg_u64 U_HTTP_ST
+ret
+end
+end
+wg_render_tls_err 0 0 get wg_u64 U_HTTP_ST
+end

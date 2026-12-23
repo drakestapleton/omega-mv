@@ -1,0 +1,327 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/bench_fp32_moe.om -- Apples-to-Apples Full-Precision (Unquantized, Zero 2:4 Sparsity)
+note Standard 8-Expert Top-2 Switch/Mixtral-style MoE Baseline on the EXACT SAME 540,672 B
+note build/bundle_512k_corpus.txt (.om + Waldo) and unseen 16,384 B held-out splits.
+
+const CORPUS_MAX  ulong 540672
+const TRAIN_END   ulong 524288
+const WALDO_EVAL  ulong 532480
+const N_EXPERTS   ulong 8
+const N_CLASSES   ulong 16
+const BATCH_N     ulong 128
+const Q_ONE       long 65536
+
+global corpus     uchar 540672
+note Full-precision unquantized 8-expert MoE: 8 x 16 x 128 = 16,384 dense Q16.16 weights (100% dense!)
+global w_exp      long 16384
+global dw_exp     long 16384
+note Learned linear gate: 8 experts x 16 classes = 128 gate weights
+global w_gate     long 128
+global bx_feat    ulong 1024
+global by_tgt     ulong 128
+global b_e1       ulong 128
+global b_e2       ulong 128
+global logits_q   long 2048
+global probs_q    long 16
+global fpath      uchar 128
+global obuf       uchar 4096
+global olen       ulong 1
+
+text p_src  "build/bundle_512k_corpus.txt"
+text s_hdr  "=== BENCH_FP32_MOE: FULL-PRECISION DENSE 8-EXPERT TOP-2 MoE BASELINE (OM + WALDO) ===\n"
+text s_res  "  [Dense FP32 Top-2 MoE] steps=16000 om_loss_m="
+text s_oa   " om_acc_bp="
+text s_wl   " waldo_loss_m="
+text s_wa   " waldo_acc_bp="
+text s_nl   "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn byte_class b ulong to ulong
+  if eq b 32
+    ret 0
+  end
+  if eq b 10
+    ret 1
+  end
+  if and ge b 48 le b 57
+    ret 2
+  end
+  if and ge b 97 le b 99
+    ret 3
+  end
+  if and ge b 100 le b 102
+    ret 4
+  end
+  if and ge b 103 le b 105
+    ret 5
+  end
+  if and ge b 106 le b 108
+    ret 6
+  end
+  if and ge b 109 le b 111
+    ret 7
+  end
+  if and ge b 112 le b 114
+    ret 8
+  end
+  if and ge b 115 le b 116
+    ret 9
+  end
+  if and ge b 117 le b 122
+    ret 10
+  end
+  if and ge b 65 le b 90
+    ret 11
+  end
+  if eq b 95
+    ret 12
+  end
+  if or eq b 61 or eq b 43 or eq b 45 or eq b 42 eq b 47
+    ret 13
+  end
+  if or eq b 34 or eq b 40 or eq b 41 or eq b 44 or eq b 46 eq b 58
+    ret 14
+  end
+  ret 15
+end
+
+fn exp_neg_q16 x long to long
+  if lt x neg long 720896
+    ret 1
+  end
+  ax = neg x
+  k = div ax 45426
+  r = rem ax 45426
+  r2 = div mul r r Q_ONE
+  r3 = div mul r2 r Q_ONE
+  er = add sub Q_ONE r sub div r2 2 div r3 6
+  if lt er 1
+    er = long 1
+  end
+  res = long shr ulong er ulong k
+  if lt res 1
+    res = long 1
+  end
+  ret res
+end
+
+fn ln_milli x long to long
+  if le x 1
+    ret neg long 11090
+  end
+  v = ulong x
+  k = long 0
+  while ge v 131072 bound 32
+    v = shr v 1
+    k = add k 1
+  end
+  while lt v 65536 bound 32
+    v = shl v 1
+    k = sub k 1
+  end
+  num = sub long v Q_ONE
+  den = add long v Q_ONE
+  y = div mul num Q_ONE den
+  y2 = div mul y y Q_ONE
+  y3 = div mul y2 y Q_ONE
+  lnv = mul 2 add y div y3 3
+  tot_q16 = add mul k 45426 lnv
+  ret div mul tot_q16 1000 Q_ONE
+end
+
+fn load_batch start_pos ulong to void
+  for s ulong BATCH_N
+    p = add start_pos s
+    put by_tgt s byte_class ulong get corpus p
+    for o ulong 8
+      put bx_feat add mul s 8 o byte_class ulong get corpus sub p add o 1
+    end
+    c0 = get bx_feat mul s 8
+    c1 = get bx_feat add mul s 8 1
+    e1 = and c0 7
+    e2 = and add c1 1 7
+    if eq e2 e1
+      e2 = and add e1 1 7
+    end
+    put b_e1 s e1
+    put b_e2 s e2
+  end
+end
+
+fn exp_dot s ulong m ulong eid ulong to long
+  acc = long 0
+  eb = add mul eid 2048 mul m 128
+  for o ulong 8
+    acc = add acc get w_exp add eb add mul o 16 get bx_feat add mul s 8 o
+  end
+  ret acc
+end
+
+fn fwd_batch to void
+  for s ulong BATCH_N
+    e1 = get b_e1 s
+    e2 = get b_e2 s
+    for m ulong 16
+      put logits_q add mul s 16 m div add exp_dot s m e1 exp_dot s m e2 2
+    end
+  end
+end
+
+fn accum_row s ulong eid ulong m3 ulong pmh long to void
+  eb = add mul eid 2048 mul m3 128
+  for o ulong 8
+    wi = add eb add mul o 16 get bx_feat add mul s 8 o
+    put dw_exp wi add get dw_exp wi pmh
+  end
+end
+
+fn sample_loss s ulong do_grad bool to ulong
+  base = mul s 16
+  mx = get logits_q base
+  best_m = ulong 0
+  for m ulong 16
+    v = get logits_q add base m
+    if gt v mx
+      mx = v
+      best_m = m
+    end
+  end
+  tgt = get by_tgt s
+  hit = ulong 0
+  if eq best_m tgt
+    hit = ulong 1
+  end
+  sum_e = long 0
+  for m2 ulong 16
+    e = exp_neg_q16 sub get logits_q add base m2 mx
+    put probs_q m2 e
+    sum_e = add sum_e e
+  end
+  if le sum_e 0
+    sum_e = long 1
+  end
+  loss_s = ulong neg ln_milli div mul get probs_q tgt Q_ONE sum_e
+  if do_grad
+    for m3 ulong 16
+      pm = div mul get probs_q m3 Q_ONE sum_e
+      if eq m3 tgt
+        pm = sub pm Q_ONE
+      end
+      pmh = div pm 2
+      accum_row s get b_e1 s m3 pmh
+      accum_row s get b_e2 s m3 pmh
+    end
+  end
+  ret or shl loss_s 1 hit
+end
+
+fn eval_split base_off ulong to ulong
+  tot_l = ulong 0
+  tot_a = ulong 0
+  for b ulong 64
+    load_batch add base_off mul b BATCH_N
+    fwd_batch
+    bl = ulong 0
+    ba = ulong 0
+    for s ulong BATCH_N
+      r = sample_loss s false
+      bl = add bl shr r 1
+      ba = add ba and r 1
+    end
+    tot_l = add tot_l div bl BATCH_N
+    tot_a = add tot_a div mul ba 10000 BATCH_N
+  end
+  ret or shl div tot_l 64 16 div tot_a 64
+end
+
+fn train_dense_moe to void
+  for st ulong 16000
+    half = and st 1
+    blk = rem shr st 1 2046
+    load_batch add 16 add mul half 262144 mul blk BATCH_N
+    fwd_batch
+    for z ulong 16384
+      put dw_exp z 0
+    end
+    for s ulong BATCH_N
+      r = sample_loss s true
+    end
+    lr = long 1048576
+    if ge st 8000
+      lr = long 524288
+    end
+    if ge st 12000
+      lr = long 262144
+    end
+    for w ulong 16384
+      g = get dw_exp w
+      if ne g 0
+        put w_exp w sub get w_exp w div mul lr div g long BATCH_N Q_ONE
+      end
+    end
+  end
+end
+
+fn main to int
+  plen = len p_src
+  for i ulong plen bound 128
+    put fpath i get p_src i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 0 0
+  nr = read fd corpus 0 CORPUS_MAX
+  c = fclose fd
+  train_dense_moe
+  e_om = eval_split TRAIN_END
+  e_wd = eval_split WALDO_EVAL
+  ostr s_hdr
+  ostr s_res
+  odec shr e_om 16
+  ostr s_oa
+  odec and e_om 65535
+  ostr s_wl
+  odec shr e_wd 16
+  ostr s_wa
+  odec and e_wd 65535
+  ostr s_nl
+  oflush
+  ret 0
+end

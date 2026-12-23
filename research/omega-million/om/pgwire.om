@@ -1,0 +1,1126 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/pgwire.om: Pure OM-2 PostgreSQL v3 wire protocol client
+note Supports trust, cleartext, and SCRAM-SHA-256 auth, prepared statements, Extended Query Protocol,
+note UTC millisecond timestamp truncation, and SQLSTATE error extraction. Zero libpq, zero C.
+
+global g_pg_fd int 1
+global g_pg_ready ulong 1
+global g_pg_user uchar 128
+global g_pg_ulen ulong 1
+global g_pg_pass uchar 128
+global g_pg_plen ulong 1
+global g_pg_db uchar 128
+global g_pg_dlen ulong 1
+global g_pg_ip uchar 4
+global g_pg_port ulong 1
+global g_pg_saddr uchar 16
+
+global g_pg_tx uchar 16384
+global g_pg_txlen ulong 1
+global g_pg_rx uchar 65536
+global g_pg_rlen ulong 1
+global g_pg_rpos ulong 1
+
+global g_pg_err ulong 1
+global g_pg_sqlst uchar 8
+global g_pg_errmsg uchar 256
+global g_pg_emlen ulong 1
+global g_pg_tag uchar 64
+global g_pg_tlen ulong 1
+global g_pg_rows ulong 1
+global g_pg_mode ulong 1
+
+global g_ins_id uchar 32
+global g_ins_idlen ulong 1
+global g_ins_ts uchar 32
+global g_ins_tslen ulong 1
+
+note SCRAM-SHA-256 scratch
+global g_sc_cnonce uchar 32
+global g_sc_snonce uchar 128
+global g_sc_snlen ulong 1
+global g_sc_sfirst uchar 512
+global g_sc_sflen ulong 1
+global g_sc_ckey uchar 32
+global g_sc_skey uchar 32
+global g_sc_cfin uchar 256
+global g_sc_cflen ulong 1
+global g_sc_rand uchar 32
+
+note Shared HTTP/JSON response body buffer populated directly from PG rows
+global g_jout uchar 65536
+global g_jolen ulong 1
+
+text t_pg_user "user"
+text t_pg_db "database"
+text t_pg_tz "TimeZone"
+text t_pg_utc "UTC"
+text t_pg_ds "DateStyle"
+text t_pg_iso "ISO, MDY"
+text t_scram "SCRAM-SHA-256"
+text t_sc_ck "Client Key"
+text t_sc_c0 "n,,n=,r="
+text t_sc_c1 "n=,r="
+text t_sc_c2 "c=biws,r="
+text t_sc_c3 ",p="
+
+text t_s1_n "s1"
+text t_s1_q "SELECT 1"
+text t_s2_n "s2"
+text t_s2_q "SELECT p.id, p.body, p.created_at, u.username, (SELECT count(*) FROM likes l WHERE l.post_id = p.id)::int AS like_count FROM posts p JOIN users u ON u.id = p.user_id ORDER BY p.created_at DESC, p.id DESC LIMIT 20"
+text t_s3_n "s3"
+text t_s3_q "SELECT p.id, p.body, p.created_at, u.username, (SELECT count(*) FROM likes l WHERE l.post_id = p.id)::int AS like_count FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = $1"
+text t_s4_n "s4"
+text t_s4_q "INSERT INTO posts (user_id, body) VALUES ($1, $2) RETURNING id, created_at"
+text t_s5_n "s5"
+text t_s5_q "INSERT INTO likes (user_id, post_id) VALUES ($1, $2) ON CONFLICT (user_id, post_id) DO NOTHING"
+text t_sb_n "sb"
+text t_sb_q "BEGIN"
+text t_sc_n "sc"
+text t_sc_q "COMMIT"
+
+text t_jo_id "{\"id\":"
+text t_jo_body ",\"body\":"
+text t_jo_ts ",\"created_at\":\""
+text t_jo_au "\",\"author\":"
+text t_jo_lk ",\"like_count\":"
+text t_hex_lo "0123456789abcdef"
+
+fn jo_reset to void
+  put g_jolen 0 0
+end
+
+fn jo_ch c uchar to void
+  p = get g_jolen 0
+  if lt p 65536
+    put g_jout p c
+    put g_jolen 0 add p 1
+  end
+end
+
+fn jo_txt s view uchar * to void
+  n = len s
+  p = get g_jolen 0
+  for i ulong n bound 256
+    if lt p 65536
+      put g_jout p get s i
+      p = add p 1
+    end
+  end
+  put g_jolen 0 p
+end
+
+fn jo_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    jo_ch uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    jo_ch get tmp k
+  end
+end
+
+fn jo_jch c uchar to void
+  if eq c 34
+    jo_ch uchar 92
+    jo_ch uchar 34
+    ret
+  end
+  if eq c 92
+    jo_ch uchar 92
+    jo_ch uchar 92
+    ret
+  end
+  if eq c 10
+    jo_ch uchar 92
+    jo_ch uchar 110
+    ret
+  end
+  if eq c 13
+    jo_ch uchar 92
+    jo_ch uchar 114
+    ret
+  end
+  if eq c 9
+    jo_ch uchar 92
+    jo_ch uchar 116
+    ret
+  end
+  if eq c 8
+    jo_ch uchar 92
+    jo_ch uchar 98
+    ret
+  end
+  if eq c 12
+    jo_ch uchar 92
+    jo_ch uchar 102
+    ret
+  end
+  if lt c 32
+    jo_ch uchar 92
+    jo_ch uchar 117
+    jo_ch uchar 48
+    jo_ch uchar 48
+    jo_ch get t_hex_lo ulong and shr uint c 4 15
+    jo_ch get t_hex_lo ulong and uint c 15
+    ret
+  end
+  jo_ch c
+end
+
+fn jo_jstr_rx off ulong n ulong to void
+  jo_ch uchar 34
+  for i ulong n bound 8192
+    jo_jch get g_pg_rx add off i
+  end
+  jo_ch uchar 34
+end
+
+note Format PG UTC TIMESTAMPTZ string in g_pg_rx[off..off+n) -> YYYY-MM-DDTHH:MM:SS.mmmZ (truncated to ms)
+fn jo_pg_ts off ulong n ulong to void
+  if lt n 19
+    ret
+  end
+  for i ulong 10
+    jo_ch get g_pg_rx add off i
+  end
+  jo_ch uchar 84
+  for i ulong 8
+    jo_ch get g_pg_rx add add off 11 i
+  end
+  jo_ch uchar 46
+  d0 = uchar 48
+  d1 = uchar 48
+  d2 = uchar 48
+  if gt n 19
+    if eq get g_pg_rx add off 19 46
+      p = add off 20
+      e = add off n
+      if lt p e
+        c = get g_pg_rx p
+        if and ge c 48 le c 57
+          d0 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_pg_rx p
+        if and ge c 48 le c 57
+          d1 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_pg_rx p
+        if and ge c 48 le c 57
+          d2 = c
+        end
+      end
+    end
+  end
+  jo_ch d0
+  jo_ch d1
+  jo_ch d2
+  jo_ch uchar 90
+end
+
+note Store formatted UTC ms timestamp from g_pg_rx[off..off+n) into g_ins_ts[0..24)
+fn pg_store_ins_ts off ulong n ulong to void
+  if lt n 19
+    put g_ins_tslen 0 0
+    ret
+  end
+  for i ulong 10
+    put g_ins_ts i get g_pg_rx add off i
+  end
+  put g_ins_ts 10 uchar 84
+  for i ulong 8
+    put g_ins_ts add 11 i get g_pg_rx add add off 11 i
+  end
+  put g_ins_ts 19 uchar 46
+  d0 = uchar 48
+  d1 = uchar 48
+  d2 = uchar 48
+  if gt n 19
+    if eq get g_pg_rx add off 19 46
+      p = add off 20
+      e = add off n
+      if lt p e
+        c = get g_pg_rx p
+        if and ge c 48 le c 57
+          d0 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_pg_rx p
+        if and ge c 48 le c 57
+          d1 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_pg_rx p
+        if and ge c 48 le c 57
+          d2 = c
+        end
+      end
+    end
+  end
+  put g_ins_ts 20 d0
+  put g_ins_ts 21 d1
+  put g_ins_ts 22 d2
+  put g_ins_ts 23 uchar 90
+  put g_ins_tslen 0 24
+end
+
+note ---- PG TX buffer helpers ----
+fn ptx_reset to void
+  put g_pg_txlen 0 0
+end
+
+fn ptx_u8 v uchar to void
+  p = get g_pg_txlen 0
+  if lt p 16384
+    put g_pg_tx p v
+    put g_pg_txlen 0 add p 1
+  end
+end
+
+fn ptx_be16 v ulong to void
+  ptx_u8 uchar and shr v 8 255
+  ptx_u8 uchar and v 255
+end
+
+fn ptx_be32 v ulong to void
+  ptx_u8 uchar and shr v 24 255
+  ptx_u8 uchar and shr v 16 255
+  ptx_u8 uchar and shr v 8 255
+  ptx_u8 uchar and v 255
+end
+
+fn ptx_patch32 pos ulong v ulong to void
+  put g_pg_tx pos uchar and shr v 24 255
+  put g_pg_tx add pos 1 uchar and shr v 16 255
+  put g_pg_tx add pos 2 uchar and shr v 8 255
+  put g_pg_tx add pos 3 uchar and v 255
+end
+
+fn ptx_txt s view uchar * to void
+  n = len s
+  for i ulong n bound 512
+    ptx_u8 get s i
+  end
+end
+
+fn ptx_cstr s view uchar * to void
+  ptx_txt s
+  ptx_u8 uchar 0
+end
+
+fn prx_be16 off ulong to ulong
+  b0 = ulong get g_pg_rx off
+  b1 = ulong get g_pg_rx add off 1
+  ret or shl b0 8 b1
+end
+
+fn prx_be32 off ulong to ulong
+  b0 = ulong get g_pg_rx off
+  b1 = ulong get g_pg_rx add off 1
+  b2 = ulong get g_pg_rx add off 2
+  b3 = ulong get g_pg_rx add off 3
+  ret or or shl b0 24 shl b1 16 or shl b2 8 b3
+end
+
+fn pg_send_all to bool
+  fd = get g_pg_fd 0
+  if lt fd 0
+    ret false
+  end
+  tot = get g_pg_txlen 0
+  pos = ulong 0
+  while lt pos tot bound 4096
+    w = send fd g_pg_tx pos sub tot pos 16384
+    if le w 0
+      if eq w long -11
+        x = waitio fd 4 50000000
+      else
+        ret false
+      end
+    else
+      pos = add pos ulong w
+    end
+  end
+  ret true
+end
+
+note Ensure at least need bytes are available from g_pg_rpos in g_pg_rx
+fn pg_ensure need ulong to bool
+  fd = get g_pg_fd 0
+  if lt fd 0
+    ret false
+  end
+  while lt sub get g_pg_rlen 0 get g_pg_rpos 0 need bound 4096
+    rp = get g_pg_rpos 0
+    rl = get g_pg_rlen 0
+    avail = sub rl rp
+    if gt rp 0
+      if gt avail 0
+        for i ulong avail bound 65536
+          put g_pg_rx i get g_pg_rx add rp i
+        end
+      end
+      put g_pg_rpos 0 0
+      put g_pg_rlen 0 avail
+      rl = avail
+    end
+    if ge rl 65536
+      ret false
+    end
+    k = recv fd g_pg_rx rl sub 65536 rl 0
+    if lt k 0
+      if eq k long -11
+        x = waitio fd 1 50000000
+      else
+        ret false
+      end
+    else
+      if eq k 0
+        ret false
+      end
+      put g_pg_rlen 0 add rl ulong k
+    end
+  end
+  ret true
+end
+
+note ---- SCRAM-SHA-256 helpers ----
+fn scram_send_init to bool
+  r = random g_sc_rand 0 18 0
+  if lt r 18
+    for i ulong 18
+      put g_sc_rand i uchar add 65 i
+    end
+  end
+  for i ulong 18
+    put b64_in i get g_sc_rand i
+  end
+  b64std_enc 18
+  for i ulong 24
+    put g_sc_cnonce i get b64_out i
+  end
+  ptx_reset
+  ptx_u8 uchar 112
+  lpos = get g_pg_txlen 0
+  ptx_be32 0
+  ptx_cstr t_scram
+  ptx_be32 32
+  ptx_txt t_sc_c0
+  for i ulong 24
+    ptx_u8 get g_sc_cnonce i
+  end
+  ptx_patch32 lpos sub get g_pg_txlen 0 1
+  ret pg_send_all
+end
+
+fn scram_parse_sfirst boff ulong blen ulong to ulong
+  if gt blen 512
+    ret 0
+  end
+  for i ulong blen bound 512
+    put g_sc_sfirst i get g_pg_rx add boff i
+  end
+  put g_sc_sflen 0 blen
+  p = ulong 0
+  iters = ulong 0
+  while lt p blen bound 16
+    k = get g_sc_sfirst p
+    if ge add p 2 blen
+      ret 0
+    end
+    if ne get g_sc_sfirst add p 1 61
+      ret 0
+    end
+    vs = add p 2
+    ve = vs
+    while lt ve blen bound 512
+      if eq get g_sc_sfirst ve 44
+        break
+      end
+      ve = add ve 1
+    end
+    vl = sub ve vs
+    if eq k 114
+      if or lt vl 24 gt vl 128
+        ret 0
+      end
+      for i ulong vl bound 128
+        put g_sc_snonce i get g_sc_sfirst add vs i
+      end
+      put g_sc_snlen 0 vl
+    end
+    if eq k 115
+      if gt vl 128
+        ret 0
+      end
+      for i ulong vl bound 128
+        put b64_in i get g_sc_sfirst add vs i
+      end
+      if not b64std_dec vl
+        ret 0
+      end
+      sl = get b64_olen 0
+      for i ulong sl bound 128
+        put pb_salt i get b64_out i
+      end
+      put pb_slen 0 sl
+    end
+    if eq k 105
+      iv = ulong 0
+      for i ulong vl bound 16
+        c = get g_sc_sfirst add vs i
+        if or lt c 48 gt c 57
+          ret 0
+        end
+        iv = add mul iv 10 ulong sub c 48
+      end
+      iters = iv
+    end
+    if lt ve blen
+      p = add ve 1
+    else
+      p = blen
+    end
+  end
+  ret iters
+end
+
+fn scram_send_final boff ulong blen ulong to bool
+  iters = scram_parse_sfirst boff blen
+  if or eq iters 0 gt iters 100000
+    ret false
+  end
+  pl = get g_pg_plen 0
+  for i ulong pl bound 128
+    put hm_key i get g_pg_pass i
+  end
+  put hm_klen 0 pl
+  pbkdf2_run iters
+  for i ulong 32
+    put hm_key i get pb_dk i
+  end
+  put hm_klen 0 32
+  hmac_set_key
+  for i ulong len t_sc_ck
+    put hm_msg i get t_sc_ck i
+  end
+  put hm_mlen 0 len t_sc_ck
+  hmac_run
+  for i ulong 32
+    b = get hm_mac i
+    put g_sc_ckey i b
+    put sh_dat i b
+  end
+  sh_all 32
+  for i ulong 32
+    put g_sc_skey i get sh_dig i
+  end
+  note Build client-final-without-proof: c=biws,r=<snonce>
+  cp = ulong 0
+  for i ulong len t_sc_c2
+    put g_sc_cfin cp get t_sc_c2 i
+    cp = add cp 1
+  end
+  snl = get g_sc_snlen 0
+  for i ulong snl bound 128
+    put g_sc_cfin cp get g_sc_snonce i
+    cp = add cp 1
+  end
+  put g_sc_cflen 0 cp
+  note Build AuthMessage = n=,r=<cnonce> + "," + sfirst + "," + cfin
+  mp = ulong 0
+  for i ulong len t_sc_c1
+    put hm_msg mp get t_sc_c1 i
+    mp = add mp 1
+  end
+  for i ulong 24
+    put hm_msg mp get g_sc_cnonce i
+    mp = add mp 1
+  end
+  put hm_msg mp uchar 44
+  mp = add mp 1
+  sfl = get g_sc_sflen 0
+  for i ulong sfl bound 512
+    put hm_msg mp get g_sc_sfirst i
+    mp = add mp 1
+  end
+  put hm_msg mp uchar 44
+  mp = add mp 1
+  for i ulong cp bound 256
+    put hm_msg mp get g_sc_cfin i
+    mp = add mp 1
+  end
+  put hm_mlen 0 mp
+  for i ulong 32
+    put hm_key i get g_sc_skey i
+  end
+  put hm_klen 0 32
+  hmac_set_key
+  hmac_run
+  for i ulong 32
+    put b64_in i xor get g_sc_ckey i get hm_mac i
+  end
+  b64std_enc 32
+  ptx_reset
+  ptx_u8 uchar 112
+  lpos = get g_pg_txlen 0
+  ptx_be32 0
+  for i ulong cp bound 256
+    ptx_u8 get g_sc_cfin i
+  end
+  ptx_txt t_sc_c3
+  for i ulong 44
+    ptx_u8 get b64_out i
+  end
+  ptx_patch32 lpos sub get g_pg_txlen 0 1
+  ret pg_send_all
+end
+
+fn pg_send_cleartext to bool
+  ptx_reset
+  ptx_u8 uchar 112
+  pl = get g_pg_plen 0
+  ptx_be32 add 5 pl
+  for i ulong pl bound 128
+    ptx_u8 get g_pg_pass i
+  end
+  ptx_u8 uchar 0
+  ret pg_send_all
+end
+
+fn pg_parse_err boff ulong blen ulong to void
+  put g_pg_err 0 1
+  for i ulong 8
+    put g_pg_sqlst i uchar 0
+  end
+  put g_pg_emlen 0 0
+  p = boff
+  e = add boff blen
+  while lt p e bound 64
+    code = get g_pg_rx p
+    p = add p 1
+    if eq code 0
+      break
+    end
+    vs = p
+    while lt p e bound 512
+      if eq get g_pg_rx p 0
+        break
+      end
+      p = add p 1
+    end
+    vl = sub p vs
+    if eq code 67
+      for i ulong 5
+        if lt i vl
+          put g_pg_sqlst i get g_pg_rx add vs i
+        end
+      end
+    end
+    if eq code 77
+      cl = vl
+      if gt cl 250
+        cl = 250
+      end
+      for i ulong cl bound 250
+        put g_pg_errmsg i get g_pg_rx add vs i
+      end
+      put g_pg_emlen 0 cl
+    end
+    if lt p e
+      p = add p 1
+    end
+  end
+end
+
+fn pg_sqlstate_23503 to bool
+  if ne get g_pg_sqlst 0 50
+    ret false
+  end
+  if ne get g_pg_sqlst 1 51
+    ret false
+  end
+  if ne get g_pg_sqlst 2 53
+    ret false
+  end
+  if ne get g_pg_sqlst 3 48
+    ret false
+  end
+  ret eq get g_pg_sqlst 4 51
+end
+
+fn pg_add_parse nm view uchar * sql view uchar * to void
+  ptx_u8 uchar 80
+  lpos = get g_pg_txlen 0
+  ptx_be32 0
+  ptx_cstr nm
+  ptx_cstr sql
+  ptx_be16 0
+  ptx_patch32 lpos sub get g_pg_txlen 0 lpos
+end
+
+fn pg_prepare_all to bool
+  ptx_reset
+  pg_add_parse t_s1_n t_s1_q
+  pg_add_parse t_s2_n t_s2_q
+  pg_add_parse t_s3_n t_s3_q
+  pg_add_parse t_s4_n t_s4_q
+  pg_add_parse t_s5_n t_s5_q
+  pg_add_parse t_sb_n t_sb_q
+  pg_add_parse t_sc_n t_sc_q
+  ptx_u8 uchar 83
+  ptx_be32 4
+  if not pg_send_all
+    ret false
+  end
+  put g_pg_mode 0 0
+  ret pg_read_until_ready
+end
+
+fn pg_close to void
+  fd = get g_pg_fd 0
+  if ge fd 0
+    x = fclose fd
+    put g_pg_fd 0 int -1
+  end
+  put g_pg_ready 0 0
+end
+
+fn pg_send_startup to bool
+  ptx_reset
+  ptx_be32 0
+  ptx_be32 196608
+  ptx_cstr t_pg_user
+  ul = get g_pg_ulen 0
+  for i ulong ul bound 128
+    ptx_u8 get g_pg_user i
+  end
+  ptx_u8 uchar 0
+  ptx_cstr t_pg_db
+  dl = get g_pg_dlen 0
+  for i ulong dl bound 128
+    ptx_u8 get g_pg_db i
+  end
+  ptx_u8 uchar 0
+  ptx_cstr t_pg_tz
+  ptx_cstr t_pg_utc
+  ptx_cstr t_pg_ds
+  ptx_cstr t_pg_iso
+  ptx_u8 uchar 0
+  ptx_patch32 0 get g_pg_txlen 0
+  ret pg_send_all
+end
+
+fn pg_handle_auth boff ulong blen ulong to bool
+  if lt blen 4
+    ret false
+  end
+  ac = prx_be32 boff
+  if eq ac 3
+    ret pg_send_cleartext
+  end
+  if eq ac 10
+    ret scram_send_init
+  end
+  if eq ac 11
+    ret scram_send_final add boff 4 sub blen 4
+  end
+  ret true
+end
+
+fn pg_auth_loop to bool
+  done = ulong 0
+  while eq done 0 bound 256
+    if not pg_ensure 5
+      ret false
+    end
+    rp = get g_pg_rpos 0
+    mt = get g_pg_rx rp
+    ml = prx_be32 add rp 1
+    if or lt ml 4 gt ml 60000
+      ret false
+    end
+    tot = add 1 ml
+    if not pg_ensure tot
+      ret false
+    end
+    rp = get g_pg_rpos 0
+    boff = add rp 5
+    blen = sub ml 4
+    if eq mt 82
+      if not pg_handle_auth boff blen
+        ret false
+      end
+    end
+    if eq mt 69
+      pg_parse_err boff blen
+      ret false
+    end
+    if eq mt 90
+      done = 1
+    end
+    put g_pg_rpos 0 add rp tot
+  end
+  ret true
+end
+
+note Connect to PG, authenticate, and prepare s1..s5.
+fn pg_connect to bool
+  pg_close
+  put g_pg_rlen 0 0
+  put g_pg_rpos 0 0
+  fd = socknew 2 524289 0
+  if lt fd 0
+    ret false
+  end
+  one = new uchar 4 0
+  put one 0 uchar 1
+  x = sockopt int fd 6 1 one 0 4
+  for i ulong 16
+    put g_pg_saddr i uchar 0
+  end
+  put g_pg_saddr 0 uchar 2
+  port = get g_pg_port 0
+  put g_pg_saddr 2 uchar and shr port 8 255
+  put g_pg_saddr 3 uchar and port 255
+  put g_pg_saddr 4 get g_pg_ip 0
+  put g_pg_saddr 5 get g_pg_ip 1
+  put g_pg_saddr 6 get g_pg_ip 2
+  put g_pg_saddr 7 get g_pg_ip 3
+  cr = connect int fd g_pg_saddr 0 16
+  if lt cr 0
+    x2 = fclose int fd
+    ret false
+  end
+  put g_pg_fd 0 int fd
+  if not pg_send_startup
+    pg_close
+    ret false
+  end
+  if not pg_auth_loop
+    pg_close
+    ret false
+  end
+  if not pg_prepare_all
+    pg_close
+    ret false
+  end
+  if ne get g_pg_err 0 0
+    pg_close
+    ret false
+  end
+  put g_pg_ready 0 1
+  ret true
+end
+
+note Handle one DataRow ('D') according to g_pg_mode:
+note 1=health, 2=feed (array items), 3=single post, 4=insert post returning (id, created_at)
+fn pg_on_row_post p0 ulong to void
+  p = p0
+  cl = prx_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_id
+  for i ulong cl bound 32
+    jo_ch get g_pg_rx add co i
+  end
+  cl = prx_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_body
+  jo_jstr_rx co cl
+  cl = prx_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_ts
+  jo_pg_ts co cl
+  cl = prx_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_au
+  jo_jstr_rx co cl
+  cl = prx_be32 p
+  co = add p 4
+  jo_txt t_jo_lk
+  for i ulong cl bound 32
+    jo_ch get g_pg_rx add co i
+  end
+  jo_ch uchar 125
+end
+
+fn pg_on_row boff ulong blen ulong to void
+  mode = get g_pg_mode 0
+  cnt = get g_pg_rows 0
+  put g_pg_rows 0 add cnt 1
+  if eq mode 1
+    ret
+  end
+  if lt blen 2
+    ret
+  end
+  ncols = prx_be16 boff
+  p = add boff 2
+  if or eq mode 2 eq mode 3
+    if lt ncols 5
+      ret
+    end
+    if and eq mode 2 gt cnt 0
+      jo_ch uchar 44
+    end
+    pg_on_row_post p
+    ret
+  end
+  if eq mode 4
+    if lt ncols 2
+      ret
+    end
+    c0l = prx_be32 p
+    c0o = add p 4
+    p = add c0o c0l
+    if le c0l 32
+      for i ulong c0l bound 32
+        put g_ins_id i get g_pg_rx add c0o i
+      end
+      put g_ins_idlen 0 c0l
+    end
+    c1l = prx_be32 p
+    c1o = add p 4
+    pg_store_ins_ts c1o c1l
+  end
+end
+
+note Read PG response messages until ReadyForQuery ('Z'). Returns false on I/O failure.
+fn pg_read_until_ready to bool
+  put g_pg_err 0 0
+  put g_pg_rows 0 0
+  put g_pg_tlen 0 0
+  done = ulong 0
+  while eq done 0 bound 512
+    if not pg_ensure 5
+      ret false
+    end
+    rp = get g_pg_rpos 0
+    mt = get g_pg_rx rp
+    ml = prx_be32 add rp 1
+    if or lt ml 4 gt ml 60000
+      ret false
+    end
+    tot = add 1 ml
+    if not pg_ensure tot
+      ret false
+    end
+    rp = get g_pg_rpos 0
+    boff = add rp 5
+    blen = sub ml 4
+    if eq mt 68
+      pg_on_row boff blen
+    end
+    if eq mt 67
+      tl = blen
+      if gt tl 64
+        tl = 64
+      end
+      for i ulong tl bound 64
+        put g_pg_tag i get g_pg_rx add boff i
+      end
+      put g_pg_tlen 0 tl
+    end
+    if eq mt 69
+      pg_parse_err boff blen
+    end
+    if eq mt 90
+      done = 1
+    end
+    put g_pg_rpos 0 add rp tot
+  end
+  ret true
+end
+
+fn pg_ensure_conn to bool
+  if eq get g_pg_ready 0 1
+    ret true
+  end
+  ret pg_connect
+end
+
+note Execute 0-param prepared statement (s1 or s2)
+fn pg_exec0 nm view uchar * mode ulong to bool
+  if not pg_ensure_conn
+    ret false
+  end
+  ptx_reset
+  ptx_u8 uchar 66
+  lpos = get g_pg_txlen 0
+  ptx_be32 0
+  ptx_u8 uchar 0
+  ptx_cstr nm
+  ptx_be16 0
+  ptx_be16 0
+  ptx_be16 0
+  ptx_patch32 lpos sub get g_pg_txlen 0 lpos
+  ptx_u8 uchar 69
+  ptx_be32 9
+  ptx_u8 uchar 0
+  ptx_be32 0
+  ptx_u8 uchar 83
+  ptx_be32 4
+  put g_pg_mode 0 mode
+  if not pg_send_all
+    pg_close
+    ret false
+  end
+  if not pg_read_until_ready
+    pg_close
+    ret false
+  end
+  ret true
+end
+
+note Write decimal u64 into tmp and return length; emit as PG text param
+fn ptx_u64_param v ulong to void
+  tmp = new uchar 24 0
+  k = ulong 0
+  x = v
+  if eq x 0
+    put tmp 0 uchar 48
+    k = 1
+  else
+    while gt x 0 bound 24
+      put tmp k uchar add 48 rem x 10
+      x = div x 10
+      k = add k 1
+    end
+  end
+  ptx_be32 k
+  while gt k 0 bound 24
+    k = sub k 1
+    ptx_u8 get tmp k
+  end
+end
+
+note Execute 1-param u64 prepared statement (s3: GET /posts/:id)
+fn pg_exec_post pid ulong to bool
+  if not pg_ensure_conn
+    ret false
+  end
+  ptx_reset
+  ptx_u8 uchar 66
+  lpos = get g_pg_txlen 0
+  ptx_be32 0
+  ptx_u8 uchar 0
+  ptx_cstr t_s3_n
+  ptx_be16 0
+  ptx_be16 1
+  ptx_u64_param pid
+  ptx_be16 0
+  ptx_patch32 lpos sub get g_pg_txlen 0 lpos
+  ptx_u8 uchar 69
+  ptx_be32 9
+  ptx_u8 uchar 0
+  ptx_be32 0
+  ptx_u8 uchar 83
+  ptx_be32 4
+  put g_pg_mode 0 3
+  if not pg_send_all
+    pg_close
+    ret false
+  end
+  if not pg_read_until_ready
+    pg_close
+    ret false
+  end
+  ret true
+end
+
+note Execute s4: INSERT INTO posts (user_id, body) VALUES ($1, $2) RETURNING id, created_at
+fn pg_exec_ins_post uid ulong to bool
+  if not pg_ensure_conn
+    ret false
+  end
+  ptx_reset
+  ptx_u8 uchar 66
+  lpos = get g_pg_txlen 0
+  ptx_be32 0
+  ptx_u8 uchar 0
+  ptx_cstr t_s4_n
+  ptx_be16 0
+  ptx_be16 2
+  ptx_u64_param uid
+  bl = get g_post_blen 0
+  ptx_be32 bl
+  for i ulong bl bound 4096
+    ptx_u8 get g_post_body i
+  end
+  ptx_be16 0
+  ptx_patch32 lpos sub get g_pg_txlen 0 lpos
+  ptx_u8 uchar 69
+  ptx_be32 9
+  ptx_u8 uchar 0
+  ptx_be32 0
+  ptx_u8 uchar 83
+  ptx_be32 4
+  put g_pg_mode 0 4
+  if not pg_send_all
+    pg_close
+    ret false
+  end
+  if not pg_read_until_ready
+    pg_close
+    ret false
+  end
+  ret true
+end
+
+note Execute s5: INSERT INTO likes (user_id, post_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+fn pg_exec_ins_like uid ulong pid ulong to bool
+  if not pg_ensure_conn
+    ret false
+  end
+  ptx_reset
+  ptx_u8 uchar 66
+  lpos = get g_pg_txlen 0
+  ptx_be32 0
+  ptx_u8 uchar 0
+  ptx_cstr t_s5_n
+  ptx_be16 0
+  ptx_be16 2
+  ptx_u64_param uid
+  ptx_u64_param pid
+  ptx_be16 0
+  ptx_patch32 lpos sub get g_pg_txlen 0 lpos
+  ptx_u8 uchar 69
+  ptx_be32 9
+  ptx_u8 uchar 0
+  ptx_be32 0
+  ptx_u8 uchar 83
+  ptx_be32 4
+  put g_pg_mode 0 0
+  if not pg_send_all
+    pg_close
+    ret false
+  end
+  if not pg_read_until_ready
+    pg_close
+    ret false
+  end
+  ret true
+end

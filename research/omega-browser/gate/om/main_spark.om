@@ -1,0 +1,382 @@
+note SPDX-License-Identifier: Apache-2.0
+note gate/om/main_spark.om -- Pure seeded-OM-2 omega-webgate daemon & CLI (DGX Spark Linux AArch64)
+note Strictly binds 127.0.0.1 ONLY (refuses 0.0.0.0 wildcard bind).
+note Usage:
+note   omega-webgate serve [port]     - Listen on 127.0.0.1:<port> (default 18770)
+note   omega-webgate fetch <url>      - One-shot live OMNET1 fetch & print verified receipt + body
+note   omega-webgate selftest         - Run full internal security/distill/SSRF/tamper self-test
+note   omega-webgate distill          - Distill raw HTML on stdin -> signed binary OMN1 frame on stdout
+note   omega-webgate check-bind <ip>  - Verify 0.0.0.0 bind refusal (exits 12)
+
+global wg_arg uchar 512
+global wg_sa uchar 16
+global wg_sopt uchar 4
+
+text wm_use "usage: omega-webgate serve [port] | fetch <url> | selftest | distill | check-bind <ip>\n"
+text wm_c_serve "serve"
+text wm_c_fetch "fetch"
+text wm_c_self "selftest"
+text wm_c_dist "distill"
+text wm_c_chk "check-bind"
+text wm_bind0 "0.0.0.0"
+text wm_listen "OMEGA-WEBGATE LISTEN addr=127.0.0.1 port="
+text wm_ready " tls13=om/tls memo_slots=16 status=READY\n"
+text wm_sterr "OMEGA-WEBGATE ERR tls_store failed code="
+text wm_serr "OMEGA-WEBGATE ERR socket listen failed\n"
+text wm_ref0 "REFUSED wildcard bind 0.0.0.0 (loopback 127.0.0.1 only)\n"
+text wm_okb "ALLOWED loopback bind 127.0.0.1\n"
+text wm_f_hdr "FETCH_OK status="
+text wm_f_fl " flags="
+text wm_f_sc " scripts_stripped="
+text wm_f_tr " trackers_blocked="
+text wm_f_tl " title_len="
+text wm_f_bl " body_len="
+text wm_f_sh "\nSHA256="
+text wm_f_ti "\nTITLE="
+text wm_f_bo "\n--- BODY ---\n"
+text wm_std_host "stdin.local"
+
+fn wm_arg_eq idx ulong want view uchar * to bool
+if le argcnt long idx
+ret false
+end
+rn = argread idx wg_arg 0 500
+if ne rn long len want
+ret false
+end
+for i ulong len want bound 64
+if ne get wg_arg i get want i
+ret false
+end
+end
+ret true
+end
+
+fn wm_arg_u64 idx ulong to ulong
+if le argcnt long idx
+ret 0
+end
+rn = argread idx wg_arg 0 64
+if le rn 0
+ret 0
+end
+v = ulong 0
+for i ulong ulong rn bound 32
+ch = get wg_arg i
+if or lt ch 48 gt ch 57
+break
+end
+v = add mul v 10 ulong sub ch 48
+end
+ret v
+end
+
+fn wm_dispatch st view uchar * to void
+wg_stat_inc ST_REQS 1
+rt = wg_classify_url
+put wg_u64 U_ROUTE rt
+if eq rt RT_HOME
+wg_render_home
+ret
+end
+if eq rt RT_HARMONIA
+wg_render_harmonia
+ret
+end
+if eq rt RT_SHIELD
+wg_render_shield
+ret
+end
+if eq rt RT_SPARK
+wg_render_spark
+ret
+end
+if eq rt RT_WOS
+wg_render_wos
+ret
+end
+if or eq rt RT_BLOCKED_HTTP eq rt RT_BLOCKED_HOST
+wg_render_blocked
+ret
+end
+if eq rt RT_BAD_URL
+wg_render_bad_req
+ret
+end
+note Airlocked external web route (RT_OM_WEB or RT_HTTPS)
+wg_sha256_url
+rflags = get wg_u64 U_RFLAGS
+if eq and rflags REQ_NO_CACHE 0
+if wg_memo_lookup
+ret
+end
+end
+wg_https_fetch st
+end
+
+fn wm_recv_exact fd int off ulong need ulong to bool
+got = ulong 0
+while lt got need bound 2048
+w = waitio fd 1 5000000000
+if le w 0
+ret false
+end
+n = recv fd wg_req add off got sub need got 0
+if le n 0
+ret false
+end
+got = add got ulong n
+end
+ret true
+end
+
+fn wm_send_resp fd int to void
+tot = get wg_u64 U_RESPLEN
+if or eq tot 0 gt tot WG_MAX_RESP
+ret
+end
+off = ulong 0
+while lt off tot bound 4096
+note 5s POLLOUT write-readiness guard prevents slow-reading peer from wedging daemon
+w = waitio fd 4 5000000000
+if le w 0
+ret
+end
+note Linux MSG_NOSIGNAL = 16384 prevents SIGPIPE if peer closes early
+k = send fd wg_resp off sub tot off 16384
+if le k 0
+ret
+end
+off = add off ulong k
+end
+end
+
+fn wm_req_magic_ok to bool
+if ne get wg_req 0 79
+ret false
+end
+if ne get wg_req 1 77
+ret false
+end
+if ne get wg_req 2 78
+ret false
+end
+if ne get wg_req 3 49
+ret false
+end
+ret true
+end
+
+fn wm_serve_conn cfd int st view uchar * to void
+if not wm_recv_exact cfd 0 WG_HDR_REQ
+ret
+end
+if not wm_req_magic_ok
+wg_render_bad_req
+wm_send_resp cfd
+ret
+end
+fl = wg_get_u16le_req 4
+ul = wg_get_u16le_req 6
+if or gt fl REQ_NO_CACHE or eq ul 0 gt ul WG_MAX_URL
+wg_render_bad_req
+wm_send_resp cfd
+ret
+end
+if not wm_recv_exact cfd WG_HDR_REQ ul
+wg_render_bad_req
+wm_send_resp cfd
+ret
+end
+if not wg_parse_req_frame add WG_HDR_REQ ul
+wg_render_bad_req
+wm_send_resp cfd
+ret
+end
+wm_dispatch st
+wm_send_resp cfd
+end
+
+fn wm_listen_loopback port ulong to long
+fd = socknew 2 1 0
+if lt fd 0
+ret -1
+end
+put wg_sopt 0 1
+put wg_sopt 1 0
+put wg_sopt 2 0
+put wg_sopt 3 0
+sr = sockopt int fd 1 2 wg_sopt 0 4
+for i ulong 16
+put wg_sa i 0
+end
+note AF_INET = 2 (LE u16), port (BE u16), 127.0.0.1 hardcoded (0.0.0.0 structurally impossible!)
+put wg_sa 0 2
+put wg_sa 1 0
+put wg_sa 2 uchar and shr port 8 255
+put wg_sa 3 uchar and port 255
+put wg_sa 4 127
+put wg_sa 5 0
+put wg_sa 6 0
+put wg_sa 7 1
+br = bind int fd wg_sa 0 16
+if ne br 0
+cf = fclose int fd
+ret -2
+end
+lr = listen int fd 32
+if ne lr 0
+cf = fclose int fd
+ret -3
+end
+ret fd
+end
+
+fn wm_cmd_serve to int
+port = ulong WG_PORT
+if ge argcnt 3
+if wm_arg_eq 2 wm_bind0
+wg_out_bytes wm_ref0
+ret 12
+end
+p = wm_arg_u64 2
+if and gt p 0 le p 65535
+port = p
+end
+end
+st = new uchar 262144 0
+se = tls_store st
+if ne se 0
+wg_out_bytes wm_sterr
+wg_out_u64 se
+wg_out_bytes ws_nl
+ret 1
+end
+lfd = wm_listen_loopback port
+if lt lfd 0
+wg_out_bytes wm_serr
+ret 1
+end
+wg_out_bytes wm_listen
+wg_out_u64 port
+wg_out_bytes wm_ready
+for req_i ulong 1000000000 bound 1000000000
+cfd = accept int lfd 0
+if lt cfd 0
+continue
+end
+wm_serve_conn int cfd st
+cf = fclose int cfd
+end
+cf = fclose int lfd
+ret 0
+end
+
+fn wm_cmd_fetch to int
+if lt argcnt 3
+wg_out_bytes wm_use
+ret 2
+end
+rn = argread 2 wg_arg 0 500
+if or le rn 0 gt rn long WG_MAX_URL
+wg_out_bytes wm_use
+ret 2
+end
+st = new uchar 262144 0
+se = tls_store st
+if ne se 0
+wg_out_bytes wm_sterr
+wg_out_u64 se
+wg_out_bytes ws_nl
+ret 1
+end
+ul = ulong rn
+put wg_u64 U_RFLAGS 0
+put wg_u64 U_ULEN ul
+for i ulong ul bound 1024
+put wg_url i get wg_arg i
+end
+wm_dispatch st
+if not wg_verify_resp_sha256
+ret 9
+end
+wg_out_bytes wm_f_hdr
+wg_out_u64 get wg_u64 U_STATUS
+wg_out_bytes wm_f_fl
+wg_out_u64 get wg_u64 U_FLAGS
+wg_out_bytes wm_f_sc
+wg_out_u64 get wg_u64 U_SCRIPTS
+wg_out_bytes wm_f_tr
+wg_out_u64 get wg_u64 U_TRACKERS
+wg_out_bytes wm_f_tl
+wg_out_u64 get wg_u64 U_TLEN
+wg_out_bytes wm_f_bl
+wg_out_u64 get wg_u64 U_BLEN
+wg_out_bytes wm_f_sh
+wg_out_resp_sha256
+wg_out_bytes wm_f_ti
+tl = get wg_u64 U_TLEN
+if gt tl 0
+w1 = write 1 wg_resp 56 tl
+end
+wg_out_bytes wm_f_bo
+bl = get wg_u64 U_BLEN
+if gt bl 0
+w2 = write 1 wg_resp add 56 tl bl
+end
+ret int get wg_u64 U_STATUS
+end
+
+fn wm_cmd_distill to int
+wg_reset_doc
+dt_reset
+for i ulong len wm_std_host bound 32
+put wg_host i get wm_std_host i
+end
+put wg_u64 U_HLEN len wm_std_host
+ib = new uchar 4096 0
+for k ulong 256
+n = read 0 ib 0 4096
+if le n 0
+break
+end
+for i ulong ulong n bound 4096
+wg_distill_byte get ib i
+end
+end
+wg_distill_finish
+wg_build_resp OMN_OK 0
+tot = get wg_u64 U_RESPLEN
+w = write 1 wg_resp 0 tot
+ret 0
+end
+
+fn main to int
+put wg_u64 U_IS_SPARK 1
+if lt argcnt 2
+wg_out_bytes wm_use
+ret 2
+end
+if wm_arg_eq 1 wm_c_serve
+ret wm_cmd_serve
+end
+if wm_arg_eq 1 wm_c_fetch
+ret wm_cmd_fetch
+end
+if wm_arg_eq 1 wm_c_self
+ret wg_run_selftest
+end
+if wm_arg_eq 1 wm_c_dist
+ret wm_cmd_distill
+end
+if wm_arg_eq 1 wm_c_chk
+if wm_arg_eq 2 wm_bind0
+wg_out_bytes wm_ref0
+ret 12
+end
+wg_out_bytes wm_okb
+ret 0
+end
+wg_out_bytes wm_use
+ret 2
+end

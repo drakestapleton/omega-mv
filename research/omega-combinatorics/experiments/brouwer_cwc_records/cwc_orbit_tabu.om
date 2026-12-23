@@ -1,0 +1,1044 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/brouwer_cwc_records/cwc_orbit_tabu.om
+note Pure Seeded OM-2 Universal Quasi-Cyclic Multi-Block & Affine Orbit ILS-Tabu Collider (E_G(R) -> 0)
+note Group G = (C_q rtimes C_mord) acting simultaneously on B blocks of size q (plus n - B*q fixed bits),
+note with optional self-complementary banded doubling (n = 2w -> M = 2 * K * |G|).
+note Exact O(1)-incremental inter-orbit + exact 2-flip intra-orbit delta evaluation across all w*(n-w) 1-bit swaps.
+note Zero C, zero gcc, zero CUDA, zero Python, zero Wolfram.
+note Usage: cwc_orbit_tabu <n> <w> <d> <q> <B> <mord> <gen> <banded> <K> <seed> <steps> <tbase> <restarts>
+
+const MAX_K    ulong 32
+const MAX_G    ulong 256
+const MAX_N    ulong 32
+
+global g_n       ulong 1
+global g_w       ulong 1
+global g_d       ulong 1
+global g_q       ulong 1
+global g_b       ulong 1
+global g_mord    ulong 1
+global g_gen     ulong 1
+global g_banded  ulong 1
+global g_k       ulong 1
+global g_ord     ulong 1
+global g_max_ov  ulong 1
+global g_min_ov  ulong 1
+global g_rng     ulong 1
+global g_steps   ulong 1
+global g_tbase   ulong 1
+global g_teff    ulong 1
+global g_rest    ulong 1
+global g_stride  ulong 1
+global g_hasseed ulong 1
+global seed_rep  ulong 32
+global fbuf      uchar 2048
+global fpath     uchar 128
+
+global g_perm    ulong 8192
+global mul_tbl   ulong 256
+global phi_tbl   long  64
+global debruijn  ulong 64
+
+global rep       ulong 32
+global best_rep  ulong 32
+global lbest_rep ulong 32
+global orb       ulong 8192
+global e_self    long  32
+global e_pair    long  1024
+global e_gen     long  32
+global tabu_exp  ulong 1024
+global g_tot_e   long  1
+global g_best_e  long  1
+global g_lbest_e long  1
+
+global ones_pos  ulong 32
+global zeros_pos ulong 32
+global a1_arr    long  32
+global b1_arr    long  32
+global q_mat     long  1024
+global d_mat     long  1024
+global u_pos     ulong 32
+global v_pos     ulong 32
+global da_arr    long  32
+global db_arr    long  32
+global bits_arr  ulong 32
+
+global mv_k      ulong 1
+global mv_a      ulong 1
+global mv_b      ulong 1
+global mv_de     long  1
+global mv_valid  ulong 1
+global cur_step  ulong 1
+global cur_o     ulong 1
+global cur_p0    long  1
+
+global argbuf    uchar 64
+global obuf      uchar 4096
+global opos      ulong 1
+
+text s_hit  "ORBIT_ZERO_ENERGY n="
+text s_prog "ORBIT_BEST n="
+text s_fin  "ORBIT_FINAL n="
+text s_d    " d="
+text s_w    " w="
+text s_q    " q="
+text s_b    " B="
+text s_mo   " mord="
+text s_bn   " banded="
+text s_k    " K="
+text s_m    " M="
+text s_e    " E="
+text s_st   " step="
+text s_sp   " "
+text s_nl   "\n"
+text s_0x   "0x"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 4000
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put bits_arr d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get bits_arr d
+  end
+end
+
+fn ohex32 v ulong to void
+  ostr s_0x
+  for i ulong 8 bound 8
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  n = ulong nr
+  v = ulong 0
+  for i ulong n bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn popcnt32 x ulong to ulong
+  v = and x 0xffffffff
+  v = sub v and shr v 1 0x55555555
+  v = add and v 0x33333333 and shr v 2 0x33333333
+  v = and add v shr v 4 0x0f0f0f0f
+  v = mul v 0x01010101
+  ret and shr v 24 63
+end
+
+fn init_debruijn to void
+  for b ulong 64 bound 64
+    idx = shr mul shl ulong 1 b 0x03f79d71b4cb0a89 58
+    put debruijn idx b
+  end
+end
+
+fn ctz64 x ulong to ulong
+  if eq x 0
+    ret 64
+  end
+  lsb = and x sub ulong 0 x
+  idx = shr mul lsb 0x03f79d71b4cb0a89 58
+  ret get debruijn idx
+end
+
+fn init_phi to void
+  max_ov = get g_max_ov 0
+  min_ov = get g_min_ov 0
+  banded = get g_banded 0
+  for v ulong 36 bound 36
+    p = long 0
+    if gt v max_ov
+      df = long sub v max_ov
+      p = add p mul df df
+    end
+    if eq banded 1
+      if lt v min_ov
+        df2 = long sub min_ov v
+        p = add p mul df2 df2
+      end
+    end
+    put phi_tbl v p
+  end
+end
+
+fn init_mul_table to void
+  q = get g_q 0
+  mord = get g_mord 0
+  gen = get g_gen 0
+  mult = ulong 1
+  for a ulong mord bound 8
+    base = mul a 32
+    for b ulong q bound 32
+      put mul_tbl add base b rem mul mult b q
+    end
+    mult = rem mul mult gen q
+  end
+end
+
+fn fill_perm_block pbase ulong mbase ulong s ulong boff ulong to void
+  q = get g_q 0
+  for j ulong q bound 32
+    dst = add boff rem add get mul_tbl add mbase j s q
+    put g_perm add pbase add boff j dst
+  end
+end
+
+fn fill_perm_row gidx ulong mbase ulong s ulong to void
+  q = get g_q 0
+  nb = get g_b 0
+  n = get g_n 0
+  pbase = mul gidx 32
+  for blk ulong nb bound 32
+    fill_perm_block pbase mbase s mul blk q
+  end
+  b = mul nb q
+  while lt b n bound 32
+    put g_perm add pbase b b
+    b = add b 1
+  end
+end
+
+fn init_group_tables to void
+  q = get g_q 0
+  st = get g_stride 0
+  if eq st 0
+    st = ulong 1
+  end
+  qord = div q st
+  mord = get g_mord 0
+  put g_ord 0 mul qord mord
+  init_mul_table
+  gidx = ulong 0
+  for a ulong mord bound 8
+    mbase = mul a 32
+    for s ulong qord bound 32
+      fill_perm_row gidx mbase mul s st
+      gidx = add gidx 1
+    end
+  end
+end
+
+fn apply_g x ulong g ulong to ulong
+  pbase = mul g 32
+  y = ulong 0
+  tmp = x
+  while ne tmp 0 bound 32
+    b = ctz64 tmp
+    tmp = and tmp sub tmp 1
+    dst = get g_perm add pbase b
+    y = or y shl ulong 1 dst
+  end
+  ret y
+end
+
+fn update_orb_k k ulong to void
+  r = get rep k
+  ord = get g_ord 0
+  obase = mul k MAX_G
+  for g ulong ord bound 256
+    put orb add obase g apply_g r g
+  end
+end
+
+fn rand_weight_w to ulong
+  n = get g_n 0
+  w = get g_w 0
+  for i0 ulong n bound 32
+    put bits_arr i0 i0
+  end
+  x = ulong 0
+  for i1 ulong w bound 32
+    j = add i1 rem rng_next sub n i1
+    bi = get bits_arr i1
+    bj = get bits_arr j
+    put bits_arr i1 bj
+    put bits_arr j bi
+    x = or x shl ulong 1 bj
+  end
+  ret x
+end
+
+fn calc_self_e k ulong to long
+  r = get rep k
+  ord = get g_ord 0
+  obase = mul k MAX_G
+  e = long 0
+  g = ulong 1
+  while lt g ord bound 256
+    ov = popcnt32 and r get orb add obase g
+    e = add e get phi_tbl ov
+    g = add g 1
+  end
+  ret e
+end
+
+fn calc_pair_e ki ulong kj ulong to long
+  ri = get rep ki
+  ord = get g_ord 0
+  obase = mul kj MAX_G
+  e = long 0
+  for g ulong ord bound 256
+    ov = popcnt32 and ri get orb add obase g
+    e = add e get phi_tbl ov
+  end
+  ret e
+end
+
+fn recompute_gen_e to void
+  kk = get g_k 0
+  for i2 ulong kk bound 32
+    eg = get e_self i2
+    for j2 ulong kk bound 32
+      if ne i2 j2
+        eg = add eg mul get e_pair add mul i2 MAX_K j2 long 2
+      end
+    end
+    put e_gen i2 eg
+  end
+end
+
+fn recompute_all_energies to void
+  kk = get g_k 0
+  tot = long 0
+  for i ulong kk bound 32
+    es = calc_self_e i
+    put e_self i es
+    tot = add tot es
+    put e_pair add mul i MAX_K i long 0
+    j = add i 1
+    while lt j kk bound 32
+      ep = calc_pair_e i j
+      put e_pair add mul i MAX_K j ep
+      put e_pair add mul j MAX_K i ep
+      tot = add tot mul ep long 2
+      j = add j 1
+    end
+  end
+  put g_tot_e 0 tot
+  recompute_gen_e
+end
+
+fn update_energies_after_k k ulong to void
+  kk = get g_k 0
+  old_es = get e_self k
+  new_es = calc_self_e k
+  put e_self k new_es
+  tot = add sub get g_tot_e 0 old_es new_es
+  for j ulong kk bound 32
+    if ne j k
+      old_ep = get e_pair add mul k MAX_K j
+      new_ep = calc_pair_e k j
+      put e_pair add mul k MAX_K j new_ep
+      put e_pair add mul j MAX_K k new_ep
+      diff2 = mul sub new_ep old_ep long 2
+      tot = add tot diff2
+      put e_gen j add get e_gen j diff2
+    end
+  end
+  put g_tot_e 0 tot
+  recompute_gen_e
+end
+
+fn collect_bits mask ulong is_ones ulong to ulong
+  n = get g_n 0
+  cnt = ulong 0
+  for b ulong n bound 32
+    bit = and shr mask b 1
+    if eq bit is_ones
+      if eq is_ones 1
+        put ones_pos cnt b
+      else
+        put zeros_pos cnt b
+      end
+      cnt = add cnt 1
+    end
+  end
+  ret cnt
+end
+
+fn clear_eval_bufs to void
+  for i ulong 32 bound 32
+    put a1_arr i long 0
+    put b1_arr i long 0
+  end
+  for idx ulong 1024 bound 1024
+    put q_mat idx long 0
+    put d_mat idx long 0
+  end
+end
+
+fn is_ov_active o ulong margin ulong to ulong
+  if ge add o margin get g_max_ov 0
+    ret 1
+  end
+  if eq get g_banded 0 1
+    if le o add get g_min_ov 0 margin
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn collect_u_a1 u_in ulong dm long to ulong
+  u = u_in
+  uc = ulong 0
+  while ne u 0 bound 32
+    b = ctz64 u
+    u = and u sub u 1
+    put u_pos uc b
+    put a1_arr b add get a1_arr b dm
+    uc = add uc 1
+  end
+  ret uc
+end
+
+fn collect_v_b1 v_in ulong dp long to ulong
+  v = v_in
+  vc = ulong 0
+  while ne v 0 bound 32
+    b = ctz64 v
+    v = and v sub v 1
+    put v_pos vc b
+    put b1_arr b add get b1_arr b dp
+    vc = add vc 1
+  end
+  ret vc
+end
+
+fn accum_q_cross uc ulong vc ulong sm long to void
+  if eq sm long 0
+    ret
+  end
+  for iu ulong uc bound 32
+    pa = mul get u_pos iu 32
+    for iv ulong vc bound 32
+      idx = add pa get v_pos iv
+      put q_mat idx add get q_mat idx sm
+    end
+  end
+end
+
+fn accum_inter_word r ulong y ulong to void
+  o = popcnt32 and r y
+  if eq is_ov_active o 0 0
+    ret
+  end
+  p0 = get phi_tbl o
+  dm = long 0
+  if gt o 0
+    dm = mul sub get phi_tbl sub o 1 p0 long 2
+  end
+  dp = mul sub get phi_tbl add o 1 p0 long 2
+  uc = collect_u_a1 and y r dm
+  vc = collect_v_b1 and y sub 0xffffffff r dp
+  accum_q_cross uc vc add dm dp
+end
+
+fn accum_inter_k k ulong to void
+  r = get rep k
+  kk = get g_k 0
+  ord = get g_ord 0
+  for j ulong kk bound 32
+    if eq j k
+      continue
+    end
+    obase = mul j MAX_G
+    for g ulong ord bound 256
+      accum_inter_word r get orb add obase g
+    end
+  end
+end
+
+fn prep_self_da r ulong y ulong pbase ulong w ulong to void
+  for ia ulong w bound 32
+    a = get ones_pos ia
+    ga = get g_perm add pbase a
+    da = sub long 0 long and shr y a 1
+    da = sub da long and shr r ga 1
+    if eq ga a
+      da = add da long 1
+    end
+    put da_arr ia da
+  end
+end
+
+fn prep_self_db r ulong y ulong pbase ulong zc ulong to void
+  for ib ulong zc bound 32
+    b = get zeros_pos ib
+    gb = get g_perm add pbase b
+    db = long and shr y b 1
+    db = add db long and shr r gb 1
+    if eq gb b
+      db = add db long 1
+    end
+    put db_arr ib db
+  end
+end
+
+fn accum_self_cell row ulong a ulong ga ulong pbase ulong ib ulong da2 long to void
+  b = get zeros_pos ib
+  gb = get g_perm add pbase b
+  dd = add da2 get db_arr ib
+  if eq ga b
+    dd = sub dd long 1
+  end
+  if eq gb a
+    dd = sub dd long 1
+  end
+  if ne dd long 0
+    no = ulong add long get cur_o 0 dd
+    de = sub get phi_tbl no get cur_p0 0
+    idx = add row b
+    put d_mat idx add get d_mat idx de
+  end
+end
+
+fn accum_self_row ia ulong pbase ulong zc ulong to void
+  a = get ones_pos ia
+  ga = get g_perm add pbase a
+  row = mul a 32
+  da2 = get da_arr ia
+  for ib ulong zc bound 32
+    accum_self_cell row a ga pbase ib da2
+  end
+end
+
+fn accum_self_g r ulong y ulong g ulong w ulong zc ulong to void
+  o = popcnt32 and r y
+  if eq is_ov_active o 1 0
+    ret
+  end
+  pbase = mul g 32
+  put cur_o 0 o
+  put cur_p0 0 get phi_tbl o
+  prep_self_da r y pbase w
+  prep_self_db r y pbase zc
+  for ia ulong w bound 32
+    accum_self_row ia pbase zc
+  end
+end
+
+fn accum_self_k k ulong w ulong zc ulong to void
+  r = get rep k
+  ord = get g_ord 0
+  obase = mul k MAX_G
+  g = ulong 1
+  while lt g ord bound 256
+    accum_self_g r get orb add obase g g w zc
+    g = add g 1
+  end
+end
+
+fn consider_move k ulong a ulong b ulong de long to void
+  step = get cur_step 0
+  tbase = mul k 32
+  is_tabu = ulong 0
+  if gt get tabu_exp add tbase a step
+    is_tabu = ulong 1
+  end
+  if gt get tabu_exp add tbase b step
+    is_tabu = ulong 1
+  end
+  if lt add get g_tot_e 0 de get g_lbest_e 0
+    is_tabu = ulong 0
+  end
+  if eq is_tabu 1
+    ret
+  end
+  if eq get mv_valid 0 0
+    put mv_valid 0 1
+    put mv_k 0 k
+    put mv_a 0 a
+    put mv_b 0 b
+    put mv_de 0 de
+    ret
+  end
+  cur_de = get mv_de 0
+  if lt de cur_de
+    put mv_k 0 k
+    put mv_a 0 a
+    put mv_b 0 b
+    put mv_de 0 de
+    ret
+  end
+  if eq de cur_de
+    if eq and rng_next 3 0
+      put mv_k 0 k
+      put mv_a 0 a
+      put mv_b 0 b
+    end
+  end
+end
+
+fn scan_best_row k ulong a ulong zc ulong to void
+  row = mul a 32
+  aa = get a1_arr a
+  for ib ulong zc bound 32
+    b = get zeros_pos ib
+    idx = add row b
+    de = sub add aa get b1_arr b get q_mat idx
+    de = add de get d_mat idx
+    consider_move k a b de
+  end
+end
+
+fn scan_best_for_k k ulong w ulong zc ulong to void
+  for ia ulong w bound 32
+    scan_best_row k get ones_pos ia zc
+  end
+end
+
+fn eval_one_gen k ulong to void
+  r = get rep k
+  w = collect_bits r 1
+  zc = collect_bits r 0
+  clear_eval_bufs
+  accum_inter_k k
+  accum_self_k k w zc
+  scan_best_for_k k w zc
+end
+
+fn pick_and_eval to void
+  kk = get g_k 0
+  put mv_valid 0 0
+  all_scan = ulong 0
+  if le get g_tot_e 0 long 6
+    all_scan = ulong 1
+  end
+  if le kk 10
+    for k ulong kk bound 32
+      if eq all_scan 1
+        eval_one_gen k
+      else
+        if gt get e_gen k long 0
+          eval_one_gen k
+        end
+      end
+    end
+  else
+    start = rem rng_next kk
+    done = ulong 0
+    for t ulong kk bound 32
+      k = rem add start t kk
+      if gt get e_gen k long 0
+        eval_one_gen k
+        done = add done 1
+        if ge done 4
+          break
+        end
+      end
+    end
+  end
+  if eq get mv_valid 0 0
+    rk = rem rng_next kk
+    eval_one_gen rk
+  end
+end
+
+fn apply_move step ulong to void
+  k = get mv_k 0
+  a = get mv_a 0
+  b = get mv_b 0
+  r = get rep k
+  r = xor r shl ulong 1 a
+  r = or r shl ulong 1 b
+  put rep k r
+  update_orb_k k
+  update_energies_after_k k
+  tb = get g_teff 0
+  ten = add tb rem rng_next add tb 2
+  tbase = mul k 32
+  put tabu_exp add tbase a add step ten
+  put tabu_exp add tbase b add step ten
+end
+
+fn load_lbest_reps to void
+  kk = get g_k 0
+  for i ulong kk bound 32
+    put rep i get lbest_rep i
+    update_orb_k i
+  end
+  recompute_all_energies
+end
+
+fn save_lbest_reps to void
+  kk = get g_k 0
+  put g_lbest_e 0 get g_tot_e 0
+  for i ulong kk bound 32
+    put lbest_rep i get rep i
+  end
+end
+
+fn save_best_reps to void
+  kk = get g_k 0
+  put g_best_e 0 get g_tot_e 0
+  for ib ulong kk bound 32
+    put best_rep ib get rep ib
+  end
+end
+
+fn pick_conf_gen to ulong
+  kk = get g_k 0
+  start = rem rng_next kk
+  for t ulong kk bound 32
+    k = rem add start t kk
+    if gt get e_gen k long 0
+      ret k
+    end
+  end
+  ret rem rng_next kk
+end
+
+fn perturb_ils to void
+  if eq and rng_next 1 0
+    load_lbest_reps
+  end
+  kicks = add 2 rem rng_next 4
+  for s ulong kicks bound 8
+    k = pick_conf_gen
+    r = get rep k
+    w = collect_bits r 1
+    zc = collect_bits r 0
+    a = get ones_pos rem rng_next w
+    b = get zeros_pos rem rng_next zc
+    r = xor r shl ulong 1 a
+    r = or r shl ulong 1 b
+    put rep k r
+    update_orb_k k
+  end
+  recompute_all_energies
+  for i ulong 1024 bound 1024
+    put tabu_exp i 0
+  end
+end
+
+fn print_status kind ulong step ulong to void
+  if eq kind 0
+    ostr s_hit
+  else
+    if eq kind 1
+      ostr s_prog
+    else
+      ostr s_fin
+    end
+  end
+  odec get g_n 0
+  ostr s_d
+  odec get g_d 0
+  ostr s_w
+  odec get g_w 0
+  ostr s_q
+  odec get g_q 0
+  ostr s_b
+  odec get g_b 0
+  ostr s_mo
+  odec get g_mord 0
+  ostr s_bn
+  odec get g_banded 0
+  ostr s_k
+  odec get g_k 0
+  mult = ulong 1
+  if eq get g_banded 0 1
+    mult = ulong 2
+  end
+  ostr s_m
+  odec mul mul mult get g_k 0 get g_ord 0
+  ostr s_e
+  odec ulong get g_best_e 0
+  ostr s_st
+  odec step
+  kk = get g_k 0
+  for i ulong kk bound 32
+    ostr s_sp
+    ohex32 get best_rep i
+  end
+  ostr s_nl
+  oflush
+end
+
+fn verify_zero_exact to ulong
+  kk = get g_k 0
+  w = get g_w 0
+  n = get g_n 0
+  lmask = sub shl ulong 1 n 1
+  for i ulong kk bound 32
+    ri = get best_rep i
+    if ne and ri lmask ri
+      ret 0
+    end
+    if ne popcnt32 ri w
+      ret 0
+    end
+    put rep i ri
+    update_orb_k i
+  end
+  recompute_all_energies
+  if ne get g_tot_e 0 long 0
+    ret 0
+  end
+  ret 1
+end
+
+fn hex_val c ulong to ulong
+  if ge c 48
+    if le c 57
+      ret sub c 48
+    end
+  end
+  if ge c 97
+    if le c 102
+      ret sub c 87
+    end
+  end
+  if ge c 65
+    if le c 70
+      ret sub c 55
+    end
+  end
+  ret 99
+end
+
+fn load_seed_file idx ulong to void
+  put g_hasseed 0 0
+  if le ulong argcnt idx
+    ret
+  end
+  plen = argread idx fpath 0 120
+  if le plen 0
+    ret
+  end
+  fd = int fopen fpath 0 ulong plen 0 0
+  if lt fd 0
+    ret
+  end
+  nr = read fd fbuf 0 2000
+  sc = fclose fd
+  if le nr 0
+    ret
+  end
+  n = ulong nr
+  cnt = ulong 0
+  i = ulong 0
+  while lt i n bound 2048
+    if ge cnt MAX_K
+      break
+    end
+    c = ulong get fbuf i
+    hv = hex_val c
+    if lt hv 16
+      v = ulong 0
+      if eq c 48
+        if lt add i 1 n
+          c1 = ulong get fbuf add i 1
+          if eq c1 120
+            i = add i 2
+          end
+        end
+      end
+      while lt i n bound 2048
+        d = hex_val ulong get fbuf i
+        if ge d 16
+          break
+        end
+        v = or shl v 4 d
+        i = add i 1
+      end
+      put seed_rep cnt v
+      cnt = add cnt 1
+    else
+      i = add i 1
+    end
+  end
+  if ge cnt get g_k 0
+    put g_hasseed 0 1
+  end
+end
+
+fn init_restart_reps rs ulong to void
+  kk = get g_k 0
+  if eq get g_hasseed 0 1
+    for i ulong kk bound 32
+      put rep i get seed_rep i
+      update_orb_k i
+    end
+    if gt rs 0
+      perturb_ils
+    end
+    ret
+  end
+  for i2 ulong kk bound 32
+    put rep i2 rand_weight_w
+    update_orb_k i2
+  end
+end
+
+fn run_one_restart rs ulong to ulong
+  tb0 = get g_tbase 0
+  put g_teff 0 add tb0 mul rem rs 6 2
+  init_restart_reps rs
+  for t ulong 1024 bound 1024
+    put tabu_exp t 0
+  end
+  recompute_all_energies
+  save_lbest_reps
+  if lt get g_tot_e 0 get g_best_e 0
+    save_best_reps
+  end
+  if eq get g_tot_e 0 long 0
+    print_status 0 0
+    ret 1
+  end
+  max_st = get g_steps 0
+  since_imp = ulong 0
+  for st ulong max_st bound 50000000
+    put cur_step 0 st
+    pick_and_eval
+    if eq get mv_valid 0 1
+      apply_move st
+      cur_e = get g_tot_e 0
+      if lt cur_e get g_lbest_e 0
+        save_lbest_reps
+        since_imp = ulong 0
+      else
+        since_imp = add since_imp 1
+      end
+      if lt cur_e get g_best_e 0
+        save_best_reps
+        if eq cur_e long 0
+          print_status 0 st
+          ret 1
+        end
+        if le cur_e long 48
+          print_status 1 st
+        end
+      end
+      if ge since_imp 300
+        perturb_ils
+        since_imp = ulong 0
+      end
+    else
+      perturb_ils
+    end
+  end
+  ret 0
+end
+
+fn run_all_restarts to int
+  restarts = get g_rest 0
+  steps = get g_steps 0
+  for rs ulong restarts bound 10000
+    hit = run_one_restart rs
+    if eq hit 1
+      if eq verify_zero_exact 0
+        ret 99
+      end
+      print_status 2 steps
+      ret 0
+    end
+  end
+  print_status 2 steps
+  ret 0
+end
+
+fn init_problem to void
+  half_d = shr get g_d 0 1
+  put g_max_ov 0 sub get g_w 0 half_d
+  if eq get g_banded 0 1
+    put g_min_ov 0 half_d
+  else
+    put g_min_ov 0 0
+  end
+  init_group_tables
+  init_phi
+end
+
+fn main to int
+  init_debruijn
+  put g_n 0 parse_u64_arg 1 31
+  put g_w 0 parse_u64_arg 2 15
+  put g_d 0 parse_u64_arg 3 14
+  put g_q 0 parse_u64_arg 4 15
+  put g_b 0 parse_u64_arg 5 2
+  put g_mord 0 parse_u64_arg 6 1
+  put g_gen 0 parse_u64_arg 7 1
+  put g_banded 0 parse_u64_arg 8 0
+  kk = parse_u64_arg 9 5
+  if gt kk MAX_K
+    kk = MAX_K
+  end
+  put g_k 0 kk
+  seed = parse_u64_arg 10 42
+  put g_rng 0 xor seed 0x517cc1b727220a95
+  put g_steps 0 parse_u64_arg 11 50000
+  put g_tbase 0 parse_u64_arg 12 7
+  put g_rest 0 parse_u64_arg 13 20
+  put g_stride 0 parse_u64_arg 14 1
+  load_seed_file 15
+  put g_best_e 0 long 999999999
+  init_problem
+  ret run_all_restarts
+end

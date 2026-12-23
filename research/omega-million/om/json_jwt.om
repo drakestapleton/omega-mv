@@ -1,0 +1,948 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/json_jwt.om: Pure OM-2 RFC 8259 JSON parser/validator + HS256 JWT verifier.
+
+global g_js_buf uchar 16384
+global g_js_len ulong 1
+global g_js_pos ulong 1
+global g_js_str uchar 4096
+global g_js_slen ulong 1
+global g_js_num long 1
+global g_js_isint ulong 1
+
+global g_post_raw uchar 4096
+global g_post_rlen ulong 1
+global g_post_body uchar 4096
+global g_post_blen ulong 1
+
+global g_jwt_sec uchar 256
+global g_jwt_slen ulong 1
+global g_auth_hdr uchar 4096
+global g_auth_len ulong 1
+global g_jwt_uid ulong 1
+global g_jwt_user uchar 256
+global g_jwt_ulen ulong 1
+global g_jwt_st ulong 4
+
+text t_bearer "Bearer "
+text t_alg "alg"
+text t_hs256 "HS256"
+text t_exp "exp"
+text t_sub "sub"
+text t_uname "username"
+text t_body_k "body"
+text t_true "true"
+text t_false "false"
+text t_null "null"
+
+fn js_is_ws c uchar to bool
+  if eq c 32
+    ret true
+  end
+  if eq c 9
+    ret true
+  end
+  if eq c 10
+    ret true
+  end
+  ret eq c 13
+end
+
+fn js_skip_ws to void
+  p = get g_js_pos 0
+  n = get g_js_len 0
+  while lt p n bound 16384
+    if not js_is_ws get g_js_buf p
+      break
+    end
+    p = add p 1
+  end
+  put g_js_pos 0 p
+end
+
+fn js_hex1 c uchar to uint
+  if and ge c 48 le c 57
+    ret uint sub c 48
+  end
+  if and ge c 65 le c 70
+    ret uint add sub c 65 10
+  end
+  if and ge c 97 le c 102
+    ret uint add sub c 97 10
+  end
+  ret uint 99
+end
+
+fn js_hex4 to uint
+  p = get g_js_pos 0
+  n = get g_js_len 0
+  if gt add p 4 n
+    ret uint 65536
+  end
+  v = uint 0
+  for i ulong 4
+    d = js_hex1 get g_js_buf add p i
+    if ge d 16
+      ret uint 65536
+    end
+    v = or shl v 4 d
+  end
+  put g_js_pos 0 add p 4
+  ret v
+end
+
+fn js_put_utf8 cp uint to bool
+  o = get g_js_slen 0
+  if lt cp 128
+    if ge o 4096
+      ret false
+    end
+    put g_js_str o uchar cp
+    put g_js_slen 0 add o 1
+    ret true
+  end
+  if lt cp 2048
+    if gt add o 2 4096
+      ret false
+    end
+    put g_js_str o uchar or 192 shr cp 6
+    put g_js_str add o 1 uchar or 128 and cp 63
+    put g_js_slen 0 add o 2
+    ret true
+  end
+  if lt cp 65536
+    if gt add o 3 4096
+      ret false
+    end
+    put g_js_str o uchar or 224 shr cp 12
+    put g_js_str add o 1 uchar or 128 and shr cp 6 63
+    put g_js_str add o 2 uchar or 128 and cp 63
+    put g_js_slen 0 add o 3
+    ret true
+  end
+  if gt add o 4 4096
+    ret false
+  end
+  put g_js_str o uchar or 240 shr cp 18
+  put g_js_str add o 1 uchar or 128 and shr cp 12 63
+  put g_js_str add o 2 uchar or 128 and shr cp 6 63
+  put g_js_str add o 3 uchar or 128 and cp 63
+  put g_js_slen 0 add o 4
+  ret true
+end
+
+fn js_parse_esc to bool
+  p = get g_js_pos 0
+  n = get g_js_len 0
+  if ge p n
+    ret false
+  end
+  c = get g_js_buf p
+  put g_js_pos 0 add p 1
+  if eq c 34
+    ret js_put_utf8 uint 34
+  end
+  if eq c 92
+    ret js_put_utf8 uint 92
+  end
+  if eq c 47
+    ret js_put_utf8 uint 47
+  end
+  if eq c 98
+    ret js_put_utf8 uint 8
+  end
+  if eq c 102
+    ret js_put_utf8 uint 12
+  end
+  if eq c 110
+    ret js_put_utf8 uint 10
+  end
+  if eq c 114
+    ret js_put_utf8 uint 13
+  end
+  if eq c 116
+    ret js_put_utf8 uint 9
+  end
+  if eq c 117
+    u1 = js_hex4
+    if ge u1 65536
+      ret false
+    end
+    if and ge u1 55296 le u1 56319
+      p2 = get g_js_pos 0
+      if gt add p2 2 n
+        ret false
+      end
+      if ne get g_js_buf p2 92
+        ret false
+      end
+      if ne get g_js_buf add p2 1 117
+        ret false
+      end
+      put g_js_pos 0 add p2 2
+      u2 = js_hex4
+      if or lt u2 56320 gt u2 57343
+        ret false
+      end
+      cp = add 65536 or shl sub u1 55296 10 sub u2 56320
+      ret js_put_utf8 cp
+    end
+    ret js_put_utf8 u1
+  end
+  ret false
+end
+
+fn js_parse_str to bool
+  p = get g_js_pos 0
+  n = get g_js_len 0
+  if ge p n
+    ret false
+  end
+  if ne get g_js_buf p 34
+    ret false
+  end
+  put g_js_pos 0 add p 1
+  put g_js_slen 0 0
+  while lt get g_js_pos 0 n bound 16384
+    q = get g_js_pos 0
+    c = get g_js_buf q
+    put g_js_pos 0 add q 1
+    if eq c 34
+      ret true
+    end
+    if lt c 32
+      ret false
+    end
+    if eq c 92
+      if not js_parse_esc
+        ret false
+      end
+    else
+      o = get g_js_slen 0
+      if ge o 4096
+        ret false
+      end
+      put g_js_str o c
+      put g_js_slen 0 add o 1
+    end
+  end
+  ret false
+end
+
+fn js_str_eq pat view uchar * to bool
+  sl = get g_js_slen 0
+  if ne sl len pat
+    ret false
+  end
+  for i ulong sl bound 64
+    if ne get g_js_str i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn js_match_lit pat view uchar * to bool
+  p = get g_js_pos 0
+  n = get g_js_len 0
+  pl = len pat
+  if gt add p pl n
+    ret false
+  end
+  for i ulong pl bound 16
+    if ne get g_js_buf add p i get pat i
+      ret false
+    end
+  end
+  put g_js_pos 0 add p pl
+  ret true
+end
+
+fn js_parse_num to bool
+  p = get g_js_pos 0
+  n = get g_js_len 0
+  if ge p n
+    ret false
+  end
+  negv = ulong 0
+  if eq get g_js_buf p 45
+    negv = 1
+    p = add p 1
+    if ge p n
+      ret false
+    end
+  end
+  c0 = get g_js_buf p
+  if or lt c0 48 gt c0 57
+    ret false
+  end
+  val = ulong sub c0 48
+  p = add p 1
+  isint = ulong 1
+  if ne c0 48
+    while lt p n bound 64
+      d = get g_js_buf p
+      if or lt d 48 gt d 57
+        break
+      end
+      if lt val 900000000000000000
+        val = add mul val 10 ulong sub d 48
+      else
+        isint = 0
+      end
+      p = add p 1
+    end
+  end
+  if lt p n
+    if eq get g_js_buf p 46
+      isint = 0
+      p = add p 1
+      if ge p n
+        ret false
+      end
+      fd = get g_js_buf p
+      if or lt fd 48 gt fd 57
+        ret false
+      end
+      while lt p n bound 64
+        d = get g_js_buf p
+        if or lt d 48 gt d 57
+          break
+        end
+        p = add p 1
+      end
+    end
+  end
+  if lt p n
+    ec = get g_js_buf p
+    if or eq ec 101 eq ec 69
+      isint = 0
+      p = add p 1
+      if lt p n
+        sc = get g_js_buf p
+        if or eq sc 43 eq sc 45
+          p = add p 1
+        end
+      end
+      if ge p n
+        ret false
+      end
+      ed = get g_js_buf p
+      if or lt ed 48 gt ed 57
+        ret false
+      end
+      while lt p n bound 64
+        d = get g_js_buf p
+        if or lt d 48 gt d 57
+          break
+        end
+        p = add p 1
+      end
+    end
+  end
+  put g_js_pos 0 p
+  put g_js_isint 0 isint
+  if eq negv 1
+    put g_js_num 0 sub long 0 long val
+  else
+    put g_js_num 0 long val
+  end
+  ret true
+end
+
+fn js_skip_arr depth ulong to bool
+  put g_js_pos 0 add get g_js_pos 0 1
+  js_skip_ws
+  n = get g_js_len 0
+  if ge get g_js_pos 0 n
+    ret false
+  end
+  if eq get g_js_buf get g_js_pos 0 93
+    put g_js_pos 0 add get g_js_pos 0 1
+    ret true
+  end
+  while lt get g_js_pos 0 n bound 4096
+    if not js_skip_val add depth 1
+      ret false
+    end
+    js_skip_ws
+    p = get g_js_pos 0
+    if ge p n
+      ret false
+    end
+    ch = get g_js_buf p
+    if eq ch 93
+      put g_js_pos 0 add p 1
+      ret true
+    end
+    if ne ch 44
+      ret false
+    end
+    put g_js_pos 0 add p 1
+    js_skip_ws
+  end
+  ret false
+end
+
+fn js_skip_obj depth ulong to bool
+  put g_js_pos 0 add get g_js_pos 0 1
+  js_skip_ws
+  n = get g_js_len 0
+  if ge get g_js_pos 0 n
+    ret false
+  end
+  if eq get g_js_buf get g_js_pos 0 125
+    put g_js_pos 0 add get g_js_pos 0 1
+    ret true
+  end
+  while lt get g_js_pos 0 n bound 4096
+    if not js_parse_str
+      ret false
+    end
+    js_skip_ws
+    p = get g_js_pos 0
+    if ge p n
+      ret false
+    end
+    if ne get g_js_buf p 58
+      ret false
+    end
+    put g_js_pos 0 add p 1
+    js_skip_ws
+    if not js_skip_val add depth 1
+      ret false
+    end
+    js_skip_ws
+    p2 = get g_js_pos 0
+    if ge p2 n
+      ret false
+    end
+    ch = get g_js_buf p2
+    if eq ch 125
+      put g_js_pos 0 add p2 1
+      ret true
+    end
+    if ne ch 44
+      ret false
+    end
+    put g_js_pos 0 add p2 1
+    js_skip_ws
+  end
+  ret false
+end
+
+fn js_skip_val depth ulong to bool
+  if gt depth 16
+    ret false
+  end
+  js_skip_ws
+  p = get g_js_pos 0
+  n = get g_js_len 0
+  if ge p n
+    ret false
+  end
+  c = get g_js_buf p
+  if eq c 34
+    ret js_parse_str
+  end
+  if eq c 123
+    ret js_skip_obj depth
+  end
+  if eq c 91
+    ret js_skip_arr depth
+  end
+  if eq c 116
+    ret js_match_lit t_true
+  end
+  if eq c 102
+    ret js_match_lit t_false
+  end
+  if eq c 110
+    ret js_match_lit t_null
+  end
+  ret js_parse_num
+end
+
+note Parse POST /posts JSON in g_js_buf[0..g_js_len).
+note Returns: 0=ok (g_post_body/g_post_blen), 1=malformed JSON, 2=body required, 3=body > 500 chars.
+fn parse_post_body to ulong
+  put g_js_pos 0 0
+  js_skip_ws
+  n = get g_js_len 0
+  if ge get g_js_pos 0 n
+    ret 1
+  end
+  if ne get g_js_buf get g_js_pos 0 123
+    if not js_skip_val 0
+      ret 1
+    end
+    js_skip_ws
+    if ne get g_js_pos 0 n
+      ret 1
+    end
+    ret 2
+  end
+  put g_js_pos 0 add get g_js_pos 0 1
+  js_skip_ws
+  if ge get g_js_pos 0 n
+    ret 1
+  end
+  found = ulong 0
+  if eq get g_js_buf get g_js_pos 0 125
+    put g_js_pos 0 add get g_js_pos 0 1
+  else
+    done = ulong 0
+    while eq done 0 bound 512
+      if not js_parse_str
+        ret 1
+      end
+      is_bk = js_str_eq t_body_k
+      js_skip_ws
+      p = get g_js_pos 0
+      if ge p n
+        ret 1
+      end
+      if ne get g_js_buf p 58
+        ret 1
+      end
+      put g_js_pos 0 add p 1
+      js_skip_ws
+      p2 = get g_js_pos 0
+      if ge p2 n
+        ret 1
+      end
+      if is_bk
+        if eq get g_js_buf p2 34
+          if not js_parse_str
+            ret 1
+          end
+          sl = get g_js_slen 0
+          for k ulong sl bound 4096
+            put g_post_raw k get g_js_str k
+          end
+          put g_post_rlen 0 sl
+          found = 1
+        else
+          found = 0
+          if not js_skip_val 0
+            ret 1
+          end
+        end
+      else
+        if not js_skip_val 0
+          ret 1
+        end
+      end
+      js_skip_ws
+      p3 = get g_js_pos 0
+      if ge p3 n
+        ret 1
+      end
+      ch = get g_js_buf p3
+      if eq ch 125
+        put g_js_pos 0 add p3 1
+        done = 1
+      else
+        if ne ch 44
+          ret 1
+        end
+        put g_js_pos 0 add p3 1
+        js_skip_ws
+      end
+    end
+  end
+  js_skip_ws
+  if ne get g_js_pos 0 n
+    ret 1
+  end
+  if eq found 0
+    ret 2
+  end
+  ret trim_and_check_post
+end
+
+fn trim_and_check_post to ulong
+  rl = get g_post_rlen 0
+  s = ulong 0
+  while lt s rl bound 4096
+    if not js_is_ws get g_post_raw s
+      break
+    end
+    s = add s 1
+  end
+  e = rl
+  while gt e s bound 4096
+    if not js_is_ws get g_post_raw sub e 1
+      break
+    end
+    e = sub e 1
+  end
+  tl = sub e s
+  if eq tl 0
+    ret 2
+  end
+  cpcnt = ulong 0
+  for i ulong tl bound 4096
+    b = get g_post_raw add s i
+    put g_post_body i b
+    if ne and b uchar 192 uchar 128
+      cpcnt = add cpcnt 1
+    end
+  end
+  put g_post_blen 0 tl
+  if gt cpcnt 500
+    ret 3
+  end
+  ret 0
+end
+
+note Parse positive integer string in g_js_str[0..g_js_slen). Returns 0 on invalid.
+fn parse_pos_u64_js to ulong
+  sl = get g_js_slen 0
+  if or eq sl 0 gt sl 16
+    ret 0
+  end
+  c0 = get g_js_str 0
+  if or lt c0 49 gt c0 57
+    ret 0
+  end
+  v = ulong 0
+  for i ulong sl bound 16
+    c = get g_js_str i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+note Verify JWT header JSON in g_js_buf[0..g_js_len) has "alg":"HS256"
+fn jwt_check_hdr to bool
+  put g_js_pos 0 0
+  js_skip_ws
+  n = get g_js_len 0
+  if ge get g_js_pos 0 n
+    ret false
+  end
+  if ne get g_js_buf get g_js_pos 0 123
+    ret false
+  end
+  put g_js_pos 0 add get g_js_pos 0 1
+  js_skip_ws
+  if ge get g_js_pos 0 n
+    ret false
+  end
+  if eq get g_js_buf get g_js_pos 0 125
+    ret false
+  end
+  alg_ok = ulong 0
+  done = ulong 0
+  while eq done 0 bound 64
+    if not js_parse_str
+      ret false
+    end
+    is_alg = js_str_eq t_alg
+    js_skip_ws
+    p = get g_js_pos 0
+    if ge p n
+      ret false
+    end
+    if ne get g_js_buf p 58
+      ret false
+    end
+    put g_js_pos 0 add p 1
+    js_skip_ws
+    if is_alg
+      if not js_parse_str
+        ret false
+      end
+      if js_str_eq t_hs256
+        alg_ok = 1
+      else
+        ret false
+      end
+    else
+      if not js_skip_val 0
+        ret false
+      end
+    end
+    js_skip_ws
+    p2 = get g_js_pos 0
+    if ge p2 n
+      ret false
+    end
+    ch = get g_js_buf p2
+    if eq ch 125
+      put g_js_pos 0 add p2 1
+      done = 1
+    else
+      if ne ch 44
+        ret false
+      end
+      put g_js_pos 0 add p2 1
+      js_skip_ws
+    end
+  end
+  js_skip_ws
+  if ne get g_js_pos 0 n
+    ret false
+  end
+  ret eq alg_ok 1
+end
+
+note Verify JWT payload JSON in g_js_buf[0..g_js_len).
+note Returns 0=ok, 2=expired/invalid json, 3=invalid payload (bad sub/username).
+fn jwt_check_pay now_s long to ulong
+  put g_js_pos 0 0
+  js_skip_ws
+  n = get g_js_len 0
+  if ge get g_js_pos 0 n
+    ret 2
+  end
+  if ne get g_js_buf get g_js_pos 0 123
+    ret 2
+  end
+  put g_js_pos 0 add get g_js_pos 0 1
+  js_skip_ws
+  if ge get g_js_pos 0 n
+    ret 2
+  end
+  put g_jwt_st 0 0
+  put g_jwt_st 1 0
+  put g_jwt_st 2 0
+  put g_jwt_st 3 0
+  if eq get g_js_buf get g_js_pos 0 125
+    put g_js_pos 0 add get g_js_pos 0 1
+  else
+    done = ulong 0
+    while eq done 0 bound 64
+      if not js_parse_str
+        ret 2
+      end
+      knd = ulong 0
+      if js_str_eq t_exp
+        knd = 1
+      end
+      if js_str_eq t_sub
+        knd = 2
+      end
+      if js_str_eq t_uname
+        knd = 3
+      end
+      js_skip_ws
+      p = get g_js_pos 0
+      if ge p n
+        ret 2
+      end
+      if ne get g_js_buf p 58
+        ret 2
+      end
+      put g_js_pos 0 add p 1
+      js_skip_ws
+      if eq knd 1
+        if not js_parse_num
+          ret 2
+        end
+        if eq get g_js_isint 0 1
+          put g_jwt_st 0 1
+          if gt get g_js_num 0 now_s
+            put g_jwt_st 3 1
+          else
+            put g_jwt_st 3 0
+          end
+        end
+      else
+        if eq knd 2
+          p2 = get g_js_pos 0
+          if lt p2 n
+            if eq get g_js_buf p2 34
+              if not js_parse_str
+                ret 2
+              end
+              uid = parse_pos_u64_js
+              if gt uid 0
+                put g_jwt_uid 0 uid
+                put g_jwt_st 1 1
+              else
+                put g_jwt_st 1 0
+              end
+            else
+              if not js_skip_val 0
+                ret 2
+              end
+              put g_jwt_st 1 0
+            end
+          else
+            ret 2
+          end
+        else
+          if eq knd 3
+            p3 = get g_js_pos 0
+            if lt p3 n
+              if eq get g_js_buf p3 34
+                if not js_parse_str
+                  ret 2
+                end
+                ul = get g_js_slen 0
+                if le ul 256
+                  for ui ulong ul bound 256
+                    put g_jwt_user ui get g_js_str ui
+                  end
+                  put g_jwt_ulen 0 ul
+                  put g_jwt_st 2 1
+                else
+                  put g_jwt_st 2 0
+                end
+              else
+                if not js_skip_val 0
+                  ret 2
+                end
+                put g_jwt_st 2 0
+              end
+            else
+              ret 2
+            end
+          else
+            if not js_skip_val 0
+              ret 2
+            end
+          end
+        end
+      end
+      js_skip_ws
+      pe = get g_js_pos 0
+      if ge pe n
+        ret 2
+      end
+      ch = get g_js_buf pe
+      if eq ch 125
+        put g_js_pos 0 add pe 1
+        done = 1
+      else
+        if ne ch 44
+          ret 2
+        end
+        put g_js_pos 0 add pe 1
+        js_skip_ws
+      end
+    end
+  end
+  js_skip_ws
+  if ne get g_js_pos 0 n
+    ret 2
+  end
+  if or eq get g_jwt_st 0 0 eq get g_jwt_st 3 0
+    ret 2
+  end
+  if or eq get g_jwt_st 1 0 eq get g_jwt_st 2 0
+    ret 3
+  end
+  ret 0
+end
+
+fn jwt_verify_sig d2 ulong al ulong to bool
+  slen = sub sub al d2 1
+  if gt slen 128
+    ret false
+  end
+  kl = get g_jwt_slen 0
+  for i ulong kl bound 256
+    put hm_key i get g_jwt_sec i
+  end
+  put hm_klen 0 kl
+  hmac_set_key
+  mlen = sub d2 7
+  for i ulong mlen bound 4096
+    put hm_msg i get g_auth_hdr add 7 i
+  end
+  put hm_mlen 0 mlen
+  hmac_run
+  for i ulong slen bound 128
+    put b64_in i get g_auth_hdr add add d2 1 i
+  end
+  if not b64url_dec slen
+    ret false
+  end
+  if ne get b64_olen 0 32
+    ret false
+  end
+  for i ulong 32
+    put sh_dig i get b64_out i
+  end
+  ret ct_eq_mac_dig
+end
+
+fn jwt_verify_hdr d1 ulong to bool
+  hlen = sub d1 7
+  for i ulong hlen bound 4096
+    put b64_in i get g_auth_hdr add 7 i
+  end
+  if not b64url_dec hlen
+    ret false
+  end
+  hl = get b64_olen 0
+  for i ulong hl bound 4096
+    put g_js_buf i get b64_out i
+  end
+  put g_js_len 0 hl
+  ret jwt_check_hdr
+end
+
+fn jwt_verify_pay d1 ulong d2 ulong to ulong
+  plen = sub sub d2 d1 1
+  for i ulong plen bound 4096
+    put b64_in i get g_auth_hdr add add d1 1 i
+  end
+  if not b64url_dec plen
+    ret 2
+  end
+  pl = get b64_olen 0
+  for i ulong pl bound 4096
+    put g_js_buf i get b64_out i
+  end
+  put g_js_len 0 pl
+  now_s = div realns 1000000000
+  ret jwt_check_pay now_s
+end
+
+note Verify Authorization header in g_auth_hdr[0..g_auth_len).
+note Returns 0=ok, 1=missing bearer, 2=invalid/expired, 3=invalid payload.
+fn verify_jwt to ulong
+  al = get g_auth_len 0
+  if lt al 8
+    ret 1
+  end
+  for i ulong 7
+    if ne get g_auth_hdr i get t_bearer i
+      ret 1
+    end
+  end
+  d1 = ulong 0
+  d2 = ulong 0
+  dc = ulong 0
+  for i ulong sub al 7 bound 4096
+    pos = add i 7
+    if eq get g_auth_hdr pos 46
+      dc = add dc 1
+      if eq dc 1
+        d1 = pos
+      end
+      if eq dc 2
+        d2 = pos
+      end
+    end
+  end
+  if ne dc 2
+    ret 2
+  end
+  if or le d1 7 or le d2 add d1 1 ge add d2 1 al
+    ret 2
+  end
+  if not jwt_verify_sig d2 al
+    ret 2
+  end
+  if not jwt_verify_hdr d1
+    ret 2
+  end
+  ret jwt_verify_pay d1 d2
+end

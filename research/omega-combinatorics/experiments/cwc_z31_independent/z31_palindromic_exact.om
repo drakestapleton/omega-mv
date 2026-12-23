@@ -1,0 +1,704 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/cwc_z31_independent/z31_palindromic_exact.om
+note Pure Seeded OM-2 exact enumerator + clique search over ALL 12,870 palindromic Z_31 orbits
+note (D_31-invariant: x -> -x mod 31; 6,435 Class A + 6,435 Class B, every orbit has exact size 31).
+note Phase A: exact Z_31 \rtimes Z_6 (palindromic Z_3-triples of 93 words; 7 triples = 651!).
+note Phase B: randomized multi-start + Iterated Local Search / Tabu max-clique over ALL surviving
+note          palindromic D_31 orbits (21 orbits = 651!).
+note Usage: z31_palindromic_exact <seed> <ils_iters> <out_witness_path>
+
+const MAX_V   ulong 8192
+const WPR     ulong 128
+const ADJ_SZ  ulong 1048576
+const MAX_T   ulong 512
+
+global g_seed0  ulong 1
+global g_rng    ulong 1
+global g_t0     long  1
+global g_iters  ulong 1
+global g_nv     ulong 1
+global g_nv_a   ulong 1
+global g_nv_b   ulong 1
+global g_best_k ulong 1
+
+global pop16    uchar 65536
+global debruijn ulong 64
+global num_dig  ulong 32
+global argbuf   uchar 256
+global outpath  uchar 256
+global outplen  ulong 1
+global wbuf     uchar 65536
+global wpos     ulong 1
+global obuf     uchar 8192
+global opos     ulong 1
+
+note Palindromic orbit seeds (32-bit word: bit 31 = fixed coord, bits 0..30 = palindromic ring)
+global p_seed   uint  8192
+global p_adj    ulong 1048576
+global p_deg    uint  8192
+
+note Z_3-triple (93-word) graph for exact Tomita B&B
+global t_n      ulong 1
+global t_s0     uint  512
+global t_s1     uint  512
+global t_s2     uint  512
+global t_adj    ulong 4096
+global t_best_k ulong 1
+global t_best   uint  32
+global t_cur    uint  32
+global t_cands  ulong 256
+
+note ILS / multi-start clique state on full palindromic graph
+global clq_cur  uint  64
+global clq_best uint  64
+global clq_in   uchar 8192
+global clq_miss uint  8192
+global cand0    uint  8192
+global cand1    uint  8192
+global tmp_w    uint  32
+
+text s_enum  "PALINDROMIC_ENUM total=12870 self_ok="
+text s_va    " clsA="
+text s_vb    " clsB="
+text s_z6    "PALINDROMIC_Z6_TRIPLES self_ok="
+text s_z6b   " exact_max_triples="
+text s_z6w   " words="
+text s_hit   "PALINDROMIC_NEW_BEST K="
+text s_m     " M="
+text s_ms    " ms="
+text s_fin   "FINAL_PALINDROMIC best_K="
+text s_nl    "\n"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 8000
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put num_dig d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get num_dig d
+  end
+end
+
+fn wput c uchar to void
+  p = get wpos 0
+  if lt p 65000
+    put wbuf p c
+    put wpos 0 add p 1
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  if le ulong argcnt idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  v = ulong 0
+  for i ulong ulong nr bound 64
+    ch = ulong get argbuf i
+    if ge ch 48
+      if le ch 57
+        v = add mul v 10 sub ch 48
+      end
+    end
+  end
+  ret v
+end
+
+fn read_outpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx argbuf 0 250
+  if le nr 0
+    ret 0
+  end
+  for i ulong ulong nr bound 256
+    put outpath i get argbuf i
+  end
+  ret ulong nr
+end
+
+fn init_pop16 to void
+  put pop16 0 uchar 0
+  for i ulong 65536 bound 65537
+    if gt i 0
+      put pop16 i uchar add ulong get pop16 shr i 1 and i 1
+    end
+  end
+end
+
+fn init_debruijn to void
+  magic = ulong 0x03f79d71b4cb0a89
+  for i ulong 64 bound 65
+    idx = shr mul shl ulong 1 i magic 58
+    put debruijn idx i
+  end
+end
+
+fn popcnt32 x ulong to ulong
+  ret add ulong get pop16 and x 65535 ulong get pop16 and shr x 16 65535
+end
+
+fn ctz64 x ulong to ulong
+  lsb = and x sub 0 x
+  idx = shr mul lsb ulong 0x03f79d71b4cb0a89 58
+  ret get debruijn idx
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 ulong 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 ulong 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 ulong 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn rot31 r ulong k ulong to ulong
+  if eq k 0
+    ret r
+  end
+  ret and or shl r k shr r sub 31 k ulong 0x7fffffff
+end
+
+fn mul5_ring r ulong to ulong
+  acc = ulong 0
+  for b ulong 31 bound 32
+    if ne and shr r b 1 0
+      nb = rem mul b 5 31
+      acc = or acc shl ulong 1 nb
+    end
+  end
+  ret acc
+end
+
+fn is_self_compat w ulong to ulong
+  r = and w ulong 0x7fffffff
+  for k ulong 15 bound 16
+    rk = rot31 r add k 1
+    if lt popcnt32 xor r rk 12
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn pair_orbit_compat a ulong b ulong to ulong
+  fa = and a ulong 0x80000000
+  fb = and b ulong 0x80000000
+  fd = ulong 0
+  if ne fa fb
+    fd = ulong 1
+  end
+  ra = and a ulong 0x7fffffff
+  rb = and b ulong 0x7fffffff
+  for k ulong 31 bound 32
+    rk = rot31 rb k
+    if lt add popcnt32 xor ra rk fd 12
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn make_pal_word mask15 ulong cls ulong to ulong
+  r = ulong 0
+  if eq cls 0
+    r = ulong 1
+  end
+  for i ulong 15 bound 16
+    if ne and shr mask15 i 1 0
+      p1 = add i 1
+      p2 = sub 31 p1
+      r = or r shl ulong 1 p1
+      r = or r shl ulong 1 p2
+    end
+  end
+  if eq cls 1
+    ret or r ulong 0x80000000
+  end
+  ret r
+end
+
+fn enumerate_palindromes to void
+  nv = ulong 0
+  na = ulong 0
+  nb = ulong 0
+  note Enumerate all C(15, 7) = 6435 masks of 15 bits with weight 7
+  for m ulong 32768 bound 32769
+    if eq popcnt32 m 7
+      wa = make_pal_word m 0
+      if eq is_self_compat wa 1
+        put p_seed nv uint wa
+        nv = add nv 1
+        na = add na 1
+      end
+      wb = make_pal_word m 1
+      if eq is_self_compat wb 1
+        put p_seed nv uint wb
+        nv = add nv 1
+        nb = add nb 1
+      end
+    end
+  end
+  put g_nv 0 nv
+  put g_nv_a 0 na
+  put g_nv_b 0 nb
+end
+
+fn set_pal_edge i ulong j ulong to void
+  idx1 = add mul i WPR shr j 6
+  put p_adj idx1 or get p_adj idx1 shl ulong 1 and j 63
+  idx2 = add mul j WPR shr i 6
+  put p_adj idx2 or get p_adj idx2 shl ulong 1 and i 63
+  put p_deg i uint add ulong get p_deg i 1
+  put p_deg j uint add ulong get p_deg j 1
+end
+
+fn build_pal_adj to void
+  nv = get g_nv 0
+  for i ulong nv bound 8193
+    put p_deg i uint 0
+  end
+  for i ulong nv bound 8193
+    wi = ulong get p_seed i
+    j = add i 1
+    while lt j nv bound 8193
+      if eq pair_orbit_compat wi ulong get p_seed j 1
+        set_pal_edge i j
+      end
+      j = add j 1
+    end
+  end
+end
+
+fn set_t_edge i ulong j ulong to void
+  idx1 = add mul i 8 shr j 6
+  put t_adj idx1 or get t_adj idx1 shl ulong 1 and j 63
+  idx2 = add mul j 8 shr i 6
+  put t_adj idx2 or get t_adj idx2 shl ulong 1 and i 63
+end
+
+fn build_z6_triples to void
+  nv = get g_nv 0
+  tn = ulong 0
+  for i ulong nv bound 8193
+    w0 = ulong get p_seed i
+    fb = and w0 ulong 0x80000000
+    r0 = and w0 ulong 0x7fffffff
+    r1 = mul5_ring r0
+    r2 = mul5_ring r1
+    if lt r0 r1
+      if lt r0 r2
+        w1 = or fb r1
+        w2 = or fb r2
+        if eq pair_orbit_compat w0 w1 1
+          if lt tn MAX_T
+            put t_s0 tn uint w0
+            put t_s1 tn uint w1
+            put t_s2 tn uint w2
+            tn = add tn 1
+          end
+        end
+      end
+    end
+  end
+  put t_n 0 tn
+  for i ulong tn bound 513
+    w0 = ulong get t_s0 i
+    j = add i 1
+    while lt j tn bound 513
+      ok = pair_orbit_compat w0 ulong get t_s0 j
+      if eq ok 1
+        ok = pair_orbit_compat w0 ulong get t_s1 j
+      end
+      if eq ok 1
+        ok = pair_orbit_compat w0 ulong get t_s2 j
+      end
+      if eq ok 1
+        set_t_edge i j
+      end
+      j = add j 1
+    end
+  end
+end
+
+fn count_bits_8 base ulong to ulong
+  c = ulong 0
+  for w ulong 8 bound 9
+    x = get t_cands add base w
+    while ne x 0 bound 65
+      x = and x sub x 1
+      c = add c 1
+    end
+  end
+  ret c
+end
+
+fn z6_intersect_next base ulong nb ulong v ulong to void
+  vrow = mul v 8
+  for k ulong 8 bound 9
+    put t_cands add nb k and get t_cands add base k get t_adj add vrow k
+  end
+end
+
+fn z6_clr_cand base ulong w ulong b ulong to void
+  idx = add base w
+  mask = xor shl ulong 1 b ulong 0xffffffffffffffff
+  put t_cands idx and get t_cands idx mask
+end
+
+fn z6_tomita depth ulong to void
+  base = mul depth 8
+  rem_c = count_bits_8 base
+  if le add depth rem_c get t_best_k 0
+    ret
+  end
+  if eq rem_c 0
+    if gt depth get t_best_k 0
+      put t_best_k 0 depth
+      for k ulong depth bound 33
+        put t_best k get t_cur k
+      end
+    end
+    ret
+  end
+  nb = mul add depth 1 8
+  for w ulong 8 bound 9
+    bits = get t_cands add base w
+    while ne bits 0 bound 65
+      b = ctz64 bits
+      bits = and bits sub bits 1
+      v = add shl w 6 b
+      z6_clr_cand base w b
+      put t_cur depth uint v
+      z6_intersect_next base nb v
+      z6_tomita add depth 1
+      if le add depth count_bits_8 base get t_best_k 0
+        ret
+      end
+    end
+  end
+end
+
+fn write_word_32 w ulong to void
+  for b ulong 32 bound 33
+    bit = and shr w sub 31 b 1
+    wput uchar add 48 bit
+  end
+  wput uchar 10
+end
+
+fn write_best_orbits k ulong to void
+  pl = get outplen 0
+  if eq pl 0
+    ret
+  end
+  put wpos 0 0
+  for i ulong k bound 65
+    w = ulong get clq_best i
+    fb = and w ulong 0x80000000
+    r = and w ulong 0x7fffffff
+    for rot ulong 31 bound 32
+      write_word_32 or fb rot31 r rot
+    end
+  end
+  fd = int fopen outpath 0 pl 577 420
+  if ge fd 0
+    nw = write fd wbuf 0 get wpos 0
+    sc = fclose fd
+  end
+end
+
+fn pal_adj_has u ulong v ulong to ulong
+  word = get p_adj add mul u WPR shr v 6
+  ret and shr word and v 63 1
+end
+
+fn clq_miss_inc_word base ulong lim ulong adjw ulong to void
+  for b ulong lim bound 65
+    if eq and shr adjw b 1 0
+      u = add base b
+      put clq_miss u uint add ulong get clq_miss u 1
+    end
+  end
+end
+
+fn clq_miss_dec_word base ulong lim ulong adjw ulong to void
+  for b ulong lim bound 65
+    if eq and shr adjw b 1 0
+      u = add base b
+      put clq_miss u uint sub ulong get clq_miss u 1
+    end
+  end
+end
+
+fn clq_add_v v ulong k ulong to void
+  put clq_cur k uint v
+  put clq_in v uchar 1
+  nv = get g_nv 0
+  row = mul v WPR
+  for w ulong WPR bound 129
+    base = shl w 6
+    if lt base nv
+      lim = sub nv base
+      if gt lim 64
+        lim = ulong 64
+      end
+      clq_miss_inc_word base lim get p_adj add row w
+    end
+  end
+end
+
+fn clq_rem_idx idx ulong k ulong to ulong
+  v = ulong get clq_cur idx
+  put clq_in v uchar 0
+  put clq_cur idx get clq_cur sub k 1
+  nv = get g_nv 0
+  row = mul v WPR
+  for w ulong WPR bound 129
+    base = shl w 6
+    if lt base nv
+      lim = sub nv base
+      if gt lim 64
+        lim = ulong 64
+      end
+      clq_miss_dec_word base lim get p_adj add row w
+    end
+  end
+  ret sub k 1
+end
+
+fn pal_pick_best_cand0 n0 ulong to ulong
+  best_u = ulong get cand0 rem rng_next n0
+  best_d = ulong get p_deg best_u
+  for s ulong 5 bound 6
+    cu = ulong get cand0 rem rng_next n0
+    cd = ulong get p_deg cu
+    if gt cd best_d
+      best_d = cd
+      best_u = cu
+    end
+  end
+  ret best_u
+end
+
+fn pal_greedy_expand k ulong to ulong
+  nv = get g_nv 0
+  ck = k
+  for exp ulong 64 bound 65
+    n0 = ulong 0
+    for u ulong nv bound 8193
+      if eq ulong get clq_in u 0
+        if eq ulong get clq_miss u 0
+          put cand0 n0 uint u
+          n0 = add n0 1
+        end
+      end
+    end
+    if eq n0 0
+      break
+    end
+    bu = pal_pick_best_cand0 n0
+    clq_add_v bu ck
+    ck = add ck 1
+  end
+  ret ck
+end
+
+fn pal_record_best k ulong to void
+  put g_best_k 0 k
+  for i ulong k bound 65
+    put clq_best i get p_seed ulong get clq_cur i
+  end
+  write_best_orbits k
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ostr s_hit
+  odec k
+  ostr s_m
+  odec mul k 31
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+end
+
+fn pal_collect_cand1 to ulong
+  nv = get g_nv 0
+  n1 = ulong 0
+  for u ulong nv bound 8193
+    if eq ulong get clq_in u 0
+      if eq ulong get clq_miss u 1
+        put cand1 n1 uint u
+        n1 = add n1 1
+      end
+    end
+  end
+  ret n1
+end
+
+fn pal_do_1swap k ulong n1 ulong to ulong
+  u = ulong get cand1 rem rng_next n1
+  bad_idx = ulong 0
+  for ci ulong k bound 65
+    if eq pal_adj_has u ulong get clq_cur ci 0
+      bad_idx = ci
+      break
+    end
+  end
+  nk = clq_rem_idx bad_idx k
+  clq_add_v u nk
+  ret add nk 1
+end
+
+fn pal_perturb k ulong drop ulong to ulong
+  ck = k
+  d = drop
+  if gt d ck
+    d = ck
+  end
+  for t ulong d bound 65
+    ck = clq_rem_idx rem rng_next ck ck
+  end
+  ret ck
+end
+
+fn run_pal_ils to void
+  nv = get g_nv 0
+  for i ulong nv bound 8193
+    put clq_in i uchar 0
+    put clq_miss i uint 0
+  end
+  k = ulong 0
+  iters = get g_iters 0
+  stag = ulong 0
+  for it ulong iters bound 200001
+    k = pal_greedy_expand k
+    if gt k get g_best_k 0
+      pal_record_best k
+      stag = ulong 0
+    else
+      stag = add stag 1
+    end
+    n1 = pal_collect_cand1
+    if gt n1 0
+      if lt stag 25
+        k = pal_do_1swap k n1
+      else
+        if ge stag 150
+          k = pal_perturb k k
+          stag = ulong 0
+        else
+          k = pal_perturb k add 2 rem rng_next 3
+          stag = ulong 0
+        end
+      end
+    else
+      k = pal_perturb k add 2 rem rng_next 4
+    end
+  end
+end
+
+fn main to int
+  init_pop16
+  init_debruijn
+  put g_t0 0 monons
+  put g_seed0 0 parse_u64_arg 1 20290001
+  put g_rng 0 get g_seed0 0
+  put g_iters 0 parse_u64_arg 2 15000
+  put outplen 0 read_outpath 3
+
+  enumerate_palindromes
+  ostr s_enum
+  odec get g_nv 0
+  ostr s_va
+  odec get g_nv_a 0
+  ostr s_vb
+  odec get g_nv_b 0
+  ostr s_nl
+  oflush
+
+  build_z6_triples
+  tn = get t_n 0
+  for i ulong tn bound 513
+    put t_cands shr i 6 or get t_cands shr i 6 shl ulong 1 and i 63
+  end
+  put t_best_k 0 0
+  z6_tomita 0
+  ostr s_z6
+  odec tn
+  ostr s_z6b
+  odec get t_best_k 0
+  ostr s_z6w
+  odec mul get t_best_k 0 93
+  ostr s_nl
+  oflush
+
+  if gt mul get t_best_k 0 3 get g_best_k 0
+    bk = get t_best_k 0
+    put g_best_k 0 mul bk 3
+    for i ulong bk bound 33
+      ti = ulong get t_best i
+      put clq_best mul i 3 get t_s0 ti
+      put clq_best add mul i 3 1 get t_s1 ti
+      put clq_best add mul i 3 2 get t_s2 ti
+    end
+    write_best_orbits get g_best_k 0
+  end
+
+  build_pal_adj
+  run_pal_ils
+
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ostr s_fin
+  odec get g_best_k 0
+  ostr s_m
+  odec mul get g_best_k 0 31
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+  ret 0
+end

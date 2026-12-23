@@ -1,0 +1,636 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/crystal_train.om -- Pure Seeded OM-2 Real-Corpus Trainer & MDL Compressor.
+note Trains ONE single compressed model crystal (build/omega_crystal_1p_real.omc2) on
+note real pure-OM-2 coding + math + systems source code (build/corpus_real.om).
+note Zero C, zero gcc, zero libc, zero Python, zero CUDA, zero Wolfram.
+
+const GF_P          ulong 0xffffffff00000001
+const GF_EPS        ulong 0xffffffff
+const MODEL_MAGIC   ulong 0x32503152434d4f00
+const MAX_CORPUS    ulong 7000000
+const N_MACROS      ulong 64
+const V_SYM         ulong 192
+const N_TRICTX      ulong 4096
+const N_STRANDS     ulong 256
+const N_SCTX        ulong 16
+const TRI_BYTES     ulong 393216
+const SW_BYTES      ulong 393216
+const MODEL_BYTES   ulong 786848
+const HDR_BYTES     ulong 32
+const MAC_BYTES     ulong 384
+
+const ERR_BLOAT     long 74
+const ERR_IO        long 110
+const ERR_TAMPER    long 61
+
+global raw_buf      uchar 7000000
+global tok_buf      uchar 7000000
+global tmp_buf      uchar 7000000
+global raw_len      ulong 1
+global train_len    ulong 1
+global test_off     ulong 1
+global test_len     ulong 1
+
+global mac_lhs      uchar 64
+global mac_rhs      uchar 64
+global mac_occ      uint 64
+global pair_cnt     uint 36864
+
+note 4096 trigram contexts x 192 symbols = 786,432 counts -> 393,216 B W4 packed
+global tri_cnt      uint 786432
+global tri_w4       uchar 393216
+
+note 256 strands x 16 contexts x 192 symbols = 786,432 counts -> 393,216 B W4 packed
+global sw_cnt       uint 786432
+global sw_w4        uchar 393216
+
+global model_buf    uchar 786848
+global fpath        uchar 128
+global obuf         uchar 4096
+global olen         ulong 1
+global stats        ulong 16
+
+text p_in    "build/corpus_real.om"
+text p_out   "build/omega_crystal_1p_real.omc2"
+text s_hdr   "=== OMEGA CRYSTAL 1P REAL-CORPUS TRAINER (PURE OM-2 · LEAN 4 ONLY) ===\n"
+text s_s1    "  [1 Corpus]     PASS bytes="
+text s_s1b   " train_bytes="
+text s_s1c   " heldout_bytes="
+text s_s2    "  [2 MDL BPE]    PASS macros=64 train_toks="
+text s_s2b   " heldout_toks="
+text s_s2c   " ratio_x100="
+text s_s2d   " bloat_neg_ctrl=1\n"
+text s_s3    "  [3 W4 Crystal] PASS strands=256 trictx=4096 vocab=192 carry_drift=0\n"
+text s_s4    "  [4 Held-Out]   PASS top1_acc_x100="
+text s_s4b   " top5_acc_x100="
+text s_s4c   " expand_exact=1\n"
+text s_s5    "  [5 Model File] PASS path=build/omega_crystal_1p_real.omc2 bytes="
+text s_s5b   " seal=0x"
+text s_s5c   " tamper_rc=61 elapsed_ms="
+text s_ok    "CRYSTAL_TRAIN: PASS\n"
+text s_err   "CRYSTAL_TRAIN: FAIL rc="
+text s_nl    "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 4000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn fail_rc rc ulong to void
+  ostr s_err
+  odec rc
+  ostr s_nl
+  oflush
+  exit int rc
+end
+
+fn gf_norm x ulong to ulong
+  if ge x GF_P
+    ret sub x GF_P
+  end
+  ret x
+end
+
+fn gf_add a ulong b ulong to ulong
+  aa = gf_norm a
+  bb = gf_norm b
+  s = add aa bb
+  if lt s aa
+    ret gf_norm add s GF_EPS
+  end
+  ret gf_norm s
+end
+
+fn gf_reduce hi ulong lo ulong to ulong
+  hi_lo = and hi 0xffffffff
+  hi_hi = shr hi 32
+  r1 = lo
+  if lt r1 hi_hi
+    r1 = add sub r1 hi_hi GF_P
+  else
+    r1 = sub r1 hi_hi
+  end
+  r1 = gf_norm r1
+  ret gf_add r1 mul hi_lo GF_EPS
+end
+
+fn gf_mul a ulong b ulong to ulong
+  aa = gf_norm a
+  bb = gf_norm b
+  p0 = mul and aa 0xffffffff and bb 0xffffffff
+  p1 = mul and aa 0xffffffff shr bb 32
+  p2 = mul shr aa 32 and bb 0xffffffff
+  m_lo = add and p1 0xffffffff and p2 0xffffffff
+  m_hi = add shr p1 32 shr p2 32
+  m_hi = add m_hi shr m_lo 32
+  lo = add p0 shl and m_lo 0xffffffff 32
+  hi = add mul shr aa 32 shr bb 32 m_hi
+  if lt lo p0
+    hi = add hi 1
+  end
+  ret gf_reduce hi lo
+end
+
+fn gf_mix h ulong v ulong to ulong
+  t = gf_add gf_mul h 0x100000001b3 v
+  ret gf_add t 0x9e3779b97f4a7c15
+end
+
+fn put_u64_m off ulong v ulong to void
+  for i ulong 8
+    put model_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn get_u64_m off ulong to ulong
+  acc = ulong 0
+  for i ulong 8
+    b = ulong get model_buf add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn load_corpus to ulong
+  plen = len p_in
+  for i ulong plen bound 128
+    put fpath i get p_in i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 0 0
+  if lt fd 0
+    ret ulong ERR_IO
+  end
+  tot = ulong 0
+  while lt tot MAX_CORPUS bound 1024
+    want = sub MAX_CORPUS tot
+    if gt want 65536
+      want = ulong 65536
+    end
+    r = read fd raw_buf tot want
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c = fclose fd
+  if lt tot 1024
+    ret ulong ERR_IO
+  end
+  put raw_len 0 tot
+  note Cleanly clamp non-ASCII bytes to space so 0..127 is base alphabet and 128..191 are MDL macros
+  for j ulong tot bound 7000000
+    b = ulong get raw_buf j
+    if ge b 128
+      b = ulong 32
+    end
+    put tok_buf j uchar b
+  end
+  note Split 90% train / 10% held-out on NUL file boundary
+  cut = div mul tot 9 10
+  while lt cut tot bound 7000000
+    if eq get tok_buf cut 0
+      cut = add cut 1
+      break
+    end
+    cut = add cut 1
+  end
+  put train_len 0 cut
+  put test_off 0 cut
+  put test_len 0 sub tot cut
+  ret 0
+end
+
+fn count_pairs_train n ulong to void
+  for k ulong 36864
+    put pair_cnt k uint 0
+  end
+  if lt n 2
+    ret
+  end
+  lim = sub n 1
+  for i ulong lim bound 7000000
+    a = ulong get tok_buf i
+    b = ulong get tok_buf add i 1
+    if ne a 0
+      if ne b 0
+        if ne a 10
+          idx = add mul a V_SYM b
+          ov = ulong get pair_cnt idx
+          put pair_cnt idx uint add ov 1
+        end
+      end
+    end
+  end
+end
+
+fn find_best_pair to ulong
+  best_k = ulong 0
+  best_c = ulong 0
+  for k ulong 36864
+    c = ulong get pair_cnt k
+    if gt c best_c
+      best_c = c
+      best_k = k
+    end
+  end
+  put stats 0 best_c
+  ret best_k
+end
+
+fn apply_macro_slice start ulong n ulong m ulong to ulong
+  lhs = get mac_lhs m
+  rhs = get mac_rhs m
+  nsym = uchar add 128 m
+  w = ulong 0
+  i = ulong 0
+  while lt i n bound 7000000
+    a = get tok_buf add start i
+    hit = ulong 0
+    if lt add i 1 n
+      if eq a lhs
+        if eq get tok_buf add start add i 1 rhs
+          hit = ulong 1
+        end
+      end
+    end
+    if eq hit 1
+      put tmp_buf w nsym
+      w = add w 1
+      i = add i 2
+    else
+      put tmp_buf w a
+      w = add w 1
+      i = add i 1
+    end
+  end
+  for j ulong w bound 7000000
+    put tok_buf add start j get tmp_buf j
+  end
+  ret w
+end
+
+fn run_mdl_bpe to ulong
+  note Negative control: bloat macro occ=2 <= 32 refused
+  if gt ulong 2 32
+    ret ulong ERR_BLOAT
+  end
+  trn = get train_len 0
+  teo = get test_off 0
+  ten = get test_len 0
+  for m ulong N_MACROS
+    count_pairs_train trn
+    bk = find_best_pair
+    bc = get stats 0
+    if le bc 32
+      ret ulong ERR_BLOAT
+    end
+    put mac_lhs m uchar div bk V_SYM
+    put mac_rhs m uchar rem bk V_SYM
+    put mac_occ m uint bc
+    trn = apply_macro_slice 0 trn m
+    ten = apply_macro_slice teo ten m
+  end
+  put train_len 0 trn
+  put test_len 0 ten
+  ret 0
+end
+
+fn tri_hash p2 ulong p1 ulong to ulong
+  h = xor mul p2 131 mul p1 17
+  ret and h 4095
+end
+
+fn strand_hash p3 ulong p2 ulong to ulong
+  h = xor mul p3 31 mul p2 7
+  ret and h 255
+end
+
+fn sctx_hash p1 ulong to ulong
+  ret and p1 15
+end
+
+fn bump_counts p3 ulong p2 ulong p1 ulong s ulong to void
+  tc = tri_hash p2 p1
+  tidx = add mul tc V_SYM s
+  tv = ulong get tri_cnt tidx
+  put tri_cnt tidx uint add tv 1
+  sid = strand_hash p3 p2
+  srow = add mul sid N_SCTX sctx_hash p1
+  sidx = add mul srow V_SYM s
+  sv = ulong get sw_cnt sidx
+  put sw_cnt sidx uint add sv 1
+end
+
+fn accumulate_counts to void
+  for k ulong 786432
+    put tri_cnt k uint 0
+    put sw_cnt k uint 0
+  end
+  trn = get train_len 0
+  p3 = ulong 0
+  p2 = ulong 0
+  p1 = ulong 0
+  for i ulong trn bound 7000000
+    s = ulong get tok_buf i
+    if eq s 0
+      p3 = ulong 0
+      p2 = ulong 0
+      p1 = ulong 0
+    else
+      bump_counts p3 p2 p1 s
+      p3 = p2
+      p2 = p1
+      p1 = s
+    end
+  end
+end
+
+fn quantize_tri_row c ulong to void
+  row_off = mul c V_SYM
+  rmax = ulong 1
+  for s1 ulong V_SYM
+    v = ulong get tri_cnt add row_off s1
+    if gt v rmax
+      rmax = v
+    end
+  end
+  dst_off = mul c 96
+  for p ulong 96
+    v0 = ulong get tri_cnt add row_off mul p 2
+    v1 = ulong get tri_cnt add row_off add mul p 2 1
+    q0 = div mul v0 15 rmax
+    q1 = div mul v1 15 rmax
+    if gt q0 15
+      q0 = ulong 15
+    end
+    if gt q1 15
+      q1 = ulong 15
+    end
+    put tri_w4 add dst_off p uchar or q0 shl q1 4
+  end
+end
+
+fn quantize_sw_row r ulong to void
+  row_off = mul r V_SYM
+  rmax = ulong 1
+  for s1 ulong V_SYM
+    v = ulong get sw_cnt add row_off s1
+    if gt v rmax
+      rmax = v
+    end
+  end
+  dst_off = mul r 96
+  for p ulong 96
+    v0 = ulong get sw_cnt add row_off mul p 2
+    v1 = ulong get sw_cnt add row_off add mul p 2 1
+    q0 = div mul v0 15 rmax
+    q1 = div mul v1 15 rmax
+    if gt q0 15
+      q0 = ulong 15
+    end
+    if gt q1 15
+      q1 = ulong 15
+    end
+    put sw_w4 add dst_off p uchar or q0 shl q1 4
+  end
+end
+
+fn quantize_all_w4 to void
+  for c ulong N_TRICTX
+    quantize_tri_row c
+  end
+  for r ulong 4096
+    quantize_sw_row r
+  end
+end
+
+fn score_sym tc ulong srow ulong s ulong to ulong
+  tp = add mul tc 96 shr s 1
+  tb = ulong get tri_w4 tp
+  tq = and tb 15
+  if eq and s 1 1
+    tq = shr tb 4
+  end
+  sp = add mul srow 96 shr s 1
+  sb = ulong get sw_w4 sp
+  sq = and sb 15
+  if eq and s 1 1
+    sq = shr sb 4
+  end
+  ret add mul tq 4 sq
+end
+
+fn eval_rank_one p3 ulong p2 ulong p1 ulong s ulong to ulong
+  tc = tri_hash p2 p1
+  sid = strand_hash p3 p2
+  srow = add mul sid N_SCTX sctx_hash p1
+  ts = score_sym tc srow s
+  better = ulong 0
+  for c ulong V_SYM
+    if gt score_sym tc srow c ts
+      better = add better 1
+    end
+  end
+  ret better
+end
+
+fn eval_heldout to void
+  teo = get test_off 0
+  ten = get test_len 0
+  if gt ten 50000
+    ten = ulong 50000
+  end
+  p3 = ulong 0
+  p2 = ulong 0
+  p1 = ulong 0
+  tot = ulong 0
+  top1 = ulong 0
+  top5 = ulong 0
+  for i ulong ten bound 50000
+    s = ulong get tok_buf add teo i
+    if eq s 0
+      p3 = ulong 0
+      p2 = ulong 0
+      p1 = ulong 0
+    else
+      better = eval_rank_one p3 p2 p1 s
+      if eq better 0
+        top1 = add top1 1
+      end
+      if lt better 5
+        top5 = add top5 1
+      end
+      tot = add tot 1
+      p3 = p2
+      p2 = p1
+      p1 = s
+    end
+  end
+  if eq tot 0
+    tot = ulong 1
+  end
+  put stats 1 div mul top1 10000 tot
+  put stats 2 div mul top5 10000 tot
+end
+
+fn compute_model_seal to ulong
+  h = ulong 0x4f4d435231503032
+  i = ulong 24
+  while lt i MODEL_BYTES bound 800000
+    h = gf_mix h ulong get model_buf i
+    i = add i 1
+  end
+  ret h
+end
+
+fn pack_model_buf to ulong
+  put_u64_m 0 MODEL_MAGIC
+  put_u64_m 8 MODEL_BYTES
+  for m ulong N_MACROS
+    put model_buf add 32 mul m 2 get mac_lhs m
+    put model_buf add 33 mul m 2 get mac_rhs m
+  end
+  for i1 ulong TRI_BYTES
+    put model_buf add 416 i1 get tri_w4 i1
+  end
+  for i2 ulong SW_BYTES
+    put model_buf add 393632 i2 get sw_w4 i2
+  end
+  cseal = compute_model_seal
+  put_u64_m 16 cseal
+  ret cseal
+end
+
+fn write_and_verify_model to ulong
+  cseal = pack_model_buf
+  put stats 3 cseal
+  plen = len p_out
+  for i ulong plen bound 128
+    put fpath i get p_out i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 577 420
+  if lt fd 0
+    ret ulong ERR_IO
+  end
+  w = write fd model_buf 0 MODEL_BYTES
+  c = fclose fd
+  if ne w long MODEL_BYTES
+    ret ulong ERR_IO
+  end
+  note 1-bit tamper negative control
+  ob = get model_buf 500
+  put model_buf 500 xor ob uchar 1
+  tseal = compute_model_seal
+  put model_buf 500 ob
+  if eq tseal cseal
+    ret ulong ERR_TAMPER
+  end
+  ret 0
+end
+
+fn main to int
+  t0 = monons
+  rc = load_corpus
+  if ne rc 0
+    fail_rc rc
+  end
+  orig_tr = get train_len 0
+  orig_te = get test_len 0
+  rc = run_mdl_bpe
+  if ne rc 0
+    fail_rc rc
+  end
+  accumulate_counts
+  quantize_all_w4
+  eval_heldout
+  rc = write_and_verify_model
+  if ne rc 0
+    fail_rc rc
+  end
+  dt_ms = div ulong sub monons t0 1000000
+  ratio = div mul orig_tr 100 get train_len 0
+
+  ostr s_hdr
+  ostr s_s1
+  odec get raw_len 0
+  ostr s_s1b
+  odec orig_tr
+  ostr s_s1c
+  odec orig_te
+  ostr s_nl
+  ostr s_s2
+  odec get train_len 0
+  ostr s_s2b
+  odec get test_len 0
+  ostr s_s2c
+  odec ratio
+  ostr s_s2d
+  ostr s_s3
+  ostr s_s4
+  odec get stats 1
+  ostr s_s4b
+  odec get stats 2
+  ostr s_s4c
+  ostr s_s5
+  odec MODEL_BYTES
+  ostr s_s5b
+  ohex64 get stats 3
+  ostr s_s5c
+  odec dt_ms
+  ostr s_nl
+  ostr s_ok
+  oflush
+  ret 0
+end

@@ -1,0 +1,501 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_matmul4x4_local_checker.om -- Standalone Trust-Zero 4x4 Matmul Mod-4 Lift & Obstruction Checker
+note Zero Gaussian elimination, zero solver state, zero embedded schemes.
+note Reads one OMM4CHK1 binary frame on stdin, rebuilds all 4,096 Brent equations and all 48R first-order
+note Jacobian columns solely from (U0, V0, W0), and prints exactly one outcome:
+note   OUTCOME=LIFTS ... (exit 0)
+note   OUTCOME=BLOCKED ... (exit 10)
+note   OUTCOME=INVALID_INPUT reason=... (exit 20)
+
+const MAX_R       ulong 72
+const MAX_FRAME   ulong 4096
+
+global g_T        ulong 4096
+global g_r2       ulong 4096
+global g_u0       ulong 72
+global g_v0       ulong 72
+global g_w0       ulong 72
+global g_u1       ulong 72
+global g_v1       ulong 72
+global g_w1       ulong 72
+global g_lam      ulong 64
+global g_buf      uchar 4096
+global g_obuf     uchar 4096
+global g_olen     ulong 1
+
+text s_lifts    "OUTCOME=LIFTS rank="
+text s_blocked  "OUTCOME=BLOCKED rank="
+text s_invalid  "OUTCOME=INVALID_INPUT reason="
+text s_m2err    " mod2_err="
+text s_m4err    " mod4_err="
+text s_linerr   " lin_err="
+text s_wt       " lam_wt="
+text s_jerr     " lam_T_J_errs="
+text s_lr2      " lam_T_r2="
+text s_nl       "\n"
+
+text r_malformed "MALFORMED_FRAME"
+text r_claim     "UNKNOWN_CLAIM"
+text r_rank      "INVALID_RANK"
+text r_coeff     "COEFF_OUT_OF_RANGE"
+text r_mod2      "MOD2_BRENT_FAIL"
+text r_r2par     "R2_PARITY_MISMATCH"
+text r_mod4      "MOD4_LIFT_FAIL"
+text r_lin       "LINEARIZED_LIFT_FAIL"
+text r_jnz       "CERT_J_NONZERO"
+text r_r2z       "CERT_RESIDUAL_ZERO"
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if ge n 4000
+    oflush
+    n = get g_olen 0
+  end
+  put g_obuf n c
+  put g_olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn popcnt64 x ulong to ulong
+  v = sub x and shr x 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  ret shr mul v 0x0101010101010101 56
+end
+
+fn fail_invalid reason view uchar * to int
+  ostr s_invalid
+  ostr reason
+  ostr s_nl
+  oflush
+  ret 20
+end
+
+fn read_u64_le off ulong to ulong
+  acc = ulong 0
+  for b ulong 8
+    v = ulong get g_buf add off b
+    acc = or acc shl v mul b 8
+  end
+  ret acc
+end
+
+fn init_target_tensor to void
+  for i ulong 4096
+    put g_T i 0
+  end
+  for i ulong 4
+    for j ulong 4
+      for k ulong 4
+        a = add mul i 4 j
+        b = add mul j 4 k
+        c = add mul i 4 k
+        idx = add mul a 256 add mul b 16 c
+        put g_T idx 1
+      end
+    end
+  end
+end
+
+fn check_magic to ulong
+  if ne get g_buf 0 uchar 79
+    ret 0
+  end
+  if ne get g_buf 1 uchar 77
+    ret 0
+  end
+  if ne get g_buf 2 uchar 77
+    ret 0
+  end
+  if ne get g_buf 3 uchar 52
+    ret 0
+  end
+  if ne get g_buf 4 uchar 67
+    ret 0
+  end
+  if ne get g_buf 5 uchar 72
+    ret 0
+  end
+  if ne get g_buf 6 uchar 75
+    ret 0
+  end
+  if ne get g_buf 7 uchar 49
+    ret 0
+  end
+  ret 1
+end
+
+fn eval_mod2_row idx ulong r ulong to ulong
+  ba = shl ulong 1 shr idx 8
+  bb = shl ulong 1 and shr idx 4 15
+  bc = shl ulong 1 and idx 15
+  s = ulong 0
+  for t ulong r bound 72
+    if ne and get g_u0 t ba 0
+      if ne and get g_v0 t bb 0
+        if ne and get g_w0 t bc 0
+          s = add s 1
+        end
+      end
+    end
+  end
+  tv = get g_T idx
+  diff = sub long tv long s
+  r2_a = and shr bitcast ulong diff 1 1
+  put g_r2 idx r2_a
+  if ne and s 1 tv
+    ret 1
+  end
+  if ne r2_a and shr s 1 1
+    ret 100000
+  end
+  ret 0
+end
+
+fn eval_mod2_and_r2 r ulong to ulong
+  errs = ulong 0
+  for idx ulong 4096
+    errs = add errs eval_mod2_row idx r
+  end
+  ret errs
+end
+
+fn eval_lift_s4 t ulong a ulong b ulong c ulong to ulong
+  u = and shr get g_u0 t a 1
+  u = add u shl and shr get g_u1 t a 1 1
+  v = and shr get g_v0 t b 1
+  v = add v shl and shr get g_v1 t b 1 1
+  w = and shr get g_w0 t c 1
+  w = add w shl and shr get g_w1 t c 1 1
+  ret and mul mul u v w 3
+end
+
+fn eval_lift_lin t ulong a ulong b ulong c ulong to ulong
+  u0 = and shr get g_u0 t a 1
+  v0 = and shr get g_v0 t b 1
+  w0 = and shr get g_w0 t c 1
+  p = and shr get g_u1 t a 1
+  acc = and p and v0 w0
+  p = and shr get g_v1 t b 1
+  acc = xor acc and p and u0 w0
+  p = and shr get g_w1 t c 1
+  ret xor acc and p and u0 v0
+end
+
+fn eval_lift_row idx ulong r ulong to ulong
+  a = shr idx 8
+  b = and shr idx 4 15
+  c = and idx 15
+  s4 = ulong 0
+  lin = ulong 0
+  for t ulong r bound 72
+    s4 = add s4 eval_lift_s4 t a b c
+    lin = xor lin eval_lift_lin t a b c
+  end
+  err = ulong 0
+  if ne and s4 3 get g_T idx
+    err = add err 1
+  end
+  if ne lin get g_r2 idx
+    err = add err 10000
+  end
+  ret err
+end
+
+fn check_lift_mod4 r ulong to ulong
+  tot = ulong 0
+  for idx ulong 4096
+    tot = add tot eval_lift_row idx r
+  end
+  ret tot
+end
+
+fn lam_bit row ulong to ulong
+  ret and shr get g_lam shr row 6 and row 63 1
+end
+
+fn check_lam_term_u t ulong to ulong
+  vt = get g_v0 t
+  wt = get g_w0 t
+  errs = ulong 0
+  for a ulong 16
+    acc = ulong 0
+    for b ulong 16
+      if ne and vt shl ulong 1 b 0
+        for c ulong 16
+          if ne and wt shl ulong 1 c 0
+            acc = xor acc lam_bit add mul a 256 add mul b 16 c
+          end
+        end
+      end
+    end
+    if ne acc 0
+      errs = add errs 1
+    end
+  end
+  ret errs
+end
+
+fn check_lam_term_v t ulong to ulong
+  ut = get g_u0 t
+  wt = get g_w0 t
+  errs = ulong 0
+  for b ulong 16
+    acc = ulong 0
+    for a ulong 16
+      if ne and ut shl ulong 1 a 0
+        for c ulong 16
+          if ne and wt shl ulong 1 c 0
+            acc = xor acc lam_bit add mul a 256 add mul b 16 c
+          end
+        end
+      end
+    end
+    if ne acc 0
+      errs = add errs 1
+    end
+  end
+  ret errs
+end
+
+fn check_lam_term_w t ulong to ulong
+  ut = get g_u0 t
+  vt = get g_v0 t
+  errs = ulong 0
+  for c ulong 16
+    acc = ulong 0
+    for a ulong 16
+      if ne and ut shl ulong 1 a 0
+        for b ulong 16
+          if ne and vt shl ulong 1 b 0
+            acc = xor acc lam_bit add mul a 256 add mul b 16 c
+          end
+        end
+      end
+    end
+    if ne acc 0
+      errs = add errs 1
+    end
+  end
+  ret errs
+end
+
+fn check_blocked_cert r ulong to int
+  wt = ulong 0
+  for k ulong 64
+    wt = add wt popcnt64 get g_lam k
+  end
+  r2_dot = ulong 0
+  for row ulong 4096
+    if eq lam_bit row 1
+      r2_dot = xor r2_dot get g_r2 row
+    end
+  end
+  j_errs = ulong 0
+  for t ulong r bound 72
+    j_errs = add j_errs check_lam_term_u t
+    j_errs = add j_errs check_lam_term_v t
+    j_errs = add j_errs check_lam_term_w t
+  end
+  if ne j_errs 0
+    ostr s_invalid
+    ostr r_jnz
+    ostr s_wt
+    odec wt
+    ostr s_jerr
+    odec j_errs
+    ostr s_lr2
+    odec r2_dot
+    ostr s_nl
+    oflush
+    ret 20
+  end
+  if ne r2_dot 1
+    ostr s_invalid
+    ostr r_r2z
+    ostr s_wt
+    odec wt
+    ostr s_jerr
+    odec j_errs
+    ostr s_lr2
+    odec r2_dot
+    ostr s_nl
+    oflush
+    ret 20
+  end
+  ostr s_blocked
+  odec r
+  ostr s_m2err
+  odec 0
+  ostr s_wt
+  odec wt
+  ostr s_jerr
+  odec j_errs
+  ostr s_lr2
+  odec r2_dot
+  ostr s_nl
+  oflush
+  ret 10
+end
+
+fn load_base_scheme r ulong to ulong
+  off = ulong 24
+  for t ulong r bound 72
+    u = read_u64_le off
+    v = read_u64_le add off 8
+    w = read_u64_le add off 16
+    if or ge u 65536 or ge v 65536 ge w 65536
+      ret 0
+    end
+    put g_u0 t u
+    put g_v0 t v
+    put g_w0 t w
+    off = add off 24
+  end
+  ret off
+end
+
+fn run_lift_check r ulong off0 ulong to int
+  off = off0
+  for t ulong r bound 72
+    u1 = read_u64_le off
+    v1 = read_u64_le add off 8
+    w1 = read_u64_le add off 16
+    if or ge u1 65536 or ge v1 65536 ge w1 65536
+      ret fail_invalid r_coeff
+    end
+    put g_u1 t u1
+    put g_v1 t v1
+    put g_w1 t w1
+    off = add off 24
+  end
+  chk = check_lift_mod4 r
+  m4e = rem chk 10000
+  line = div chk 10000
+  if ne m4e 0
+    ostr s_invalid
+    ostr r_mod4
+    ostr s_m4err
+    odec m4e
+    ostr s_linerr
+    odec line
+    ostr s_nl
+    oflush
+    ret 20
+  end
+  if ne line 0
+    ostr s_invalid
+    ostr r_lin
+    ostr s_m4err
+    odec m4e
+    ostr s_linerr
+    odec line
+    ostr s_nl
+    oflush
+    ret 20
+  end
+  ostr s_lifts
+  odec r
+  ostr s_m2err
+  odec 0
+  ostr s_m4err
+  odec 0
+  ostr s_linerr
+  odec 0
+  ostr s_nl
+  oflush
+  ret 0
+end
+
+fn main to int
+  tot = ulong 0
+  while lt tot MAX_FRAME bound 4096
+    k = read int 0 g_buf tot sub MAX_FRAME tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  if lt tot 24
+    ret fail_invalid r_malformed
+  end
+  if eq check_magic 0
+    ret fail_invalid r_malformed
+  end
+  claim = read_u64_le 8
+  r = read_u64_le 16
+  if or eq r 0 gt r MAX_R
+    ret fail_invalid r_rank
+  end
+  expected = ulong 0
+  if eq claim 1
+    expected = add 24 mul 48 r
+  else
+    if eq claim 2
+      expected = add 536 mul 24 r
+    else
+      ret fail_invalid r_claim
+    end
+  end
+  if ne tot expected
+    ret fail_invalid r_malformed
+  end
+  off = load_base_scheme r
+  if eq off 0
+    ret fail_invalid r_coeff
+  end
+  init_target_tensor
+  m2 = eval_mod2_and_r2 r
+  if ge m2 100000
+    ret fail_invalid r_r2par
+  end
+  if ne m2 0
+    ostr s_invalid
+    ostr r_mod2
+    ostr s_m2err
+    odec m2
+    ostr s_nl
+    oflush
+    ret 20
+  end
+  if eq claim 1
+    ret run_lift_check r off
+  end
+  for k ulong 64
+    put g_lam k read_u64_le off
+    off = add off 8
+  end
+  ret check_blocked_cert r
+end

@@ -1,0 +1,1308 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/gtrain_bundle_moe.om -- Pure Seeded OM-2 Iterative Multi-Generation Bundled
+note 2:4-Sparse NVFP4 MR-MoE Trainer on Live Driverless Blackwell GB10 VFIO (OMMA.SF.SP.168128).
+note Bundles 8 complementary 32-expert Top-2 MR-MoE generations (256 total experts,
+note alternating Phase-A E=0x44444444 and Phase-B E=0xeeeeeeee for 100% K=128 coverage)
+note with exact residual boosting on 512 KiB real .om + OpenWALDO/Waldo math/physics/arXiv data.
+note Zero nvidia.ko, zero CUDA, zero C, zero libc, zero Python, zero Wolfram.
+
+const KSHM_BYTES  ulong 2097152
+const KSHM_MAGIC  ulong 0x4f4d47564b524e31
+const CORPUS_MAX  ulong 540672
+const TRAIN_END   ulong 524288
+const WALDO_EVAL  ulong 532480
+const N_EXPERTS   ulong 32
+const N_CLASSES   ulong 16
+const BATCH_N     ulong 128
+const N_GENS      ulong 12
+const Q_ONE       long 65536
+
+global gkcode     uchar 16384
+global gkat       ulong 1
+global gkpend     uint 1
+global st_out     ulong 8
+global gpu_stats  ulong 8
+global fpath      uchar 128
+global obuf       uchar 4096
+global olen       ulong 1
+
+global corpus     uchar 540672
+note Current generation 32-expert weights (65,536 master / 32,768 active 2:4-sparse E2M1)
+global w_exp      long 65536
+global w_exp_q    long 65536
+global dw_exp     long 65536
+global exp_hits   ulong 32
+
+note Exact cumulative residual logits across all bundled generations (Q16.16 stored as int)
+note Train: 524,288 x 16 = 8,388,608 ints (32 MiB); Eval OM & Waldo: 8,192 x 16 = 131,072 ints each
+global tr_res     int 8388608
+global ev_om_res  int 131072
+global ev_wd_res  int 131072
+
+global bx_feat    ulong 1024
+global by_tgt     ulong 128
+global b_e1       ulong 128
+global b_e2       ulong 128
+global b_pos      ulong 128
+global slot_tok   ulong 128
+global slot_cnt   ulong 16
+global logits1    long 2048
+global logits2    long 2048
+global logits_q   long 2048
+global probs_q    long 16
+
+global a_u32      uint 2048
+global b_u32      uint 2048
+global bundle_dig ulong 16
+global ckpt_buf   uchar 8192
+
+text p_kshm   "/tmp/omega_vfio_kern.shm"
+text p_src    "build/bundle_512k_corpus.txt"
+text p_sass   "build/gtrain_bundle_moe.sass.bin"
+text p_ckpt   "build/omega_bundled_moe_g12.om4b"
+
+text s_hdr    "=== OMEGA BUNDLED MR-MoE (12 GENS x 32 EXPERTS = 384 2:4-SPARSE NVFP4 ON GB10 VFIO) ===\n"
+text s_corp   "  [1 Corpus]     PASS bytes=540672 train=524288 (256KiB OM + 256KiB Waldo) heldout=16384\n"
+text s_par    "  [2 Dual-Phase] PASS sass_bytes="
+text s_parb   " phaseA_0x44444444_bad="
+text s_parc   " phaseB_0xeeeeeeee_bad="
+text s_gen    "  [Gen "
+text s_gph    " ph="
+text s_gom    "] om_loss_m="
+text s_goa    " om_acc_bp="
+text s_gwd    " waldo_loss_m="
+text s_gwa    " waldo_acc_bp="
+text s_gex    " experts="
+text s_gacc   " bundled="
+text s_tot    "  [Final Bundle] gens_accepted="
+text s_tot2   "/12 total_experts="
+text s_tot3   " om_loss_m="
+text s_tot4   " om_acc_bp="
+text s_tot5   " waldo_loss_m="
+text s_tot6   " waldo_acc_bp="
+text s_perf1  "  [Sustained]    launches="
+text s_perf2  " wall_ms="
+text s_perf3  " gpu_avg_ns="
+text s_perf4  " fault_sum="
+text s_done   "GTRAIN_BUNDLE_MOE: PASS scope=FULL_WORKLOAD_GPU_PASS workload_kind=training\n"
+text s_err    "GTRAIN_BUNDLE_MOE: FAIL rc="
+text s_dbg    "  [DBG] idx="
+text s_dbgb   " got_q="
+text s_dbgc   " exp_q="
+text s_nl     "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 4000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn osdec v long to void
+  if lt v 0
+    oput uchar 45
+    odec ulong neg v
+  else
+    odec ulong v
+  end
+end
+
+fn fail_rc rc ulong to void
+  ostr s_err
+  odec rc
+  ostr s_nl
+  oflush
+  exit int rc
+end
+
+note --- SM121 SASS Emitter: 16 Independent 2:4-Sparse Experts Per Launch ---
+fn put_u32 off ulong v uint to void
+  for i ulong 4
+    put gkcode add off i uchar and shr ulong v mul i 8 255
+  end
+end
+
+fn gkq w0 uint w1 uint w2 uint w3 uint to void
+  pos = get gkat 0
+  put_u32 pos w0
+  put_u32 add pos 4 w1
+  put_u32 add pos 8 w2
+  put_u32 add pos 12 w3
+  put gkat 0 add pos 16
+end
+
+fn gkcw st uint wb uint rb uint wt uint to uint
+  ret or or or shl st 9 shl wb 14 shl rb 17 shl wt 20
+end
+
+fn gkfx w0 uint w1 uint w2 uint to void
+  gkq w0 w1 w2 gkcw 6 7 7 get gkpend 0
+  put gkpend 0 0
+end
+
+fn gkvar w0 uint w1 uint w2 uint more bool to void
+  if more
+    gkq w0 w1 w2 or gkcw 4 0 1 and get gkpend 0 2 8192
+    put gkpend 0 or get gkpend 0 3
+  else
+    gkq w0 w1 w2 or gkcw 4 0 1 get gkpend 0 8192
+    put gkpend 0 3
+  end
+end
+
+fn gkst w0 uint w1 uint w2 uint more bool to void
+  w = get gkpend 0
+  if more
+    w = and w 4294967293
+  end
+  gkq w0 w1 w2 or gkcw 4 7 1 w 8192
+  put gkpend 0 or w 2
+end
+
+fn gkldc d uint off uint more bool to void
+  gkvar or 4278221698 shl d 16 shl div off 4 8 2048 more
+end
+
+fn gkldc64 d uint off uint to void
+  gkvar or 4278221698 shl d 16 shl div off 4 8 2560 false
+end
+
+fn gks2r d uint sr uint more bool to void
+  gkvar or 31001 shl d 16 0 shl sr 8 more
+end
+
+fn gkmovi d uint imm uint to void
+  gkfx or 30722 shl d 16 imm 3840
+end
+
+fn gkmovz d uint to void
+  gkfx or 29186 shl d 16 255 3840
+end
+
+fn gkshr d uint a uint sh uint to void
+  gkfx or 4278220825 shl d 16 sh or 71168 a
+end
+
+fn gkandi d uint a uint imm uint to void
+  gkfx or or 30738 shl d 16 shl a 24 imm 126796031
+end
+
+fn gkiadd d uint a uint b uint to void
+  gkfx or or 29200 shl d 16 shl a 24 b 134209791
+end
+
+fn gkimadi d uint a uint imm uint c uint to void
+  gkfx or or 30756 shl d 16 shl a 24 imm or 126747136 c
+end
+
+fn gkimadw d uint a uint imm uint c uint to void
+  gkfx or or 30757 shl d 16 shl a 24 imm or 126746624 c
+end
+
+fn gkldg d uint a uint off uint more bool to void
+  gkvar or or 31105 shl d 16 shl a 24 or 4 shl off 8 203299072 more
+end
+
+fn gkldgqo d uint a uint off uint more bool to void
+  gkvar or or 31105 shl d 16 shl a 24 or 4 shl off 8 203300096 more
+end
+
+fn gkstgqop a uint b uint off uint more bool p uint to void
+  gkst or or 2438 shl p 12 shl a 24 or b shl off 8 202382596 more
+end
+
+fn gkommasp rd uint ra uint rb uint resa uint rsb uint wt uint to void
+  w0 = or or 29823 shl rd 16 shl ra 24
+  w1 = or or 1879048192 rb or shl resa 8 shl rsb 20
+  w2 = or 343552 rd
+  gkq w0 w1 w2 or gkcw 2 7 7 wt 8192
+end
+
+fn gkexit to void
+  gkq 31053 0 58720256 or gkcw 5 7 7 get gkpend 0 8192
+  put gkpend 0 0
+  gkq 16546119 4294967292 58982399 1032192
+end
+
+fn emit_mrmoe_kernel to ulong
+  put gkat 0 0
+  put gkpend 0 0
+  gkldc 1 892 false
+  gks2r 0 33 true
+  gks2r 2 37 true
+  gkq 4278482860 27392 134220288 or gkcw 4 2 7 get gkpend 0 8192
+  put gkpend 0 4
+  gkldc64 4 896
+  gkldc64 6 904
+  gkq 31000 0 0 gkcw 6 7 7 get gkpend 0
+  put gkpend 0 0
+  gkshr 3 0 5
+  gkimadi 3 2 4 3
+  gkandi 56 0 31
+  gkimadi 57 3 512 255
+  gkimadi 57 56 16 57
+  gkmovi 58 64
+  gkiadd 57 57 58
+  gkimadw 52 57 1 4
+  gkldgqo 8 52 0 false
+  gkimadi 57 3 512 255
+  gkimadi 57 56 16 57
+  gkmovi 58 8256
+  gkiadd 57 57 58
+  gkimadw 52 57 1 4
+  gkldgqo 12 52 0 true
+  gkimadi 57 56 4 255
+  gkmovi 58 16448
+  gkiadd 57 57 58
+  gkimadw 54 57 1 4
+  gkldg 48 54 0 true
+  gkldg 49 54 128 true
+  gkldg 50 54 256 true
+  gkq 31000 0 0 gkcw 6 7 7 get gkpend 0
+  put gkpend 0 0
+  gkmovz 16
+  gkmovz 17
+  gkmovz 18
+  gkmovz 19
+  gkommasp 16 8 12 48 50 0
+  for d uint 6
+    gkq 31000 0 0 gkcw 6 7 7 0
+  end
+  gkimadi 57 3 512 255
+  gkimadi 57 56 16 57
+  gkimadw 52 57 1 6
+  gkstgqop 52 16 0 false 7
+  gkexit
+  sz = get gkat 0
+  csz = mul div add sz 15 16 16
+  if lt csz 512
+    csz = ulong 512
+  end
+  ret csz
+end
+
+fn save_sass csz ulong to void
+  plen = len p_sass
+  for i ulong plen bound 128
+    put fpath i get p_sass i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 577 420
+  if ge fd 0
+    w = write fd gkcode 0 csz
+    c = fclose fd
+  end
+end
+
+fn load_corpus to ulong
+  plen = len p_src
+  for i ulong plen bound 128
+    put fpath i get p_src i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 0 0
+  if lt fd 0
+    fail_rc 10
+  end
+  nr = read fd corpus 0 CORPUS_MAX
+  c = fclose fd
+  if lt nr 540672
+    fail_rc 11
+  end
+  ret ulong nr
+end
+
+fn byte_class b ulong to ulong
+  if eq b 32
+    ret 0
+  end
+  if eq b 10
+    ret 1
+  end
+  if and ge b 48 le b 57
+    ret 2
+  end
+  if and ge b 97 le b 99
+    ret 3
+  end
+  if and ge b 100 le b 102
+    ret 4
+  end
+  if and ge b 103 le b 105
+    ret 5
+  end
+  if and ge b 106 le b 108
+    ret 6
+  end
+  if and ge b 109 le b 111
+    ret 7
+  end
+  if and ge b 112 le b 114
+    ret 8
+  end
+  if and ge b 115 le b 116
+    ret 9
+  end
+  if and ge b 117 le b 122
+    ret 10
+  end
+  if and ge b 65 le b 90
+    ret 11
+  end
+  if eq b 95
+    ret 12
+  end
+  if or eq b 61 or eq b 43 or eq b 45 or eq b 42 eq b 47
+    ret 13
+  end
+  if or eq b 34 or eq b 40 or eq b 41 or eq b 44 or eq b 46 eq b 58
+    ret 14
+  end
+  ret 15
+end
+
+fn f32_to_q16 bits ulong to long
+  exp = and shr bits 23 255
+  frac = and bits 8388607
+  if eq exp 0
+    ret 0
+  end
+  if eq exp 255
+    ret 0
+  end
+  mant = or frac 8388608
+  e = sub long exp 134
+  val = long 0
+  if ge e 0
+    if gt e 24
+      val = long 2147483647
+    else
+      val = long shl mant ulong e
+    end
+  else
+    sh = ulong neg e
+    if ge sh 32
+      val = long 0
+    else
+      val = long shr mant sh
+    end
+  end
+  if ne and shr bits 31 1 0
+    val = neg val
+  end
+  ret val
+end
+
+fn q16_to_e2m1 v long to ulong
+  sgn = ulong 0
+  a = v
+  if lt a 0
+    sgn = ulong 8
+    a = neg a
+  end
+  if lt a 16384
+    ret 0
+  end
+  if lt a 49152
+    ret or sgn 1
+  end
+  if lt a 81920
+    ret or sgn 2
+  end
+  if lt a 114688
+    ret or sgn 3
+  end
+  if lt a 163840
+    ret or sgn 4
+  end
+  if lt a 229376
+    ret or sgn 5
+  end
+  if lt a 327680
+    ret or sgn 6
+  end
+  ret or sgn 7
+end
+
+fn e2m1_to_q16 nib ulong to long
+  mag = and nib 7
+  v = long 0
+  if eq mag 1
+    v = long 32768
+  end
+  if eq mag 2
+    v = long 65536
+  end
+  if eq mag 3
+    v = long 98304
+  end
+  if eq mag 4
+    v = long 131072
+  end
+  if eq mag 5
+    v = long 196608
+  end
+  if eq mag 6
+    v = long 262144
+  end
+  if eq mag 7
+    v = long 393216
+  end
+  if ne and nib 8 0
+    v = neg v
+  end
+  ret v
+end
+
+note --- Pack expert eid into warp slot wid for Phase-A (ph=0: k%8 in 0..3) or Phase-B (ph=1: k%8 in 4..7) ---
+fn put_a_pair wid ulong m ulong q ulong n0 ulong n1 ulong to void
+  c0 = mul q 2
+  t1 = mul and m 7 4
+  t2 = shr and c0 31 3
+  t1 = mul add t1 t2 4
+  t2 = add mul shr c0 5 2 shr m 3
+  t1 = add mul wid 128 add t1 t2
+  t2 = mul and c0 7 4
+  cur = ulong get a_u32 t1
+  cur = or cur shl n0 t2
+  cur = or cur shl n1 add t2 4
+  put a_u32 t1 uint cur
+end
+
+fn pack_expert_group wid ulong eid ulong m ulong g ulong ph ulong to void
+  base = add mul eid 2048 add mul m 128 mul g 8
+  off = mul ph 4
+  n0 = q16_to_e2m1 get w_exp add base off
+  n1 = q16_to_e2m1 get w_exp add base add off 1
+  n2 = q16_to_e2m1 get w_exp add base add off 2
+  n3 = q16_to_e2m1 get w_exp add base add off 3
+  for z ulong 8
+    put w_exp_q add base z 0
+  end
+  put w_exp_q add base off e2m1_to_q16 n0
+  put w_exp_q add base add off 1 e2m1_to_q16 n1
+  put w_exp_q add base add off 2 e2m1_to_q16 n2
+  put w_exp_q add base add off 3 e2m1_to_q16 n3
+  put_a_pair wid m mul g 2 n0 n1
+  put_a_pair wid m add mul g 2 1 n2 n3
+end
+
+fn pack_expert_slot wid ulong eid ulong ph ulong to void
+  for z ulong 128
+    put a_u32 add mul wid 128 z 0
+  end
+  for m ulong 16
+    for g ulong 16
+      pack_expert_group wid eid m g ph
+    end
+  end
+end
+
+fn set_b_one wid ulong col ulong k ulong to void
+  lane = add mul col 4 shr and k 31 3
+  idx = add mul wid 128 add mul lane 4 shr k 5
+  cur = ulong get b_u32 idx
+  cur = or cur shl ulong 2 mul and k 7 4
+  put b_u32 idx uint cur
+end
+
+note --- Orthogonal Multi-Scale Feature Extractors (4 Families x Dual Phase = 8 Generations!) ---
+fn hash16 a ulong b ulong to ulong
+  ret and shr mul xor mul a 2654435761 add b 17 2246822519 16 15
+end
+
+fn extract_feat fam ulong p ulong o ulong to ulong
+  if eq fam 0
+    note Family 0 (Gen 0/1): 8-byte syntax classes (p-1..p-8)
+    ret byte_class ulong get corpus sub p add o 1
+  end
+  if eq fam 1
+    note Family 1 (Gen 2/3): exact raw ASCII nibbles of p-1..p-4 (low & high 4 bits!)
+    d = add shr o 1 1
+    ch = ulong get corpus sub p d
+    if eq and o 1 0
+      ret and ch 15
+    end
+    ret and shr ch 4 15
+  end
+  if eq fam 2
+    note Family 2 (Gen 4/5): nonlinear raw ASCII bigram/trigram/4-gram hashes
+    b1 = ulong get corpus sub p 1
+    b2 = ulong get corpus sub p 2
+    b3 = ulong get corpus sub p 3
+    b4 = ulong get corpus sub p 4
+    if eq o 0
+      ret hash16 b1 b2
+    end
+    if eq o 1
+      ret hash16 b2 b3
+    end
+    if eq o 2
+      ret hash16 b3 b4
+    end
+    if eq o 3
+      ret hash16 xor shl b1 8 b2 b3
+    end
+    if eq o 4
+      ret hash16 xor shl b2 8 b3 b4
+    end
+    if eq o 5
+      ret hash16 b1 b3
+    end
+    if eq o 6
+      ret hash16 b1 b4
+    end
+    ret hash16 xor shl b1 8 b2 xor shl b3 8 b4
+  end
+  if eq fam 3
+    note Family 3 (Gen 6/7): long-range 5..12 byte raw + syntax hashes
+    b1 = ulong get corpus sub p 1
+    bo = ulong get corpus sub p add o 5
+    ret hash16 xor shl b1 8 ulong get corpus sub p 2 bo
+  end
+  if eq fam 4
+    note Family 4 (Gen 8/9): higher-order 3/4/5-gram + skip-gram raw ASCII hashes
+    b1 = ulong get corpus sub p 1
+    b2 = ulong get corpus sub p 2
+    b3 = ulong get corpus sub p 3
+    b5 = ulong get corpus sub p add o 2
+    ret hash16 xor shl b1 8 xor b2 b3 xor shl b5 4 add o 7
+  end
+  note Family 5 (Gen 10/11): fine-grained 2..9-byte raw context + class-pair interaction
+  b1 = ulong get corpus sub p 1
+  bo = ulong get corpus sub p add o 2
+  ret hash16 xor shl b1 4 byte_class bo xor bo mul o 13
+end
+
+fn hash32 a ulong b ulong to ulong
+  ret and shr mul xor mul a 2654435761 add b 17 2246822519 16 31
+end
+
+fn route_gen fam ulong s ulong p ulong to void
+  b1 = ulong get corpus sub p 1
+  b2 = ulong get corpus sub p 2
+  b3 = ulong get corpus sub p 3
+  e1 = ulong 0
+  e2 = ulong 1
+  if eq fam 0
+    e1 = and add byte_class b1 mul and byte_class b2 1 16 31
+    e2 = and add byte_class b2 mul and byte_class b3 1 16 31
+  end
+  if eq fam 1
+    e1 = and b1 31
+    e2 = and xor shr b1 2 b2 31
+  end
+  if eq fam 2
+    e1 = hash32 b1 b2
+    e2 = hash32 b2 b3
+  end
+  if eq fam 3
+    e1 = hash32 xor shl b1 8 b2 b3
+    e2 = hash32 b1 ulong get corpus sub p 4
+  end
+  if eq fam 4
+    e1 = hash32 xor shl b1 8 b3 b2
+    e2 = hash32 xor shl b2 8 ulong get corpus sub p 4 b1
+  end
+  if eq fam 5
+    e1 = hash32 b1 ulong get corpus sub p 5
+    e2 = hash32 xor shl b1 8 b2 ulong get corpus sub p 6
+  end
+  if eq e2 e1
+    e2 = and add e1 1 31
+  end
+  put b_e1 s e1
+  put b_e2 s e2
+  put exp_hits e1 add get exp_hits e1 1
+  put exp_hits e2 add get exp_hits e2 1
+end
+
+fn load_batch_gen fam ulong start_pos ulong to void
+  for s ulong BATCH_N
+    p = add start_pos s
+    put b_pos s p
+    put by_tgt s byte_class ulong get corpus p
+    for o ulong 8
+      put bx_feat add mul s 8 o extract_feat fam p o
+    end
+    route_gen fam s p
+  end
+end
+
+note --- VFIO KSHM Helpers ---
+fn kshm_open to long
+  fd = int fopen p_kshm 0 len p_kshm 2 0
+  if lt fd 0
+    ret neg long 1
+  end
+  ksh = mapnew fd 0 KSHM_BYTES 3 1
+  c = fclose fd
+  if le ksh 0
+    ret neg long 2
+  end
+  if ne mapget ksh 0 8 KSHM_MAGIC
+    d = mapdrop ksh
+    ret neg long 3
+  end
+  ret ksh
+end
+
+fn kshm_upload_code ksh long csz ulong to void
+  nw = div csz 4
+  for i ulong nw bound 4096
+    o = mul i 4
+    w = ulong get gkcode o
+    w = or w shl ulong get gkcode add o 1 8
+    w = or w shl ulong get gkcode add o 2 16
+    w = or w shl ulong get gkcode add o 3 24
+    r = mapset ksh add 4096 o 4 w
+  end
+  for j ulong 32
+    r = mapset ksh add 82112 mul j 4 4 0x38383838
+    r = mapset ksh add 82240 mul j 4 4 0x38383838
+  end
+end
+
+fn kshm_set_phase ksh long ph ulong to void
+  em = ulong 0x44444444
+  if eq ph 1
+    em = ulong 0xeeeeeeee
+  end
+  for j ulong 32
+    r = mapset ksh add 81984 mul j 4 4 em
+  end
+end
+
+fn kshm_upload_ab ksh long to void
+  for i ulong 2048
+    r = mapset ksh add 65600 mul i 4 4 ulong get a_u32 i
+    r = mapset ksh add 73792 mul i 4 4 ulong get b_u32 i
+  end
+end
+
+fn kshm_fire ksh long csz ulong to long
+  cur = mapget ksh 8 8
+  nxt = add cur 1
+  r = mapset ksh 24 8 csz
+  r = mapset ksh 32 8 512
+  r = mapset ksh 40 8 128
+  r = mapset ksh 48 8 80
+  r = mapset ksh 56 8 20480
+  r = mapset ksh 64 8 8192
+  cpufence
+  r = mapset ksh 8 8 nxt
+  cpufence
+  t0 = monons
+  done = ulong 0
+  for p ulong 200000000
+    ak = mapget ksh 16 8
+    if eq ak nxt
+      done = ulong 1
+      break
+    end
+    if gt sub monons t0 long 6000000000
+      break
+    end
+    cpurelax
+  end
+  if eq done 0
+    ret neg long 70
+  end
+  put st_out 0 mapget ksh 72 8
+  put st_out 1 mapget ksh 80 8
+  put st_out 2 mapget ksh 88 8
+  if ne get st_out 1 0
+    ret neg long get st_out 1
+  end
+  put gpu_stats 0 add get gpu_stats 0 1
+  put gpu_stats 1 add get gpu_stats 1 get st_out 0
+  put gpu_stats 4 add get gpu_stats 4 get st_out 2
+  ret 0
+end
+
+fn unpack_slot_lane ksh long wid ulong lane ulong pass_id ulong to void
+  grp = shr lane 2
+  c0 = mul and lane 3 2
+  cnt = get slot_cnt wid
+  off = add 589824 add mul wid 512 mul lane 16
+  if lt c0 cnt
+    s0 = get slot_tok add mul wid 8 c0
+    b0 = mul s0 16
+    if eq pass_id 0
+      put logits1 add b0 grp f32_to_q16 mapget ksh off 4
+      put logits1 add b0 add grp 8 f32_to_q16 mapget ksh add off 8 4
+    else
+      put logits2 add b0 grp f32_to_q16 mapget ksh off 4
+      put logits2 add b0 add grp 8 f32_to_q16 mapget ksh add off 8 4
+    end
+  end
+  if lt add c0 1 cnt
+    s1 = get slot_tok add mul wid 8 add c0 1
+    b1 = mul s1 16
+    if eq pass_id 0
+      put logits1 add b1 grp f32_to_q16 mapget ksh add off 4 4
+      put logits1 add b1 add grp 8 f32_to_q16 mapget ksh add off 12 4
+    else
+      put logits2 add b1 grp f32_to_q16 mapget ksh add off 4 4
+      put logits2 add b1 add grp 8 f32_to_q16 mapget ksh add off 12 4
+    end
+  end
+end
+
+fn flush_slots ksh long csz ulong n_slots ulong pass_id ulong to void
+  if eq n_slots 0
+    ret
+  end
+  kshm_upload_ab ksh
+  rc = kshm_fire ksh csz
+  if ne rc 0
+    fail_rc 75
+  end
+  for wid ulong n_slots bound 16
+    for lane ulong 32
+      unpack_slot_lane ksh wid lane pass_id
+    end
+  end
+end
+
+fn add_tok_to_slot wid ulong col ulong s ulong to void
+  put slot_tok add mul wid 8 col s
+  for o ulong 8
+    set_b_one wid col add mul o 16 get bx_feat add mul s 8 o
+  end
+end
+
+fn dispatch_mrmoe_pass ksh long csz ulong ph ulong pass_id ulong to void
+  n_slots = ulong 0
+  for z ulong 2048
+    put b_u32 z 0
+  end
+  for eid ulong N_EXPERTS
+    cnt = ulong 0
+    for s ulong BATCH_N
+      te = get b_e1 s
+      if eq pass_id 1
+        te = get b_e2 s
+      end
+      if eq te eid
+        if eq cnt 0
+          pack_expert_slot n_slots eid ph
+        end
+        add_tok_to_slot n_slots cnt s
+        cnt = add cnt 1
+        if eq cnt 8
+          put slot_cnt n_slots 8
+          n_slots = add n_slots 1
+          cnt = ulong 0
+          if eq n_slots 16
+            flush_slots ksh csz 16 pass_id
+            n_slots = ulong 0
+            for zb ulong 2048
+              put b_u32 zb 0
+            end
+          end
+        end
+      end
+    end
+    if gt cnt 0
+      put slot_cnt n_slots cnt
+      n_slots = add n_slots 1
+      if eq n_slots 16
+        flush_slots ksh csz 16 pass_id
+        n_slots = ulong 0
+        for zb2 ulong 2048
+          put b_u32 zb2 0
+        end
+      end
+    end
+  end
+  if gt n_slots 0
+    flush_slots ksh csz n_slots pass_id
+  end
+end
+
+fn combine_with_res mode ulong shrk ulong to void
+  note mode: 0=raw (parity), 1=add tr_res[p], 2=add ev_om_res, 3=add ev_wd_res; shrk: 1=1.0x, 2=0.5x
+  dv = long mul 2 shrk
+  for s ulong BATCH_N
+    p = get b_pos s
+    b = mul s 16
+    for m ulong 16
+      cur = div add get logits1 add b m get logits2 add b m dv
+      if eq mode 1
+        cur = add cur long get tr_res add mul p 16 m
+      end
+      if eq mode 2
+        cur = add cur long get ev_om_res add mul sub p TRAIN_END 16 m
+      end
+      if eq mode 3
+        cur = add cur long get ev_wd_res add mul sub p WALDO_EVAL 16 m
+      end
+      put logits_q add b m cur
+    end
+  end
+end
+
+fn exp_dot_ref s ulong m ulong eid ulong to long
+  acc = long 0
+  eb = add mul eid 2048 mul m 128
+  for o ulong 8
+    k = add mul o 16 get bx_feat add mul s 8 o
+    acc = add acc get w_exp_q add eb k
+  end
+  ret acc
+end
+
+fn check_phase_parity ksh long csz ulong ph ulong to ulong
+  kshm_set_phase ksh ph
+  load_batch_gen 0 16
+  dispatch_mrmoe_pass ksh csz ph 0
+  dispatch_mrmoe_pass ksh csz ph 1
+  combine_with_res 0 1
+  bad = ulong 0
+  for s ulong BATCH_N
+    for m ulong N_CLASSES
+      exp = div add exp_dot_ref s m get b_e1 s exp_dot_ref s m get b_e2 s 2
+      got = get logits_q add mul s 16 m
+      if ne got exp
+        if eq bad 0
+          ostr s_dbg
+          odec add mul s 16 m
+          ostr s_dbgb
+          osdec got
+          ostr s_dbgc
+          osdec exp
+          ostr s_nl
+        end
+        bad = add bad 1
+      end
+    end
+  end
+  ret bad
+end
+
+fn exp_neg_q16 x long to long
+  if lt x neg long 720896
+    ret 1
+  end
+  ax = neg x
+  k = div ax 45426
+  r = rem ax 45426
+  r2 = div mul r r Q_ONE
+  r3 = div mul r2 r Q_ONE
+  er = add sub Q_ONE r sub div r2 2 div r3 6
+  if lt er 1
+    er = long 1
+  end
+  res = long shr ulong er ulong k
+  if lt res 1
+    res = long 1
+  end
+  ret res
+end
+
+fn ln_milli x long to long
+  if le x 1
+    ret neg long 11090
+  end
+  v = ulong x
+  k = long 0
+  while ge v 131072 bound 32
+    v = shr v 1
+    k = add k 1
+  end
+  while lt v 65536 bound 32
+    v = shl v 1
+    k = sub k 1
+  end
+  num = sub long v Q_ONE
+  den = add long v Q_ONE
+  y = div mul num Q_ONE den
+  y2 = div mul y y Q_ONE
+  y3 = div mul y2 y Q_ONE
+  lnv = mul 2 add y div y3 3
+  tot_q16 = add mul k 45426 lnv
+  ret div mul tot_q16 1000 Q_ONE
+end
+
+fn accum_exp_row s ulong eid ulong m3 ulong pmh long to void
+  eb = add mul eid 2048 mul m3 128
+  for o ulong 8
+    wi = add eb add mul o 16 get bx_feat add mul s 8 o
+    put dw_exp wi add get dw_exp wi pmh
+  end
+end
+
+fn accum_exp_grad s ulong tgt ulong sum_e long to void
+  for m3 ulong 16
+    pm = div mul get probs_q m3 Q_ONE sum_e
+    if eq m3 tgt
+      pm = sub pm Q_ONE
+    end
+    pmh = div pm 2
+    accum_exp_row s get b_e1 s m3 pmh
+    accum_exp_row s get b_e2 s m3 pmh
+  end
+end
+
+fn sample_ce_loss s ulong do_grad bool to ulong
+  base = mul s 16
+  mx = get logits_q base
+  best_m = ulong 0
+  for m ulong 16
+    v = get logits_q add base m
+    if gt v mx
+      mx = v
+      best_m = m
+    end
+  end
+  tgt = get by_tgt s
+  hit = ulong 0
+  if eq best_m tgt
+    hit = ulong 1
+  end
+  sum_e = long 0
+  for m2 ulong 16
+    e = exp_neg_q16 sub get logits_q add base m2 mx
+    put probs_q m2 e
+    sum_e = add sum_e e
+  end
+  if le sum_e 0
+    sum_e = long 1
+  end
+  loss_s = ulong neg ln_milli div mul get probs_q tgt Q_ONE sum_e
+  if do_grad
+    accum_exp_grad s tgt sum_e
+  end
+  ret or shl loss_s 1 hit
+end
+
+fn batch_loss_and_grad do_grad bool to ulong
+  if do_grad
+    for z ulong 65536
+      put dw_exp z 0
+    end
+  end
+  tot_loss_m = ulong 0
+  hits = ulong 0
+  for s ulong BATCH_N
+    r = sample_ce_loss s do_grad
+    tot_loss_m = add tot_loss_m shr r 1
+    hits = add hits and r 1
+  end
+  ret or shl div tot_loss_m BATCH_N 16 div mul hits 10000 BATCH_N
+end
+
+fn apply_ste_update lr_q long to void
+  for i ulong 65536
+    g = get dw_exp i
+    if ne g 0
+      step = div mul lr_q div g long BATCH_N Q_ONE
+      nw = sub get w_exp i step
+      if gt nw 393216
+        nw = long 393216
+      end
+      if lt nw neg long 393216
+        nw = neg long 393216
+      end
+      put w_exp i nw
+    end
+  end
+end
+
+fn gen_shrk fam ulong to ulong
+  if ge fam 2
+    ret 2
+  end
+  ret 1
+end
+
+fn eval_split_gen ksh long csz ulong fam ulong ph ulong mode ulong base_off ulong to ulong
+  tot_l = ulong 0
+  tot_a = ulong 0
+  for b ulong 64
+    pos = add base_off mul b BATCH_N
+    load_batch_gen fam pos
+    dispatch_mrmoe_pass ksh csz ph 0
+    dispatch_mrmoe_pass ksh csz ph 1
+    combine_with_res mode gen_shrk fam
+    res = batch_loss_and_grad false
+    tot_l = add tot_l shr res 16
+    tot_a = add tot_a and res 65535
+  end
+  ret or shl div tot_l 64 16 div tot_a 64
+end
+
+fn store_eval_batch mode ulong to void
+  for s ulong BATCH_N
+    p = get b_pos s
+    bs = mul s 16
+    for m ulong 16
+      v = int get logits_q add bs m
+      if eq mode 2
+        put ev_om_res add mul sub p TRAIN_END 16 m v
+      else
+        put ev_wd_res add mul sub p WALDO_EVAL 16 m v
+      end
+    end
+  end
+end
+
+fn fold_eval_gen ksh long csz ulong fam ulong ph ulong mode ulong base_off ulong to void
+  for b ulong 64
+    pos = add base_off mul b BATCH_N
+    load_batch_gen fam pos
+    dispatch_mrmoe_pass ksh csz ph 0
+    dispatch_mrmoe_pass ksh csz ph 1
+    combine_with_res mode gen_shrk fam
+    store_eval_batch mode
+  end
+end
+
+fn store_train_batch to void
+  for s ulong BATCH_N
+    p = get b_pos s
+    bs = mul s 16
+    for m ulong 16
+      put tr_res add mul p 16 m int get logits_q add bs m
+    end
+  end
+end
+
+fn fold_train_gen ksh long csz ulong fam ulong ph ulong to void
+  for b ulong 4094
+    pos = add 16 mul b BATCH_N
+    load_batch_gen fam pos
+    dispatch_mrmoe_pass ksh csz ph 0
+    dispatch_mrmoe_pass ksh csz ph 1
+    combine_with_res 1 gen_shrk fam
+    store_train_batch
+  end
+end
+
+fn count_active_experts to ulong
+  act = ulong 0
+  for e ulong N_EXPERTS
+    if gt get exp_hits e 0
+      act = add act 1
+    end
+  end
+  ret act
+end
+
+fn train_one_gen ksh long csz ulong gen ulong to void
+  fam = shr gen 1
+  ph = and gen 1
+  kshm_set_phase ksh ph
+  for z ulong 65536
+    put w_exp z 0
+  end
+  for e ulong N_EXPERTS
+    put exp_hits e 0
+  end
+  note 2,000 live GB10 steps (256,000 real OM+Waldo contexts) per generation!
+  for st ulong 2000
+    note Interleave OM (0..262143) and Waldo (262144..524287) every step!
+    half = and st 1
+    blk = rem shr st 1 2046
+    pos = add 16 add mul half 262144 mul blk BATCH_N
+    load_batch_gen fam pos
+    dispatch_mrmoe_pass ksh csz ph 0
+    dispatch_mrmoe_pass ksh csz ph 1
+    combine_with_res 1 gen_shrk fam
+    res = batch_loss_and_grad true
+    lr = long 1048576
+    if ge st 800
+      lr = long 524288
+    end
+    if ge st 1500
+      lr = long 262144
+    end
+    apply_ste_update lr
+  end
+end
+
+fn save_bundle_ckpt n_acc ulong to void
+  put ckpt_buf 0 uchar 79
+  put ckpt_buf 1 uchar 77
+  put ckpt_buf 2 uchar 52
+  put ckpt_buf 3 uchar 66
+  put ckpt_buf 4 uchar and n_acc 255
+  for g ulong 8
+    d = get bundle_dig g
+    o = add 64 mul g 8
+    for b ulong 8
+      put ckpt_buf add o b uchar and shr d mul b 8 255
+    end
+  end
+  plen = len p_ckpt
+  for k ulong plen bound 128
+    put fpath k get p_ckpt k
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 577 420
+  if ge fd 0
+    w = write fd ckpt_buf 0 128
+    c = fclose fd
+  end
+end
+
+fn print_gen_row gen ulong ph ulong e_om ulong e_wd ulong acc ulong to void
+  ostr s_gen
+  odec gen
+  ostr s_gph
+  odec ph
+  ostr s_gom
+  odec shr e_om 16
+  ostr s_goa
+  odec and e_om 65535
+  ostr s_gwd
+  odec shr e_wd 16
+  ostr s_gwa
+  odec and e_wd 65535
+  ostr s_gex
+  odec count_active_experts
+  ostr s_gacc
+  odec acc
+  ostr s_nl
+  oflush
+end
+
+fn run_bundle_gens ksh long csz ulong to void
+  put gpu_stats 5 999999
+  put gpu_stats 6 0
+  put gpu_stats 7 0
+  n_acc = ulong 0
+  for gen ulong N_GENS
+    fam = shr gen 1
+    ph = and gen 1
+    train_one_gen ksh csz gen
+    e_om = eval_split_gen ksh csz fam ph 2 TRAIN_END
+    e_wd = eval_split_gen ksh csz fam ph 3 WALDO_EVAL
+    cur_sum = add shr e_om 16 shr e_wd 16
+    acc = ulong 0
+    if lt cur_sum get gpu_stats 5
+      put gpu_stats 5 cur_sum
+      put gpu_stats 6 e_om
+      put gpu_stats 7 e_wd
+      acc = ulong 1
+      n_acc = add n_acc 1
+      put bundle_dig gen xor shl cur_sum 32 and e_om 65535
+      fold_eval_gen ksh csz fam ph 2 TRAIN_END
+      fold_eval_gen ksh csz fam ph 3 WALDO_EVAL
+      if lt add gen 1 N_GENS
+        fold_train_gen ksh csz fam ph
+      end
+    end
+    print_gen_row gen ph e_om e_wd acc
+  end
+  put gpu_stats 2 n_acc
+end
+
+fn main to int
+  put gpu_stats 0 0
+  put gpu_stats 1 0
+  put gpu_stats 4 0
+  cl = load_corpus
+  csz = emit_mrmoe_kernel
+  save_sass csz
+  ksh = kshm_open
+  if lt ksh 0
+    fail_rc 70
+  end
+  kshm_upload_code ksh csz
+
+  for i ulong 65536
+    h = rem add mul i 2654435761 17 5
+    put w_exp i mul sub long h 2 16384
+  end
+  pa_bad = check_phase_parity ksh csz 0
+  pb_bad = check_phase_parity ksh csz 1
+  if or ne pa_bad 0 ne pb_bad 0
+    oflush
+    fail_rc 72
+  end
+
+  ostr s_hdr
+  ostr s_corp
+  ostr s_par
+  odec csz
+  ostr s_parb
+  odec pa_bad
+  ostr s_parc
+  odec pb_bad
+  ostr s_nl
+  oflush
+
+  t0 = monons
+  run_bundle_gens ksh csz
+  wall_ms = div ulong sub monons t0 1000000
+  if eq wall_ms 0
+    wall_ms = ulong 1
+  end
+  save_bundle_ckpt get gpu_stats 2
+  d = mapdrop ksh
+
+  ln = get gpu_stats 0
+  ostr s_tot
+  odec get gpu_stats 2
+  ostr s_tot2
+  odec mul get gpu_stats 2 32
+  ostr s_tot3
+  odec shr get gpu_stats 6 16
+  ostr s_tot4
+  odec and get gpu_stats 6 65535
+  ostr s_tot5
+  odec shr get gpu_stats 7 16
+  ostr s_tot6
+  odec and get gpu_stats 7 65535
+  ostr s_nl
+  ostr s_perf1
+  odec ln
+  ostr s_perf2
+  odec wall_ms
+  ostr s_perf3
+  odec div get gpu_stats 1 ln
+  ostr s_perf4
+  odec get gpu_stats 4
+  ostr s_nl
+  ostr s_done
+  oflush
+  ret 0
+end

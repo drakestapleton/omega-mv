@@ -1,0 +1,1335 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/memo_engine.om: Pure OM-2 OMEGA-MEMO Shared-Memory Linearizable Storage & Pre-Compressed Slab Engine
+note   - Mode 0 (default): Classic Rung 5 PostgreSQL 18.7 (unchanged 42/42)
+note   - Mode 1 (OMEGA_MEMO=1): Pure Zero-SQL Durable Engine (append-only WAL + fdsync + deterministic crash replay, 0 PG at runtime)
+note   - Mode 2 (OMEGA_MEMO=2): Drop-in PostgreSQL 18.7 LSN-Fenced Co-Read (durable PG writes + lock-free pre-compressed OMEGA-MEMO reads)
+
+const MEMO_SHM_SZ     ulong 212000000
+const MEMO_MAX_USERS  ulong 65536
+const MEMO_MAX_POSTS  ulong 1048576
+const MEMO_LIKES_CAP  ulong 4194304
+const MEMO_LIKES_MASK ulong 4194303
+
+const MEMO_OFF_EPOCH  ulong 0
+const MEMO_OFF_SLAB   ulong 8
+const MEMO_OFF_ROOT   ulong 16
+const MEMO_OFF_MAXPID ulong 24
+const MEMO_OFF_BUSED  ulong 32
+const MEMO_OFF_WALPOS ulong 40
+const MEMO_OFF_NPOSTS ulong 48
+const MEMO_OFF_NLIKES ulong 56
+const MEMO_OFF_TOP20  ulong 128
+const MEMO_OFF_SMETA  ulong 320
+
+const MEMO_SLAB0_OFF  ulong 4096
+const MEMO_SLAB1_OFF  ulong 36864
+const MEMO_S_JRAW     ulong 0
+const MEMO_S_JGZ      ulong 16384
+const MEMO_S_ORAW     ulong 24576
+const MEMO_S_OGZ      ulong 28672
+
+const MEMO_USERS_OFF  ulong 69632
+const MEMO_POSTS_OFF  ulong 2166784
+const MEMO_BODY_OFF   ulong 35721216
+const MEMO_BODY_CAP   ulong 134217728
+const MEMO_LIKES_OFF  ulong 169938944
+
+const MEMO_RING_OFF    ulong 209715200
+const MEMO_RING_MAXW   ulong 16
+const MEMO_RING_SLOTS  ulong 64
+const MEMO_RING_MASK   ulong 63
+const MEMO_SLOT_SZ     ulong 2112
+const MEMO_RING_STRIDE ulong 135232
+
+const MEMO_GF_P       ulong 0xffffffff00000001
+
+global g_memo_fd      int 1
+global g_memo_lfd     int 1
+global g_memo_h       long 1
+global g_memo_wfd     int 1
+global g_memo_wid     ulong 1
+global g_memo_ptail   ulong 1
+global g_memo_reaped  ulong 1
+global g_memo_tarm    ulong 1
+global g_memo_wal_p   uchar 256
+global g_memo_wal_n   ulong 1
+global g_memo_tmp     uchar 4096
+global g_memo_ubuf    uchar 64
+global g_memo_sbuf    uchar 16384
+global g_memo_gbuf    uchar 8192
+global g_memo_wrec    uchar 2100
+global g_cm_cons      ulong 16
+global g_cm_start     ulong 16
+global g_cm_wbuf      uchar 557056
+global g_cm_wlen      ulong 1
+global g_memo_dirty   ulong 1
+global g_m1_kind      uchar 64
+global g_m1_isom      uchar 64
+global g_m1_slot      ulong 64
+global g_m1_gen       ulong 64
+
+text t_env_memo  "OMEGA_MEMO="
+text t_env_wal   "OMEGA_WAL_PATH="
+text t_mfd_memo  "omega_memo"
+text t_def_wal   "/tmp/omega_memo.wal"
+text t_memo_lck  "/tmp/omega_memo.lock"
+text t_memo_q_u  "SELECT id, username FROM users ORDER BY id ASC"
+text t_memo_q_p  "SELECT p.id, p.user_id, p.created_at, p.body, (SELECT count(*) FROM likes l WHERE l.post_id = p.id)::int FROM posts p ORDER BY p.id ASC"
+text t_memo_q_l  "SELECT user_id, post_id FROM likes"
+text t_memo_okh  "{\"status\":\"ok\",\"db\":\"ok\",\"uptime_s\":"
+
+fn memo_mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn memo_worker_init_lock to void
+  lfd = int fopen t_memo_lck 0 len t_memo_lck 66 420
+  if ge lfd 0
+    put g_memo_lfd 0 lfd
+  else
+    put g_memo_lfd 0 get g_memo_fd 0
+  end
+end
+
+fn memo_lock to void
+  lfd = get g_memo_lfd 0
+  if lt lfd 0
+    lfd = get g_memo_fd 0
+  end
+  r = flock lfd 2
+end
+
+fn memo_unlock to void
+  cpufence
+  lfd = get g_memo_lfd 0
+  if lt lfd 0
+    lfd = get g_memo_fd 0
+  end
+  r = flock lfd 8
+end
+
+fn memo_post_off pid ulong to ulong
+  ret add MEMO_POSTS_OFF mul pid 32
+end
+
+fn memo_user_off uid ulong to ulong
+  ret add MEMO_USERS_OFF mul uid 32
+end
+
+fn memo_slab_base sidx ulong to ulong
+  if eq sidx 0
+    ret MEMO_SLAB0_OFF
+  end
+  ret MEMO_SLAB1_OFF
+end
+
+fn memo_slab_meta_off sidx ulong kind ulong to ulong
+  ret add MEMO_OFF_SMETA mul add mul sidx 4 kind 8
+end
+
+fn memo_put_user uid ulong ulen ulong to void
+  if or eq uid 0 ge uid MEMO_MAX_USERS
+    ret
+  end
+  n = ulen
+  if gt n 30
+    n = 30
+  end
+  put g_memo_ubuf 0 uchar n
+  for i ulong n bound 32
+    put g_memo_ubuf add 1 i get g_memo_tmp i
+  end
+  h = get g_memo_h 0
+  r = mapwrite h memo_user_off uid g_memo_ubuf 0 add 1 n
+end
+
+fn memo_get_user uid ulong to ulong
+  if or eq uid 0 ge uid MEMO_MAX_USERS
+    ret 0
+  end
+  h = get g_memo_h 0
+  r = mapread h memo_user_off uid g_memo_ubuf 0 32
+  n = ulong get g_memo_ubuf 0
+  if gt n 30
+    n = 30
+  end
+  ret n
+end
+
+fn memo_like_insert uid ulong pid ulong to bool
+  if or eq uid 0 eq pid 0
+    ret false
+  end
+  h = get g_memo_h 0
+  key = or shl uid 32 and pid 4294967295
+  slot = and memo_mix64 uid pid MEMO_LIKES_MASK
+  for step ulong 256
+    off = add MEMO_LIKES_OFF mul slot 8
+    cur = mapget h off 8
+    if eq cur key
+      ret false
+    end
+    if eq cur 0
+      w = mapset h off 8 key
+      nl = mapget h MEMO_OFF_NLIKES 8
+      w2 = mapset h MEMO_OFF_NLIKES 8 add nl 1
+      ret true
+    end
+    slot = and add slot 1 MEMO_LIKES_MASK
+  end
+  ret false
+end
+
+fn memo_top20_insert pid ulong created_us ulong to void
+  h = get g_memo_h 0
+  note Check if already in top20
+  for i ulong 20
+    if eq mapget h add MEMO_OFF_TOP20 mul i 8 8 pid
+      ret
+    end
+  end
+  note Insert in descending (created_us, pid) order
+  pos = ulong 20
+  for i ulong 20
+    cur = mapget h add MEMO_OFF_TOP20 mul i 8 8
+    if eq cur 0
+      pos = i
+      break
+    end
+    cts = mapget h add memo_post_off cur 8 8
+    if or gt created_us cts and eq created_us cts gt pid cur
+      pos = i
+      break
+    end
+  end
+  if ge pos 20
+    ret
+  end
+  k = ulong 19
+  while gt k pos bound 20
+    prev = mapget h add MEMO_OFF_TOP20 mul sub k 1 8 8
+    w = mapset h add MEMO_OFF_TOP20 mul k 8 8 prev
+    k = sub k 1
+  end
+  w2 = mapset h add MEMO_OFF_TOP20 mul pos 8 8 pid
+end
+
+fn memo_store_post pid ulong uid ulong created_us ulong blen ulong likes ulong to void
+  if or eq pid 0 ge pid MEMO_MAX_POSTS
+    ret
+  end
+  h = get g_memo_h 0
+  bused = mapget h MEMO_OFF_BUSED 8
+  n = blen
+  if gt n 2048
+    n = 2048
+  end
+  if gt add bused n MEMO_BODY_CAP
+    ret
+  end
+  if gt n 0
+    r = mapwrite h add MEMO_BODY_OFF bused g_memo_tmp 0 n
+  end
+  w = mapset h MEMO_OFF_BUSED 8 add bused n
+  poff = memo_post_off pid
+  w = mapset h poff 4 uid
+  w = mapset h add poff 4 4 likes
+  w = mapset h add poff 8 8 created_us
+  w = mapset h add poff 16 4 bused
+  w = mapset h add poff 20 4 n
+  w = mapset h add poff 24 8 1
+  mp = mapget h MEMO_OFF_MAXPID 8
+  if gt pid mp
+    w = mapset h MEMO_OFF_MAXPID 8 pid
+  end
+  np = mapget h MEMO_OFF_NPOSTS 8
+  w = mapset h MEMO_OFF_NPOSTS 8 add np 1
+  rt = mapget h MEMO_OFF_ROOT 8
+  rt = xor rt memo_mix64 pid add shl uid 32 n
+  w = mapset h MEMO_OFF_ROOT 8 rt
+  memo_top20_insert pid created_us
+end
+
+fn memo_emit_post_json pid ulong to bool
+  if or eq pid 0 ge pid MEMO_MAX_POSTS
+    ret false
+  end
+  h = get g_memo_h 0
+  poff = memo_post_off pid
+  if eq mapget h add poff 24 8 0
+    ret false
+  end
+  uid = mapget h poff 4
+  likes = mapget h add poff 4 4
+  ts = mapget h add poff 8 8
+  boff = mapget h add poff 16 4
+  blen = mapget h add poff 20 4
+  if gt blen 2048
+    blen = 2048
+  end
+  if gt blen 0
+    r = mapread h add MEMO_BODY_OFF boff g_memo_tmp 0 blen
+  end
+  ulen = memo_get_user uid
+  jo_txt_fast t_jo_id
+  jo_u64_fast pid
+  jo_txt_fast t_jo_body
+  jo_ch uchar 34
+  for i ulong blen bound 2048
+    jo_jch get g_memo_tmp i
+  end
+  jo_ch uchar 34
+  jo_txt_fast t_jo_ts
+  jo_bin_ts ts
+  jo_txt_fast t_jo_au
+  jo_ch uchar 34
+  for i ulong ulen bound 32
+    jo_jch get g_memo_ubuf add 1 i
+  end
+  jo_ch uchar 34
+  jo_txt_fast t_jo_lk
+  jo_u64_fast likes
+  jo_ch uchar 125
+  ret true
+end
+
+fn memo_emit_post_omf pid ulong to bool
+  if or eq pid 0 ge pid MEMO_MAX_POSTS
+    ret false
+  end
+  h = get g_memo_h 0
+  poff = memo_post_off pid
+  if eq mapget h add poff 24 8 0
+    ret false
+  end
+  uid = mapget h poff 4
+  likes = mapget h add poff 4 4
+  ts = mapget h add poff 8 8
+  boff = mapget h add poff 16 4
+  blen = mapget h add poff 20 4
+  if gt blen 2048
+    blen = 2048
+  end
+  if gt blen 0
+    r = mapread h add MEMO_BODY_OFF boff g_memo_tmp 0 blen
+  end
+  ulen = memo_get_user uid
+  omf_u64 pid
+  omf_u64 ts
+  omf_u32 likes
+  omf_u16 ulen
+  for i ulong ulen bound 32
+    jo_ch get g_memo_ubuf add 1 i
+  end
+  omf_u16 blen
+  for i ulong blen bound 2048
+    jo_ch get g_memo_tmp i
+  end
+  ret true
+end
+
+fn memo_rebuild_slabs to void
+  h = get g_memo_h 0
+  w = mapset h MEMO_OFF_EPOCH 8 add mapget h MEMO_OFF_EPOCH 8 1
+  cpufence
+  nxt_s = xor mapget h MEMO_OFF_SLAB 8 1
+  sbase = memo_slab_base nxt_s
+
+  note 1. Build JSON /feed into g_jout (exact official {"posts":[...]} schema)
+  jo_reset
+  jo_txt_fast t_ok_feed0
+  cnt = ulong 0
+  for i ulong 20
+    pid = mapget h add MEMO_OFF_TOP20 mul i 8 8
+    if gt pid 0
+      if gt cnt 0
+        jo_ch uchar 44
+      end
+      if memo_emit_post_json pid
+        cnt = add cnt 1
+      end
+    end
+  end
+  jo_ch uchar 93
+  jo_ch uchar 125
+  jlen = get g_jolen 0
+  if gt jlen 16384
+    jlen = 16384
+  end
+  w = mapwrite h add sbase MEMO_S_JRAW g_jout 0 jlen
+  w = mapset h memo_slab_meta_off nxt_s 0 8 jlen
+
+  note 2. Pre-compress JSON /feed with gzpack (or pure-OM2 LZ77 fallback on x86_64)
+  jglen = ulong 0
+  if le jlen 6400
+    gl = gzpack g_jout 0 jlen g_memo_gbuf 0 8192
+    if gt gl 0
+      jglen = ulong gl
+      w = mapwrite h add sbase MEMO_S_JGZ g_memo_gbuf 0 jglen
+    else
+      jglen = gz_compress_to_tx jlen 0
+      if and gt jglen 0 le jglen 8192
+        w = mapwrite h add sbase MEMO_S_JGZ g_tx_tmp 0 jglen
+      else
+        jglen = 0
+      end
+    end
+  end
+  w = mapset h memo_slab_meta_off nxt_s 1 8 jglen
+
+  note 3. Build OMFD01 /om/feed into g_jout
+  omf_reset 2 0 cnt
+  for i ulong 20
+    pid = mapget h add MEMO_OFF_TOP20 mul i 8 8
+    if gt pid 0
+      if memo_emit_post_omf pid
+        w = 0
+      end
+    end
+  end
+  olen = get g_jolen 0
+  if gt olen 4096
+    olen = 4096
+  end
+  w = mapwrite h add sbase MEMO_S_ORAW g_jout 0 olen
+  w = mapset h memo_slab_meta_off nxt_s 2 8 olen
+
+  note 4. Pre-compress OMFD01 /om/feed
+  oglen = ulong 0
+  if le olen 3200
+    gl = gzpack g_jout 0 olen g_memo_gbuf 0 4096
+    if gt gl 0
+      oglen = ulong gl
+      w = mapwrite h add sbase MEMO_S_OGZ g_memo_gbuf 0 oglen
+    else
+      oglen = gz_compress_to_tx olen 0
+      if and gt oglen 0 le oglen 4096
+        w = mapwrite h add sbase MEMO_S_OGZ g_tx_tmp 0 oglen
+      else
+        oglen = 0
+      end
+    end
+  end
+  w = mapset h memo_slab_meta_off nxt_s 3 8 oglen
+
+  note 5. Atomic publish: fence -> flip active slab -> set even epoch_lsn (seqlock release)
+  cpufence
+  w = mapset h MEMO_OFF_SLAB 8 nxt_s
+  cpufence
+  w = mapset h MEMO_OFF_EPOCH 8 add mapget h MEMO_OFF_EPOCH 8 1
+  cpufence
+end
+
+note ---- Durable Binary WAL (Mode 1: OMEGA_MEMO=1) ----
+note Record format: [u8 kind (1=create, 2=like)][u8 pad][u16 blen][u32 uid][u64 pid][u64 ts_us][body[0..blen]]
+fn memo_wal_u64 off ulong v ulong to void
+  for i ulong 8
+    put g_memo_wrec add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn memo_wal_g32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    b = ulong get g_memo_wrec add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn memo_wal_g64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get g_memo_wrec add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn memo_wal_append kind ulong uid ulong pid ulong ts ulong blen ulong to bool
+  wfd = get g_memo_wfd 0
+  if lt wfd 0
+    ret false
+  end
+  put g_memo_wrec 0 uchar kind
+  put g_memo_wrec 1 uchar 0
+  put g_memo_wrec 2 uchar and blen 255
+  put g_memo_wrec 3 uchar and shr blen 8 255
+  put g_memo_wrec 4 uchar and uid 255
+  put g_memo_wrec 5 uchar and shr uid 8 255
+  put g_memo_wrec 6 uchar and shr uid 16 255
+  put g_memo_wrec 7 uchar and shr uid 24 255
+  memo_wal_u64 8 pid
+  memo_wal_u64 16 ts
+  for i ulong blen bound 2048
+    put g_memo_wrec add 24 i get g_memo_tmp i
+  end
+  rlen = add 24 blen
+  h = get g_memo_h 0
+  wpos = mapget h MEMO_OFF_WALPOS 8
+  wr = pwrite wfd g_memo_wrec 0 rlen long wpos
+  if ne wr long rlen
+    ret false
+  end
+  if ne fdsync wfd 0
+    ret false
+  end
+  w0 = mapset h MEMO_OFF_WALPOS 8 add wpos rlen
+  ret true
+end
+
+fn memo_apply_like_replay uid ulong pid ulong to void
+  if memo_like_insert uid pid
+    h = get g_memo_h 0
+    poff = memo_post_off pid
+    if ne mapget h add poff 24 8 0
+      lk = mapget h add poff 4 4
+      w = mapset h add poff 4 4 add lk 1
+      rt = mapget h MEMO_OFF_ROOT 8
+      w = mapset h MEMO_OFF_ROOT 8 xor rt memo_mix64 uid pid
+    end
+  end
+end
+
+fn memo_wal_replay to void
+  wfd = get g_memo_wfd 0
+  if lt wfd 0
+    ret
+  end
+  pos = ulong 0
+  while true bound 500000
+    nr = pread wfd g_memo_wrec 0 24 long pos
+    if lt nr 24
+      break
+    end
+    kind = ulong get g_memo_wrec 0
+    if and ne kind 1 ne kind 2
+      break
+    end
+    b0 = ulong get g_memo_wrec 2
+    b1 = ulong get g_memo_wrec 3
+    blen = or b0 shl b1 8
+    uid = memo_wal_g32 4
+    pid = memo_wal_g64 8
+    ts = memo_wal_g64 16
+    if gt blen 2048
+      break
+    end
+    if gt blen 0
+      nb = pread wfd g_memo_tmp 0 blen long add pos 24
+      if lt nb long blen
+        break
+      end
+    end
+    if eq kind 1
+      memo_store_post pid uid ts blen 0
+    else
+      if eq kind 2
+        memo_apply_like_replay uid pid
+      end
+    end
+    pos = add pos add 24 blen
+  end
+  h = get g_memo_h 0
+  w = mapset h MEMO_OFF_WALPOS 8 pos
+end
+
+note ---- PG Boot Hydration Helpers (runs once in main before fork) ----
+fn memo_parse_u64_rx off ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 32
+    c = get g_pg_rx add off i
+    if and ge c 48 le c 57
+      v = add mul v 10 ulong sub c 48
+    end
+  end
+  ret v
+end
+
+fn memo_ymd_to_days yr ulong mo ulong dy ulong to ulong
+  y = yr
+  m = mo
+  if le m 2
+    y = sub y 1
+    m = add m 12
+  end
+  era = div y 400
+  yoe = sub y mul era 400
+  d1 = add mul 153 sub m 3 2
+  doy = add div d1 5 sub dy 1
+  doe = add mul yoe 365 div yoe 4
+  doe = sub doe div yoe 100
+  doe = add doe doy
+  tot = add mul era 146097 doe
+  ret sub tot 730425
+end
+
+fn memo_parse_iso_us off ulong n ulong to ulong
+  note Parse "YYYY-MM-DD HH:MM:SS.ffffff+00" into microseconds since 2000-01-01
+  if lt n 19
+    ret 0
+  end
+  days = memo_ymd_to_days memo_parse_u64_rx off 4 memo_parse_u64_rx add off 5 2 memo_parse_u64_rx add off 8 2
+  sec = add mul days 86400 add mul memo_parse_u64_rx add off 11 2 3600 add mul memo_parse_u64_rx add off 14 2 60 memo_parse_u64_rx add off 17 2
+  us = ulong 0
+  if gt n 20
+    if eq get g_pg_rx add off 19 46
+      mulv = ulong 100000
+      for i ulong 6
+        p = add add off 20 i
+        if ge p add off n
+          break
+        end
+        c = get g_pg_rx p
+        if or lt c 48 gt c 57
+          break
+        end
+        us = add us mul ulong sub c 48 mulv
+        mulv = div mulv 10
+      end
+    end
+  end
+  ret add mul sec 1000000 us
+end
+
+fn memo_pg_send_simple q view uchar * to bool
+  ql = len q
+  put g_pg_tx 0 uchar 81
+  v = add ql 5
+  put g_pg_tx 1 uchar and shr v 24 255
+  put g_pg_tx 2 uchar and shr v 16 255
+  put g_pg_tx 3 uchar and shr v 8 255
+  put g_pg_tx 4 uchar and v 255
+  for i ulong ql bound 512
+    put g_pg_tx add 5 i get q i
+  end
+  put g_pg_tx add 5 ql uchar 0
+  put g_pg_txlen 0 add ql 6
+  ret pg_send_all
+end
+
+fn memo_pg_next_msg to ulong
+  if not pg_ensure 5
+    ret 0
+  end
+  rp = get g_pg_rpos 0
+  mt = ulong get g_pg_rx rp
+  ml = prx_be32 add rp 1
+  if or lt ml 4 gt ml 60000
+    ret 0
+  end
+  tot = add 1 ml
+  if not pg_ensure tot
+    ret 0
+  end
+  ret mt
+end
+
+fn memo_pg_consume to void
+  rp = get g_pg_rpos 0
+  ml = prx_be32 add rp 1
+  put g_pg_rpos 0 add rp add 1 ml
+end
+
+fn memo_rx_i32 off ulong to long
+  u = prx_be32 off
+  if ge u 2147483648
+    ret sub long u 4294967296
+  end
+  ret long u
+end
+
+fn memo_hydrate_users to bool
+  if not memo_pg_send_simple t_memo_q_u
+    ret false
+  end
+  while true bound 500000
+    mt = memo_pg_next_msg
+    if eq mt 0
+      ret false
+    end
+    rp = get g_pg_rpos 0
+    if eq mt 68
+      p = add rp 7
+      l0 = memo_rx_i32 p
+      p = add p 4
+      uid = ulong 0
+      if gt l0 0
+        uid = memo_parse_u64_rx p ulong l0
+        p = add p ulong l0
+      end
+      l1 = memo_rx_i32 p
+      p = add p 4
+      if gt l1 0
+        un = ulong l1
+        if gt un 30
+          un = 30
+        end
+        for i ulong un bound 32
+          put g_memo_tmp i get g_pg_rx add p i
+        end
+        memo_put_user uid un
+      end
+    end
+    memo_pg_consume
+    if eq mt 90
+      ret true
+    end
+  end
+  ret false
+end
+
+fn memo_hydrate_post_row rp ulong to void
+  p = add rp 7
+  l = memo_rx_i32 p
+  p = add p 4
+  pid = memo_parse_u64_rx p ulong l
+  p = add p ulong l
+  l = memo_rx_i32 p
+  p = add p 4
+  uid = memo_parse_u64_rx p ulong l
+  p = add p ulong l
+  l = memo_rx_i32 p
+  p = add p 4
+  ts = memo_parse_iso_us p ulong l
+  p = add p ulong l
+  l = memo_rx_i32 p
+  p = add p 4
+  bl = ulong 0
+  if gt l 0
+    bl = ulong l
+    if gt bl 2048
+      bl = 2048
+    end
+    for i ulong bl bound 2048
+      put g_memo_tmp i get g_pg_rx add p i
+    end
+    p = add p ulong l
+  end
+  l = memo_rx_i32 p
+  p = add p 4
+  lks = ulong 0
+  if gt l 0
+    lks = memo_parse_u64_rx p ulong l
+  end
+  memo_store_post pid uid ts bl lks
+end
+
+fn memo_hydrate_posts to bool
+  if not memo_pg_send_simple t_memo_q_p
+    ret false
+  end
+  while true bound 2000000
+    mt = memo_pg_next_msg
+    if eq mt 0
+      ret false
+    end
+    if eq mt 68
+      memo_hydrate_post_row get g_pg_rpos 0
+    end
+    memo_pg_consume
+    if eq mt 90
+      ret true
+    end
+  end
+  ret false
+end
+
+fn memo_hydrate_likes to bool
+  if not memo_pg_send_simple t_memo_q_l
+    ret false
+  end
+  while true bound 5000000
+    mt = memo_pg_next_msg
+    if eq mt 0
+      ret false
+    end
+    rp = get g_pg_rpos 0
+    if eq mt 68
+      p = add rp 7
+      l0 = memo_rx_i32 p
+      p = add p 4
+      uid = memo_parse_u64_rx p ulong l0
+      p = add p ulong l0
+      l1 = memo_rx_i32 p
+      p = add p 4
+      pid = memo_parse_u64_rx p ulong l1
+      ok = memo_like_insert uid pid
+    end
+    memo_pg_consume
+    if eq mt 90
+      ret true
+    end
+  end
+  ret false
+end
+
+fn memo_wal_prealloc wfd int to void
+  h = get g_memo_h 0
+  if ne mapget h MEMO_OFF_WALPOS 8 0
+    ret
+  end
+  for z ulong 4096
+    put g_memo_sbuf z uchar 0
+  end
+  for blk ulong 4096
+    wr = pwrite wfd g_memo_sbuf 0 4096 long mul blk 4096
+  end
+  fs = fdsync wfd
+end
+
+fn memo_init_boot to bool
+  put g_memo_lfd 0 int -1
+  m = get g_memo_mode 0
+  if eq m 0
+    ret true
+  end
+  mfd = int memfd t_mfd_memo 0 len t_mfd_memo 0
+  if lt mfd 0
+    ret false
+  end
+  if lt ftrunc mfd long MEMO_SHM_SZ 0
+    ret false
+  end
+  mh = mapnew mfd 0 MEMO_SHM_SZ 3 1
+  if le mh 0
+    ret false
+  end
+  put g_memo_fd 0 mfd
+  put g_memo_h 0 mh
+  put g_memo_wfd 0 int -1
+
+  note One-time boot hydration from PG seed
+  if pg_connect
+    uok = memo_hydrate_users
+    pok = memo_hydrate_posts
+    if eq m 1
+      lok = memo_hydrate_likes
+    end
+    pg_close
+  end
+
+  if eq m 1
+    if eq get g_memo_wal_n 0 0
+      for i ulong len t_def_wal bound 64
+        put g_memo_wal_p i get t_def_wal i
+      end
+      put g_memo_wal_n 0 len t_def_wal
+    end
+    note O_RDWR | O_CREAT = 2 | 64 = 66, mode 0644 = 420
+    wfd = int fopen g_memo_wal_p 0 get g_memo_wal_n 0 66 420
+    if lt wfd 0
+      put g_memo_wfd 0 int -1
+    else
+      put g_memo_wfd 0 wfd
+      memo_wal_replay
+      memo_wal_prealloc wfd
+    end
+  end
+  memo_rebuild_slabs
+  ret true
+end
+
+fn memo_is_in_top20 pid ulong to ulong
+  h = get g_memo_h 0
+  for i ulong 20
+    if eq mapget h add MEMO_OFF_TOP20 mul i 8 8 pid
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn memo_ring_ctrl wid ulong to ulong
+  ret add MEMO_RING_OFF mul wid MEMO_RING_STRIDE
+end
+
+fn memo_ring_slot wid ulong seq ulong to ulong
+  ret add add memo_ring_ctrl wid 64 mul and seq MEMO_RING_MASK MEMO_SLOT_SZ
+end
+
+fn memo_worker_init wid ulong to void
+  put g_memo_wid 0 rem wid MEMO_RING_MAXW
+  put g_memo_ptail 0 0
+  put g_memo_reaped 0 0
+  put g_memo_tarm 0 0
+end
+
+fn memo_ring_done_head to ulong
+  h = get g_memo_h 0
+  c = memo_ring_ctrl get g_memo_wid 0
+  ret mapget h add c 16 8
+end
+
+fn memo_ring_cons_head to ulong
+  h = get g_memo_h 0
+  c = memo_ring_ctrl get g_memo_wid 0
+  ret mapget h add c 8 8
+end
+
+fn memo_m2_wait_slot to void
+  pt = get g_memo_ptail 0
+  for tries ulong 20000
+    ch = memo_ring_cons_head
+    if lt sub pt ch MEMO_RING_SLOTS
+      ret
+    end
+    if lt tries 256
+      cpurelax
+    else
+      sl = sleepns 10000
+    end
+  end
+end
+
+fn memo_m2_sync_own to void
+  pt = get g_memo_ptail 0
+  if eq pt 0
+    ret
+  end
+  if ge memo_ring_done_head pt
+    ret
+  end
+  for tries ulong 512
+    if ge memo_ring_done_head pt
+      ret
+    end
+    if lt tries 128
+      cpurelax
+    else
+      sl = sleepns 25000
+    end
+  end
+end
+
+fn memo_m1_push kind ulong uid ulong pid ulong blen ulong to ulong
+  wid = get g_memo_wid 0
+  pt = get g_memo_ptail 0
+  soff = memo_ring_slot wid pt
+  h = get g_memo_h 0
+  n = blen
+  if gt n 2048
+    n = 2048
+  end
+  w = mapset h soff 8 kind
+  w = mapset h add soff 8 8 uid
+  w = mapset h add soff 16 8 pid
+  w = mapset h add soff 24 8 0
+  w = mapset h add soff 32 8 n
+  w = mapset h add soff 40 8 0
+  if gt n 0
+    w = mapwrite h add soff 64 g_post_body 0 n
+  end
+  cpufence
+  npt = add pt 1
+  put g_memo_ptail 0 npt
+  w = mapset h memo_ring_ctrl wid 8 npt
+  cpufence
+  ret pt
+end
+
+fn memo_batch_begin to void
+  ret
+end
+
+fn memo_batch_end to void
+  if ne get g_memo_mode 0 2
+    ret
+  end
+  h = get g_memo_h 0
+  wid = get g_memo_wid 0
+  cpufence
+  w = mapset h memo_ring_ctrl wid 8 get g_memo_ptail 0
+  cpufence
+end
+
+note ---- Live Runtime Mutators (Lock-Free SPSC Ring -> Dedicated Committer) ----
+fn memo_on_pg_create pid ulong uid ulong ts ulong cidx ulong blen ulong do_rb ulong to void
+  if eq get g_memo_mode 0 0
+    ret
+  end
+  memo_m2_wait_slot
+  wid = get g_memo_wid 0
+  pt = get g_memo_ptail 0
+  soff = memo_ring_slot wid pt
+  h = get g_memo_h 0
+  n = blen
+  if gt n 2048
+    n = 2048
+  end
+  w = mapset h soff 8 3
+  w = mapset h add soff 8 8 uid
+  w = mapset h add soff 16 8 pid
+  w = mapset h add soff 24 8 ts
+  w = mapset h add soff 32 8 n
+  w = mapset h add soff 40 8 0
+  if gt n 0
+    w = mapwrite h add soff 64 g_cb_buf mul cidx 2048 n
+  end
+  npt = add pt 1
+  put g_memo_ptail 0 npt
+  if eq do_rb 1
+    cpufence
+    w = mapset h memo_ring_ctrl wid 8 npt
+    cpufence
+  end
+end
+
+fn memo_on_pg_like pid ulong do_rb ulong to void
+  if eq get g_memo_mode 0 0
+    ret
+  end
+  if or eq pid 0 ge pid MEMO_MAX_POSTS
+    ret
+  end
+  memo_m2_wait_slot
+  wid = get g_memo_wid 0
+  pt = get g_memo_ptail 0
+  soff = memo_ring_slot wid pt
+  h = get g_memo_h 0
+  w = mapset h soff 8 4
+  w = mapset h add soff 8 8 0
+  w = mapset h add soff 16 8 pid
+  w = mapset h add soff 24 8 0
+  w = mapset h add soff 32 8 0
+  w = mapset h add soff 40 8 0
+  npt = add pt 1
+  put g_memo_ptail 0 npt
+  if eq do_rb 1
+    cpufence
+    w = mapset h memo_ring_ctrl wid 8 npt
+    cpufence
+  end
+end
+
+fn memo_batch_rebuild to void
+  memo_batch_end
+end
+
+fn memo_now_pg_us to ulong
+  rns = ulong realns
+  rus = div rns 1000
+  note Offset between 1970-01-01 and 2000-01-01 is 946684800 seconds
+  if ge rus 946684800000000
+    ret sub rus 946684800000000
+  end
+  ret 0
+end
+
+note ---- Dedicated Cross-Worker Group-Commit WAL & Slab-Builder Process ----
+fn memo_cm_put64 off ulong v ulong to void
+  for i ulong 8
+    put g_cm_wbuf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn memo_cm_stage_rec kind ulong uid ulong pid ulong ts ulong blen ulong to void
+  wp = get g_cm_wlen 0
+  if gt add wp add 24 blen 557056
+    ret
+  end
+  put g_cm_wbuf wp uchar kind
+  put g_cm_wbuf add wp 1 uchar 0
+  put g_cm_wbuf add wp 2 uchar and blen 255
+  put g_cm_wbuf add wp 3 uchar and shr blen 8 255
+  put g_cm_wbuf add wp 4 uchar and uid 255
+  put g_cm_wbuf add wp 5 uchar and shr uid 8 255
+  put g_cm_wbuf add wp 6 uchar and shr uid 16 255
+  put g_cm_wbuf add wp 7 uchar and shr uid 24 255
+  memo_cm_put64 add wp 8 pid
+  memo_cm_put64 add wp 16 ts
+  for i ulong blen bound 2048
+    put g_cm_wbuf add add wp 24 i get g_memo_tmp i
+  end
+  put g_cm_wlen 0 add wp add 24 blen
+end
+
+fn memo_cm_apply_one soff ulong ts ulong to void
+  h = get g_memo_h 0
+  kd = mapget h soff 8
+  uid = mapget h add soff 8 8
+  pid = mapget h add soff 16 8
+  sts = mapget h add soff 24 8
+  blen = mapget h add soff 32 8
+  if gt blen 2048
+    blen = 2048
+  end
+  if eq kd 1
+    if gt blen 0
+      w = mapread h add soff 64 g_memo_tmp 0 blen
+    end
+    npid = add mapget h MEMO_OFF_MAXPID 8 1
+    memo_cm_stage_rec 1 uid npid ts blen
+    memo_store_post npid uid ts blen 0
+    w = mapset h add soff 16 8 npid
+    w = mapset h add soff 24 8 ts
+    w = mapset h add soff 40 8 1
+    put g_memo_dirty 0 1
+    ret
+  end
+  if eq kd 2
+    if or eq pid 0 ge pid MEMO_MAX_POSTS
+      w = mapset h add soff 40 8 0
+      ret
+    end
+    poff = memo_post_off pid
+    if eq mapget h add poff 24 8 0
+      w = mapset h add soff 40 8 0
+      ret
+    end
+    if not memo_like_insert uid pid
+      w = mapset h add soff 40 8 2
+      ret
+    end
+    memo_cm_stage_rec 2 uid pid 0 0
+    lk = mapget h add poff 4 4
+    w = mapset h add poff 4 4 add lk 1
+    rt = mapget h MEMO_OFF_ROOT 8
+    w = mapset h MEMO_OFF_ROOT 8 xor rt memo_mix64 uid pid
+    if eq memo_is_in_top20 pid 1
+      put g_memo_dirty 0 1
+    end
+    w = mapset h add soff 40 8 1
+    ret
+  end
+  if eq kd 3
+    if gt blen 0
+      w = mapread h add soff 64 g_memo_tmp 0 blen
+    end
+    memo_store_post pid uid sts blen 0
+    put g_memo_dirty 0 1
+    ret
+  end
+  if eq kd 4
+    if or eq pid 0 ge pid MEMO_MAX_POSTS
+      ret
+    end
+    poff = memo_post_off pid
+    if ne mapget h add poff 24 8 0
+      lk = mapget h add poff 4 4
+      w = mapset h add poff 4 4 add lk 1
+      rt = mapget h MEMO_OFF_ROOT 8
+      w = mapset h MEMO_OFF_ROOT 8 xor rt memo_mix64 pid add lk 1
+      if eq memo_is_in_top20 pid 1
+        put g_memo_dirty 0 1
+      end
+    end
+  end
+end
+
+fn memo_cm_drain_worker w ulong ts ulong to ulong
+  h = get g_memo_h 0
+  ptail = mapget h memo_ring_ctrl w 8
+  cpufence
+  ch = get g_cm_cons w
+  put g_cm_start w ch
+  cnt = ulong 0
+  while lt ch ptail bound 64
+    soff = memo_ring_slot w ch
+    if eq get g_memo_mode 0 1
+      bl = mapget h add soff 32 8
+      if gt bl 2048
+        bl = 2048
+      end
+      if gt add get g_cm_wlen 0 add 24 bl 550000
+        break
+      end
+    end
+    memo_cm_apply_one soff ts
+    ch = add ch 1
+    cnt = add cnt 1
+  end
+  put g_cm_cons w ch
+  ret cnt
+end
+
+fn memo_cm_mark_wal_err nwk ulong to void
+  h = get g_memo_h 0
+  for w ulong nwk bound 16
+    s = get g_cm_start w
+    e = get g_cm_cons w
+    while lt s e bound 64
+      w0 = mapset h add memo_ring_slot w s 40 8 3
+      s = add s 1
+    end
+  end
+end
+
+fn memo_cm_pin_cpus nw ulong to void
+  mask = new uchar 16 0
+  lim = nw
+  if lt lim 1
+    lim = 1
+  end
+  if gt lim 64
+    lim = 64
+  end
+  for c ulong lim bound 64
+    by = div c 8
+    bi = rem c 8
+    cur = ulong get mask by
+    put mask by uchar or cur shl 1 bi
+  end
+  x = cpuset 0 mask 0 16
+end
+
+fn memo_cm_flush_wal to bool
+  if ne get g_memo_mode 0 1
+    ret true
+  end
+  wl = get g_cm_wlen 0
+  if eq wl 0
+    ret true
+  end
+  wfd = get g_memo_wfd 0
+  if lt wfd 0
+    ret false
+  end
+  h = get g_memo_h 0
+  wpos = mapget h MEMO_OFF_WALPOS 8
+  wr = pwrite wfd g_cm_wbuf 0 wl long wpos
+  if ne wr long wl
+    ret false
+  end
+  if lt fdsync wfd 0
+    ret false
+  end
+  wr = mapset h MEMO_OFF_WALPOS 8 add wpos wl
+  ret true
+end
+
+fn memo_cm_publish nwk ulong to void
+  h = get g_memo_h 0
+  cpufence
+  for w ulong nwk bound 16
+    ch = get g_cm_cons w
+    if gt ch get g_cm_start w
+      c = memo_ring_ctrl w
+      r = mapset h add c 8 8 ch
+      r = mapset h add c 16 8 ch
+    end
+  end
+  cpufence
+end
+
+fn memo_committer_loop nw ulong to int
+  memo_cm_pin_cpus nw
+  nwk = nw
+  if lt nwk 1
+    nwk = 1
+  end
+  if gt nwk MEMO_RING_MAXW
+    nwk = MEMO_RING_MAXW
+  end
+  for i ulong MEMO_RING_MAXW bound 16
+    put g_cm_cons i 0
+    put g_cm_start i 0
+  end
+  h = get g_memo_h 0
+  idle = ulong 0
+  while true bound 9223372036854775807
+    put g_cm_wlen 0 0
+    put g_memo_dirty 0 0
+    ts = memo_now_pg_us
+    tot = ulong 0
+    for w ulong nwk bound 16
+      tot = add tot memo_cm_drain_worker w ts
+    end
+    if eq tot 0
+      idle = add idle 1
+      if lt idle 256
+        cpurelax
+      else
+        r = sleepns 50000
+      end
+      continue
+    end
+    idle = 0
+    if not memo_cm_flush_wal
+      memo_cm_mark_wal_err nwk
+    else
+      if eq get g_memo_dirty 0 1
+        memo_rebuild_slabs
+      else
+        r = mapset h MEMO_OFF_EPOCH 8 add mapget h MEMO_OFF_EPOCH 8 2
+      end
+    end
+    memo_cm_publish nwk
+  end
+  ret 0
+end
+
+note ---- Lock-Free Seqlock Zero-IPC Pre-Compressed Read Fast Paths ----
+fn memo_read_feed_once is_om ulong want_gz ulong to ulong
+  h = get g_memo_h 0
+  sidx = mapget h MEMO_OFF_SLAB 8
+  sbase = memo_slab_base sidx
+  if eq is_om 1
+    if eq want_gz 1
+      gl = mapget h memo_slab_meta_off sidx 3 8
+      if gt gl 0
+        r = mapread h add sbase MEMO_S_OGZ g_jout 0 gl
+        put g_jolen 0 gl
+        ret 2
+      end
+    end
+    ol = mapget h memo_slab_meta_off sidx 2 8
+    r2 = mapread h add sbase MEMO_S_ORAW g_jout 0 ol
+    put g_jolen 0 ol
+    ret 1
+  end
+  if eq want_gz 1
+    jgl = mapget h memo_slab_meta_off sidx 1 8
+    if gt jgl 0
+      r3 = mapread h add sbase MEMO_S_JGZ g_jout 0 jgl
+      put g_jolen 0 jgl
+      ret 2
+    end
+  end
+  jl = mapget h memo_slab_meta_off sidx 0 8
+  r4 = mapread h add sbase MEMO_S_JRAW g_jout 0 jl
+  put g_jolen 0 jl
+  ret 1
+end
+
+fn memo_read_feed is_om ulong want_gz ulong to ulong
+  if eq get g_memo_mode 0 2
+    memo_m2_sync_own
+  end
+  h = get g_memo_h 0
+  for tries ulong 65536
+    ep1 = mapget h MEMO_OFF_EPOCH 8
+    cpufence
+    if eq and ep1 1 1
+      cpurelax
+      continue
+    end
+    rc = memo_read_feed_once is_om want_gz
+    cpufence
+    ep2 = mapget h MEMO_OFF_EPOCH 8
+    if eq ep1 ep2
+      ret rc
+    end
+  end
+  ret memo_read_feed_once is_om want_gz
+end
+
+fn memo_read_post pid ulong is_om ulong to bool
+  if eq get g_memo_mode 0 2
+    memo_m2_sync_own
+  end
+  if eq is_om 1
+    omf_reset 3 0 1
+    ret memo_emit_post_omf pid
+  end
+  jo_reset
+  jo_txt_fast t_ok_post0
+  if memo_emit_post_json pid
+    jo_ch uchar 125
+    ret true
+  end
+  ret false
+end

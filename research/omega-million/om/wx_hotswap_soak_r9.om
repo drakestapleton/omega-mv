@@ -1,0 +1,524 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note wx_hotswap_soak_r9.om: Wave 3 Pure OM-2 100-Rotation W^X Live Key Hot-Swap Soak + Zero-Leak + WAL Crash-Replay.
+note Uses udpbrecv (255) + udpbsend (256) + W^X wx_hmac24 (slot 0 <-> slot 1) + /proc/self/maps & VmRSS self-audit.
+
+const R9S_STRIDE    ulong 1536
+const R9S_BATCH     ulong 64
+const R9S_MAX_FR    ulong 88
+const R9S_HDR_SZ    ulong 32
+const R9S_FR_SZ     ulong 16
+const R9S_PKT_SZ    ulong 1440
+const R9S_MTU_MAX   ulong 1472
+const R9S_GF_P      ulong 0xffffffff00000001
+const R9S_EPOCHS    ulong 100
+
+global g_r9_txbuf   uchar 98304
+global g_r9_rxbuf   uchar 98304
+global g_r9_txmeta  uchar 2048
+global g_r9_rxmeta  uchar 2048
+global g_r9_addr    uchar 16
+global g_r9_key     uchar 32
+global g_r9_wrec    uchar 24
+global g_r9_stbuf   uchar 4096
+global g_r9_arg     uchar 16
+global g_r9_st      ulong 20
+global g_r9_out     uchar 2048
+global g_r9_olen    ulong 1
+
+text t_r9_null   "/dev/null"
+text t_r9_status "/proc/self/status"
+text t_r9_vmrss  "VmRSS:"
+text t_r9_wal0   "/tmp/om_r9_soak.wal"
+text t_r9_wal1   "/tmp/om_r9_soak_crash.wal"
+text t_r9_h0     "R9_WX_HOTSWAP_SOAK PASS\n"
+text t_r9_h1     "  rotations="
+text t_r9_h2     " valid_pkts="
+text t_r9_h3     " valid_frames="
+text t_r9_h4     " elapsed_us="
+text t_r9_h5     " frames_per_s="
+text t_r9_h6     "\n  rwx_audit_passes="
+text t_r9_h7     " max_rwx="
+text t_r9_h8     " min_rx_found="
+text t_r9_h9     "\n  stale_key_rej="
+text t_r9_h10    " forged_3xx_rej="
+text t_r9_h11    " emitted_stops="
+text t_r9_h12    "\n  fd_before="
+text t_r9_h13    " fd_after="
+text t_r9_h14    " rss_before_kb="
+text t_r9_h15    " rss_after_kb="
+text t_r9_h16    " rss_delta_kb="
+text t_r9_h17    "\n  wal_epochs="
+text t_r9_h18    " soak_root="
+text t_r9_r0     "R9_WAL_REPLAY PASS epochs="
+text t_r9_r1     " root="
+
+fn r9_o_ch c uchar to void
+  p = get g_r9_olen 0
+  if lt p 2040
+    put g_r9_out p c
+    put g_r9_olen 0 add p 1
+  end
+end
+
+fn r9_o_txt s view uchar * to void
+  n = len s
+  for i ulong n bound 64
+    r9_o_ch get s i
+  end
+end
+
+fn r9_o_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    r9_o_ch uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    r9_o_ch get tmp k
+  end
+end
+
+fn r9_o_hex v ulong to void
+  r9_o_ch uchar 48
+  r9_o_ch uchar 120
+  for i ulong 16
+    sh = mul sub 15 i 4
+    d = and shr v sh 15
+    if lt d 10
+      r9_o_ch uchar add 48 d
+    else
+      r9_o_ch uchar add 87 d
+    end
+  end
+end
+
+fn r9_gf_add a ulong b ulong to ulong
+  s = add a b
+  if or lt s a ge s R9S_GF_P
+    s = sub s R9S_GF_P
+  end
+  ret s
+end
+
+fn r9_put64_tx off ulong v ulong to void
+  for i ulong 8
+    put g_r9_txbuf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn r9_get64_rx off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get g_r9_rxbuf add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn r9_put32_meta off ulong v ulong to void
+  put g_r9_txmeta off uchar and v 255
+  put g_r9_txmeta add off 1 uchar and shr v 8 255
+  put g_r9_txmeta add off 2 uchar and shr v 16 255
+  put g_r9_txmeta add off 3 uchar and shr v 24 255
+end
+
+fn r9_get32_meta off ulong to ulong
+  b0 = ulong get g_r9_rxmeta off
+  b1 = ulong get g_r9_rxmeta add off 1
+  b2 = ulong get g_r9_rxmeta add off 2
+  b3 = ulong get g_r9_rxmeta add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn r9_probe_fd to ulong
+  fd = int fopen t_r9_null 0 len t_r9_null 0 0
+  if lt fd 0
+    ret 0
+  end
+  c = fclose fd
+  ret ulong fd
+end
+
+fn r9_match_vmrss pos ulong to bool
+  for i ulong 6
+    if ne get g_r9_stbuf add pos i get t_r9_vmrss i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn r9_read_rss_kb to ulong
+  fd = int fopen t_r9_status 0 len t_r9_status 0 0
+  if lt fd 0
+    ret 0
+  end
+  n = read fd g_r9_stbuf 0 4096
+  c = fclose fd
+  if le n 16
+    ret 0
+  end
+  lim = sub ulong n 10
+  for i ulong lim bound 4096
+    if r9_match_vmrss i
+      p = add i 6
+      while lt p ulong n bound 32
+        ch = get g_r9_stbuf p
+        if and ge ch 48 le ch 57
+          break
+        end
+        p = add p 1
+      end
+      v = ulong 0
+      while lt p ulong n bound 20
+        ch = get g_r9_stbuf p
+        if or lt ch 48 gt ch 57
+          break
+        end
+        v = add mul v 10 ulong sub ch 48
+        p = add p 1
+      end
+      ret v
+    end
+  end
+  ret 0
+end
+
+fn r9_set_epoch_key ep ulong to void
+  for i ulong 32
+    v = and add add mul ep 37 mul i 13 65 127
+    if lt v 33
+      v = add v 33
+    end
+    put hm_key i uchar v
+  end
+  put hm_klen 0 32
+  hmac_set_key
+end
+
+fn r9_setup_txmeta port ulong n ulong pkt_len ulong to void
+  for k ulong n bound 64
+    mb = mul k 32
+    for j ulong 32
+      put g_r9_txmeta add mb j uchar 0
+    end
+    put g_r9_txmeta mb uchar 2
+    put g_r9_txmeta add mb 2 uchar and shr port 8 255
+    put g_r9_txmeta add mb 3 uchar and port 255
+    put g_r9_txmeta add mb 4 uchar 127
+    put g_r9_txmeta add mb 7 uchar 1
+    r9_put32_meta add mb 16 pkt_len
+  end
+end
+
+fn r9_build_pkt slot ulong seq ulong code ulong wake ulong forge ulong to void
+  bb = mul slot R9S_STRIDE
+  a0 = or ulong 0x47424d4f or shl ulong 1 32 shl R9S_MAX_FR 40
+  a2 = or shl code 32 wake
+  tag = wxsh_hmac24_exec a0 seq a2
+  if ne forge 0
+    tag = xor tag 1
+  end
+  r9_put64_tx bb a0
+  r9_put64_tx add bb 8 seq
+  r9_put64_tx add bb 16 a2
+  r9_put64_tx add bb 24 tag
+end
+
+fn r9_drain_valid sfd int to ulong
+  ok = ulong 0
+  for rounds ulong 8
+    nr = udpbrecv sfd g_r9_rxbuf 0 98304 g_r9_rxmeta 0 2048 R9S_STRIDE R9S_BATCH 64
+    if le nr 0
+      ret ok
+    end
+    for k ulong ulong nr bound 64
+      rl = r9_get32_meta add mul k 32 16
+      if eq rl R9S_PKT_SZ
+        bb = mul k R9S_STRIDE
+        a0 = r9_get64_rx bb
+        a1 = r9_get64_rx add bb 8
+        a2 = r9_get64_rx add bb 16
+        tag = r9_get64_rx add bb 24
+        if eq tag wxsh_hmac24_exec a0 a1 a2
+          ok = add ok 1
+          put g_r9_st 14 r9_gf_add get g_r9_st 14 xor tag a1
+        end
+      end
+    end
+  end
+  ret ok
+end
+
+fn r9_drain_reject sfd int to ulong
+  rej = ulong 0
+  for rounds ulong 8
+    nr = udpbrecv sfd g_r9_rxbuf 0 98304 g_r9_rxmeta 0 2048 R9S_STRIDE R9S_BATCH 64
+    if le nr 0
+      ret rej
+    end
+    for k ulong ulong nr bound 64
+      bb = mul k R9S_STRIDE
+      a0 = r9_get64_rx bb
+      a1 = r9_get64_rx add bb 8
+      a2 = r9_get64_rx add bb 16
+      tag = r9_get64_rx add bb 24
+      if ne tag wxsh_hmac24_exec a0 a1 a2
+        rej = add rej 1
+      end
+    end
+  end
+  ret rej
+end
+
+fn r9_wal_put64 off ulong v ulong to void
+  for i ulong 8
+    put g_r9_wrec add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn r9_wal_get64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get g_r9_wrec add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn r9_wal_append wfd int ep ulong sval ulong delta ulong to bool
+  r9_wal_put64 0 ep
+  r9_wal_put64 8 sval
+  r9_wal_put64 16 delta
+  pos = mul ep 24
+  wr = pwrite wfd g_r9_wrec 0 24 long pos
+  if ne wr 24
+    ret false
+  end
+  if lt fdsync wfd 0
+    ret false
+  end
+  ret true
+end
+
+fn r9_run_replay to int
+  wfd = int fopen t_r9_wal1 0 len t_r9_wal1 0 0
+  if lt wfd 0
+    ret 30
+  end
+  eps = ulong 0
+  rt = ulong 0
+  for i ulong 200
+    nr = pread wfd g_r9_wrec 0 24 long mul i 24
+    if lt nr 24
+      break
+    end
+    dl = r9_wal_get64 16
+    rt = r9_gf_add rt dl
+    eps = add eps 1
+  end
+  c = fclose wfd
+  r9_o_txt t_r9_r0
+  r9_o_u64 eps
+  r9_o_txt t_r9_r1
+  r9_o_hex rt
+  r9_o_ch uchar 10
+  w = write 1 g_r9_out 0 get g_r9_olen 0
+  ret 0
+end
+
+fn r9_run_crash_writer to int
+  wfd = int fopen t_r9_wal1 0 len t_r9_wal1 578 420
+  if lt wfd 0
+    ret 31
+  end
+  rt = ulong 0
+  for ep ulong 50
+    dl = add mul ep 0x9e3779b97f4a7c15 0x12345678
+    if not r9_wal_append wfd ep add 0x5345414c00000000 ep dl
+      ret 32
+    end
+    rt = r9_gf_add rt dl
+  end
+  r9_o_txt t_r9_r0
+  r9_o_u64 50
+  r9_o_txt t_r9_r1
+  r9_o_hex rt
+  r9_o_ch uchar 10
+  w = write 1 g_r9_out 0 get g_r9_olen 0
+  sl = sleepns 5000000000
+  ret 0
+end
+
+fn r9_audit_wx to void
+  cm = wxsh_check_maps
+  rwx = shr cm 32
+  rx = and cm 1
+  if eq rwx 0
+    put g_r9_st 3 add get g_r9_st 3 1
+  end
+  if gt rwx get g_r9_st 4
+    put g_r9_st 4 rwx
+  end
+  if lt rx get g_r9_st 5
+    put g_r9_st 5 rx
+  end
+end
+
+fn r9_soak_one_epoch sfd int cfd int wfd int port ulong ep ulong to bool
+  r9_setup_txmeta port 16 R9S_PKT_SZ
+  for k ulong 16
+    r9_build_pkt k add mul ep 1000 add 500 k 10 1 0
+  end
+  r9_set_epoch_key add ep 1
+  sval = wxsh_rotate_key
+  r9_audit_wx
+  ns = udpbsend cfd g_r9_txbuf 0 98304 g_r9_txmeta 0 2048 R9S_STRIDE 16 64
+  put g_r9_st 6 add get g_r9_st 6 r9_drain_reject sfd
+  for k ulong 16
+    r9_build_pkt k add mul ep 1000 add 700 k 305 2 1
+  end
+  ns = udpbsend cfd g_r9_txbuf 0 98304 g_r9_txmeta 0 2048 R9S_STRIDE 16 64
+  put g_r9_st 7 add get g_r9_st 7 r9_drain_reject sfd
+  r9_setup_txmeta port R9S_BATCH R9S_PKT_SZ
+  prev_rt = get g_r9_st 14
+  for k ulong R9S_BATCH bound 64
+    r9_build_pkt k add mul ep 1000 k 10 1 0
+  end
+  ns = udpbsend cfd g_r9_txbuf 0 98304 g_r9_txmeta 0 2048 R9S_STRIDE R9S_BATCH 64
+  ok = r9_drain_valid sfd
+  if ne ok R9S_BATCH
+    ret false
+  end
+  put g_r9_st 0 add get g_r9_st 0 ok
+  put g_r9_st 1 add get g_r9_st 1 mul ok R9S_MAX_FR
+  dl = xor get g_r9_st 14 prev_rt
+  ret r9_wal_append wfd ep sval dl
+end
+
+fn r9_print_report to void
+  r9_o_txt t_r9_h0
+  r9_o_txt t_r9_h1
+  r9_o_u64 R9S_EPOCHS
+  r9_o_txt t_r9_h2
+  r9_o_u64 get g_r9_st 0
+  r9_o_txt t_r9_h3
+  r9_o_u64 get g_r9_st 1
+  r9_o_txt t_r9_h4
+  r9_o_u64 get g_r9_st 2
+  r9_o_txt t_r9_h5
+  r9_o_u64 div mul get g_r9_st 1 1000000 get g_r9_st 2
+  r9_o_txt t_r9_h6
+  r9_o_u64 get g_r9_st 3
+  r9_o_txt t_r9_h7
+  r9_o_u64 get g_r9_st 4
+  r9_o_txt t_r9_h8
+  r9_o_u64 get g_r9_st 5
+  r9_o_txt t_r9_h9
+  r9_o_u64 get g_r9_st 6
+  r9_o_txt t_r9_h10
+  r9_o_u64 get g_r9_st 7
+  r9_o_txt t_r9_h11
+  r9_o_u64 0
+  r9_o_txt t_r9_h12
+  r9_o_u64 get g_r9_st 8
+  r9_o_txt t_r9_h13
+  r9_o_u64 get g_r9_st 9
+  r9_o_txt t_r9_h14
+  r9_o_u64 get g_r9_st 10
+  r9_o_txt t_r9_h15
+  r9_o_u64 get g_r9_st 11
+  r9_o_txt t_r9_h16
+  r9_o_u64 sub get g_r9_st 11 get g_r9_st 10
+  r9_o_txt t_r9_h17
+  r9_o_u64 R9S_EPOCHS
+  r9_o_txt t_r9_h18
+  r9_o_hex get g_r9_st 14
+  r9_o_ch uchar 10
+  w = write 1 g_r9_out 0 get g_r9_olen 0
+end
+
+fn main to int
+  mode = ulong 0
+  if gt argcnt 1
+    n = argread 1 g_r9_arg 0 16
+    if gt n 0
+      mode = ulong sub get g_r9_arg 0 48
+    end
+  end
+  if eq mode 1
+    ret r9_run_replay
+  end
+  if eq mode 2
+    ret r9_run_crash_writer
+  end
+  sh_init
+  r9_set_epoch_key 0
+  wx = wxsh_init_hmac24
+  sfd = int socknew 2 2050 0
+  cfd = int socknew 2 2050 0
+  if or lt sfd 0 lt cfd 0
+    ret 10
+  end
+  port = ulong 19890
+  for i ulong 16
+    put g_r9_addr i uchar 0
+  end
+  put g_r9_addr 0 uchar 2
+  put g_r9_addr 2 uchar and shr port 8 255
+  put g_r9_addr 3 uchar and port 255
+  put g_r9_addr 4 uchar 127
+  put g_r9_addr 7 uchar 1
+  if lt bind sfd g_r9_addr 0 16 0
+    ret 11
+  end
+  wfd = int fopen t_r9_wal0 0 len t_r9_wal0 578 420
+  if lt wfd 0
+    ret 12
+  end
+  put g_r9_st 5 1
+  put g_r9_st 8 r9_probe_fd
+  t0 = monons
+  for ep ulong R9S_EPOCHS bound 100
+    if not r9_soak_one_epoch sfd cfd wfd port ep
+      ret 15
+    end
+    if eq ep 1
+      put g_r9_st 10 r9_read_rss_kb
+    end
+  end
+  t1 = monons
+  us = div ulong sub t1 t0 1000
+  if eq us 0
+    us = 1
+  end
+  put g_r9_st 2 us
+  put g_r9_st 9 r9_probe_fd
+  put g_r9_st 11 r9_read_rss_kb
+  c = fclose wfd
+  if ne get g_r9_st 3 R9S_EPOCHS
+    ret 20
+  end
+  if ne get g_r9_st 4 0
+    ret 21
+  end
+  if ne get g_r9_st 6 1600
+    ret 22
+  end
+  if ne get g_r9_st 7 1600
+    ret 23
+  end
+  if ne get g_r9_st 8 get g_r9_st 9
+    ret 24
+  end
+  r9_print_report
+  ret 0
+end

@@ -1,0 +1,721 @@
+note omega-shield/om/shield_main.om: omega-shield CLI, live packet filter, and benchmark runner
+note Modes:
+note   omega-shield --bench <corpus_file>   : 200k-pkt DFA + Forensic Chain + p50/p99/max + ReDoS + execpure
+note   omega-shield --redos                 : O(N) ReDoS adversarial ladder (N=16..4096)
+note   omega-shield --execpure-bench        : cold compile+execpure, warm-ELF execpure, OMEGA-MEMO hit
+note   omega-shield --inspect               : live framed L4+L7 packet filter over stdin
+
+text tm_usage "usage: omega-shield --bench <corpus.bin> | --redos | --execpure-bench | --inspect\n"
+text tm_flag_b "--bench"
+text tm_flag_r "--redos"
+text tm_flag_e "--execpure-bench"
+text tm_flag_i "--inspect"
+text tm_err_open "ERROR: cannot open corpus file\n"
+
+text tm_k_states "DFA_STATES="
+text tm_k_total "TOTAL_PKTS="
+text tm_k_allow "ALLOW_PKTS="
+text tm_k_drop "DROP_PKTS="
+text tm_k_dfa_ns "DFA_ONLY_TOTAL_NS="
+text tm_k_dfa_pps "DFA_ONLY_PKTS_PER_SEC="
+text tm_k_dfa_avg "DFA_ONLY_AVG_NS="
+text tm_k_full_ns "FULL_CHAIN_TOTAL_NS="
+text tm_k_full_pps "FULL_CHAIN_PKTS_PER_SEC="
+text tm_k_full_avg "FULL_CHAIN_AVG_NS="
+text tm_k_lat_p50 "LAT_DFA_P50_NS="
+text tm_k_lat_p99 "LAT_DFA_P99_NS="
+text tm_k_lat_p999 "LAT_DFA_P999_NS="
+text tm_k_lat_max "LAT_DFA_MAX_NS="
+text tm_k_lat_over "LAT_DFA_OVER65K="
+text tm_k_flat_p50 "LAT_FULL_P50_NS="
+text tm_k_flat_p99 "LAT_FULL_P99_NS="
+text tm_k_flat_p999 "LAT_FULL_P999_NS="
+text tm_k_flat_max "LAT_FULL_MAX_NS="
+text tm_k_fc_cnt "FORENSIC_CHAIN_LEN="
+text tm_k_fc_log "FORENSIC_LOG_STORED="
+text tm_k_fc_ver "FORENSIC_VERIFY_RC="
+text tm_k_fc_vns "FORENSIC_VERIFY_NS="
+text tm_k_fc_head "FORENSIC_HEAD_SHA256="
+text tm_k_vsha "VERDICT_SHA256="
+text tm_k_rprefix "RULE_"
+text tm_k_eq "="
+
+text tm_redos_h "REDOS_N="
+text tm_redos_rc " RC="
+text tm_redos_ns " AVG_NS="
+
+text tm_ep_cold "EXECPURE_COLD_COMPILE_RUN_NS="
+text tm_ep_comp "EXECPURE_COMPILE_ONLY_NS="
+text tm_ep_warm "EXECPURE_WARM_ELF_RUN_NS="
+text tm_ep_memo "OMEGA_MEMO_HIT_NS="
+text tm_ep_bin "CUSTOM_RULE_ELF_BYTES="
+text tm_ep_hostile_f "HOSTILE_FOPEN_RC="
+text tm_ep_hostile_s "HOSTILE_SOCK_RC="
+
+text tm_rule_benign "om2\nfn main to int\nbuf = new uchar 256 0\nn = read int 0 buf ulong 0 ulong 256\nif le n long 0\nret int 0\nend\ni = ulong 0\nlim = ulong n\nwhile lt i lim bound 256\nif eq get buf i uchar 88\nif lt add i ulong 4 lim\nif eq get buf add i ulong 1 uchar 45\nif eq get buf add i ulong 2 uchar 69\nif eq get buf add i ulong 3 uchar 86\nret int 1\nend\nend\nend\nend\nend\ni = add i ulong 1\nend\nret int 0\nend\n"
+text tm_rule_fopen "om2\ntext p \"/etc/passwd\"\nfn main to int\nfd = fopen p ulong 0 len p int 0 int 0\nif ge fd long 0\nret int 0\nend\ne = sub long 0 fd\nif gt e long 125\nret int 125\nend\nret int e\nend\n"
+text tm_rule_sock "om2\nfn main to int\ns = socknew int 2 int 1 int 0\nif ge s long 0\nret int 0\nend\ne = sub long 0 s\nif gt e long 125\nret int 125\nend\nret int e\nend\n"
+text tm_ep_pkt "GET /api/v1/admin HTTP/1.1\nHost: waf.local\nX-EVIL: 1\n\n"
+text tm_redos_pre "GET /api/search?q="
+text tm_redos_suf "! HTTP/1.1\nHost: waf.local\n\n"
+
+global arg_buf uchar 256
+global fpath_buf uchar 256
+global fpath_len ulong 1
+global rdr_hdr uchar 8
+
+fn arg_eq_text a view uchar * alen ulong b view uchar * to bool
+blen = len b
+if ne alen blen
+ret false
+end
+i = ulong 0
+while lt i blen bound 64
+if ne get a i get b i
+ret false
+end
+i = add i ulong 1
+end
+ret true
+end
+
+fn read_exact_hdr fd int n ulong to bool
+got = ulong 0
+while lt got n bound 64
+k = read fd rdr_hdr got sub n got
+if le k long 0
+ret false
+end
+got = add got ulong k
+end
+ret true
+end
+
+fn read_exact_rx fd int off ulong n ulong to bool
+got = ulong 0
+while lt got n bound 4096
+k = read fd rx_slab add off got sub n got
+if le k long 0
+ret false
+end
+got = add got ulong k
+end
+ret true
+end
+
+fn rd_u32_le_hdr off ulong to ulong
+b0 = ulong get rdr_hdr off
+b1 = shl ulong get rdr_hdr add off ulong 1 ulong 8
+b2 = shl ulong get rdr_hdr add off ulong 2 ulong 16
+b3 = shl ulong get rdr_hdr add off ulong 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+fn rd_u32_le_rx off ulong to ulong
+b0 = ulong get rx_slab off
+b1 = shl ulong get rx_slab add off ulong 1 ulong 8
+b2 = shl ulong get rx_slab add off ulong 2 ulong 16
+b3 = shl ulong get rx_slab add off ulong 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+fn stats_reset to void
+put st_total 0 ulong 0
+put st_allow 0 ulong 0
+put st_drop 0 ulong 0
+for i ulong 64
+put st_rule_cnt i ulong 0
+end
+end
+
+fn lat_reset to void
+i = ulong 0
+while lt i SHIELD_HIST_CAP bound 65536
+put st_lat_hist i ulong 0
+i = add i ulong 1
+end
+put st_lat_over 0 ulong 0
+put st_lat_max 0 ulong 0
+put st_lat_sum 0 ulong 0
+put st_lat_cnt 0 ulong 0
+end
+
+fn lat_record dt ulong to void
+put st_lat_cnt 0 add get st_lat_cnt 0 ulong 1
+put st_lat_sum 0 add get st_lat_sum 0 dt
+if gt dt get st_lat_max 0
+put st_lat_max 0 dt
+end
+if lt dt SHIELD_HIST_CAP
+put st_lat_hist dt add get st_lat_hist dt ulong 1
+else
+put st_lat_over 0 add get st_lat_over 0 ulong 1
+end
+end
+
+fn lat_percentile num ulong den ulong to ulong
+tot = get st_lat_cnt 0
+if eq tot ulong 0
+ret ulong 0
+end
+target = div mul tot num den
+if eq target ulong 0
+target = ulong 1
+end
+acc = ulong 0
+i = ulong 0
+while lt i SHIELD_HIST_CAP bound 65536
+acc = add acc get st_lat_hist i
+if ge acc target
+ret i
+end
+i = add i ulong 1
+end
+ret get st_lat_max 0
+end
+
+fn load_batch_from_fd fd int max_pkts ulong to ulong
+off = ulong 0
+cnt = ulong 0
+while lt cnt max_pkts bound 65536
+if not read_exact_hdr fd ulong 4
+break
+end
+flen = rd_u32_le_hdr ulong 0
+need = add ulong 4 flen
+if gt add off need SHIELD_RX_CAP
+sk = fseek fd long -4 int 1
+break
+end
+put rx_slab off get rdr_hdr 0
+put rx_slab add off ulong 1 get rdr_hdr 1
+put rx_slab add off ulong 2 get rdr_hdr 2
+put rx_slab add off ulong 3 get rdr_hdr 3
+if gt flen ulong 0
+if not read_exact_rx fd add off ulong 4 flen
+break
+end
+end
+off = add off need
+cnt = add cnt ulong 1
+end
+put st_rx_len 0 off
+ret cnt
+end
+
+fn run_batch_tp nb ulong do_chain bool pkt_base ulong to ulong
+off = ulong 0
+t0 = long monons
+j = ulong 0
+while lt j nb bound 50000
+flen = rd_u32_le_rx off
+poff = add off ulong 4
+r = shield_inspect_slab poff flen
+if do_chain
+if ne r ulong 0
+fc_record_slab poff flen r
+end
+end
+idx = add pkt_base j
+if lt idx SHIELD_PKT_CAP
+put st_verdicts idx uchar r
+end
+if eq r ulong 0
+put st_allow 0 add get st_allow 0 ulong 1
+else
+put st_drop 0 add get st_drop 0 ulong 1
+end
+if lt r ulong 64
+put st_rule_cnt r add get st_rule_cnt r ulong 1
+end
+off = add poff flen
+j = add j ulong 1
+end
+t1 = long monons
+if gt t1 t0
+ret ulong sub t1 t0
+end
+ret ulong 0
+end
+
+fn run_batch_lat nb ulong do_chain bool to ulong
+off = ulong 0
+t0 = long monons
+j = ulong 0
+while lt j nb bound 50000
+flen = rd_u32_le_rx off
+poff = add off ulong 4
+tp0 = long monons
+r = shield_inspect_slab poff flen
+if do_chain
+if ne r ulong 0
+fc_record_slab poff flen r
+end
+end
+tp1 = long monons
+if gt tp1 tp0
+lat_record ulong sub tp1 tp0
+else
+lat_record ulong 0
+end
+off = add poff flen
+j = add j ulong 1
+end
+t1 = long monons
+if gt t1 t0
+ret ulong sub t1 t0
+end
+ret ulong 0
+end
+
+note Run one pass over corpus file: mode 0=DFA throughput, 1=DFA+Chain throughput, 2=DFA per-pkt lat, 3=DFA+Chain per-pkt lat
+fn run_corpus_pass mode ulong to ulong
+fd = fopen fpath_buf ulong 0 get fpath_len 0 int 0 int 0
+if lt fd long 0
+ret ulong 0
+end
+if eq mode ulong 0
+stats_reset
+end
+if eq mode ulong 1
+stats_reset
+fc_reset
+end
+if ge mode ulong 2
+lat_reset
+if eq mode ulong 3
+fc_reset
+end
+end
+tot_ns = ulong 0
+pkt_idx = ulong 0
+batch = ulong 0
+while lt batch ulong 32 bound 32
+nb = load_batch_from_fd int fd ulong 50000
+if eq nb ulong 0
+break
+end
+bns = ulong 0
+if lt mode ulong 2
+bns = run_batch_tp nb eq mode ulong 1 pkt_idx
+else
+bns = run_batch_lat nb eq mode ulong 3
+end
+tot_ns = add tot_ns bns
+pkt_idx = add pkt_idx nb
+batch = add batch ulong 1
+end
+if lt mode ulong 2
+put st_total 0 pkt_idx
+end
+x = fclose int fd
+ret tot_ns
+end
+
+fn build_redos_pkt n_as ulong to ulong
+note 16-byte valid L4 TCP ACK header to port 80
+put rx_slab 0 uchar 10
+put rx_slab 1 uchar 0
+put rx_slab 2 uchar 0
+put rx_slab 3 uchar 1
+put rx_slab 4 uchar 10
+put rx_slab 5 uchar 0
+put rx_slab 6 uchar 2
+put rx_slab 7 uchar 80
+put rx_slab 8 uchar 192
+put rx_slab 9 uchar 1
+put rx_slab 10 uchar 0
+put rx_slab 11 uchar 80
+put rx_slab 12 uchar 6
+put rx_slab 13 uchar 24
+p = ulong 16
+npre = len tm_redos_pre
+for i ulong npre bound 32
+put rx_slab p get tm_redos_pre i
+p = add p ulong 1
+end
+k = ulong 0
+while lt k n_as bound 4096
+put rx_slab p uchar 97
+p = add p ulong 1
+k = add k ulong 1
+end
+nsuf = len tm_redos_suf
+for j ulong nsuf bound 64
+put rx_slab p get tm_redos_suf j
+p = add p ulong 1
+end
+plen = sub p ulong 16
+put rx_slab 14 uchar and shr plen ulong 8 ulong 255
+put rx_slab 15 uchar and plen ulong 255
+ret p
+end
+
+fn bench_redos_one n_as ulong reps ulong to void
+flen = build_redos_pkt n_as
+rc = ulong 0
+t0 = long monons
+i = ulong 0
+while lt i reps bound 10000
+rc = shield_inspect_slab ulong 0 flen
+i = add i ulong 1
+end
+dt = sub long monons t0
+if lt dt long 1
+dt = long 1
+end
+avg = div ulong dt reps
+ob_str tm_redos_h
+ob_u64 n_as
+ob_str tm_redos_rc
+ob_u64 rc
+ob_str tm_redos_ns
+ob_u64 avg
+ob_nl
+end
+
+fn run_redos_suite to void
+bench_redos_one ulong 16 ulong 2000
+bench_redos_one ulong 20 ulong 2000
+bench_redos_one ulong 22 ulong 2000
+bench_redos_one ulong 24 ulong 2000
+bench_redos_one ulong 26 ulong 2000
+bench_redos_one ulong 28 ulong 2000
+bench_redos_one ulong 64 ulong 2000
+bench_redos_one ulong 256 ulong 2000
+bench_redos_one ulong 1024 ulong 1000
+bench_redos_one ulong 4096 ulong 500
+end
+
+fn ep_bench_cold to void
+t0 = long monons
+csum = ulong 0
+i = ulong 0
+while lt i ulong 10 bound 10
+rc1 = ep_eval_custom_rule false
+csum = add csum get ep_last_comp_ns 0
+i = add i ulong 1
+end
+dt = sub long monons t0
+if lt dt long 1
+dt = long 1
+end
+ob_str tm_ep_bin
+ob_u64 get ep_last_bin_b 0
+ob_nl
+ob_str tm_ep_cold
+ob_u64 div ulong dt ulong 10
+ob_nl
+ob_str tm_ep_comp
+ob_u64 div csum ulong 10
+ob_nl
+end
+
+fn ep_bench_warm to void
+ep_make_paths
+crc = ep_compile_rule
+t1 = long monons
+j = ulong 0
+while lt j ulong 20 bound 20
+rcw = ep_run_bin_execpure
+j = add j ulong 1
+end
+dt = sub long monons t1
+if lt dt long 1
+dt = long 1
+end
+ep_cleanup_tmp
+ob_str tm_ep_warm
+ob_u64 div ulong dt ulong 20
+ob_nl
+end
+
+fn ep_bench_memo to void
+rcp = ep_eval_custom_rule true
+t2 = long monons
+k = ulong 0
+while lt k ulong 5000 bound 5000
+rcm = ep_eval_custom_rule true
+k = add k ulong 1
+end
+dt = sub long monons t2
+if lt dt long 1
+dt = long 1
+end
+ob_str tm_ep_memo
+ob_u64 div ulong dt ulong 5000
+ob_nl
+end
+
+fn ep_bench_hostile to void
+ep_set_rule tm_rule_fopen len tm_rule_fopen
+hf_rc = ep_eval_custom_rule false
+ob_str tm_ep_hostile_f
+ob_u64 get ep_last_rc 0
+ob_nl
+ep_set_rule tm_rule_sock len tm_rule_sock
+hs_rc = ep_eval_custom_rule false
+ob_str tm_ep_hostile_s
+ob_u64 get ep_last_rc 0
+ob_nl
+end
+
+fn run_execpure_suite to void
+ep_init
+ep_set_rule tm_rule_benign len tm_rule_benign
+ep_set_input tm_ep_pkt len tm_ep_pkt
+ep_bench_cold
+ep_bench_warm
+ep_bench_memo
+ep_bench_hostile
+end
+
+fn bench_emit_lat_dfa to void
+dlat_ns = run_corpus_pass ulong 2
+ob_str tm_k_lat_p50
+ob_u64 lat_percentile ulong 50 ulong 100
+ob_nl
+ob_str tm_k_lat_p99
+ob_u64 lat_percentile ulong 99 ulong 100
+ob_nl
+ob_str tm_k_lat_p999
+ob_u64 lat_percentile ulong 999 ulong 1000
+ob_nl
+ob_str tm_k_lat_max
+ob_u64 get st_lat_max 0
+ob_nl
+ob_str tm_k_lat_over
+ob_u64 get st_lat_over 0
+ob_nl
+end
+
+fn bench_emit_lat_full to void
+flat_ns = run_corpus_pass ulong 3
+ob_str tm_k_flat_p50
+ob_u64 lat_percentile ulong 50 ulong 100
+ob_nl
+ob_str tm_k_flat_p99
+ob_u64 lat_percentile ulong 99 ulong 100
+ob_nl
+ob_str tm_k_flat_p999
+ob_u64 lat_percentile ulong 999 ulong 1000
+ob_nl
+ob_str tm_k_flat_max
+ob_u64 get st_lat_max 0
+ob_nl
+end
+
+fn bench_emit_rules to void
+ridx = ulong 0
+while lt ridx ulong 64 bound 64
+rcnt = get st_rule_cnt ridx
+if gt rcnt ulong 0
+ob_str tm_k_rprefix
+ob_u64 ridx
+ob_str tm_k_eq
+ob_u64 rcnt
+ob_nl
+end
+ridx = add ridx ulong 1
+end
+end
+
+fn bench_emit_fc_verify to void
+tv0 = long monons
+vrc = fc_verify
+tv1 = long monons
+vns = ulong 0
+if gt tv1 tv0
+vns = ulong sub tv1 tv0
+end
+ob_str tm_k_fc_cnt
+ob_u64 get fc_cnt 0
+ob_nl
+ob_str tm_k_fc_log
+ob_u64 get fc_log_cnt 0
+ob_nl
+ob_str tm_k_fc_ver
+ob_u64 vrc
+ob_nl
+ob_str tm_k_fc_vns
+ob_u64 vns
+ob_nl
+fc_dig_to_hex_head
+ob_str tm_k_fc_head
+ob_hex64_fc
+ob_nl
+end
+
+fn run_full_bench to int
+dfa_ns = run_corpus_pass ulong 0
+full_ns = run_corpus_pass ulong 1
+tot = get st_total 0
+if eq tot ulong 0
+ob_str tm_err_open
+ob_flush int 2
+ret int 2
+end
+if eq dfa_ns ulong 0
+dfa_ns = ulong 1
+end
+if eq full_ns ulong 0
+full_ns = ulong 1
+end
+
+ob_reset
+ob_str tm_k_states
+ob_u64 get dfa_n 0
+ob_nl
+ob_str tm_k_total
+ob_u64 tot
+ob_nl
+ob_str tm_k_allow
+ob_u64 get st_allow 0
+ob_nl
+ob_str tm_k_drop
+ob_u64 get st_drop 0
+ob_nl
+ob_str tm_k_dfa_ns
+ob_u64 dfa_ns
+ob_nl
+ob_str tm_k_dfa_pps
+ob_u64 div mul tot ulong 1000000000 dfa_ns
+ob_nl
+ob_str tm_k_dfa_avg
+ob_u64 div dfa_ns tot
+ob_nl
+ob_str tm_k_full_ns
+ob_u64 full_ns
+ob_nl
+ob_str tm_k_full_pps
+ob_u64 div mul tot ulong 1000000000 full_ns
+ob_nl
+ob_str tm_k_full_avg
+ob_u64 div full_ns tot
+ob_nl
+bench_emit_fc_verify
+fc_verdict_sha_hex tot
+ob_str tm_k_vsha
+ob_hex64_fc
+ob_nl
+bench_emit_rules
+bench_emit_lat_dfa
+bench_emit_lat_full
+ob_flush int 1
+
+ob_reset
+run_redos_suite
+run_execpure_suite
+ob_flush int 1
+ret int 0
+end
+
+fn run_stdin_inspect to int
+stats_reset
+fc_reset
+tot = ulong 0
+while lt tot SHIELD_PKT_CAP bound 200000
+if not read_exact_hdr int 0 ulong 4
+break
+end
+flen = rd_u32_le_hdr ulong 0
+if gt flen ulong 8192
+ret int 3
+end
+got = ulong 0
+while lt got flen bound 8192
+k = read int 0 rx_slab got sub flen got
+if le k long 0
+break
+end
+got = add got ulong k
+end
+if ne got flen
+break
+end
+r = shield_inspect_slab ulong 0 flen
+if eq r ulong 0
+put st_allow 0 add get st_allow 0 ulong 1
+else
+put st_drop 0 add get st_drop 0 ulong 1
+fc_record_slab ulong 0 flen r
+end
+tot = add tot ulong 1
+end
+ob_reset
+ob_str tm_k_total
+ob_u64 tot
+ob_nl
+ob_str tm_k_allow
+ob_u64 get st_allow 0
+ob_nl
+ob_str tm_k_drop
+ob_u64 get st_drop 0
+ob_nl
+fc_dig_to_hex_head
+ob_str tm_k_fc_head
+ob_hex64_fc
+ob_nl
+ob_flush int 1
+ret int 0
+end
+
+fn main to int
+dfa_init
+ac = argcnt
+if lt ac long 2
+ob_reset
+ob_str tm_usage
+ob_flush int 2
+ret int 1
+end
+al = argread ulong 1 arg_buf ulong 0 ulong 256
+if le al long 0
+ob_reset
+ob_str tm_usage
+ob_flush int 2
+ret int 1
+end
+la = new uchar 256 0
+i = ulong 0
+while lt i ulong al bound 256
+put la i get arg_buf i
+i = add i ulong 1
+end
+if arg_eq_text la ulong al tm_flag_r
+ob_reset
+run_redos_suite
+ob_flush int 1
+ret int 0
+end
+if arg_eq_text la ulong al tm_flag_e
+ob_reset
+run_execpure_suite
+ob_flush int 1
+ret int 0
+end
+if arg_eq_text la ulong al tm_flag_i
+ret run_stdin_inspect
+end
+if arg_eq_text la ulong al tm_flag_b
+if lt ac long 3
+ob_reset
+ob_str tm_usage
+ob_flush int 2
+ret int 1
+end
+pl = argread ulong 2 fpath_buf ulong 0 ulong 256
+if le pl long 0
+ob_reset
+ob_str tm_usage
+ob_flush int 2
+ret int 1
+end
+put fpath_len 0 ulong pl
+ret run_full_bench
+end
+ob_reset
+ob_str tm_usage
+ob_flush int 2
+ret int 1
+end

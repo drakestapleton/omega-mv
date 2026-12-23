@@ -1,0 +1,454 @@
+om2
+note SPDX-License-Identifier: Apache-2.0
+note 00_io_sha256.om: Zero-allocation buffered I/O, streaming FIPS 180-4 SHA-256,
+note first50/last50 capture, fixed-point formatters, and strict CLI parsing.
+
+const OUTBUF_CAP ulong 65536
+const STRBUF_CAP ulong 65536
+
+global outBuf uchar 65536
+global outPos ulong 1
+global strBuf uchar 65536
+global strLen ulong 1
+
+global shaK uint 64
+global shaS uint 8
+global shaW uint 64
+global shaBlk uchar 64
+global shaDig uchar 32
+global shaPos ulong 1
+global shaCnt ulong 1
+
+note Streaming digit capture state (for arbitrary-length Fibonacci / Pi / e up to 209M+ digits)
+global capFirst uchar 64
+global capLast uchar 64
+global capFirstN ulong 1
+global capLastPos ulong 1
+global capTotal ulong 1
+global capRaw ulong 1
+
+global argBuf uchar 64
+global fmtTmp uchar 24
+
+text hexChars "0123456789abcdef"
+text shaKHex "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+text tNl "\n"
+text tTab "\t"
+
+fn writeAllFd fd int s view uchar * to void
+pos = ulong 0
+n = len s
+while lt pos n bound 65536
+k = write fd s pos sub n pos
+if le k 0
+ret
+end
+pos = add pos ulong k
+end
+end
+
+fn printStr s view uchar * to void
+writeAllFd 1 s
+end
+
+fn printErr s view uchar * to void
+writeAllFd 2 s
+end
+
+fn outFlush to void
+n = get outPos 0
+if eq n 0
+ret
+end
+pos = ulong 0
+while lt pos n bound 65536
+k = write 1 outBuf pos sub n pos
+if le k 0
+break
+end
+pos = add pos ulong k
+end
+put outPos 0 0
+end
+
+fn outPutByte c uchar to void
+p = get outPos 0
+put outBuf p c
+p = add p 1
+put outPos 0 p
+if ge p OUTBUF_CAP
+outFlush
+end
+end
+
+fn writeStrBufAll to void
+n = get strLen 0
+pos = ulong 0
+while lt pos n bound 65536
+k = write 1 strBuf pos sub n pos
+if le k 0
+ret
+end
+pos = add pos ulong k
+end
+end
+
+fn fmtUlongIntoTmp v ulong to ulong
+p = ulong 24
+x = v
+while true bound 24
+p = sub p 1
+put fmtTmp p uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+ret p
+end
+
+fn printUlong v ulong to void
+p = fmtUlongIntoTmp v
+k = write 1 fmtTmp p sub 24 p
+end
+
+note strBuf helpers (used for Yang-Mills canonical TSV table)
+fn sbReset to void
+put strLen 0 0
+end
+
+fn sbPutByte c uchar to void
+p = get strLen 0
+if ge p STRBUF_CAP
+trap 3
+end
+put strBuf p c
+put strLen 0 add p 1
+end
+
+fn sbAppendText s view uchar * to void
+n = len s
+p = get strLen 0
+if gt add p n STRBUF_CAP
+trap 3
+end
+for i ulong n bound 4096
+put strBuf add p i get s i
+end
+put strLen 0 add p n
+end
+
+fn sbAppendUlong v ulong to void
+p = fmtUlongIntoTmp v
+while lt p 24 bound 24
+sbPutByte get fmtTmp p
+p = add p 1
+end
+end
+
+note Append fixed-point value (scaled by 2^28) with 6 decimal digits (rnd: 0=floor, 134217728=nearest, 268435455=ceil)
+fn sbAppendFixed6Mode v long rnd ulong to void
+b = new uchar 6 48
+x = v
+if lt x 0
+sbPutByte uchar 45
+x = sub 0 x
+end
+sc = div add mul ulong x 1000000 rnd 268435456
+sbAppendUlong div sc 1000000
+sbPutByte uchar 46
+sc = rem sc 1000000
+p = ulong 6
+while gt p 0 bound 6
+p = sub p 1
+put b p uchar add 48 rem sc 10
+sc = div sc 10
+end
+for i ulong 6
+sbPutByte get b i
+end
+end
+
+note =========================================================================
+note Streaming FIPS 180-4 SHA-256 (supports arbitrary gigabyte streams, 0 heap)
+note =========================================================================
+
+fn shaBegin to void
+for i ulong 64
+w = uint 0
+base = mul i 8
+for j ulong 8
+c = get shaKHex add base j
+nib = uint sub c 87
+if le c 57
+nib = uint sub c 48
+end
+w = or shl w 4 nib
+end
+put shaK i w
+end
+put shaS 0 0x6a09e667
+put shaS 1 0xbb67ae85
+put shaS 2 0x3c6ef372
+put shaS 3 0xa54ff53a
+put shaS 4 0x510e527f
+put shaS 5 0x9b05688c
+put shaS 6 0x1f83d9ab
+put shaS 7 0x5be0cd19
+put shaPos 0 0
+put shaCnt 0 0
+end
+
+fn shaRounds to void
+a = get shaS 0
+b = get shaS 1
+c = get shaS 2
+d = get shaS 3
+e = get shaS 4
+f = get shaS 5
+g = get shaS 6
+h = get shaS 7
+t = uint 0
+for i ulong 64
+h = add h get shaK i
+h = add h get shaW i
+t = xor rotr e 6 rotr e 11
+t = xor t rotr e 25
+h = add h t
+h = add h xor g and e xor f g
+d = add d h
+t = xor rotr a 2 rotr a 13
+t = xor t rotr a 22
+h = add h t
+t = and c or a b
+h = add h or and a b t
+t = h
+h = g
+g = f
+f = e
+e = d
+d = c
+c = b
+b = a
+a = t
+end
+put shaS 0 add get shaS 0 a
+put shaS 1 add get shaS 1 b
+put shaS 2 add get shaS 2 c
+put shaS 3 add get shaS 3 d
+put shaS 4 add get shaS 4 e
+put shaS 5 add get shaS 5 f
+put shaS 6 add get shaS 6 g
+put shaS 7 add get shaS 7 h
+end
+
+fn shaCompressBlk to void
+for i ulong 16
+q = mul i 4
+x = uint get shaBlk q
+x = or shl x 8 uint get shaBlk add q 1
+x = or shl x 8 uint get shaBlk add q 2
+x = or shl x 8 uint get shaBlk add q 3
+put shaW i x
+end
+for j ulong 48
+x = get shaW add j 1
+y = get shaW add j 14
+s0 = xor xor rotr x 7 rotr x 18 shr x 3
+s1 = xor xor rotr y 17 rotr y 19 shr y 10
+put shaW add j 16 add add get shaW j get shaW add j 9 add s0 s1
+end
+shaRounds
+end
+
+fn shaFeedByte c uchar to void
+p = get shaPos 0
+put shaBlk p c
+p = add p 1
+put shaCnt 0 add get shaCnt 0 1
+if eq p 64
+shaCompressBlk
+put shaPos 0 0
+else
+put shaPos 0 p
+end
+end
+
+fn shaFinish to void
+p = get shaPos 0
+n = get shaCnt 0
+put shaBlk p 0x80
+p = add p 1
+while lt p 64 bound 64
+put shaBlk p 0
+p = add p 1
+end
+remLen = and n 63
+if ge remLen 56
+shaCompressBlk
+for z ulong 64
+put shaBlk z 0
+end
+end
+bits = shl n 3
+for k ulong 8
+put shaBlk sub 63 k uchar and shr bits mul k 8 0xff
+end
+shaCompressBlk
+for i ulong 8
+v = ulong get shaS i
+put shaDig mul i 4 uchar and shr v 24 0xff
+put shaDig add mul i 4 1 uchar and shr v 16 0xff
+put shaDig add mul i 4 2 uchar and shr v 8 0xff
+put shaDig add mul i 4 3 uchar and v 0xff
+end
+end
+
+fn shaHashStrBuf to void
+shaBegin
+n = get strLen 0
+for i ulong n bound 65536
+shaFeedByte get strBuf i
+end
+shaFinish
+end
+
+fn printShaHex to void
+h = new uchar 64 0
+for i ulong 32
+b = ulong get shaDig i
+put h mul i 2 get hexChars shr b 4
+put h add mul i 2 1 get hexChars and b 15
+end
+k = write 1 h 0 64
+end
+
+note =========================================================================
+note Streaming digit sink: feeds SHA-256 + captures first50/last50 + optional --raw
+note =========================================================================
+
+fn sinkBegin isRaw ulong to void
+shaBegin
+put capFirstN 0 0
+put capLastPos 0 0
+put capTotal 0 0
+put capRaw 0 isRaw
+put outPos 0 0
+end
+
+fn sinkByte c uchar to void
+shaFeedByte c
+fn0 = get capFirstN 0
+if lt fn0 52
+put capFirst fn0 c
+put capFirstN 0 add fn0 1
+end
+lp = get capLastPos 0
+put capLast lp c
+lp = add lp 1
+if eq lp 50
+lp = ulong 0
+end
+put capLastPos 0 lp
+put capTotal 0 add get capTotal 0 1
+if ne get capRaw 0 0
+outPutByte c
+end
+end
+
+fn sinkUlong v ulong to void
+p = fmtUlongIntoTmp v
+while lt p 24 bound 24
+sinkByte get fmtTmp p
+p = add p 1
+end
+end
+
+fn sinkPadN v ulong cnt ulong to void
+b = new uchar 9 48
+p = ulong 9
+x = v
+while gt p 0 bound 9
+p = sub p 1
+put b p uchar add 48 rem x 10
+x = div x 10
+end
+for i ulong cnt bound 9
+sinkByte get b i
+end
+end
+
+fn sinkPrintFirst maxLen ulong to void
+n = get capFirstN 0
+if gt n maxLen
+n = maxLen
+end
+if gt n 0
+k = write 1 capFirst 0 n
+end
+end
+
+fn sinkPrintLast maxLen ulong to void
+tot = get capTotal 0
+n = maxLen
+if lt tot n
+n = tot
+end
+if eq n 0
+ret
+end
+if lt tot 50
+k = write 1 capLast 0 tot
+ret
+end
+lp = get capLastPos 0
+if lt lp 50
+k1 = write 1 capLast lp sub 50 lp
+end
+if gt lp 0
+k2 = write 1 capLast 0 lp
+end
+end
+
+note =========================================================================
+note CLI argument matching and strict unsigned decimal integer parsing
+note =========================================================================
+
+fn argEq bufLen ulong target view uchar * to bool
+if ne bufLen len target
+ret false
+end
+for i ulong bufLen bound 64
+if ne get argBuf i get target i
+ret false
+end
+end
+ret true
+end
+
+note Parse strict non-negative decimal integer in argBuf[0..n-1].
+note Returns -1 on empty, non-digit, leading sign, or overflow > 2,000,000,000.
+fn parseStrictUint n ulong to long
+if eq n 0
+ret neg long 1
+end
+if gt n 10
+ret neg long 1
+end
+acc = ulong 0
+for i ulong n bound 16
+c = get argBuf i
+if lt c 48
+ret neg long 1
+end
+if gt c 57
+ret neg long 1
+end
+d = ulong sub c 48
+acc = add mul acc 10 d
+if gt acc 2000000000
+ret neg long 1
+end
+end
+ret long acc
+end

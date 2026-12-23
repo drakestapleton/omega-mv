@@ -1,0 +1,166 @@
+note omega-lockstep/om/ls_sim.om: Bit-exact 32-entity multiplayer game loop + OLS1 proof generator & verifier
+note Zero floats, zero kernel driver, zero rootkit, 100% identical across Apple Silicon / ARM64 / x86_64
+
+fn ls_init_match seed ulong to void
+s = xor seed ulong 0x9e3779b97f4a7c15
+for i ulong 32
+s = add mul s ulong 6364136223846793005 ulong 1442695040888963407
+put ent_x i sub long and shr s ulong 16 ulong 1023 long 512
+put ent_y i sub long and shr s ulong 26 ulong 1023 long 512
+put ent_rx i long 0
+put ent_ry i long 0
+put ent_vx i sub long and shr s ulong 36 ulong 63 long 32
+put ent_vy i sub long and shr s ulong 42 ulong 63 long 32
+end
+for m ulong 16
+put mat_a m long 0
+put mat_b m long 0
+end
+put mat_a 0 long 1
+put mat_a 5 long 1
+put mat_a 10 long 1
+put mat_a 15 long 1
+put mat_b 0 long 1
+put mat_b 5 long 1
+put mat_b 10 long 1
+put mat_b 15 long 1
+end
+
+note Step 1 deterministic game tick (cheat_mode: 0=legit, 1=speedhack, 2=teleport, 3=carry_drift)
+fn ls_step_tick tick ulong cheat_mode ulong to void
+for i ulong 32
+vx = get ent_vx i
+vy = get ent_vy i
+if and eq cheat_mode ulong 1 and eq i ulong 0 eq tick ulong 30
+vx = add vx long 1
+end
+if and eq cheat_mode ulong 3 and eq i ulong 0 eq tick ulong 30
+put ent_rx 0 long 0
+end
+ls_carry_pos_x i vx
+ls_carry_pos_y i vy
+if and eq cheat_mode ulong 2 and eq i ulong 0 eq tick ulong 30
+put ent_x 0 add get ent_x 0 long 1
+end
+note Arena wall bounce: [-1000..+1000]
+if or gt get ent_x i long 1000 lt get ent_x i long -1000
+put ent_vx i sub long 0 vx
+end
+if or gt get ent_y i long 1000 lt get ent_y i long -1000
+put ent_vy i sub long 0 vy
+end
+end
+note Update 4x4 world transform via Refinery Track 1 Strassen-49
+put mat_b 3 get ent_x 0
+put mat_b 7 get ent_y 0
+put mat_b 11 long tick
+ls_strassen_4x4
+for m ulong 16
+put mat_a m get mat_c m
+end
+end
+
+fn ls_hash_state to void
+ctx = new ulong 40 0
+blk = new uchar 48 0
+dig = new uchar 32 0
+sha256_init ctx
+for i ulong 32
+v0 = bitcast ulong get ent_x i
+v1 = bitcast ulong get ent_y i
+for b ulong 8
+put blk b uchar and shr v0 mul b ulong 8 ulong 255
+put blk add ulong 8 b uchar and shr v1 mul b ulong 8 ulong 255
+end
+v0 = bitcast ulong get ent_vx i
+v1 = bitcast ulong get ent_vy i
+for b ulong 8
+put blk add ulong 16 b uchar and shr v0 mul b ulong 8 ulong 255
+put blk add ulong 24 b uchar and shr v1 mul b ulong 8 ulong 255
+end
+v0 = bitcast ulong get ent_rx i
+v1 = bitcast ulong get ent_ry i
+for b ulong 8
+put blk add ulong 32 b uchar and shr v0 mul b ulong 8 ulong 255
+put blk add ulong 40 b uchar and shr v1 mul b ulong 8 ulong 255
+end
+sha256_update ctx blk
+end
+sha256_final ctx dig
+for j ulong 32
+put state_sha j get dig j
+end
+end
+
+fn ls_accum_pq to void
+x0 = and bitcast ulong get ent_x 0 ulong 65535
+y0 = and bitcast ulong get ent_y 0 ulong 65535
+d = ref_mldsa_reduce add mul get commit_out 0 ulong 257 add x0 y0
+k = ref_mlkem_barrett add mul get commit_out 1 ulong 131 add and x0 ulong 255 and y0 ulong 255
+put commit_out 0 d
+put commit_out 1 k
+end
+
+note Run N ticks, compute Refinery Track 2 (ML-DSA 8380417 + ML-KEM 3329) & SHA-256 commitments
+fn ls_run_window seed ulong ticks ulong cheat_mode ulong to void
+ls_init_match seed
+put commit_out 0 ulong 1
+put commit_out 1 ulong 1
+t = ulong 0
+while lt t ticks bound 4096
+ls_step_tick t cheat_mode
+ls_accum_pq
+t = add t ulong 1
+end
+put commit_out 2 bitcast ulong get ent_x 0
+put commit_out 3 bitcast ulong get ent_y 0
+ls_hash_state
+end
+
+note Pack 88-byte OLS1 client execution proof into proof_buf[0..88]
+fn ls_pack_proof seed ulong ticks ulong to void
+put proof_buf 0 uchar 79
+put proof_buf 1 uchar 76
+put proof_buf 2 uchar 83
+put proof_buf 3 uchar 49
+put proof_buf 4 uchar 1
+put proof_buf 5 uchar 0
+put proof_buf 6 uchar 0
+put proof_buf 7 uchar 0
+ls_put_u64_proof ulong 8 seed
+ls_put_u64_proof ulong 16 ticks
+ls_put_u64_proof ulong 24 get commit_out 0
+ls_put_u64_proof ulong 32 get commit_out 1
+for i ulong 32
+put proof_buf add ulong 40 i get state_sha i
+end
+ls_put_u64_proof ulong 72 get commit_out 2
+ls_put_u64_proof ulong 80 get commit_out 3
+end
+
+note Server-side verifier: replays seed/ticks in pure legit mode and compares every byte of OLS1 proof
+note Returns 0 on VERIFIED_CLEAN, 1 on bad format, 2 on CHEAT_DETECTED
+fn ls_verify_proof_mem to ulong
+if or ne get read_buf 0 uchar 79 ne get read_buf 1 uchar 76
+ret ulong 1
+end
+if or ne get read_buf 2 uchar 83 ne get read_buf 3 uchar 49
+ret ulong 1
+end
+if ne ls_get_u32_read ulong 4 ulong 1
+ret ulong 1
+end
+seed = ls_get_u64_read ulong 8
+ticks = ls_get_u64_read ulong 16
+if or eq ticks ulong 0 gt ticks ulong 4096
+ret ulong 1
+end
+ls_run_window seed ticks ulong 0
+ls_pack_proof seed ticks
+for i ulong 88
+if ne get read_buf i get proof_buf i
+ret ulong 2
+end
+end
+ret ulong 0
+end

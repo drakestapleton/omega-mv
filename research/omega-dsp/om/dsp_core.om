@@ -1,0 +1,490 @@
+note omega-dsp/om/dsp_core.om: Pure seeded OM-2 Zero-Allocation Real-Time 48kHz Stereo DSP Engine
+note Fixed-point Q24 (1.0 = 16777216) 8-voice 2-op FM+Sub synthesizer, resonant 2-pole biquad LPF
+note with LFO sweep, stereo ping-pong delay line, cubic soft-clip mastering limiter, WAV writer,
+note and streaming FIPS 180-4 SHA-256 bounce verifier (via seed/ng/sha256.om).
+note Prefix: d_ (never collides with sh_ from sha256.om).
+
+const D_FS ulong 48000
+const D_BLK ulong 128
+const D_VOICES ulong 8
+const D_Q24 long 16777216
+const D_SINE_N ulong 1024
+const D_DLY_N ulong 16384
+const D_DLY_MASK ulong 16383
+const D_DLY_TAP_L ulong 9600
+const D_DLY_TAP_R ulong 14400
+const D_K_CUBIC long 2485513
+const D_CLIP_LIM long 25165824
+
+note Wavetable (1024-entry Q24 sine)
+global d_sine long 1024
+
+note 8-voice flat fixed-slot arrays (ZERO heap allocations)
+global d_vcph ulong 8
+global d_vcinc ulong 8
+global d_vmph ulong 8
+global d_vminc ulong 8
+global d_venv long 8
+global d_vdec long 8
+global d_vmod long 8
+global d_vpanl long 8
+global d_vpanr long 8
+
+note Sequencer note table (16 musical notes in C minor / D Dorian, uint32 phase inc at 48kHz)
+global d_notes ulong 16
+global d_seq_step ulong 1
+global d_buf_idx ulong 1
+
+note Stereo resonant biquad LPF state & coefficients (Q24)
+note Presets: 4 x 5 coeffs [b0, b1, b2, a1, a2]
+global d_bq_pre long 20
+global d_bq_c long 5
+global d_bq_sl long 4
+global d_bq_sr long 4
+
+note Stereo ping-pong delay line (16384 samples/ch = 341ms @ 48kHz)
+global d_dly_l long 16384
+global d_dly_r long 16384
+global d_dly_pos ulong 1
+global d_dly_lp long 2
+
+note Scratch block buffers (128 stereo frames = 512 bytes PCM16 LE)
+global d_blk_l long 128
+global d_blk_r long 128
+global d_pcm uchar 512
+global d_wav_hdr uchar 44
+
+note Streaming SHA-256 byte counter & anti-DCE rolling checksum
+global d_sha_bytes ulong 1
+global d_chk ulong 1
+
+note 9th-order Q24 quarter-wave sine polynomial over i in [0..256]
+fn d_sin_qtr i ulong to long
+  t = shl long i 16
+  t2 = shr mul t t 24
+  p = sub long 78547 shr mul t2 long 2692 24
+  p = sub long 1337020 shr mul t2 p 24
+  p = sub long 10837479 shr mul t2 p 24
+  p = sub long 26353589 shr mul t2 p 24
+  v = shr mul t p 24
+  if gt v D_Q24
+    ret D_Q24
+  end
+  ret v
+end
+
+fn d_init_notes to void
+  put d_notes 0 5852465
+  put d_notes 1 8768789
+  put d_notes 2 10427907
+  put d_notes 3 11704930
+  put d_notes 4 13138339
+  put d_notes 5 13919586
+  put d_notes 6 15624207
+  put d_notes 7 17537579
+  put d_notes 8 18580418
+  put d_notes 9 20855814
+  put d_notes 10 23409859
+  put d_notes 11 26276679
+  put d_notes 12 27839171
+  put d_notes 13 31248413
+  put d_notes 14 35075158
+  put d_notes 15 41711627
+end
+
+fn d_init_biquad_pre to void
+  note Biquad preset 0: fc=1200Hz Q=1.6
+  put d_bq_pre 0 98464
+  put d_bq_pre 1 196928
+  put d_bq_pre 2 98464
+  put d_bq_pre 3 -31596693
+  put d_bq_pre 4 15213333
+  note Biquad preset 1: fc=2200Hz Q=1.8
+  put d_bq_pre 5 320185
+  put d_bq_pre 6 640369
+  put d_bq_pre 7 320185
+  put d_bq_pre 8 -29820054
+  put d_bq_pre 9 14323576
+  note Biquad preset 2: fc=3600Hz Q=1.5
+  put d_bq_pre 10 794128
+  put d_bq_pre 11 1588256
+  put d_bq_pre 12 794128
+  put d_bq_pre 13 -25967545
+  put d_bq_pre 14 12366841
+  note Biquad preset 3: fc=5200Hz Q=1.2
+  put d_bq_pre 15 1481073
+  put d_bq_pre 16 2962146
+  put d_bq_pre 17 1481073
+  put d_bq_pre 18 -20659439
+  put d_bq_pre 19 9806514
+end
+
+fn d_init_tables to void
+  for i ulong 256
+    v = d_sin_qtr i
+    put d_sine i v
+    put d_sine sub 512 i v
+    put d_sine add 512 i neg v
+    if gt i 0
+      put d_sine sub 1024 i neg v
+    end
+  end
+  put d_sine 256 D_Q24
+  put d_sine 768 neg D_Q24
+  d_init_notes
+  d_init_biquad_pre
+end
+
+fn d_reset to void
+  d_init_tables
+  for v ulong 8
+    put d_vcph v 0
+    put d_vcinc v 0
+    put d_vmph v 0
+    put d_vminc v 0
+    put d_venv v 0
+    put d_vdec v 16775500
+    put d_vmod v 0
+    put d_vpanl v 11863283
+    put d_vpanr v 11863283
+  end
+  for i ulong 4
+    put d_bq_sl i 0
+    put d_bq_sr i 0
+  end
+  for i ulong 5
+    put d_bq_c i get d_bq_pre add 5 i
+  end
+  for i ulong D_DLY_N
+    put d_dly_l i 0
+    put d_dly_r i 0
+  end
+  put d_dly_pos 0 0
+  put d_dly_lp 0 0
+  put d_dly_lp 1 0
+  put d_seq_step 0 0
+  put d_buf_idx 0 0
+  put d_chk 0 14695981039346656037
+end
+
+fn d_trigger_voice v ulong note_idx ulong ratio ulong panl long panr long to void
+  inc = get d_notes and note_idx 15
+  put d_vcinc v inc
+  put d_vminc v and mul inc ratio 4294967295
+  put d_venv v 4400000
+  put d_vmod v 3800000
+  put d_vpanl v panl
+  put d_vpanr v panr
+  if lt v 2
+    put d_vdec v 16776650
+  else
+    put d_vdec v 16775600
+  end
+end
+
+note Musical deterministic sequencer: fires every 48 buffers (128ms = 16th note @ ~117 BPM)
+fn d_seq_tick bidx ulong to void
+  if ne rem bidx 48 0
+    ret
+  end
+  st = get d_seq_step 0
+  put d_seq_step 0 add st 1
+  m = rem st 16
+  if eq rem m 4 0
+    bn = ulong 0
+    if ge m 8
+      bn = ulong 2
+    end
+    if ge m 12
+      bn = ulong 1
+    end
+    d_trigger_voice 0 bn 2 12500000 12500000
+    d_trigger_voice 1 add bn 3 1 11000000 13000000
+  end
+  if eq rem m 8 0
+    d_trigger_voice 2 5 2 14000000 9500000
+    d_trigger_voice 3 7 3 9500000 14000000
+    d_trigger_voice 4 9 2 12500000 11000000
+  end
+  arp_v = add 5 rem m 3
+  arp_n = add 7 rem add mul m 3 2 9
+  if eq and m 1 1
+    d_trigger_voice arp_v arp_n 3 9000000 14500000
+  else
+    d_trigger_voice arp_v arp_n 3 14500000 9000000
+  end
+end
+
+note Smooth resonant biquad LFO sweep across the 4 stability-verified filter presets
+fn d_bq_blend base0 ulong frac long to void
+  invf = sub long 256 frac
+  for k ulong 5
+    t0 = mul get d_bq_pre add base0 k invf
+    t1 = mul get d_bq_pre add add base0 5 k frac
+    put d_bq_c k shr add t0 t1 8
+  end
+end
+
+fn d_update_biquad bidx ulong to void
+  ph = and bidx 511
+  if ge ph 256
+    ph = sub 511 ph
+  end
+  pos = mul ph 3
+  seg = div pos 256
+  if gt seg 2
+    seg = 2
+  end
+  d_bq_blend mul seg 5 long sub pos mul seg 256
+end
+
+note Linearly interpolated Q24 sine lookup from 32-bit phase accumulator
+fn d_sine_interp ph ulong to long
+  idx = and shr ph 22 1023
+  nxt = and add idx 1 1023
+  frac = long and shr ph 10 4095
+  s0 = get d_sine idx
+  s1 = get d_sine nxt
+  ret add s0 shr mul sub s1 s0 frac 12
+end
+
+note Cubic soft-clip mastering limiter: y = x - (4/27)*x^3 on [-1.5, 1.5]
+fn d_softclip x long to long
+  v = x
+  if gt v D_CLIP_LIM
+    v = D_CLIP_LIM
+  end
+  if lt v neg D_CLIP_LIM
+    v = neg D_CLIP_LIM
+  end
+  v2 = shr mul v v 24
+  v3 = shr mul v2 v 24
+  y = sub v shr mul D_K_CUBIC v3 24
+  if gt y D_Q24
+    y = D_Q24
+  end
+  if lt y neg D_Q24
+    y = neg D_Q24
+  end
+  ret y
+end
+
+note Render a single active voice across 128 samples (7 live locals, zero extra call overhead)
+fn d_render_one_voice v ulong to void
+  env = get d_venv v
+  if le env 256
+    ret
+  end
+  cph = get d_vcph v
+  mph = get d_vmph v
+  t = long 0
+  u = ulong 0
+  for s ulong D_BLK
+    mph = and add mph get d_vminc v 4294967295
+    t = shr mul d_sine_interp mph get d_vmod v 18
+    u = and add cph and ulong add t 4294967296 4294967295 4294967295
+    cph = and add cph get d_vcinc v 4294967295
+    t = sub shl long and shr cph 16 65535 9 16777216
+    t = add d_sine_interp u shr t 2
+    t = shr mul t env 24
+    put d_blk_l s add get d_blk_l s shr mul t get d_vpanl v 24
+    put d_blk_r s add get d_blk_r s shr mul t get d_vpanr v 24
+    env = shr mul env get d_vdec v 24
+  end
+  put d_vcph v cph
+  put d_vmph v mph
+  put d_venv v env
+end
+
+fn d_render_synth to void
+  for s ulong D_BLK
+    put d_blk_l s 0
+    put d_blk_r s 0
+  end
+  for v ulong D_VOICES
+    d_render_one_voice v
+  end
+end
+
+note Direct Form I stereo resonant biquad LPF (Q24), split L/R for low register pressure
+fn d_apply_biquad_l to void
+  lx1 = get d_bq_sl 0
+  lx2 = get d_bq_sl 1
+  ly1 = get d_bq_sl 2
+  ly2 = get d_bq_sl 3
+  for s ulong D_BLK
+    x0 = get d_blk_l s
+    acc = add mul get d_bq_c 0 x0 mul get d_bq_c 1 lx1
+    acc = add acc mul get d_bq_c 2 lx2
+    acc = sub acc mul get d_bq_c 3 ly1
+    acc = sub acc mul get d_bq_c 4 ly2
+    acc = shr acc 24
+    lx2 = lx1
+    lx1 = x0
+    ly2 = ly1
+    ly1 = acc
+    put d_blk_l s acc
+  end
+  put d_bq_sl 0 lx1
+  put d_bq_sl 1 lx2
+  put d_bq_sl 2 ly1
+  put d_bq_sl 3 ly2
+end
+
+fn d_apply_biquad_r to void
+  rx1 = get d_bq_sr 0
+  rx2 = get d_bq_sr 1
+  ry1 = get d_bq_sr 2
+  ry2 = get d_bq_sr 3
+  for s ulong D_BLK
+    x0 = get d_blk_r s
+    acc = add mul get d_bq_c 0 x0 mul get d_bq_c 1 rx1
+    acc = add acc mul get d_bq_c 2 rx2
+    acc = sub acc mul get d_bq_c 3 ry1
+    acc = sub acc mul get d_bq_c 4 ry2
+    acc = shr acc 24
+    rx2 = rx1
+    rx1 = x0
+    ry2 = ry1
+    ry1 = acc
+    put d_blk_r s acc
+  end
+  put d_bq_sr 0 rx1
+  put d_bq_sr 1 rx2
+  put d_bq_sr 2 ry1
+  put d_bq_sr 3 ry2
+end
+
+note Quantize and pack one stereo Q24 pair to d_pcm[4*s..4*s+4) and return packed u32 for checksum
+fn d_pcm_pack s ulong yl long yr long to ulong
+  sl = shr mul yl 32767 24
+  sr = shr mul yr 32767 24
+  ul = ulong 0
+  if lt sl 0
+    ul = ulong add sl 65536
+  else
+    ul = ulong sl
+  end
+  ur = ulong 0
+  if lt sr 0
+    ur = ulong add sr 65536
+  else
+    ur = ulong sr
+  end
+  put d_pcm mul s 4 uchar and ul 255
+  put d_pcm add mul s 4 1 uchar and shr ul 8 255
+  put d_pcm add mul s 4 2 uchar and ur 255
+  put d_pcm add mul s 4 3 uchar and shr ur 8 255
+  ret or ul shl ur 16
+end
+
+note Stereo ping-pong delay line + soft-clip limiter + 16-bit LE PCM output
+fn d_apply_delay_limit_pcm to void
+  wpos = get d_dly_pos 0
+  lpl = get d_dly_lp 0
+  lpr = get d_dly_lp 1
+  chk = get d_chk 0
+  rl = long 0
+  rr = long 0
+  for s ulong D_BLK
+    rl = get d_dly_l and sub add wpos D_DLY_N D_DLY_TAP_L D_DLY_MASK
+    rr = get d_dly_r and sub add wpos D_DLY_N D_DLY_TAP_R D_DLY_MASK
+    lpl = shr add mul lpl 11744051 mul rr 5033165 24
+    lpr = shr add mul lpr 11744051 mul rl 5033165 24
+    put d_dly_l wpos add get d_blk_l s shr mul lpl 6375342 24
+    put d_dly_r wpos add get d_blk_r s shr mul lpr 6375342 24
+    wpos = and add wpos 1 D_DLY_MASK
+    rl = d_softclip add get d_blk_l s shr mul rl 5033165 24
+    rr = d_softclip add get d_blk_r s shr mul rr 5033165 24
+    chk = mul xor chk d_pcm_pack s rl rr 1099511628211
+  end
+  put d_dly_pos 0 wpos
+  put d_dly_lp 0 lpl
+  put d_dly_lp 1 lpr
+  put d_chk 0 chk
+end
+
+note Render one complete 128-sample (2.667ms) stereo audio buffer
+fn d_render_block to void
+  bidx = get d_buf_idx 0
+  d_seq_tick bidx
+  d_update_biquad bidx
+  d_render_synth
+  d_apply_biquad_l
+  d_apply_biquad_r
+  d_apply_delay_limit_pcm
+  put d_buf_idx 0 add bidx 1
+end
+
+note Streaming FIPS 180-4 SHA-256 over 512-byte PCM blocks (using seed/ng/sha256.om)
+fn d_sha_begin to void
+  sh_init
+  for j ulong 8
+    put sh_h j get sh_k add j 64
+  end
+  put d_sha_bytes 0 0
+end
+
+fn d_sha_feed_pcm to void
+  for i ulong 512
+    put sh_dat i get d_pcm i
+  end
+  for b ulong 8
+    sh_blk 0 mul b 64
+  end
+  put d_sha_bytes 0 add get d_sha_bytes 0 512
+end
+
+fn d_sha_finish to void
+  for j ulong 64
+    put sh_pad j 0
+  end
+  put sh_pad 0 128
+  bits = mul get d_sha_bytes 0 8
+  for j ulong 8
+    put sh_pad sub 63 j uchar and shr bits mul j 8 255
+  end
+  sh_blk 1 0
+  sh_out
+end
+
+note Write 44-byte standard RIFF/WAVE header (48kHz, 16-bit LE, stereo)
+fn d_put_u32_hdr off ulong v ulong to void
+  put d_wav_hdr off uchar and v 255
+  put d_wav_hdr add off 1 uchar and shr v 8 255
+  put d_wav_hdr add off 2 uchar and shr v 16 255
+  put d_wav_hdr add off 3 uchar and shr v 24 255
+end
+
+fn d_put_u16_hdr off ulong v ulong to void
+  put d_wav_hdr off uchar and v 255
+  put d_wav_hdr add off 1 uchar and shr v 8 255
+end
+
+fn d_build_wav_hdr data_bytes ulong to void
+  put d_wav_hdr 0 82
+  put d_wav_hdr 1 73
+  put d_wav_hdr 2 70
+  put d_wav_hdr 3 70
+  d_put_u32_hdr 4 add data_bytes 36
+  put d_wav_hdr 8 87
+  put d_wav_hdr 9 65
+  put d_wav_hdr 10 86
+  put d_wav_hdr 11 69
+  put d_wav_hdr 12 102
+  put d_wav_hdr 13 109
+  put d_wav_hdr 14 116
+  put d_wav_hdr 15 32
+  d_put_u32_hdr 16 16
+  d_put_u16_hdr 20 1
+  d_put_u16_hdr 22 2
+  d_put_u32_hdr 24 48000
+  d_put_u32_hdr 28 192000
+  d_put_u16_hdr 32 4
+  d_put_u16_hdr 34 16
+  put d_wav_hdr 36 100
+  put d_wav_hdr 37 97
+  put d_wav_hdr 38 116
+  put d_wav_hdr 39 97
+  d_put_u32_hdr 40 data_bytes
+end

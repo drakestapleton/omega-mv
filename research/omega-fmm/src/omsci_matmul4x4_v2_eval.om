@@ -1,0 +1,1003 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_matmul4x4_v2_eval.om -- Frozen Rule v3 Evaluator (Exact 3-Core + GL_4(F_2)^3 Invariants)
+note Reads 1 selector byte ('0'=full 402-scheme audit, '1'=OMM4CHK1 for STRESS_RELABELED_R48[0], '2'=OMM4CHK1 for PROBE_AT47_2PLUS_R49[0])
+note followed by corpus.bin (398 schemes) + split_cliffs.bin (2 cliff pairs = 4 schemes).
+note Reports BOTH:
+note   - Rule v3-Local: direct 0-column contradiction from exact Rules 0-2 (deg-1 elim + deg-2 merge)
+note   - Rule v3-Core3: 100% coordinate-free exact 3-core contraction + exact 3-core dual solve + back-projection
+note Every emitted obstruction certificate is verified directly against original (J, r_2) (lam_T_J=0, lam_T_r2=1).
+note 100% Pure Seeded OM-2 (zero C, zero CUDA, zero Python).
+
+const MAX_R       ulong 64
+const J_WORDS     ulong 49
+const MAX_CLF     ulong 16
+
+global g_T        ulong 4096
+global g_r2       ulong 4096
+global g_u        ulong 64
+global g_v        ulong 64
+global g_w        ulong 64
+global g_cur_r    ulong 1
+
+note Exact 3-core contraction state
+global g_SR       ulong 200704
+global g_SE       ulong 262144
+global g_sr_alive ulong 4096
+global g_sr_r2    ulong 4096
+global g_col_deg  ulong 3072
+global g_c3_rows  ulong 4096
+global g_c3_n     ulong 1
+global g_deg1_del ulong 1
+global g_deg2_mrg ulong 1
+global g_zero_cyc ulong 1
+global g_dir_obs  ulong 1
+global g_dir_row  ulong 1
+
+note 3-core Gaussian solver scratch (reuses compact 3-core rows)
+global g_SJ       ulong 200704
+global g_SG       ulong 262144
+global g_j_rank   ulong 1
+global g_lam      ulong 64
+global g_lam_wt   ulong 1
+
+note GL_4(F_2)^3 invariants
+global g_rk_hist  ulong 8
+global g_rk_b     ulong 4
+
+note Per-group stats: 9 groups x 16 u64s
+note 0:n, 1:gt_blk, 2:gt_lft, 3:v3_loc_hit, 4:v3_c3_hit, 5:ff, 6:inv,
+note 7:c3_min, 8:c3_max, 9:d1_min, 10:d1_max, 11:rk3_min, 12:rk3_max, 13:dr_min, 14:dr_max, 15:wt_min
+global g_st       ulong 144
+
+note Stream I/O buffers
+global g_ibuf     uchar 65536
+global g_ilen     ulong 1
+global g_ipos     ulong 1
+global g_obuf     uchar 4096
+global g_olen     ulong 1
+global g_io8      uchar 16
+
+note Temporary cliff read buffer
+global g_clf_meta ulong 128
+global g_clf_lu   ulong 1024
+global g_clf_lv   ulong 1024
+global g_clf_lw   ulong 1024
+global g_clf_bu   ulong 1024
+global g_clf_bv   ulong 1024
+global g_clf_bw   ulong 1024
+
+text s_hdr  "=== PHASE 5: FROZEN RULE v3 EVALUATION (EXACT 3-CORE + GL4 INVARIANTS, 402 SCHEMES) ===\n"
+text s_g0   "  [0] R48_AT47_FAMILY(1 fam):     "
+text s_g1   "  [1] CTRL_STRASSEN_R49:          "
+text s_g2   "  [2] CTRL_ZISO_SHEAR_R49:        "
+text s_g3   "  [3] CTRL_ZPLUS_R50:             "
+text s_g4   "  [4] PROBE_AT47_2PLUS_R49:       "
+text s_g5   "  [5] PROBE_STRASSEN_F2_R49:      "
+text s_g6   "  [6] STRESS_RELABELED_R48:       "
+text s_g7   "  [7] CLIFF_SPLIT_BLOCKED:        "
+text s_g8   "  [8] CLIFF_SPLIT_LIFTS:          "
+text s_n    "n="
+text s_loc  " v3_loc="
+text s_c3h  " v3_core3="
+text s_ff   " ff="
+text s_inv  " inv="
+text s_c3r  " core3="
+text s_d1   " deg1="
+text s_rk3  " rk3="
+text s_dr   " drig="
+text s_dash "-"
+text s_sum  "V2_EVAL_SUMMARY: total_checked="
+text s_ok   "FROZEN_RULE_V3_GATE: PASS (0 false flags on liftable controls, 0 invalid certs)\n"
+text s_fail "FROZEN_RULE_V3_GATE: FAIL (false flag or invalid certificate)\n"
+text s_nl   "\n"
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if ge n 4000
+    oflush
+    n = get g_olen 0
+  end
+  put g_obuf n c
+  put g_olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn popcnt64 x ulong to ulong
+  v = sub x and shr x 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  ret shr mul v 0x0101010101010101 56
+end
+
+fn init_target to void
+  for i ulong 4096
+    put g_T i 0
+  end
+  for i ulong 4
+    for j ulong 4
+      for k ulong 4
+        a = add mul i 4 j
+        b = add mul j 4 k
+        c = add mul i 4 k
+        put g_T add mul a 256 add mul b 16 c 1
+      end
+    end
+  end
+end
+
+fn read_byte to long
+  pos = get g_ipos 0
+  ln = get g_ilen 0
+  if ge pos ln
+    r = read 0 g_ibuf 0 65536
+    if le r 0
+      ret -1
+    end
+    put g_ilen 0 ulong r
+    put g_ipos 0 0
+    pos = 0
+  end
+  b = ulong get g_ibuf pos
+  put g_ipos 0 add pos 1
+  ret long b
+end
+
+fn read_u64 to ulong
+  u = ulong 0
+  for k ulong 8
+    b = read_byte
+    if lt b 0
+      ret 0
+    end
+    u = or u shl ulong b mul k 8
+  end
+  ret u
+end
+
+fn emit_u64 v ulong to void
+  for b ulong 8
+    put g_io8 b uchar and shr v mul b 8 255
+  end
+  wr = write 1 g_io8 0 8
+end
+
+fn rk4_of_mask m ulong to ulong
+  for k ulong 4
+    put g_rk_b k 0
+  end
+  rk = ulong 0
+  for i ulong 4
+    v = and shr m mul i 4 15
+    for k ulong 4
+      bk = get g_rk_b k
+      if and ne bk 0 ne and v shl ulong 1 sub 3 k 0
+        v = xor v bk
+      end
+    end
+    if ne v 0
+      rk = add rk 1
+      for k ulong 4
+        if ne and v shl ulong 1 sub 3 k 0
+          put g_rk_b k v
+          break
+        end
+      end
+    end
+  end
+  ret rk
+end
+
+fn compute_rk_hist to void
+  for k ulong 8
+    put g_rk_hist k 0
+  end
+  r = get g_cur_r 0
+  for i ulong r bound 64
+    ru = rk4_of_mask get g_u i
+    rv = rk4_of_mask get g_v i
+    rw = rk4_of_mask get g_w i
+    put g_rk_hist ru add get g_rk_hist ru 1
+    put g_rk_hist rv add get g_rk_hist rv 1
+    put g_rk_hist rw add get g_rk_hist rw 1
+  end
+end
+
+fn eval_brent_row idx ulong to ulong
+  r = get g_cur_r 0
+  ba = shl ulong 1 shr idx 8
+  bb = shl ulong 1 and shr idx 4 15
+  bc = shl ulong 1 and idx 15
+  s = ulong 0
+  for t ulong r bound 64
+    if ne and get g_u t ba 0
+      if ne and get g_v t bb 0
+        if ne and get g_w t bc 0
+          s = add s 1
+        end
+      end
+    end
+  end
+  ret s
+end
+
+fn compute_r2 to void
+  for idx ulong 4096
+    s = eval_brent_row idx
+    t = get g_T idx
+    put g_r2 idx and shr sub s t 1 1
+  end
+end
+
+fn sr_set_bit row ulong col ulong to void
+  pos = add mul row J_WORDS shr col 6
+  put g_SR pos or get g_SR pos shl ulong 1 and col 63
+end
+
+fn sr_get_bit row ulong col ulong to ulong
+  pos = add mul row J_WORDS shr col 6
+  ret and shr get g_SR pos and col 63 1
+end
+
+fn build_sr_row row ulong to void
+  r = get g_cur_r 0
+  a = shr row 8
+  b = and shr row 4 15
+  c = and row 15
+  for t ulong r bound 64
+    ua = and shr get g_u t a 1
+    vb = and shr get g_v t b 1
+    wc = and shr get g_w t c 1
+    base = mul t 48
+    if eq and vb wc 1
+      sr_set_bit row add base a
+    end
+    if eq and ua wc 1
+      sr_set_bit row add base add 16 b
+    end
+    if eq and ua vb 1
+      sr_set_bit row add base add 32 c
+    end
+  end
+end
+
+fn sr_is_zero row ulong nwords ulong to ulong
+  p0 = mul row J_WORDS
+  for w ulong nwords bound 49
+    if ne get g_SR add p0 w 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn dec_row_cols row ulong nwords ulong to void
+  p0 = mul row J_WORDS
+  for w ulong nwords bound 49
+    val = get g_SR add p0 w
+    if ne val 0
+      base = mul w 64
+      for b ulong 64
+        if ne and val shl ulong 1 b 0
+          col = add base b
+          put g_col_deg col sub get g_col_deg col 1
+        end
+      end
+    end
+  end
+end
+
+fn upd_deg_word base ulong diff_sub ulong diff_add ulong to void
+  for bit ulong 64
+    m = shl ulong 1 bit
+    if ne and diff_sub m 0
+      col = add base bit
+      put g_col_deg col sub get g_col_deg col 1
+    else
+      if ne and diff_add m 0
+        col = add base bit
+        put g_col_deg col add get g_col_deg col 1
+      end
+    end
+  end
+end
+
+fn se_xor_into dst ulong src ulong to void
+  e0 = mul dst 64
+  e1 = mul src 64
+  for k ulong 64
+    i0 = add e0 k
+    v = xor get g_SE i0 get g_SE add e1 k
+    put g_SE i0 v
+  end
+  put g_sr_r2 dst xor get g_sr_r2 dst get g_sr_r2 src
+end
+
+fn sr_xor_into dst ulong src ulong nwords ulong to void
+  d0 = mul dst J_WORDS
+  s0 = mul src J_WORDS
+  for w ulong nwords bound 49
+    a = get g_SR add d0 w
+    b = get g_SR add s0 w
+    put g_SR add d0 w xor a b
+    dsub = and a b
+    dadd = and xor a 0xffffffffffffffff b
+    if ne or dsub dadd 0
+      upd_deg_word mul w 64 dsub dadd
+    end
+  end
+  se_xor_into dst src
+end
+
+fn find_two_rows_for_col col ulong to ulong
+  w = shr col 6
+  bm = shl ulong 1 and col 63
+  r1 = ulong 9999
+  r2 = ulong 9999
+  for row ulong 4096
+    if eq get g_sr_alive row 1
+      if ne and get g_SR add mul row J_WORDS w bm 0
+        if eq r1 9999
+          r1 = row
+        else
+          r2 = row
+          break
+        end
+      end
+    end
+  end
+  ret or shl r1 16 r2
+end
+
+fn init_core3_state ncols ulong nwords ulong to void
+  tot = mul 4096 J_WORDS
+  for k ulong tot bound 200704
+    put g_SR k 0
+  end
+  for k ulong 262144
+    put g_SE k 0
+  end
+  for c ulong ncols bound 3072
+    put g_col_deg c 0
+  end
+  for row ulong 4096
+    put g_sr_alive row 1
+    put g_sr_r2 row get g_r2 row
+    build_sr_row row
+    put g_SE add mul row 64 shr row 6 shl ulong 1 and row 63
+    p0 = mul row J_WORDS
+    for w ulong nwords bound 49
+      val = get g_SR add p0 w
+      if ne val 0
+        base = mul w 64
+        for b ulong 64
+          if ne and val shl ulong 1 b 0
+            col = add base b
+            put g_col_deg col add get g_col_deg col 1
+          end
+        end
+      end
+    end
+  end
+end
+
+fn sweep_zero_rows nwords ulong to ulong
+  chg = ulong 0
+  for row ulong 4096
+    if eq get g_sr_alive row 1
+      if eq sr_is_zero row nwords 1
+        if eq get g_sr_r2 row 1
+          put g_dir_obs 0 1
+          put g_dir_row 0 row
+          ret 2
+        end
+        put g_sr_alive row 0
+        put g_zero_cyc 0 add get g_zero_cyc 0 1
+        chg = 1
+      end
+    end
+  end
+  ret chg
+end
+
+fn sweep_deg12 ncols ulong nwords ulong to ulong
+  chg = ulong 0
+  for col ulong ncols bound 3072
+    d = get g_col_deg col
+    if eq d 1
+      pair = find_two_rows_for_col col
+      r1 = shr pair 16
+      if lt r1 4096
+        dec_row_cols r1 nwords
+        put g_sr_alive r1 0
+        put g_deg1_del 0 add get g_deg1_del 0 1
+        chg = 1
+      end
+    else
+      if eq d 2
+        pair = find_two_rows_for_col col
+        r1 = shr pair 16
+        r2 = and pair 65535
+        if and lt r1 4096 lt r2 4096
+          sr_xor_into r1 r2 nwords
+          dec_row_cols r2 nwords
+          put g_sr_alive r2 0
+          put g_deg2_mrg 0 add get g_deg2_mrg 0 1
+          chg = 1
+          if eq sr_is_zero r1 nwords 1
+            if eq get g_sr_r2 r1 1
+              put g_dir_obs 0 1
+              put g_dir_row 0 r1
+              ret 2
+            end
+            put g_sr_alive r1 0
+            put g_zero_cyc 0 add get g_zero_cyc 0 1
+          end
+        end
+      end
+    end
+  end
+  ret chg
+end
+
+fn run_exact_core3 to void
+  r = get g_cur_r 0
+  ncols = mul r 48
+  nwords = div add ncols 63 64
+  put g_deg1_del 0 0
+  put g_deg2_mrg 0 0
+  put g_zero_cyc 0 0
+  put g_dir_obs 0 0
+  put g_dir_row 0 9999
+  init_core3_state ncols nwords
+  for round ulong 32
+    z = sweep_zero_rows nwords
+    if eq z 2
+      break
+    end
+    c = sweep_deg12 ncols nwords
+    if eq c 2
+      break
+    end
+    if and eq z 0 eq c 0
+      break
+    end
+  end
+  cn = ulong 0
+  for row ulong 4096
+    if eq get g_sr_alive row 1
+      put g_c3_rows cn row
+      cn = add cn 1
+    end
+  end
+  put g_c3_n 0 cn
+end
+
+fn sj_set_bit row ulong col ulong to void
+  pos = add mul row J_WORDS shr col 6
+  put g_SJ pos or get g_SJ pos shl ulong 1 and col 63
+end
+
+fn sj_get_bit row ulong col ulong to ulong
+  pos = add mul row J_WORDS shr col 6
+  ret and shr get g_SJ pos and col 63 1
+end
+
+fn swap_sj r0 ulong r1 ulong w0 ulong to void
+  p0 = mul r0 J_WORDS
+  p1 = mul r1 J_WORDS
+  ww = w0
+  while lt ww J_WORDS bound 49
+    i0 = add p0 ww
+    i1 = add p1 ww
+    a = get g_SJ i0
+    b = get g_SJ i1
+    put g_SJ i0 b
+    put g_SJ i1 a
+    ww = add ww 1
+  end
+  e0 = mul r0 64
+  e1 = mul r1 64
+  for k ulong 64
+    j0 = add e0 k
+    j1 = add e1 k
+    x = get g_SG j0
+    y = get g_SG j1
+    put g_SG j0 y
+    put g_SG j1 x
+  end
+end
+
+fn xor_sg dst ulong src ulong to void
+  e0 = mul dst 64
+  e1 = mul src 64
+  for k ulong 64
+    j0 = add e0 k
+    v2 = xor get g_SG j0 get g_SG add e1 k
+    put g_SG j0 v2
+  end
+end
+
+fn xor_sj dst ulong src ulong w0 ulong to void
+  p0 = mul dst J_WORDS
+  p1 = mul src J_WORDS
+  ww = w0
+  while lt ww J_WORDS bound 49
+    i0 = add p0 ww
+    v = xor get g_SJ i0 get g_SJ add p1 ww
+    put g_SJ i0 v
+    ww = add ww 1
+  end
+  xor_sg dst src
+end
+
+fn sj_elim_col col ulong piv ulong n ulong to ulong
+  w0 = shr col 6
+  bm = shl ulong 1 and col 63
+  fnd = ulong 9999
+  rr = piv
+  while lt rr n bound 4096
+    if ne and get g_SJ add mul rr J_WORDS w0 bm 0
+      fnd = rr
+      break
+    end
+    rr = add rr 1
+  end
+  if eq fnd 9999
+    ret piv
+  end
+  if ne fnd piv
+    swap_sj piv fnd w0
+  end
+  rr2 = add piv 1
+  while lt rr2 n bound 4096
+    if ne and get g_SJ add mul rr2 J_WORDS w0 bm 0
+      xor_sj rr2 piv w0
+    end
+    rr2 = add rr2 1
+  end
+  ret add piv 1
+end
+
+fn copy_c3_row i ulong src ulong ncols ulong nwords ulong to void
+  d0 = mul i J_WORDS
+  s0 = mul src J_WORDS
+  for w ulong J_WORDS bound 49
+    if lt w nwords
+      put g_SJ add d0 w get g_SR add s0 w
+    else
+      put g_SJ add d0 w 0
+    end
+  end
+  if eq get g_sr_r2 src 1
+    sj_set_bit i ncols
+  end
+  de = mul i 64
+  se = mul src 64
+  for k ulong 64
+    put g_SG add de k get g_SE add se k
+  end
+end
+
+fn extract_lam_sg row ulong to void
+  e0 = mul row 64
+  wt = ulong 0
+  for k ulong 64
+    v = get g_SG add e0 k
+    put g_lam k v
+    wt = add wt popcnt64 v
+  end
+  put g_lam_wt 0 wt
+end
+
+fn solve_core3_and_extract to ulong
+  if eq get g_dir_obs 0 1
+    dr = get g_dir_row 0
+    e0 = mul dr 64
+    wt = ulong 0
+    for k ulong 64
+      v = get g_SE add e0 k
+      put g_lam k v
+      wt = add wt popcnt64 v
+    end
+    put g_lam_wt 0 wt
+    ret 1
+  end
+  ncols = mul get g_cur_r 0 48
+  nwords = div add ncols 63 64
+  n = get g_c3_n 0
+  for i ulong n bound 4096
+    copy_c3_row i get g_c3_rows i ncols nwords
+  end
+  piv = ulong 0
+  for col ulong ncols bound 3072
+    piv = sj_elim_col col piv n
+  end
+  put g_j_rank 0 add piv add get g_deg1_del 0 get g_deg2_mrg 0
+  rr3 = piv
+  while lt rr3 n bound 4096
+    if eq sj_get_bit rr3 ncols 1
+      extract_lam_sg rr3
+      ret 1
+    end
+    rr3 = add rr3 1
+  end
+  ret 0
+end
+
+fn lam_bit row ulong to ulong
+  ret and shr get g_lam shr row 6 and row 63 1
+end
+
+fn chk_u t ulong to ulong
+  vt = get g_v t
+  wm = get g_w t
+  errs = ulong 0
+  for a ulong 16
+    acc = ulong 0
+    for b ulong 16
+      if ne and vt shl ulong 1 b 0
+        for c ulong 16
+          if ne and wm shl ulong 1 c 0
+            acc = xor acc lam_bit add mul a 256 add mul b 16 c
+          end
+        end
+      end
+    end
+    if ne acc 0
+      errs = add errs 1
+    end
+  end
+  ret errs
+end
+
+fn chk_v t ulong to ulong
+  ut = get g_u t
+  wm = get g_w t
+  errs = ulong 0
+  for b ulong 16
+    acc = ulong 0
+    for a ulong 16
+      if ne and ut shl ulong 1 a 0
+        for c ulong 16
+          if ne and wm shl ulong 1 c 0
+            acc = xor acc lam_bit add mul a 256 add mul b 16 c
+          end
+        end
+      end
+    end
+    if ne acc 0
+      errs = add errs 1
+    end
+  end
+  ret errs
+end
+
+fn chk_w t ulong to ulong
+  ut = get g_u t
+  vt = get g_v t
+  errs = ulong 0
+  for c ulong 16
+    acc = ulong 0
+    for a ulong 16
+      if ne and ut shl ulong 1 a 0
+        for b ulong 16
+          if ne and vt shl ulong 1 b 0
+            acc = xor acc lam_bit add mul a 256 add mul b 16 c
+          end
+        end
+      end
+    end
+    if ne acc 0
+      errs = add errs 1
+    end
+  end
+  ret errs
+end
+
+fn verify_lam_exact to ulong
+  r2_dot = ulong 0
+  for row ulong 4096
+    if eq lam_bit row 1
+      r2_dot = xor r2_dot get g_r2 row
+    end
+  end
+  if ne r2_dot 1
+    ret 0
+  end
+  r = get g_cur_r 0
+  j_errs = ulong 0
+  for t ulong r bound 64
+    j_errs = add j_errs chk_u t
+    j_errs = add j_errs chk_v t
+    j_errs = add j_errs chk_w t
+  end
+  if ne j_errs 0
+    ret 0
+  end
+  ret 1
+end
+
+fn upd_minmax base ulong off_min ulong off_max ulong val ulong to void
+  imin = add base off_min
+  imax = add base off_max
+  if lt val get g_st imin
+    put g_st imin val
+  end
+  if gt val get g_st imax
+    put g_st imax val
+  end
+end
+
+fn eval_one_scheme grp ulong gt_lift ulong to void
+  compute_r2
+  compute_rk_hist
+  run_exact_core3
+  obs = solve_core3_and_extract
+  b = mul grp 16
+  put g_st b add get g_st b 1
+  if eq gt_lift 0
+    put g_st add b 1 add get g_st add b 1 1
+  else
+    put g_st add b 2 add get g_st add b 2 1
+  end
+  if eq get g_dir_obs 0 1
+    put g_st add b 3 add get g_st add b 3 1
+  end
+  upd_minmax b 7 8 get g_c3_n 0
+  upd_minmax b 9 10 get g_deg1_del 0
+  upd_minmax b 11 12 get g_rk_hist 3
+  r = get g_cur_r 0
+  dk = sub mul r 48 get g_j_rank 0
+  sym = add mul 2 r 45
+  dr = ulong 0
+  if ge dk sym
+    dr = sub dk sym
+  end
+  upd_minmax b 13 14 dr
+  if eq obs 1
+    ok = verify_lam_exact
+    if eq ok 0
+      put g_st add b 6 add get g_st add b 6 1
+    else
+      if eq gt_lift 1
+        put g_st add b 5 add get g_st add b 5 1
+      else
+        put g_st add b 4 add get g_st add b 4 1
+        wt = get g_lam_wt 0
+        if lt wt get g_st add b 15
+          put g_st add b 15 wt
+        end
+      end
+    end
+  end
+end
+
+fn emit_chk_blocked to void
+  put g_io8 0 uchar 79
+  put g_io8 1 uchar 77
+  put g_io8 2 uchar 77
+  put g_io8 3 uchar 52
+  put g_io8 4 uchar 67
+  put g_io8 5 uchar 72
+  put g_io8 6 uchar 75
+  put g_io8 7 uchar 49
+  wr = write 1 g_io8 0 8
+  r = get g_cur_r 0
+  emit_u64 2
+  emit_u64 r
+  for t ulong r bound 64
+    emit_u64 get g_u t
+    emit_u64 get g_v t
+    emit_u64 get g_w t
+  end
+  for k ulong 64
+    emit_u64 get g_lam k
+  end
+end
+
+fn read_cliffs_and_eval to ulong
+  m = read_u64
+  ac = read_u64
+  if or eq ac 0 gt ac MAX_CLF
+    ret 0
+  end
+  for k ulong mul ac 8 bound 128
+    put g_clf_meta k read_u64
+  end
+  for k ulong mul ac MAX_R bound 1024
+    put g_clf_lu k read_u64
+  end
+  for k ulong mul ac MAX_R bound 1024
+    put g_clf_lv k read_u64
+  end
+  for k ulong mul ac MAX_R bound 1024
+    put g_clf_lw k read_u64
+  end
+  for k ulong mul ac MAX_R bound 1024
+    put g_clf_bu k read_u64
+  end
+  for k ulong mul ac MAX_R bound 1024
+    put g_clf_bv k read_u64
+  end
+  for k ulong mul ac MAX_R bound 1024
+    put g_clf_bw k read_u64
+  end
+  for c ulong ac bound 16
+    m0 = mul c 8
+    b0 = mul c MAX_R
+    rb = get g_clf_meta add m0 7
+    put g_cur_r 0 rb
+    for i ulong rb bound 64
+      put g_u i get g_clf_bu add b0 i
+      put g_v i get g_clf_bv add b0 i
+      put g_w i get g_clf_bw add b0 i
+    end
+    eval_one_scheme 7 0
+    rl = get g_clf_meta add m0 6
+    put g_cur_r 0 rl
+    for i ulong rl bound 64
+      put g_u i get g_clf_lu add b0 i
+      put g_v i get g_clf_lv add b0 i
+      put g_w i get g_clf_lw add b0 i
+    end
+    eval_one_scheme 8 1
+  end
+  ret mul ac 2
+end
+
+fn print_grp grp ulong label view uchar * to void
+  b = mul grp 16
+  n = get g_st b
+  if eq n 0
+    ret
+  end
+  ostr label
+  ostr s_n
+  odec n
+  ostr s_loc
+  odec get g_st add b 3
+  ostr s_c3h
+  odec get g_st add b 4
+  ostr s_ff
+  odec get g_st add b 5
+  ostr s_inv
+  odec get g_st add b 6
+  ostr s_c3r
+  odec get g_st add b 7
+  ostr s_dash
+  odec get g_st add b 8
+  ostr s_d1
+  odec get g_st add b 9
+  ostr s_dash
+  odec get g_st add b 10
+  ostr s_rk3
+  odec get g_st add b 11
+  ostr s_dash
+  odec get g_st add b 12
+  ostr s_dr
+  odec get g_st add b 13
+  ostr s_dash
+  odec get g_st add b 14
+  ostr s_nl
+  oflush
+end
+
+fn init_stats to void
+  for g ulong 9
+    b = mul g 16
+    for k ulong 16
+      put g_st add b k 0
+    end
+    put g_st add b 7 9999
+    put g_st add b 9 9999
+    put g_st add b 11 9999
+    put g_st add b 13 9999
+    put g_st add b 15 9999
+  end
+end
+
+fn main to int
+  sb = read_byte
+  if lt sb 0
+    ret 1
+  end
+  sel = ulong sb
+  init_target
+  init_stats
+  m = read_u64
+  cnt = read_u64
+  if or eq cnt 0 gt cnt 512
+    ret 2
+  end
+  for i ulong cnt bound 512
+    grp = read_u64
+    r = read_u64
+    gt_lift = read_u64
+    jrk = read_u64
+    sh47 = read_u64
+    put g_cur_r 0 r
+    for t ulong r bound 64
+      put g_u t read_u64
+      put g_v t read_u64
+      put g_w t read_u64
+    end
+    if and eq sel 49 eq grp 6
+      compute_r2
+      run_exact_core3
+      obs = solve_core3_and_extract
+      emit_chk_blocked
+      ret 0
+    end
+    if and eq sel 50 eq grp 4
+      compute_r2
+      run_exact_core3
+      obs = solve_core3_and_extract
+      emit_chk_blocked
+      ret 0
+    end
+    if eq sel 48
+      eval_one_scheme grp gt_lift
+    end
+  end
+  extra = read_cliffs_and_eval
+  tot = add cnt extra
+  ostr s_hdr
+  oflush
+  print_grp 0 s_g0
+  print_grp 1 s_g1
+  print_grp 2 s_g2
+  print_grp 3 s_g3
+  print_grp 4 s_g4
+  print_grp 5 s_g5
+  print_grp 6 s_g6
+  print_grp 7 s_g7
+  print_grp 8 s_g8
+  ostr s_sum
+  odec tot
+  ostr s_nl
+  bad = ulong 0
+  for g ulong 9
+    b = mul g 16
+    bad = add bad add get g_st add b 5 get g_st add b 6
+  end
+  if eq bad 0
+    ostr s_ok
+    oflush
+    ret 0
+  end
+  ostr s_fail
+  oflush
+  ret 1
+end

@@ -1,0 +1,643 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/frontier_8h_quantum/om/bh2c_collider.om
+note Pure Seeded OM-2 Exact Cyclotomic 2-Circulant Butson Hadamard BH(2m, q) Collider
+note Supports q=6 (Eisenstein Z[zeta_6]) and q=4 (Gaussian Z[i]), modes: 0=unrestricted, 1=symmetric.
+note Zero C, zero CUDA, zero Python, zero Wolfram, zero floats.
+note Usage: bh2c_collider <m> <q> <mode> <seed> <restarts> <steps_per_restart>
+
+const MAX_M ulong 64
+
+global g_m       ulong 1
+global g_q       ulong 1
+global g_mode    ulong 1
+global g_half    ulong 1
+global g_nvars   ulong 1
+global g_rng     ulong 1
+global g_cur_e   ulong 1
+global g_best_e  ulong 1
+global g_step    ulong 1
+global g_rsts    ulong 1
+global g_steps   ulong 1
+
+note Lookup tables for zeta_q^d in exact integer basis (u, v)
+note For q=6: basis {1, zeta_6}, norm = u^2 + u*v + v^2
+note For q=4: basis {1, i},      norm = u^2 + v^2
+global lut_u     long 8
+global lut_v     long 8
+
+note Sequences a[0..m-1], b[0..m-1] stored as exponents in [0..q-1]
+global seq_a     ulong 64
+global seq_b     ulong 64
+global best_a    ulong 64
+global best_b    ulong 64
+
+note Periodic autocorrelation sums PAF_a(s) + PAF_b(s) = (paf_u[s], paf_v[s]) for s=1..half
+global paf_u     long 64
+global paf_v     long 64
+global tmp_u     long 64
+global tmp_v     long 64
+
+note Tabu tenure table: tabu[var * 6 + val] = expiry step
+global tabu      ulong 1024
+
+note Best move scratch
+global bm_var    ulong 1
+global bm_val    ulong 1
+global bm_de     long 1
+global bm_found  ulong 1
+
+note Full matrix scratch for exact 2m x 2m self-verification (max 2m = 128)
+global mat_h     ulong 16384
+
+note Scratch globals for low register pressure
+global sc_which  ulong 1
+global sc_pos    ulong 1
+global sc_oldv   ulong 1
+global sc_newv   ulong 1
+global sc_tie    ulong 1
+global sc_st     ulong 1
+global sc_cur_e  ulong 1
+global sc_best_e ulong 1
+
+global argbuf    uchar 64
+global decbuf    ulong 32
+global obuf      uchar 8192
+global olen      ulong 1
+
+text s_hdr   "BH2C_COLLIDER m="
+text s_q     " q="
+text s_mode  " mode="
+text s_seed  " seed="
+text s_rst   " rst="
+text s_be    " best_E="
+text s_win   "BH2C_WORLD_RECORD_FOUND n="
+text s_aexp  "A_EXPS:"
+text s_bexp  "B_EXPS:"
+text s_vok   "SELF_VERIFY=PASS\n"
+text s_vfl   "SELF_VERIFY=FAIL\n"
+text s_done  "BH2C_COLLIDER_DONE best_E="
+text s_nl    "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put decbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get decbuf d
+  end
+end
+
+fn parse_u64 idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  ln = ulong nr
+  v = ulong 0
+  for i ulong ln bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn init_lut q ulong to void
+  if eq q 6
+    put lut_u 0 long 1
+    put lut_v 0 long 0
+    put lut_u 1 long 0
+    put lut_v 1 long 1
+    put lut_u 2 neg long 1
+    put lut_v 2 long 1
+    put lut_u 3 neg long 1
+    put lut_v 3 long 0
+    put lut_u 4 long 0
+    put lut_v 4 neg long 1
+    put lut_u 5 long 1
+    put lut_v 5 neg long 1
+  else
+    put lut_u 0 long 1
+    put lut_v 0 long 0
+    put lut_u 1 long 0
+    put lut_v 1 long 1
+    put lut_u 2 neg long 1
+    put lut_v 2 long 0
+    put lut_u 3 long 0
+    put lut_v 3 neg long 1
+  end
+end
+
+fn norm_uv u long v long to ulong
+  q = get g_q 0
+  n2 = add mul u u mul v v
+  if eq q 6
+    n2 = add n2 mul u v
+  end
+  ret ulong n2
+end
+
+fn sub_mod a ulong b ulong q ulong to ulong
+  ret rem sub add a q b q
+end
+
+fn recompute_paf_shift sh ulong to ulong
+  m = get g_m 0
+  q = get g_q 0
+  su = long 0
+  sv = long 0
+  for j ulong m bound 64
+    j2 = rem add j sh m
+    da = sub_mod get seq_a j get seq_a j2 q
+    db = sub_mod get seq_b j get seq_b j2 q
+    su = add su add get lut_u da get lut_u db
+    sv = add sv add get lut_v da get lut_v db
+  end
+  put paf_u sh su
+  put paf_v sh sv
+  ret norm_uv su sv
+end
+
+fn recompute_paf to ulong
+  half = get g_half 0
+  tot = ulong 0
+  for s ulong half bound 32
+    tot = add tot recompute_paf_shift add s 1
+  end
+  ret tot
+end
+
+fn var_to_seq v ulong to ulong
+  nv_half = div get g_nvars 0 2
+  if lt v nv_half
+    ret 0
+  end
+  ret 1
+end
+
+fn var_to_pos v ulong to ulong
+  nv_half = div get g_nvars 0 2
+  if lt v nv_half
+    ret v
+  end
+  ret sub v nv_half
+end
+
+fn get_seq_val which ulong pos ulong to ulong
+  if eq which 0
+    ret get seq_a pos
+  end
+  ret get seq_b pos
+end
+
+fn set_seq_val which ulong pos ulong val ulong to void
+  if eq which 0
+    put seq_a pos val
+  else
+    put seq_b pos val
+  end
+end
+
+fn delta_u vf ulong vb ulong to long
+  q = get g_q 0
+  nv = get sc_newv 0
+  ov = get sc_oldv 0
+  r = add get lut_u sub_mod nv vf q get lut_u sub_mod vb nv q
+  ret sub r add get lut_u sub_mod ov vf q get lut_u sub_mod vb ov q
+end
+
+fn delta_v vf ulong vb ulong to long
+  q = get g_q 0
+  nv = get sc_newv 0
+  ov = get sc_oldv 0
+  r = add get lut_v sub_mod nv vf q get lut_v sub_mod vb nv q
+  ret sub r add get lut_v sub_mod ov vf q get lut_v sub_mod vb ov q
+end
+
+fn delta_one_shift sh ulong to long
+  m = get g_m 0
+  w = get sc_which 0
+  p = get sc_pos 0
+  vf = get_seq_val w rem add p sh m
+  vb = get_seq_val w rem sub add p m sh m
+  pu = get paf_u sh
+  pv = get paf_v sh
+  nu = add pu delta_u vf vb
+  nv2 = add pv delta_v vf vb
+  put paf_u sh nu
+  put paf_v sh nv2
+  ret sub long norm_uv nu nv2 long norm_uv pu pv
+end
+
+fn apply_single_delta which ulong pos ulong oldv ulong newv ulong to long
+  put sc_which 0 which
+  put sc_pos 0 pos
+  put sc_oldv 0 oldv
+  put sc_newv 0 newv
+  half = get g_half 0
+  de = long 0
+  for s ulong half bound 32
+    de = add de delta_one_shift add s 1
+  end
+  set_seq_val which pos newv
+  ret de
+end
+
+fn eval_var_flip v ulong newv ulong to long
+  which = var_to_seq v
+  pos = var_to_pos v
+  mode = get g_mode 0
+  m = get g_m 0
+  oldv = get_seq_val which pos
+  if eq oldv newv
+    ret long 0
+  end
+  de1 = apply_single_delta which pos oldv newv
+  de2 = long 0
+  if eq mode 1
+    if gt pos 0
+      pos2 = sub m pos
+      if ne pos2 pos
+        de2 = apply_single_delta which pos2 oldv newv
+      end
+    end
+  end
+  note Revert in reverse order
+  if eq mode 1
+    if gt pos 0
+      pos2 = sub m pos
+      if ne pos2 pos
+        rv2 = apply_single_delta which pos2 newv oldv
+      end
+    end
+  end
+  rv1 = apply_single_delta which pos newv oldv
+  ret add de1 de2
+end
+
+fn commit_var_flip v ulong newv ulong to long
+  which = var_to_seq v
+  pos = var_to_pos v
+  mode = get g_mode 0
+  m = get g_m 0
+  oldv = get_seq_val which pos
+  if eq oldv newv
+    ret long 0
+  end
+  de1 = apply_single_delta which pos oldv newv
+  de2 = long 0
+  if eq mode 1
+    if gt pos 0
+      pos2 = sub m pos
+      if ne pos2 pos
+        de2 = apply_single_delta which pos2 oldv newv
+      end
+    end
+  end
+  ret add de1 de2
+end
+
+fn random_init to void
+  m = get g_m 0
+  q = get g_q 0
+  mode = get g_mode 0
+  for i ulong m bound 64
+    put seq_a i rem rng_next q
+    put seq_b i rem rng_next q
+  end
+  if eq mode 1
+    half = get g_half 0
+    for i ulong half bound 32
+      p = add i 1
+      p2 = sub m p
+      put seq_a p2 get seq_a p
+      put seq_b p2 get seq_b p
+    end
+  end
+  for t ulong 1024 bound 1024
+    put tabu t 0
+  end
+  e = recompute_paf
+  put g_cur_e 0 e
+  if lt e get g_best_e 0
+    put g_best_e 0 e
+    for i ulong m bound 64
+      put best_a i get seq_a i
+      put best_b i get seq_b i
+    end
+  end
+end
+
+fn save_best to void
+  m = get g_m 0
+  put g_best_e 0 get g_cur_e 0
+  for i ulong m bound 64
+    put best_a i get seq_a i
+    put best_b i get seq_b i
+  end
+end
+
+fn consider_move v ulong val ulong to void
+  de = eval_var_flip v val
+  newe = ulong add long get sc_cur_e 0 de
+  tidx = add mul v 6 val
+  if lt get sc_st 0 get tabu tidx
+    if ge newe get sc_best_e 0
+      ret
+    end
+  end
+  if eq get bm_found 0 0
+    put bm_found 0 1
+    put bm_var 0 v
+    put bm_val 0 val
+    put bm_de 0 de
+    put sc_tie 0 1
+    ret
+  end
+  bde = get bm_de 0
+  if lt de bde
+    put bm_var 0 v
+    put bm_val 0 val
+    put bm_de 0 de
+    put sc_tie 0 1
+    ret
+  end
+  if eq de bde
+    t = add get sc_tie 0 1
+    put sc_tie 0 t
+    if eq rem rng_next t 0
+      put bm_var 0 v
+      put bm_val 0 val
+    end
+  end
+end
+
+fn apply_best_move to void
+  if eq get bm_found 0 0
+    ret
+  end
+  bv = get bm_var 0
+  bval = get bm_val 0
+  oldv2 = get_seq_val var_to_seq bv var_to_pos bv
+  ten = add 7 rem rng_next 9
+  put tabu add mul bv 6 oldv2 add get sc_st 0 ten
+  de_c = commit_var_flip bv bval
+  put g_cur_e 0 ulong add long get sc_cur_e 0 de_c
+  if lt get g_cur_e 0 get sc_best_e 0
+    save_best
+  end
+end
+
+fn tabu_step to void
+  nv = get g_nvars 0
+  q = get g_q 0
+  put sc_cur_e 0 get g_cur_e 0
+  put sc_best_e 0 get g_best_e 0
+  st = add get g_step 0 1
+  put g_step 0 st
+  put sc_st 0 st
+  put bm_found 0 0
+  put bm_de 0 long 999999999
+  put sc_tie 0 0
+  for v ulong nv bound 128
+    oldv = get_seq_val var_to_seq v var_to_pos v
+    for val ulong q bound 6
+      if ne val oldv
+        consider_move v val
+      end
+    end
+  end
+  apply_best_move
+end
+
+fn kick_state k ulong to void
+  nv = get g_nvars 0
+  q = get g_q 0
+  for i ulong k bound 16
+    v = rem rng_next nv
+    val = rem rng_next q
+    de = commit_var_flip v val
+    put g_cur_e 0 ulong add long get g_cur_e 0 de
+  end
+end
+
+fn build_mat_h_row r ulong to void
+  m = get g_m 0
+  q = get g_q 0
+  n = mul m 2
+  r0 = mul r n
+  for c ulong m bound 64
+    i1 = rem sub add c m r m
+    put mat_h add r0 c get best_a i1
+    put mat_h add r0 add c m get best_b i1
+  end
+  hq = div q 2
+  r1 = mul add r m n
+  for c ulong m bound 64
+    i2 = rem sub add r m c m
+    vb = rem sub add hq q get best_b i2 q
+    va = rem sub q get best_a i2 q
+    put mat_h add r1 c vb
+    put mat_h add r1 add c m va
+  end
+end
+
+fn build_mat_h to void
+  m = get g_m 0
+  for r ulong m bound 64
+    build_mat_h_row r
+  end
+end
+
+fn check_row_pair r1 ulong r2 ulong to ulong
+  n = mul get g_m 0 2
+  su = long 0
+  sv = long 0
+  for c ulong n bound 128
+    v1 = get mat_h add mul r1 n c
+    v2 = get mat_h add mul r2 n c
+    d = sub_mod v1 v2 get g_q 0
+    su = add su get lut_u d
+    sv = add sv get lut_v d
+  end
+  if eq r1 r2
+    if ne su long n
+      ret 1
+    end
+    if ne sv long 0
+      ret 1
+    end
+    ret 0
+  end
+  if ne su long 0
+    ret 1
+  end
+  if ne sv long 0
+    ret 1
+  end
+  ret 0
+end
+
+fn self_verify_2m to ulong
+  build_mat_h
+  n = mul get g_m 0 2
+  errs = ulong 0
+  for r1 ulong n bound 128
+    for r2 ulong n bound 128
+      errs = add errs check_row_pair r1 r2
+    end
+  end
+  ret errs
+end
+
+fn print_winner to void
+  m = get g_m 0
+  q = get g_q 0
+  ostr s_win
+  odec mul m 2
+  ostr s_q
+  odec q
+  ostr s_mode
+  odec get g_mode 0
+  ostr s_nl
+  ostr s_aexp
+  for i ulong m bound 64
+    oput uchar 32
+    odec get best_a i
+  end
+  ostr s_nl
+  ostr s_bexp
+  for i ulong m bound 64
+    oput uchar 32
+    odec get best_b i
+  end
+  ostr s_nl
+  errs = self_verify_2m
+  if eq errs 0
+    ostr s_vok
+  else
+    ostr s_vfl
+  end
+  oflush
+end
+
+fn main to int
+  m = parse_u64 1 23
+  q = parse_u64 2 6
+  mode = parse_u64 3 1
+  seed = parse_u64 4 1234567
+  rsts = parse_u64 5 20
+  steps = parse_u64 6 50000
+  if gt m MAX_M
+    m = MAX_M
+  end
+  put g_m 0 m
+  put g_q 0 q
+  put g_mode 0 mode
+  put g_half 0 div sub m 1 2
+  if eq mode 1
+    put g_nvars 0 mul 2 add div sub m 1 2 1
+  else
+    put g_nvars 0 mul 2 m
+  end
+  put g_rng 0 seed
+  put g_best_e 0 999999999
+  put g_rsts 0 rsts
+  put g_steps 0 steps
+  init_lut q
+
+  ostr s_hdr
+  odec m
+  ostr s_q
+  odec q
+  ostr s_mode
+  odec mode
+  ostr s_seed
+  odec seed
+  ostr s_nl
+  oflush
+
+  for r ulong rsts bound 10000
+    random_init
+    if eq get g_best_e 0 0
+      print_winner
+      ret 0
+    end
+    stag = ulong 0
+    local_best = get g_cur_e 0
+    for s ulong steps bound 2000000
+      tabu_step
+      ce = get g_cur_e 0
+      if eq ce 0
+        print_winner
+        ret 0
+      end
+      if lt ce local_best
+        local_best = ce
+        stag = ulong 0
+      else
+        stag = add stag 1
+        if ge stag 2500
+          kick_state 4
+          stag = ulong 0
+        end
+      end
+    end
+  end
+
+  ostr s_done
+  odec get g_best_e 0
+  ostr s_nl
+  oflush
+  ret 0
+end

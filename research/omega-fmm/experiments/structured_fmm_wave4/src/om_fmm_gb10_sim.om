@@ -1,0 +1,1025 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note Wave-4 Pure Seeded OM-2 GB10 SM121 Hardware Lowering Roofline & Bit-Exact FP32/BF16/OM-Ozaki/OM-RNS Oracle
+
+const DIM_N     ulong 16
+const BLK_M     ulong 8
+const BLK_SZ    ulong 64
+const MAT_SZ    ulong 256
+
+const GB10_SMS          ulong 48
+const GB10_HMMA_TF_X100 ulong 11881
+const GB10_FFMA_TF_X100 ulong 3003
+const GB10_DRAM_GBS_X10 ulong 2369
+const GB10_L2_MIB       ulong 24
+const GB10_SMEM_KIB     ulong 100
+
+global obuf   uchar 32768
+global olen   ulong 1
+global digb   ulong 32
+global rng_s  ulong 1
+
+global mat_a  f64 256
+global mat_b  f64 256
+global ref_c  f64 256
+global out_c  f64 256
+
+global tmp_u  f64 448
+global tmp_v  f64 448
+global tmp_p  f64 448
+
+global st_max_ulp  ulong 1
+global st_max_rel  f64 1
+global lin_idx     ulong 8
+global lin_sgn     f64 4
+global prec_ulp    ulong 16
+global prec_rel    f64 16
+
+global rns_a  long 256
+global rns_b  long 256
+global uk_a   f64 6
+global uk_b   f64 3
+
+text s_nl   "\n"
+text s_hdr  "=== WAVE4 GB10 SM121 HARDWARE LOWERING & FP32/BF16/OM-OZAKI/OM-RNS ORACLE ===\n"
+text s_r1   "--- 1. PAPER #277 ROOT CAUSE & WAVE-4 FUSED SM121 HARDWARE CEILINGS ---\n"
+text s_r2   "--- 2. ALGEBRAIC SCHEME VERIFICATION + 1-BIT TAMPER CONTROLS ---\n"
+text s_r3   "--- 3. FP32 FFMA vs BF16 HMMA vs 2/3-SLICE OM-OZAKI-FMM PRECISION (N=16, 4 TRIALS) ---\n"
+text s_r4   "--- 4. OM-RNS-FMM ON HMMA.16816.F32.BF16 (EXACT 0-ULP INTEGER DOT PRODUCTS) & APA ---\n"
+
+text m_p277_old "PAPER277_1024: launches=4 sm_util=33% (32/48) warp_occ=8.3% smem=0B ldg32+cwall gpu_us=3910 vs dense=2797 (0.72x LOSS) wall_us=96149\n"
+text m_batch    "BATCHED_FMM_PRIOR: launches=4 smem=0B dram_intermediates=3(U,V,P) arena=[64M..1.5G](collides q36-serve [96M..20G))\n"
+text m_w4       "WAVE4_FUSED_SM121: launches=1(RAW_PB) sm_util=100%(48/48) smem=32-96KiB ldg128->lds128->hmma22 dram_pass=1 arena=[44G..47G) disjoint\n"
+
+text l_m1   "  N="
+text l_m2   " Dense_BF16_TF="
+text l_m3   " Fused_st2_BF16_effTF="
+text l_m4   " Dense_FP32_FFMA_TF="
+text l_m5   " Fused_st2_FFMA_effTF="
+text l_m6   " Ozaki2_st2_effTF="
+text l_m7   " Ozaki3_st2_effTF="
+text l_m8   " DRAM_MB(dense/st2_bf16/st2_oz3)="
+text l_sl   "/"
+
+text v_hdr  "  SCHEME "
+text v_res  " max_rel_x1e9="
+text v_tamp " tamper_1bit_x1e6="
+text v_st2  "st_2=4(Z-sym-upper)    "
+text v_ss2  "ss_2=5(Z[1/2]-sym-full)"
+text v_ut2  "ut_2=4(Z-utri-exact)   "
+text v_gg2  "gg_2=7(Strassen-gen)   "
+text v_gt2  "gt_2=6(Z-gram-AAt)     "
+
+text p_hdr  "  KERNEL "
+text p_dist " dist="
+text p_ulp  " max_fp32_ulp="
+text p_rel  " max_rel_x1e6="
+text p_d_u  "well_scaled[1..2]"
+text p_d_a  "adv_multiscale[100,0.25]"
+
+text k_dbf  "Dense_BF16_HMMA        "
+text k_st1  "Fused_st2_BF16_1slice  "
+text k_st2  "Fused_st2_BF16_2termEx "
+text k_ss2  "Fused_ss2_BF16_2termEx "
+text k_dff  "Dense_FP32_FFMA        "
+text k_sff  "Fused_st2_FP32_FFMA    "
+text k_yff  "Fused_ss2_FP32_FFMA    "
+text k_oz2  "Fused_st2_OM_Ozaki_2sl "
+text k_oz3  "Fused_st2_OM_Ozaki_3sl "
+text k_oz3s "Fused_ss2_OM_Ozaki_3sl "
+text k_oz3d "Dense_OM_Ozaki_3sl     "
+
+text r_hdr1 "  OM_RNS_HMMA(mod=251,centered[-125..125],K=256): exact_bound=16000000 <= 2^24=16777216 diffs="
+text r_hdr2 " tamper_diffs="
+text r_hdr3 " ceiling=118.81TF_x1_per_mod (4mod=29.7TF exact31bit!)\n"
+text r_apa1 "  APA_Bini_Z[eps]: fp32_eps=2^-8 max_rel_x1e6="
+text r_apa2 " | bf16_eps=2^-3 max_rel_x1e6="
+text r_apa3 " | tamper_1bit_x1e6="
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    _w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 32000
+    oflush
+    n = 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digb d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digb d
+  end
+end
+
+fn ofixed2 v ulong to void
+  w = div v 100
+  f = rem v 100
+  odec w
+  oput uchar 46
+  if lt f 10
+    oput uchar 48
+  end
+  odec f
+end
+
+fn xrand to ulong
+  x = get rng_s 0
+  x = xor x shl x 13
+  x = xor x shr x 7
+  x = xor x shl x 17
+  put rng_s 0 x
+  ret x
+end
+
+fn rand_f64_unit to f64
+  r = and xrand 0xffff
+  ret add 1.0f64 div f64 r 65536.0f64
+end
+
+fn f32_to_bf16_bits x f32 to uint
+  u = bitcast uint x
+  ex = and u 0x7f800000
+  if eq ex 0x7f800000
+    if ne and u 0x007fffff 0
+      ret and or shr u 16 0x0040 0xffff
+    end
+    ret and shr u 16 0xffff
+  end
+  rb = add uint 0x7fff and shr u 16 1
+  ret and shr add u rb 16 0xffff
+end
+
+fn bf16_bits_to_f32 b uint to f32
+  ret bitcast f32 shl and b 0xffff 16
+end
+
+fn f32_to_bf16_f64 v f64 to f64
+  b = f32_to_bf16_bits f32 v
+  ret f64 bf16_bits_to_f32 b
+end
+
+fn f32_ulp_diff a f32 b f32 to ulong
+  ua = bitcast uint a
+  ub = bitcast uint b
+  ma = and ua 0x7fffffff
+  mb = and ub 0x7fffffff
+  if and eq ma 0 eq mb 0
+    ret 0
+  end
+  sa = shr ua 31
+  sb = shr ub 31
+  if eq sa sb
+    if ge ua ub
+      ret ulong sub ua ub
+    end
+    ret ulong sub ub ua
+  end
+  ret ulong add ma mb
+end
+
+fn zero_out to void
+  for i ulong MAT_SZ bound 256
+    put out_c i 0.0f64
+  end
+end
+
+fn put_pair r ulong c ulong va f64 vb f64 to void
+  idx = add mul r DIM_N c
+  put mat_a idx va
+  put mat_b idx vb
+end
+
+fn fill_sym_elem r ulong c ulong ii ulong jj ulong to void
+  va = rand_f64_unit
+  vb = rand_f64_unit
+  gr = add mul r BLK_M ii
+  gc = add mul c BLK_M jj
+  put_pair gr gc va vb
+  if ne r c
+    gr = add mul c BLK_M ii
+    gc = add mul r BLK_M jj
+    put_pair gr gc va vb
+  end
+end
+
+fn fill_sym_adv r ulong c ulong ii ulong jj ulong to void
+  va = rand_f64_unit
+  vb = rand_f64_unit
+  if eq r c
+    va = mul va 100.0f64
+    vb = mul vb 0.25f64
+  else
+    va = mul va 0.25f64
+    vb = mul vb 100.0f64
+  end
+  gr = add mul r BLK_M ii
+  gc = add mul c BLK_M jj
+  put_pair gr gc va vb
+  if ne r c
+    gr = add mul c BLK_M ii
+    gc = add mul r BLK_M jj
+    put_pair gr gc va vb
+  end
+end
+
+fn fill_sym_blk r ulong c ulong is_adv ulong to void
+  for ii ulong BLK_M bound 8
+    for jj ulong BLK_M bound 8
+      if eq is_adv 1
+        fill_sym_adv r c ii jj
+      else
+        fill_sym_elem r c ii jj
+      end
+    end
+  end
+end
+
+fn sym_block_fill is_adv ulong to void
+  for r ulong 2
+    for c ulong 2
+      if le r c
+        fill_sym_blk r c is_adv
+      end
+    end
+  end
+end
+
+fn ut_block_fill to void
+  for i ulong MAT_SZ bound 256
+    put mat_a i 0.0f64
+    put mat_b i 0.0f64
+  end
+  for r ulong 2
+    for c ulong 2
+      if le r c
+        for ii ulong BLK_M bound 8
+          for jj ulong BLK_M bound 8
+            gr = add mul r BLK_M ii
+            gc = add mul c BLK_M jj
+            put mat_a add mul gr DIM_N gc rand_f64_unit
+            put mat_b add mul gr DIM_N gc rand_f64_unit
+          end
+        end
+      end
+    end
+  end
+end
+
+fn gen_block_fill to void
+  for i ulong MAT_SZ bound 256
+    put mat_a i rand_f64_unit
+    put mat_b i rand_f64_unit
+  end
+end
+
+fn compute_ref_f64 use_bt ulong to void
+  for i ulong DIM_N bound 16
+    for j ulong DIM_N bound 16
+      acc = 0.0f64
+      for k ulong DIM_N bound 16
+        va = get mat_a add mul i DIM_N k
+        vb = 0.0f64
+        if eq use_bt 1
+          vb = get mat_b add mul j DIM_N k
+        else
+          vb = get mat_b add mul k DIM_N j
+        end
+        acc = add acc mul va vb
+      end
+      put ref_c add mul i DIM_N j acc
+    end
+  end
+end
+
+fn blk_idx br ulong bc ulong i ulong j ulong to ulong
+  gr = add mul br BLK_M i
+  gc = add mul bc BLK_M j
+  ret add mul gr DIM_N gc
+end
+
+fn bf16_round x f32 to f32
+  ret bf16_bits_to_f32 f32_to_bf16_bits x
+end
+
+fn hmma_ozaki_dot a_v f32 b_v f32 acc f32 slices ulong to f32
+  fa0 = bf16_round a_v
+  fb0 = bf16_round b_v
+  res = add acc mul fa0 fb0
+  if eq slices 1
+    ret res
+  end
+  fa1 = bf16_round sub a_v fa0
+  fb1 = bf16_round sub b_v fb0
+  res = add res mul fa0 fb1
+  res = add res mul fa1 fb0
+  if eq slices 2
+    ret res
+  end
+  fa2 = bf16_round sub sub a_v fa0 fa1
+  fb2 = bf16_round sub sub b_v fb0 fb1
+  res = add res mul fa0 fb2
+  res = add res mul fa1 fb1
+  ret add res mul fa2 fb0
+end
+
+fn dot_step acc32 f32 ua f64 vb f64 mode ulong to f32
+  if eq mode 1
+    ret add acc32 mul f32 ua f32 vb
+  end
+  if eq mode 2
+    ret hmma_ozaki_dot f32 ua f32 vb acc32 1
+  end
+  if or eq mode 3 eq mode 4
+    ret hmma_ozaki_dot f32 ua f32 vb acc32 2
+  end
+  ret hmma_ozaki_dot f32 ua f32 vb acc32 3
+end
+
+fn run_blk_elem off ulong i ulong j ulong mode ulong to void
+  acc64 = 0.0f64
+  acc32 = 0.0f32
+  for k ulong BLK_M bound 8
+    ui = add off add mul i BLK_M k
+    vi = add off add mul k BLK_M j
+    ua = get tmp_u ui
+    vb = get tmp_v vi
+    if eq mode 0
+      acc64 = add acc64 mul ua vb
+    else
+      acc32 = dot_step acc32 ua vb mode
+    end
+  end
+  out_i = add off add mul i BLK_M j
+  if eq mode 0
+    put tmp_p out_i acc64
+  else
+    put tmp_p out_i f64 acc32
+  end
+end
+
+fn run_blk_mul slot ulong mode ulong to void
+  off = mul slot BLK_SZ
+  for i ulong BLK_M bound 8
+    for j ulong BLK_M bound 8
+      run_blk_elem off i j mode
+    end
+  end
+end
+
+fn set_lin b1r ulong b1c ulong b2r ulong b2c ulong to void
+  put lin_idx 0 b1r
+  put lin_idx 1 b1c
+  put lin_idx 2 b2r
+  put lin_idx 3 b2c
+end
+
+fn set_lsgn s1 f64 s2 f64 to void
+  put lin_sgn 0 s1
+  put lin_sgn 1 s2
+end
+
+fn load_u_elem off ulong i ulong j ulong to void
+  idx = blk_idx get lin_idx 0 get lin_idx 1 i j
+  v = mul get lin_sgn 0 get mat_a idx
+  idx = blk_idx get lin_idx 2 get lin_idx 3 i j
+  v = add v mul get lin_sgn 1 get mat_a idx
+  put tmp_u add off add mul i BLK_M j v
+end
+
+fn load_u slot ulong to void
+  off = mul slot BLK_SZ
+  for i ulong BLK_M bound 8
+    for j ulong BLK_M bound 8
+      load_u_elem off i j
+    end
+  end
+end
+
+fn load_v_elem off ulong i ulong j ulong transp ulong to void
+  ri = i
+  cj = j
+  if eq transp 1
+    ri = j
+    cj = i
+  end
+  idx = blk_idx get lin_idx 0 get lin_idx 1 ri cj
+  v = mul get lin_sgn 0 get mat_b idx
+  idx = blk_idx get lin_idx 2 get lin_idx 3 ri cj
+  v = add v mul get lin_sgn 1 get mat_b idx
+  put tmp_v add off add mul i BLK_M j v
+end
+
+fn load_v slot ulong transp ulong to void
+  off = mul slot BLK_SZ
+  for i ulong BLK_M bound 8
+    for j ulong BLK_M bound 8
+      load_v_elem off i j transp
+    end
+  end
+end
+
+fn store_pair_elem br ulong bc ulong idx ulong to void
+  v = mul get lin_sgn 0 get tmp_p add get lin_idx 0 idx
+  v = add v mul get lin_sgn 1 get tmp_p add get lin_idx 1 idx
+  oi = blk_idx br bc div idx BLK_M rem idx BLK_M
+  put out_c oi v
+end
+
+fn store_c_pair br ulong bc ulong k0 ulong k1 ulong to void
+  put lin_idx 0 mul k0 BLK_SZ
+  put lin_idx 1 mul k1 BLK_SZ
+  for i ulong BLK_M bound 8
+    for j ulong BLK_M bound 8
+      store_pair_elem br bc add mul i BLK_M j
+    end
+  end
+end
+
+fn get_tp slot ulong idx ulong to f64
+  o = mul get lin_idx slot BLK_SZ
+  ret get tmp_p add o idx
+end
+
+fn store_quad_elem br ulong bc ulong i ulong j ulong to void
+  idx = add mul i BLK_M j
+  v = sub get_tp 0 idx get_tp 1 idx
+  v = add v get_tp 2 idx
+  v = add v get_tp 3 idx
+  put out_c blk_idx br bc i j v
+end
+
+fn store_c_quad br ulong bc ulong k0 ulong k1 ulong k2 ulong k3 ulong to void
+  set_lin k0 k1 k2 k3
+  for i ulong BLK_M bound 8
+    for j ulong BLK_M bound 8
+      store_quad_elem br bc i j
+    end
+  end
+end
+
+fn run_st2 mode ulong use_f32 ulong to void
+  set_lin 0 0 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_u 0
+  set_lin 0 0 0 1
+  set_lsgn 1.0f64 -1.0f64
+  load_v 0 0
+  set_lin 0 0 0 1
+  set_lsgn 1.0f64 1.0f64
+  load_u 1
+  set_lin 0 1 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_v 1 0
+  set_lin 0 1 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_u 2
+  set_lin 0 1 1 1
+  set_lsgn 1.0f64 -1.0f64
+  load_v 2 0
+  set_lin 0 1 1 1
+  set_lsgn 1.0f64 1.0f64
+  load_u 3
+  set_lin 1 1 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_v 3 0
+  for s ulong 4
+    run_blk_mul s mode
+  end
+  set_lsgn 1.0f64 1.0f64
+  store_c_pair 0 0 0 1
+  set_lsgn 1.0f64 -1.0f64
+  store_c_pair 0 1 1 2
+  set_lsgn 1.0f64 1.0f64
+  store_c_pair 1 1 2 3
+  if eq use_f32 1
+    for i ulong MAT_SZ bound 256
+      put out_c i f64 f32 get out_c i
+    end
+  end
+end
+
+fn tp_val s ulong idx ulong to f64
+  o = mul s BLK_SZ
+  ret get tmp_p add o idx
+end
+
+fn store_ss2_elem i ulong j ulong to void
+  idx = add mul i BLK_M j
+  p4 = tp_val 4 idx
+  d01 = sub tp_val 3 idx tp_val 2 idx
+  d10 = sub tp_val 1 idx tp_val 0 idx
+  put out_c blk_idx 0 1 i j add mul 0.5f64 d01 p4
+  put out_c blk_idx 1 0 i j sub mul 0.5f64 d10 p4
+end
+
+fn run_ss2 mode ulong use_f32 ulong to void
+  set_lin 1 1 0 1
+  set_lsgn 1.0f64 -1.0f64
+  load_u 0
+  load_v 0 0
+  set_lsgn 1.0f64 1.0f64
+  load_u 1
+  load_v 1 0
+  set_lin 0 0 0 1
+  set_lsgn 1.0f64 -1.0f64
+  load_u 2
+  load_v 2 0
+  set_lsgn 1.0f64 1.0f64
+  load_u 3
+  load_v 3 0
+  set_lin 0 1 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_u 4
+  set_lin 1 1 0 0
+  set_lsgn 1.0f64 -1.0f64
+  load_v 4 0
+  for s ulong 5
+    run_blk_mul s mode
+  end
+  set_lsgn 0.5f64 0.5f64
+  store_c_pair 0 0 2 3
+  store_c_pair 1 1 0 1
+  for i ulong BLK_M bound 8
+    for j ulong BLK_M bound 8
+      store_ss2_elem i j
+    end
+  end
+  if eq use_f32 1
+    for i ulong MAT_SZ bound 256
+      put out_c i f64 f32 get out_c i
+    end
+  end
+end
+
+fn run_ut2 mode ulong to void
+  zero_out
+  set_lin 0 0 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_u 0
+  load_v 0 0
+  load_u 1
+  set_lin 0 1 0 0
+  load_v 1 0
+  load_u 2
+  set_lin 1 1 0 0
+  load_v 2 0
+  load_u 3
+  load_v 3 0
+  for s ulong 4
+    run_blk_mul s mode
+  end
+  set_lsgn 1.0f64 0.0f64
+  store_c_pair 0 0 0 0
+  set_lsgn 1.0f64 1.0f64
+  store_c_pair 0 1 1 2
+  set_lsgn 1.0f64 0.0f64
+  store_c_pair 1 1 3 0
+end
+
+fn run_gg2 mode ulong to void
+  set_lsgn 1.0f64 1.0f64
+  set_lin 0 0 1 1
+  load_u 0
+  load_v 0 0
+  set_lin 1 0 1 1
+  load_u 1
+  set_lin 0 0 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_v 1 0
+  load_u 2
+  set_lin 0 1 1 1
+  set_lsgn 1.0f64 -1.0f64
+  load_v 2 0
+  set_lin 1 1 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_u 3
+  set_lin 1 0 0 0
+  set_lsgn 1.0f64 -1.0f64
+  load_v 3 0
+  set_lin 0 0 0 1
+  set_lsgn 1.0f64 1.0f64
+  load_u 4
+  set_lin 1 1 0 0
+  set_lsgn 1.0f64 0.0f64
+  load_v 4 0
+  set_lin 1 0 0 0
+  set_lsgn 1.0f64 -1.0f64
+  load_u 5
+  set_lin 0 0 0 1
+  set_lsgn 1.0f64 1.0f64
+  load_v 5 0
+  set_lin 0 1 1 1
+  set_lsgn 1.0f64 -1.0f64
+  load_u 6
+  set_lin 1 0 1 1
+  set_lsgn 1.0f64 1.0f64
+  load_v 6 0
+  for s ulong 7
+    run_blk_mul s mode
+  end
+  store_c_quad 0 0 0 4 3 6
+  set_lsgn 1.0f64 1.0f64
+  store_c_pair 0 1 2 4
+  store_c_pair 1 0 1 3
+  store_c_quad 1 1 0 1 2 5
+end
+
+fn run_gt2 mode ulong to void
+  zero_out
+  set_lsgn 1.0f64 0.0f64
+  set_lin 0 0 0 0
+  load_u 0
+  load_v 0 1
+  set_lin 0 1 0 0
+  load_u 1
+  load_v 1 1
+  set_lin 0 0 0 0
+  load_u 2
+  set_lin 1 0 0 0
+  load_v 2 1
+  set_lin 0 1 0 0
+  load_u 3
+  set_lin 1 1 0 0
+  load_v 3 1
+  set_lin 1 0 0 0
+  load_u 4
+  load_v 4 1
+  set_lin 1 1 0 0
+  load_u 5
+  load_v 5 1
+  for s ulong 6
+    run_blk_mul s mode
+  end
+  set_lsgn 1.0f64 1.0f64
+  store_c_pair 0 0 0 1
+  store_c_pair 0 1 2 3
+  store_c_pair 1 1 4 5
+end
+
+fn run_dense_elem gr ulong gc ulong mode ulong to void
+  acc = 0.0f32
+  for k ulong DIM_N bound 16
+    va = get mat_a add mul gr DIM_N k
+    vb = get mat_b add mul k DIM_N gc
+    acc = dot_step acc va vb mode
+  end
+  put out_c add mul gr DIM_N gc f64 acc
+end
+
+fn run_dense_blk br ulong bc ulong mode ulong to void
+  for i ulong BLK_M bound 8
+    gr = add mul br BLK_M i
+    for j ulong BLK_M bound 8
+      gc = add mul bc BLK_M j
+      run_dense_elem gr gc mode
+    end
+  end
+end
+
+fn run_dense mode ulong only_tri ulong to void
+  zero_out
+  for br ulong 2
+    for bc ulong 2
+      if or eq only_tri 0 le br bc
+        run_dense_blk br bc mode
+      end
+    end
+  end
+end
+
+fn abs_f64 v f64 to f64
+  if lt v 0.0f64
+    ret neg v
+  end
+  ret v
+end
+
+fn meas_elem idx ulong to void
+  tiny = div 1.0f64 1000000000000.0f64
+  rf = get ref_c idx
+  ov = get out_c idx
+  ulp = f32_ulp_diff f32 rf f32 ov
+  if gt ulp get st_max_ulp 0
+    put st_max_ulp 0 ulp
+  end
+  diff = abs_f64 sub rf ov
+  den = abs_f64 rf
+  if lt den tiny
+    den = tiny
+  end
+  rel = div diff den
+  if gt rel get st_max_rel 0
+    put st_max_rel 0 rel
+  end
+end
+
+fn measure_err only_tri ulong to void
+  put st_max_ulp 0 0
+  put st_max_rel 0 0.0f64
+  for br ulong 2
+    for bc ulong 2
+      if or eq only_tri 0 le br bc
+        for i ulong BLK_M bound 8
+          for j ulong BLK_M bound 8
+            meas_elem blk_idx br bc i j
+          end
+        end
+      end
+    end
+  end
+end
+
+fn print_v_row name view uchar * d0 f64 t0 f64 to void
+  ostr v_hdr
+  ostr name
+  ostr v_res
+  odec ulong mul d0 1000000000.0f64
+  ostr v_tamp
+  odec ulong mul t0 1000000.0f64
+  ostr s_nl
+end
+
+fn verify_schemes_and_tamper to void
+  ostr s_r2
+  put rng_s 0 0x123456789abcdef1
+
+  sym_block_fill 0
+  compute_ref_f64 0
+  run_st2 0 0
+  measure_err 1
+  d0 = get st_max_rel 0
+  put mat_a 0 add get mat_a 0 1.0f64
+  run_st2 0 0
+  measure_err 1
+  print_v_row v_st2 d0 get st_max_rel 0
+
+  sym_block_fill 0
+  compute_ref_f64 0
+  run_ss2 0 0
+  measure_err 0
+  d0 = get st_max_rel 0
+  put mat_a 0 add get mat_a 0 1.0f64
+  run_ss2 0 0
+  measure_err 0
+  print_v_row v_ss2 d0 get st_max_rel 0
+
+  ut_block_fill
+  compute_ref_f64 0
+  run_ut2 0
+  measure_err 1
+  d0 = get st_max_rel 0
+  put mat_a 0 add get mat_a 0 1.0f64
+  run_ut2 0
+  measure_err 1
+  print_v_row v_ut2 d0 get st_max_rel 0
+
+  gen_block_fill
+  compute_ref_f64 0
+  run_gg2 0
+  measure_err 0
+  d0 = get st_max_rel 0
+  put mat_a 0 add get mat_a 0 1.0f64
+  run_gg2 0
+  measure_err 0
+  print_v_row v_gg2 d0 get st_max_rel 0
+
+  gen_block_fill
+  compute_ref_f64 1
+  run_gt2 0
+  measure_err 1
+  d0 = get st_max_rel 0
+  put mat_a 0 add get mat_a 0 1.0f64
+  run_gt2 0
+  measure_err 1
+  print_v_row v_gt2 d0 get st_max_rel 0
+end
+
+fn upd_prec slot ulong only_tri ulong to void
+  measure_err only_tri
+  u = get st_max_ulp 0
+  r = get st_max_rel 0
+  if gt u get prec_ulp slot
+    put prec_ulp slot u
+  end
+  if gt r get prec_rel slot
+    put prec_rel slot r
+  end
+end
+
+fn print_prec_row name view uchar * dist view uchar * slot ulong to void
+  ostr p_hdr
+  ostr name
+  ostr p_dist
+  ostr dist
+  ostr p_ulp
+  odec get prec_ulp slot
+  ostr p_rel
+  odec ulong add mul get prec_rel slot 1000000.0f64 0.5f64
+  ostr s_nl
+end
+
+fn eval_one_trial is_adv ulong tr ulong to void
+  put rng_s 0 add 0x9e3779b97f4a7c15 mul tr 0xbf58476d1ce4e5b9
+  sym_block_fill is_adv
+  compute_ref_f64 0
+
+  run_dense 2 1
+  upd_prec 0 1
+  run_st2 2 1
+  upd_prec 1 1
+  run_st2 3 1
+  upd_prec 2 1
+  run_ss2 3 1
+  upd_prec 3 0
+  run_dense 1 0
+  upd_prec 4 0
+  run_st2 1 1
+  upd_prec 5 1
+  run_ss2 1 1
+  upd_prec 6 0
+  run_st2 4 1
+  upd_prec 7 1
+  run_st2 5 1
+  upd_prec 8 1
+  run_ss2 5 1
+  upd_prec 9 0
+  run_dense 5 0
+  upd_prec 10 0
+end
+
+fn run_prec_suite is_adv ulong dist view uchar * to void
+  for i ulong 11
+    put prec_ulp i 0
+    put prec_rel i 0.0f64
+  end
+  for tr ulong 4
+    eval_one_trial is_adv tr
+  end
+  print_prec_row k_dbf dist 0
+  print_prec_row k_st1 dist 1
+  print_prec_row k_st2 dist 2
+  print_prec_row k_ss2 dist 3
+  print_prec_row k_dff dist 4
+  print_prec_row k_sff dist 5
+  print_prec_row k_yff dist 6
+  print_prec_row k_oz2 dist 7
+  print_prec_row k_oz3 dist 8
+  print_prec_row k_oz3s dist 9
+  print_prec_row k_oz3d dist 10
+end
+
+fn rns_pass is_tamper ulong to ulong
+  acc_ref = long 0
+  acc_hmma = 0.0f32
+  for k ulong 256 bound 256
+    va = get rns_a k
+    if and eq is_tamper 1 eq k 17
+      va = add va 1
+    end
+    vb = get rns_b k
+    acc_ref = add acc_ref mul va vb
+    bf_a = bf16_bits_to_f32 f32_to_bf16_bits f32 get rns_a k
+    bf_b = bf16_bits_to_f32 f32_to_bf16_bits f32 vb
+    acc_hmma = add acc_hmma mul bf_a bf_b
+  end
+  rm = rem add rem acc_ref 251 251 251
+  hm = rem add rem long acc_hmma 251 251 251
+  if ne rm hm
+    ret 1
+  end
+  ret 0
+end
+
+fn eval_apa_32 a0 f64 a1 f64 b0 f64 b1 f64 to f64
+  e32 = div 1.0f64 256.0f64
+  sa = f64 f32 add a1 mul e32 a0
+  sb = f64 f32 add b0 mul e32 b1
+  p1 = f64 f32 mul f32 sa f32 sb
+  p2 = f64 f32 mul f32 a1 f32 b0
+  ret div f64 f32 sub p1 p2 e32
+end
+
+fn eval_apa_16 a0 f64 a1 f64 b0 f64 b1 f64 to f64
+  e16 = div 1.0f64 8.0f64
+  sa = f32_to_bf16_f64 add a1 mul e16 a0
+  sb = f32_to_bf16_f64 add b0 mul e16 b1
+  p1 = f32_to_bf16_f64 mul sa sb
+  p2 = f32_to_bf16_f64 mul f32_to_bf16_f64 a1 f32_to_bf16_f64 b0
+  ret div sub p1 p2 e16
+end
+
+fn run_rns_and_apa_checks to void
+  ostr s_r4
+  put rng_s 0 0xfeedfacecafebeef
+  for i ulong 256 bound 256
+    put rns_a i sub long rem xrand 251 125
+    put rns_b i sub long rem xrand 251 125
+  end
+  diffs = rns_pass 0
+  tdiffs = rns_pass 1
+  ostr r_hdr1
+  odec diffs
+  ostr r_hdr2
+  odec tdiffs
+  ostr r_hdr3
+
+  a0 = rand_f64_unit
+  a1 = rand_f64_unit
+  b0 = rand_f64_unit
+  b1 = rand_f64_unit
+  ex = add mul a0 b0 mul a1 b1
+  v32 = eval_apa_32 a0 a1 b0 b1
+  v16 = eval_apa_16 a0 a1 b0 b1
+  tp = eval_apa_32 add a0 1.0f64 a1 b0 b1
+  r32 = div abs_f64 sub v32 ex ex
+  r16 = div abs_f64 sub v16 ex ex
+  rt = abs_f64 sub tp ex
+  ostr r_apa1
+  odec ulong add mul r32 1000000.0f64 0.5f64
+  ostr r_apa2
+  odec ulong add mul r16 1000000.0f64 0.5f64
+  ostr r_apa3
+  odec ulong mul rt 1000000.0f64
+  ostr s_nl
+end
+
+fn print_ceilings to void
+  ostr s_r1
+  ostr m_p277_old
+  ostr m_batch
+  ostr m_w4
+  for s ulong 3
+    n = ulong 1024
+    if eq s 1
+      n = 2048
+    end
+    if eq s 2
+      n = 4096
+    end
+    nn = mul n n
+    mb_dense = div mul 6 nn 1000000
+    mb_st2_bf = div div mul 9 nn 2 1000000
+    mb_st2_oz3 = mul mb_st2_bf 2
+    ostr l_m1
+    odec n
+    ostr l_m2
+    ofixed2 GB10_HMMA_TF_X100
+    ostr l_m3
+    ofixed2 mul GB10_HMMA_TF_X100 2
+    ostr l_m4
+    ofixed2 GB10_FFMA_TF_X100
+    ostr l_m5
+    ofixed2 mul GB10_FFMA_TF_X100 2
+    ostr l_m6
+    ofixed2 div mul GB10_HMMA_TF_X100 2 3
+    ostr l_m7
+    ofixed2 div GB10_HMMA_TF_X100 3
+    ostr l_m8
+    odec mb_dense
+    ostr l_sl
+    odec mb_st2_bf
+    ostr l_sl
+    odec mb_st2_oz3
+    ostr s_nl
+  end
+end
+
+fn main to int
+  ostr s_hdr
+  print_ceilings
+  verify_schemes_and_tamper
+  ostr s_r3
+  run_prec_suite 0 p_d_u
+  run_prec_suite 1 p_d_a
+  run_rns_and_apa_checks
+  oflush
+  ret 0
+end

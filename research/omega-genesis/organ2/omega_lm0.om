@@ -1,0 +1,556 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note organ2/omega_lm0.om
+note Pure Seeded OM-2 Scratch-Trained Bidirectional Masked-Block Energy Transformer.
+note Architecture: V=32 tokens, T=16 block length, D=16 hidden dim, Q/K/V/O attention,
+note masked-site repair head (w_lm), scalar energy head (w_e), deterministic Q8 CPU math,
+note and binary weight save/load (OMLM01).
+
+const LM_V          ulong 32
+const LM_T          ulong 16
+const LM_D          ulong 16
+const LM_MASK_TOK   ulong 31
+const OMLM_MAGIC    ulong 0x010031304d4c4d4f
+const OMLM_BYTES    ulong 16520
+
+global w_emb        long 512
+global w_q          long 256
+global w_k          long 256
+global w_v          long 256
+global w_o          long 256
+global w_e          long 16
+global w_lm         long 512
+
+global tok_in       ulong 16
+global h_in         long 256
+global q_mat        long 256
+global k_mat        long 256
+global v_mat        long 256
+global att_w        long 256
+global att_c        long 256
+global h_out        long 256
+global rng_st       ulong 1
+
+global io_buf       uchar 16520
+global arg_buf      uchar 256
+global path_buf     uchar 256
+global obuf         uchar 4096
+global olen         ulong 1
+
+text s_hdr          "OMEGA_LM0_BIDIR_ENERGY_MODEL (V=32 T=16 D=16 Q/K/V/O + repair + energy)\n"
+text s_r1           "  cpu_bidir_selftest energy_valid="
+text s_r2           " energy_defect="
+text s_r3           " bidir_acc_pct="
+text s_r4           " causal_acc_pct="
+text s_r5           " weights_digest=0x"
+text s_saved        "  weights_saved bytes="
+text s_loaded       "  weights_loaded digest=0x"
+text s_ok           "\nOMEGA_LM0_CPU_PASS\n"
+text s_fail         "\nOMEGA_LM0_CPU_FAIL code="
+text s_nl           "\n"
+text f_save         "--save"
+text f_load         "--load"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 4000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 1
+  for k ulong 19 bound 19
+    if ge div v d 10
+      d = mul d 10
+    end
+  end
+  while gt d 0 bound 21
+    q = div v d
+    oput uchar add 48 rem q 10
+    d = div d 10
+  end
+end
+
+fn odec_s v long to void
+  if lt v long 0
+    oput uchar 45
+    odec ulong sub long 0 v
+  else
+    odec ulong v
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn next_rng to ulong
+  s = get rng_st 0
+  s = add mul s ulong 6364136223846793005 ulong 1442695040888963407
+  put rng_st 0 s
+  ret s
+end
+
+fn init_w_arr arr_id ulong to void
+  for i ulong 256 bound 256
+    r = next_rng
+    v = sub long and shr r 24 63 long 32
+    if eq arr_id 0
+      put w_q i v
+    end
+    if eq arr_id 1
+      put w_k i v
+    end
+    if eq arr_id 2
+      put w_v i v
+    end
+    if eq arr_id 3
+      put w_o i v
+    end
+  end
+end
+
+fn init_lm0_scratch to void
+  put rng_st 0 ulong 0x4f4d4547414c4d30
+  for i ulong 512 bound 512
+    r = next_rng
+    put w_emb i sub long and shr r 20 127 long 64
+    r2 = next_rng
+    put w_lm i sub long and shr r2 20 63 long 32
+  end
+  init_w_arr 0
+  init_w_arr 1
+  init_w_arr 2
+  init_w_arr 3
+  for d ulong 16 bound 16
+    r = next_rng
+    put w_e d sub long and shr r 16 63 long 32
+  end
+end
+
+fn embed_tokens to void
+  for t ulong 16 bound 16
+    tk = and get tok_in t 31
+    for d ulong 16 bound 16
+      ev = get w_emb add mul tk 16 d
+      pos = sub long mul t 3 long 24
+      put h_in add mul t 16 d add ev pos
+    end
+  end
+end
+
+fn proj_qkv to void
+  for t ulong 16 bound 16
+    for d ulong 16 bound 16
+      sq = long 0
+      sk = long 0
+      sv = long 0
+      for k ulong 16 bound 16
+        hv = get h_in add mul t 16 k
+        idx = add mul k 16 d
+        sq = add sq mul hv get w_q idx
+        sk = add sk mul hv get w_k idx
+        sv = add sv mul hv get w_v idx
+      end
+      o = add mul t 16 d
+      put q_mat o div sq long 256
+      put k_mat o div sk long 256
+      put v_mat o div sv long 256
+    end
+  end
+end
+
+fn compute_attn_scores causal ulong to void
+  for i ulong 16 bound 16
+    for j ulong 16 bound 16
+      if eq causal 1
+        if gt j i
+          put att_w add mul i 16 j long 0
+          continue
+        end
+      end
+      s = long 0
+      for d ulong 16 bound 16
+        qi = get q_mat add mul i 16 d
+        kj = get k_mat add mul j 16 d
+        s = add s mul qi kj
+      end
+      sc = add div s long 1024 long 64
+      if lt sc long 0
+        sc = long 0
+      end
+      put att_w add mul i 16 j sc
+    end
+  end
+end
+
+fn apply_attn_ctx to void
+  for i ulong 16 bound 16
+    den = long 1
+    for j ulong 16 bound 16
+      den = add den get att_w add mul i 16 j
+    end
+    for d ulong 16 bound 16
+      acc = long 0
+      for j ulong 16 bound 16
+        aw = get att_w add mul i 16 j
+        vj = get v_mat add mul j 16 d
+        acc = add acc mul aw vj
+      end
+      put att_c add mul i 16 d div mul acc long 4 den
+    end
+  end
+end
+
+fn apply_o_proj to void
+  for i ulong 16 bound 16
+    for d ulong 16 bound 16
+      so = long 0
+      for k ulong 16 bound 16
+        cv = get att_c add mul i 16 k
+        so = add so mul cv get w_o add mul k 16 d
+      end
+      base = div get h_in add mul i 16 d long 4
+      put h_out add mul i 16 d add base div so long 32
+    end
+  end
+end
+
+fn forward_energy causal ulong to long
+  embed_tokens
+  proj_qkv
+  compute_attn_scores causal
+  apply_attn_ctx
+  apply_o_proj
+  e = long 0
+  for t ulong 16 bound 16
+    for d ulong 16 bound 16
+      hv = get h_out add mul t 16 d
+      e = add e mul hv get w_e d
+    end
+  end
+  ret div e long 256
+end
+
+fn predict_tok pos ulong to ulong
+  best_v = ulong 0
+  best_s = neg long 999999999
+  for v ulong 30 bound 30
+    s = long 0
+    for d ulong 16 bound 16
+      hv = get h_out add mul pos 16 d
+      s = add s mul hv get w_lm add mul d 32 v
+    end
+    if gt s best_s
+      best_s = s
+      best_v = v
+    end
+  end
+  ret best_v
+end
+
+fn load_pair_block kind ulong defect ulong to void
+  for t ulong 16 bound 16
+    put tok_in t rem add mul t 3 1 10
+  end
+  put tok_in 3 add 10 rem kind 4
+  put tok_in 12 add 18 rem kind 4
+  if eq defect 1
+    put tok_in 3 add 24 rem kind 4
+    put tok_in 12 add 28 rem kind 2
+  end
+end
+
+fn update_energy_head sign long to void
+  for d ulong 16 bound 16
+    g = long 0
+    for t ulong 16 bound 16
+      g = add g get h_out add mul t 16 d
+    end
+    put w_e d add get w_e d div mul sign g long 64
+  end
+end
+
+fn update_lm_head pos ulong target ulong to void
+  pred = predict_tok pos
+  if eq pred target
+    ret
+  end
+  for d ulong 16 bound 16
+    hv = get h_out add mul pos 16 d
+    idx_t = add mul d 32 target
+    idx_p = add mul d 32 pred
+    put w_lm idx_t add get w_lm idx_t hv
+    put w_lm idx_p sub get w_lm idx_p hv
+  end
+end
+
+fn train_lm0_scratch to void
+  init_lm0_scratch
+  for ep ulong 32 bound 32
+    for k ulong 4 bound 4
+      load_pair_block k 0
+      ev = forward_energy 0
+      update_energy_head neg long 1
+      load_pair_block k 1
+      ed = forward_energy 0
+      update_energy_head long 1
+      load_pair_block k 0
+      put tok_in 3 LM_MASK_TOK
+      ev2 = forward_energy 0
+      update_lm_head 3 add 10 rem k 4
+      load_pair_block k 0
+      put tok_in 12 LM_MASK_TOK
+      ev3 = forward_energy 0
+      update_lm_head 12 add 18 rem k 4
+    end
+  end
+end
+
+fn put_u64_le off ulong v ulong to void
+  for i ulong 8 bound 8
+    put io_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn get_u64_le off ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 8
+    v = or v shl ulong get io_buf add off i mul i 8
+  end
+  ret v
+end
+
+fn pack_weights_buf to ulong
+  put_u64_le 0 OMLM_MAGIC
+  off = ulong 8
+  for i ulong 512 bound 512
+    put_u64_le off bitcast ulong get w_emb i
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put_u64_le off bitcast ulong get w_q i
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put_u64_le off bitcast ulong get w_k i
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put_u64_le off bitcast ulong get w_v i
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put_u64_le off bitcast ulong get w_o i
+    off = add off 8
+  end
+  for i ulong 16 bound 16
+    put_u64_le off bitcast ulong get w_e i
+    off = add off 8
+  end
+  for i ulong 512 bound 512
+    put_u64_le off bitcast ulong get w_lm i
+    off = add off 8
+  end
+  ret off
+end
+
+fn unpack_weights_buf to ulong
+  if ne get_u64_le 0 OMLM_MAGIC
+    ret 0
+  end
+  off = ulong 8
+  for i ulong 512 bound 512
+    put w_emb i bitcast long get_u64_le off
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put w_q i bitcast long get_u64_le off
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put w_k i bitcast long get_u64_le off
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put w_v i bitcast long get_u64_le off
+    off = add off 8
+  end
+  for i ulong 256 bound 256
+    put w_o i bitcast long get_u64_le off
+    off = add off 8
+  end
+  for i ulong 16 bound 16
+    put w_e i bitcast long get_u64_le off
+    off = add off 8
+  end
+  for i ulong 512 bound 512
+    put w_lm i bitcast long get_u64_le off
+    off = add off 8
+  end
+  ret 1
+end
+
+fn weights_digest to ulong
+  n = pack_weights_buf
+  h = ulong 0xcbf29ce484222325
+  for i ulong n bound 16520
+    h = mul xor h ulong get io_buf i ulong 0x100000001b3
+  end
+  ret h
+end
+
+fn save_weights plen ulong to ulong
+  n = pack_weights_buf
+  fd = int fopen path_buf 0 plen 577 420
+  if lt fd 0
+    ret 0
+  end
+  w = write fd io_buf 0 n
+  c = fclose fd
+  if ne w long n
+    ret 0
+  end
+  ret n
+end
+
+fn load_weights plen ulong to ulong
+  fd = int fopen path_buf 0 plen 0 0
+  if lt fd 0
+    ret 0
+  end
+  r = read fd io_buf 0 OMLM_BYTES
+  c = fclose fd
+  if ne r long OMLM_BYTES
+    ret 0
+  end
+  ret unpack_weights_buf
+end
+
+fn eval_masked_recovery causal ulong to ulong
+  hits = ulong 0
+  for k ulong 4 bound 4
+    load_pair_block k 0
+    put tok_in 3 LM_MASK_TOK
+    e = forward_energy causal
+    p = predict_tok 3
+    if eq p add 10 rem k 4
+      hits = add hits 1
+    end
+  end
+  ret mul hits 25
+end
+
+fn arg_eq idx ulong s view uchar * to ulong
+  l = ulong argread idx arg_buf 0 60
+  if ne l len s
+    ret 0
+  end
+  for i ulong len s bound 64
+    if ne get arg_buf i get s i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn main to int
+  ostr s_hdr
+  oflush
+  loaded = ulong 0
+  ac = argcnt
+  if ge ac 3
+    if eq arg_eq 1 f_load 1
+      pl = ulong argread 2 path_buf 0 250
+      if eq load_weights pl 0
+        ostr s_fail
+        odec 11
+        ostr s_nl
+        oflush
+        ret 11
+      end
+      loaded = ulong 1
+      ostr s_loaded
+      ohex64 weights_digest
+      ostr s_nl
+      oflush
+    end
+  end
+  if eq loaded 0
+    train_lm0_scratch
+  end
+  if ge ac 3
+    if eq arg_eq 1 f_save 1
+      pl = ulong argread 2 path_buf 0 250
+      nb = save_weights pl
+      if eq nb 0
+        ostr s_fail
+        odec 12
+        ostr s_nl
+        oflush
+        ret 12
+      end
+      ostr s_saved
+      odec nb
+      ostr s_nl
+      oflush
+    end
+  end
+  wd = weights_digest
+  load_pair_block 0 0
+  e_val = forward_energy 0
+  load_pair_block 0 1
+  e_def = forward_energy 0
+  b_acc = eval_masked_recovery 0
+  c_acc = eval_masked_recovery 1
+  ostr s_r1
+  odec_s e_val
+  ostr s_r2
+  odec_s e_def
+  ostr s_r3
+  odec b_acc
+  ostr s_r4
+  odec c_acc
+  ostr s_r5
+  ohex64 wd
+  ostr s_ok
+  oflush
+  if ge e_val e_def
+    ostr s_fail
+    odec 41
+    ostr s_nl
+    oflush
+    ret 41
+  end
+  ret 0
+end

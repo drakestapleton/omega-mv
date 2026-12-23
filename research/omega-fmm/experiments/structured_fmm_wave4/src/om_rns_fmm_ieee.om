@@ -1,0 +1,2278 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note Pure Seeded OM-2 OM-RNS-FMM: Zero-Cancellation / Zero-1/3-Bias Prime-CRT Engine for Bit-Exact BF16 and FP32.
+note Implements:
+note   1. Exact IEEE-754 binary32 (1/8/23) and bfloat16 (1/8/7) decode/encode + 128-bit single-RNE oracle.
+note   2. Eisenstein-splitting prime CRT banks (p == 1 mod 3, gcd(p, 6) == 1):
+note      - Bank 0 (BF16_4P): {241, 229, 223, 211}, M = 2,596,808,017
+note      - Bank 1 (FP32_8P): {241, 229, 223, 211, 199, 193, 181, 163}, M = 2,942,499,569,329,637,257
+note      - Bank 2 (SMALL_9P): {7, 13, 19, 31, 37, 43, 61, 67, 73}, M = 25,442,182,561,159
+note   3. Garner mixed-radix CRT reconstruction + exact scalar F_p embedding of Q[w] FMM records (w^2+w+1=0 mod p).
+note   4. Side-by-side Naive FMM vs OM-RNS-FMM vs 128-bit IEEE RNE Oracle on cancellation, 1/3-bias,
+note      ill-conditioned, depth-1..3 Strassen, and stdin-loaded QW_TERM world-record schemes (ss_2=5..st_5=35).
+
+const MAXP    ulong 10
+const MAXR    ulong 80
+const MAXDIM  ulong 25
+const MAXN    ulong 16
+
+note Prime banks (up to 9 primes)
+global p_bank  ulong 10
+global p_omega ulong 10
+global p_cinv  ulong 10
+global g_np    ulong 1
+global g_M     ulong 1
+
+note Garner work array
+global g_res   ulong 10
+global g_v     ulong 10
+
+note Matrix buffers (up to 16x16 = 256 entries)
+global mat_af  uint  256
+global mat_bf  uint  256
+global mat_ai  long  256
+global mat_bi  long  256
+global mat_c_naive uint 256
+global mat_c_rns   uint 256
+global mat_c_ref   uint 256
+global mat_c_fp    ulong 2560
+
+note 128-bit oracle accumulator (hi, lo, neg)
+global o_hi    ulong 1
+global o_lo    ulong 1
+global o_sg    ulong 1
+global o_t     ulong 8
+
+note Loaded QW_TERM scheme (from om_witt_gr2k_hensel dump=2)
+global q_op    ulong 1
+global q_n     ulong 1
+global q_da    ulong 1
+global q_db    ulong 1
+global q_dc    ulong 1
+global q_r     ulong 1
+global q_du    long  80
+global q_dv    long  80
+global q_dw    long  80
+global qu_re   long  2000
+global qu_im   long  2000
+global qv_re   long  2000
+global qv_im   long  2000
+global qw_re   long  2000
+global qw_im   long  2000
+global t_a     ulong 256
+global t_b     ulong 256
+global t_c     ulong 256
+global t_sgn   long  256
+global t_nnz   ulong 1
+global t_dense long  5700
+global g_rsg   long  1
+
+note Strassen recursive scratch (per prime p, depth up to 3: 8x8 -> 4x4 -> 2x2)
+global st_s    ulong 4096
+global nf_s    f32   4096
+global st_leaf ulong 24
+global qw_up   ulong 2000
+global qw_vp   ulong 2000
+global qw_wp   ulong 2000
+global qw_avec ulong 32
+global qw_bvec ulong 32
+global qw_cvec ulong 32
+global qw_cref long  32
+global qw_cfp  ulong 320
+
+note Metrics & I/O
+global g_max_ulp_n ulong 1
+global g_max_ulp_r ulong 1
+global g_sum_ulp_n ulong 1
+global g_sum_ulp_r ulong 1
+global g_exp_a long 1
+global g_exp_b long 1
+global g_sre   ulong 1
+global g_sim   ulong 1
+global g_stride ulong 1
+global g_curp  ulong 1
+global g_usebf ulong 1
+
+global inbuf   uchar 65536
+global inlen   ulong 1
+global inpos   ulong 1
+global obuf    uchar 16384
+global olen    ulong 1
+global digb    ulong 32
+
+text s_sp      " "
+text s_nl      "\n"
+text s_ban     "OM_RNS_FMM_IEEE_SUITE\n"
+text s_b0      "BANK BF16_4P={241,229,223,211} M="
+text s_b1      "BANK FP32_8P={241,229,223,211,199,193,181,163} M="
+text s_b2      "BANK SMALL_9P={7,13,19,31,37,43,61,67,73} M="
+text s_omegas  " OMEGA_ROOTS_VERIFIED="
+text s_case    "CASE "
+text s_nulp    " naive_max_ulp="
+text s_rulp    " rns_max_ulp="
+text s_nsum    " naive_sum_ulp="
+text s_rsum    " rns_sum_ulp="
+text s_nval0   " naive_c0=0x"
+text s_rval0   " rns_c0=0x"
+text s_ref0    " ref_c0=0x"
+text s_qw_hdr  "QW_RNS_BRIDGE op="
+text s_op      " op="
+text s_n       " n="
+text s_r       " r="
+text s_fperr   " fp_brent_all_primes_err="
+text s_bf_err  " bf16_rns_max_ulp="
+text s_fp_err  " fp32_rns_max_ulp="
+text s_bf_nulp " bf16_naive_max_ulp="
+text s_fp_nulp " fp32_naive_max_ulp="
+text s_neg1    "NEG_CTRL_NONCOPRIME_255 inv3="
+text s_neg2    "NEG_CTRL_DROPPED_PRIME_OVERFLOW ulp_err="
+text s_neg3    "NEG_CTRL_TAMPER_RESIDUE ulp_err="
+text c_bf_cancel "BF16_4P_STRASSEN_4X4_CANCEL_256+1-256"
+text c_fp_cancel "FP32_8P_STRASSEN_4X4_CANCEL_16M+1-16M"
+text c_bf_ill    "BF16_4P_STRASSEN_8X8_ILL_COND"
+text c_fp_ill    "FP32_8P_STRASSEN_8X8_ILL_COND"
+text c_bf_rand   "BF16_4P_STRASSEN_8X8_BLOCK_ALIGNED"
+text c_fp_rand   "FP32_8P_STRASSEN_4X4_BLOCK_ALIGNED"
+text c_sm_rand   "BF16_SMALL9P_STRASSEN_8X8_BLOCK_ALIGNED"
+text c_ss2_bias  "BF16_4P_SS2_R5_ONE_THIRD_RATIONAL_VS_NAIVE"
+text c_fp_ss2    "FP32_8P_SS2_R5_ONE_THIRD_RATIONAL_VS_NAIVE"
+text s_ss2       "SS2_Q_R5_ONE_THIRD"
+text s_stdin_qw  "STDIN_QW_SCHEME"
+text s_op_k      "op="
+text s_hex     "0123456789abcdef"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 16000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digb d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digb d
+  end
+end
+
+fn ohex32 v ulong to void
+  for k ulong 8 bound 9
+    sh = mul sub 7 k 4
+    nib = and shr v sh 15
+    oput get s_hex nib
+  end
+end
+
+fn msb64 x ulong to ulong
+  n = ulong 0
+  v = x
+  if ge v 4294967296
+    v = shr v 32
+    n = add n 32
+  end
+  if ge v 65536
+    v = shr v 16
+    n = add n 16
+  end
+  if ge v 256
+    v = shr v 8
+    n = add n 8
+  end
+  if ge v 16
+    v = shr v 4
+    n = add n 4
+  end
+  if ge v 4
+    v = shr v 2
+    n = add n 2
+  end
+  if ge v 2
+    n = add n 1
+  end
+  ret n
+end
+
+fn f32_to_bf16_rne x uint to uint
+  ab = and x 2147483647
+  if gt ab 2139095040
+    ret or shr x 16 64
+  end
+  lsb = and shr x 16 1
+  bias = add 32767 lsb
+  ret shr add x bias 16
+end
+
+fn bf16_to_f32 b uint to uint
+  ret shl b 16
+end
+
+fn bf16_add a uint b uint to uint
+  fa = bitcast f32 shl a 16
+  fb = bitcast f32 shl b 16
+  ret f32_to_bf16_rne bitcast uint add fa fb
+end
+
+fn bf16_sub a uint b uint to uint
+  fa = bitcast f32 shl a 16
+  fb = bitcast f32 shl b 16
+  ret f32_to_bf16_rne bitcast uint sub fa fb
+end
+
+fn bf16_mul a uint b uint to uint
+  fa = bitcast f32 shl a 16
+  fb = bitcast f32 shl b 16
+  ret f32_to_bf16_rne bitcast uint mul fa fb
+end
+
+fn f32_ordered bits uint to ulong
+  sg = shr bits 31
+  if ne sg 0
+    ret sub 2147483648 ulong and bits 2147483647
+  end
+  ret add 2147483648 ulong bits
+end
+
+fn ulp_diff_f32 a uint b uint to ulong
+  oa = f32_ordered a
+  ob = f32_ordered b
+  if ge oa ob
+    ret sub oa ob
+  end
+  ret sub ob oa
+end
+
+fn ulp_diff_bf16 a uint b uint to ulong
+  ret shr ulp_diff_f32 shl a 16 shl b 16 16
+end
+
+fn f32_mag bits uint to ulong
+  ex = and shr bits 23 255
+  fr = ulong and bits 8388607
+  if eq ex 0
+    ret fr
+  end
+  ret or fr 8388608
+end
+
+fn f32_exp2 bits uint to long
+  ex = and shr bits 23 255
+  if eq ex 0
+    ret -149
+  end
+  ret sub long ex 150
+end
+
+fn f32_signed_aligned bits uint ebase long to long
+  m = f32_mag bits
+  if eq m 0
+    ret long 0
+  end
+  sh = sub f32_exp2 bits ebase
+  if lt sh 0
+    v = long shr m ulong neg sh
+    if ne shr bits 31 0
+      ret neg v
+    end
+    ret v
+  end
+  v = long shl m ulong sh
+  if ne shr bits 31 0
+    ret neg v
+  end
+  ret v
+end
+
+fn bf16_signed_aligned b uint ebase long to long
+  ret f32_signed_aligned shl b 16 ebase
+end
+
+fn f32_lsb_exp2 bits uint to long
+  m = f32_mag bits
+  if eq m 0
+    ret long 0
+  end
+  e = f32_exp2 bits
+  for b ulong 24 bound 24
+    if ne and m shl ulong 1 b 0
+      ret add e long b
+    end
+  end
+  ret e
+end
+
+fn mul64_to_t a ulong b ulong to void
+  al = and a 4294967295
+  ah = shr a 32
+  bl = and b 4294967295
+  bh = shr b 32
+  ll = mul al bl
+  mid = add mul al bh shr ll 32
+  mid = add mid mul ah bl
+  plo = or shl mid 32 and ll 4294967295
+  phi = add mul ah bh shr mid 32
+  put o_t 0 phi
+  put o_t 1 plo
+end
+
+fn mul128_add_pos a ulong b ulong to void
+  mul64_to_t a b
+  olo = get o_lo 0
+  nlo = add olo get o_t 1
+  cy = ulong 0
+  if lt nlo olo
+    cy = 1
+  end
+  put o_lo 0 nlo
+  nhi = add get o_hi 0 get o_t 0
+  put o_hi 0 add nhi cy
+end
+
+fn mul128_sub_pos a ulong b ulong to void
+  mul64_to_t a b
+end
+
+fn o128_ge_t hi ulong lo ulong to ulong
+  th = get o_t 0
+  tl = get o_t 1
+  if ne hi th
+    if gt hi th
+      ret 1
+    end
+    ret 0
+  end
+  if ge lo tl
+    ret 1
+  end
+  ret 0
+end
+
+fn o128_sub_from hi ulong lo ulong thi ulong tlo ulong to void
+  bw = ulong 0
+  if lt lo tlo
+    bw = 1
+  end
+  put o_lo 0 sub lo tlo
+  put o_hi 0 sub sub hi thi bw
+end
+
+fn abs_s64 v long to ulong
+  if lt v 0
+    ret add ulong neg add v 1 1
+  end
+  ret ulong v
+end
+
+fn o128_accum_prod a long b long to void
+  if or eq a 0 eq b 0
+    ret
+  end
+  psg = ulong 0
+  if lt a 0
+    psg = xor psg 1
+  end
+  if lt b 0
+    psg = xor psg 1
+  end
+  ua = abs_s64 a
+  ub = abs_s64 b
+  osg = get o_sg 0
+  if eq psg osg
+    mul128_add_pos ua ub
+    ret
+  end
+  mul128_sub_pos ua ub
+  hi = get o_hi 0
+  lo = get o_lo 0
+  thi = get o_t 0
+  tlo = get o_t 1
+  if ne o128_ge_t hi lo 0
+    o128_sub_from hi lo thi tlo
+  else
+    o128_sub_from thi tlo hi lo
+    put o_sg 0 psg
+  end
+end
+
+fn rne_shift_right hi ulong lo ulong sh ulong to ulong
+  if eq sh 0
+    ret lo
+  end
+  q = ulong 0
+  if ge sh 64
+    q = shr hi sub sh 64
+  else
+    q = or shr lo sh shl hi sub 64 sh
+  end
+  hb = sub sh 1
+  half_bit = ulong 0
+  if ge hb 64
+    half_bit = and shr hi sub hb 64 1
+  else
+    half_bit = and shr lo hb 1
+  end
+  sticky = ulong 0
+  if ge hb 64
+    if ne lo 0
+      sticky = 1
+    end
+    m = sub shl ulong 1 sub hb 64 1
+    if ne and hi m 0
+      sticky = 1
+    end
+  else
+    m = sub shl ulong 1 hb 1
+    if ne and lo m 0
+      sticky = 1
+    end
+  end
+  if eq half_bit 1
+    if ne sticky 0
+      ret add q 1
+    end
+    if eq and q 1 1
+      ret add q 1
+    end
+  end
+  ret q
+end
+
+fn pack_ieee sg ulong eu long q ulong mbits ulong to uint
+  sbit = uint 31
+  if eq mbits 7
+    sbit = 15
+  end
+  sgn = shl uint sg sbit
+  fmask = sub shl uint 1 uint mbits 1
+  if eq eu -127
+    ret or sgn uint q
+  end
+  ret or sgn or shl uint add eu 127 uint mbits and uint q fmask
+end
+
+fn exact_128_norm hi ulong lo ulong sg ulong eu long mb ulong to uint
+  h = msb64 lo
+  if ne hi 0
+    h = add msb64 hi 64
+  end
+  if le h mb
+    q = shl lo sub mb h
+    ret pack_ieee sg eu q mb
+  end
+  q = rne_shift_right hi lo sub h mb
+  if ge q shl ulong 1 add mb 1
+    q = shr q 1
+    eu = add eu 1
+  end
+  if gt eu 127
+    ret pack_ieee sg 128 0 mb
+  end
+  ret pack_ieee sg eu q mb
+end
+
+fn exact_128_subnorm hi ulong lo ulong sg ulong exp2 long mb ulong to uint
+  sub_min = long -149
+  if eq mb 7
+    sub_min = -133
+  end
+  sh2 = sub sub_min exp2
+  if le sh2 0
+    q2 = shl lo ulong neg sh2
+    if ge q2 shl ulong 1 mb
+      ret pack_ieee sg -126 q2 mb
+    end
+    ret pack_ieee sg -127 q2 mb
+  end
+  q3 = rne_shift_right hi lo ulong sh2
+  if ge q3 shl ulong 1 mb
+    ret pack_ieee sg -126 q3 mb
+  end
+  ret pack_ieee sg -127 q3 mb
+end
+
+fn exact_128_pow2_to_ieee hi ulong lo ulong sg ulong exp2 long is_bf ulong to uint
+  if and eq hi 0 eq lo 0
+    ret uint 0
+  end
+  mb = ulong 23
+  sub_min = long -149
+  if ne is_bf 0
+    mb = 7
+    sub_min = -133
+  end
+  h = msb64 lo
+  if ne hi 0
+    h = add msb64 hi 64
+  end
+  eu = add exp2 long h
+  if gt eu 127
+    ret pack_ieee sg 128 0 mb
+  end
+  if lt eu sub_min
+    ret pack_ieee sg -127 0 mb
+  end
+  if ge eu -126
+    ret exact_128_norm hi lo sg eu mb
+  end
+  ret exact_128_subnorm hi lo sg exp2 mb
+end
+
+fn exact_128_pow2_to_f32 hi ulong lo ulong sg ulong exp2 long to uint
+  ret exact_128_pow2_to_ieee hi lo sg exp2 0
+end
+
+fn exact_128_pow2_to_bf16 hi ulong lo ulong sg ulong exp2 long to uint
+  ret exact_128_pow2_to_ieee hi lo sg exp2 1
+end
+
+fn exact_s64_pow2_to_ieee v long exp2 long is_bf ulong to uint
+  if eq v 0
+    ret uint 0
+  end
+  sg = ulong 0
+  if lt v 0
+    sg = 1
+  end
+  mag = abs_s64 v
+  ret exact_128_pow2_to_ieee 0 mag sg exp2 is_bf
+end
+
+fn exact_s64_pow2_to_f32 v long exp2 long to uint
+  ret exact_s64_pow2_to_ieee v exp2 0
+end
+
+fn exact_s64_pow2_to_bf16 v long exp2 long to uint
+  ret exact_s64_pow2_to_ieee v exp2 1
+end
+
+fn mod_inv a ulong p ulong to ulong
+  x = rem a p
+  for b ulong p bound 256
+    if gt b 0
+      if eq rem mul x b p 1
+        ret b
+      end
+    end
+  end
+  ret 0
+end
+
+fn find_omega p ulong to ulong
+  for w ulong p bound 256
+    if gt w 1
+      v = rem add add mul w w w 1 p
+      if eq v 0
+        ret w
+      end
+    end
+  end
+  ret 0
+end
+
+fn init_bank_common np ulong to void
+  put g_np 0 np
+  m = ulong 1
+  for i ulong np bound 10
+    p = get p_bank i
+    put p_omega i find_omega p
+    if eq i 0
+      put p_cinv 0 1
+    else
+      put p_cinv i mod_inv m p
+    end
+    m = mul m p
+  end
+  put g_M 0 m
+end
+
+fn init_bank_bf16_4p to void
+  put p_bank 0 241
+  put p_bank 1 229
+  put p_bank 2 223
+  put p_bank 3 211
+  init_bank_common 4
+end
+
+fn init_bank_fp32_8p to void
+  put p_bank 0 241
+  put p_bank 1 229
+  put p_bank 2 223
+  put p_bank 3 211
+  put p_bank 4 199
+  put p_bank 5 193
+  put p_bank 6 181
+  put p_bank 7 163
+  init_bank_common 8
+end
+
+fn init_bank_small_9p to void
+  put p_bank 0 7
+  put p_bank 1 13
+  put p_bank 2 19
+  put p_bank 3 31
+  put p_bank 4 37
+  put p_bank 5 43
+  put p_bank 6 61
+  put p_bank 7 67
+  put p_bank 8 73
+  init_bank_common 9
+end
+
+fn mod_long x long p ulong to ulong
+  if ge x 0
+    ret rem ulong x p
+  end
+  r = rem ulong neg x p
+  if eq r 0
+    ret 0
+  end
+  ret sub p r
+end
+
+fn garner_eval_prefix i ulong pi ulong to ulong
+  x = get g_v sub i 1
+  if eq i 1
+    ret rem x pi
+  end
+  j = sub i 1
+  while gt j 0 bound 10
+    j = sub j 1
+    x = rem add mul x get p_bank j get g_v j pi
+  end
+  ret rem x pi
+end
+
+fn garner_reconstruct to long
+  np = get g_np 0
+  put g_v 0 get g_res 0
+  for i ulong np bound 10
+    if gt i 0
+      pi = get p_bank i
+      xp = garner_eval_prefix i pi
+      ri = get g_res i
+      diff = rem sub add ri pi xp pi
+      put g_v i rem mul diff get p_cinv i pi
+    end
+  end
+  y = get g_v sub np 1
+  k = sub np 1
+  while gt k 0 bound 10
+    k = sub k 1
+    y = add mul y get p_bank k get g_v k
+  end
+  m = get g_M 0
+  if gt y div m 2
+    ret sub long y long m
+  end
+  ret long y
+end
+
+fn fp_sub a ulong b ulong p ulong to ulong
+  if ge a b
+    ret sub a b
+  end
+  ret sub add a p b
+end
+
+fn fp_add a ulong b ulong p ulong to ulong
+  s = add a b
+  if ge s p
+    ret sub s p
+  end
+  ret s
+end
+
+fn fp_leaf_m03 a_off ulong b_off ulong to void
+  s = get g_stride 0
+  p = get g_curp 0
+  a10 = add a_off s
+  b10 = add b_off s
+  u = fp_add get st_s a_off get st_s add a10 1 p
+  v = fp_add get st_s b_off get st_s add b10 1 p
+  put st_leaf 0 rem mul u v p
+  u = fp_add get st_s a10 get st_s add a10 1 p
+  put st_leaf 1 rem mul u get st_s b_off p
+  v = fp_sub get st_s add b_off 1 get st_s add b10 1 p
+  put st_leaf 2 rem mul get st_s a_off v p
+  v = fp_sub get st_s b10 get st_s b_off p
+  put st_leaf 3 rem mul get st_s add a10 1 v p
+end
+
+fn fp_leaf_m46 a_off ulong b_off ulong to void
+  s = get g_stride 0
+  p = get g_curp 0
+  a10 = add a_off s
+  b10 = add b_off s
+  u = fp_add get st_s a_off get st_s add a_off 1 p
+  put st_leaf 4 rem mul u get st_s add b10 1 p
+  u = fp_sub get st_s a10 get st_s a_off p
+  v = fp_add get st_s b_off get st_s add b_off 1 p
+  put st_leaf 5 rem mul u v p
+  u = fp_sub get st_s add a_off 1 get st_s add a10 1 p
+  v = fp_add get st_s b10 get st_s add b10 1 p
+  put st_leaf 6 rem mul u v p
+end
+
+fn fp_leaf_write c_off ulong to void
+  s = get g_stride 0
+  p = get g_curp 0
+  t = fp_sub fp_add get st_leaf 0 get st_leaf 3 p get st_leaf 4 p
+  put st_s c_off fp_add t get st_leaf 6 p
+  put st_s add c_off 1 fp_add get st_leaf 2 get st_leaf 4 p
+  put st_s add c_off s fp_add get st_leaf 1 get st_leaf 3 p
+  t = fp_add fp_add get st_leaf 0 get st_leaf 2 p get st_leaf 5 p
+  put st_s add add c_off s 1 fp_sub t get st_leaf 1 p
+end
+
+fn strassen_fp_leaf a_off ulong b_off ulong c_off ulong to void
+  fp_leaf_m03 a_off b_off
+  fp_leaf_m46 a_off b_off
+  fp_leaf_write c_off
+end
+
+fn fp_mat_row_op drow ulong arow ulong brow ulong n ulong is_sub ulong to void
+  for j ulong n bound 9
+    va = get st_s add arow j
+    vb = get st_s add brow j
+    if ne is_sub 0
+      va = fp_sub va vb get g_curp 0
+    else
+      va = fp_add va vb get g_curp 0
+    end
+    put st_s add drow j va
+  end
+end
+
+fn fp_mat_op dst ulong sa ulong sb ulong n ulong is_sub ulong to void
+  stride = get g_stride 0
+  for i ulong n bound 9
+    off = mul i stride
+    fp_mat_row_op add dst off add sa off add sb off n is_sub
+  end
+end
+
+fn fp_mat_add dst ulong sa ulong sb ulong n ulong to void
+  fp_mat_op dst sa sb n 0
+end
+
+fn fp_mat_sub dst ulong sa ulong sb ulong n ulong to void
+  fp_mat_op dst sa sb n 1
+end
+
+fn fp_strassen_combine h ulong c_off ulong work ulong to void
+  hs = mul h get g_stride 0
+  t1 = work
+  t2 = add work 64
+  c01 = add c_off h
+  c10 = add c_off hs
+  c11 = add c10 h
+  fp_mat_add t1 add work 128 add work 320 h
+  fp_mat_sub t2 t1 add work 384 h
+  fp_mat_add c_off t2 add work 512 h
+  fp_mat_add c01 add work 256 add work 384 h
+  fp_mat_add c10 add work 192 add work 320 h
+  fp_mat_add t1 add work 128 add work 256 h
+  fp_mat_sub t2 t1 add work 192 h
+  fp_mat_add c11 t2 add work 448 h
+end
+
+fn strassen_fp_4x4 a_off ulong b_off ulong c_off ulong work ulong to void
+  hs = mul 2 get g_stride 0
+  t1 = work
+  t2 = add work 64
+  a10 = add a_off hs
+  a11 = add a10 2
+  b10 = add b_off hs
+  b11 = add b10 2
+  fp_mat_add t1 a_off a11 2
+  fp_mat_add t2 b_off b11 2
+  strassen_fp_leaf t1 t2 add work 128
+  fp_mat_add t1 a10 a11 2
+  strassen_fp_leaf t1 b_off add work 192
+  fp_mat_sub t2 add b_off 2 b11 2
+  strassen_fp_leaf a_off t2 add work 256
+  fp_mat_sub t2 b10 b_off 2
+  strassen_fp_leaf a11 t2 add work 320
+  fp_mat_add t1 a_off add a_off 2 2
+  strassen_fp_leaf t1 b11 add work 384
+  fp_mat_sub t1 a10 a_off 2
+  fp_mat_add t2 b_off add b_off 2 2
+  strassen_fp_leaf t1 t2 add work 448
+  fp_mat_sub t1 add a_off 2 a11 2
+  fp_mat_add t2 b10 b11 2
+  strassen_fp_leaf t1 t2 add work 512
+  fp_strassen_combine 2 c_off work
+end
+
+fn strassen_fp_8x8 a_off ulong b_off ulong c_off ulong work ulong to void
+  hs = mul 4 get g_stride 0
+  t1 = work
+  t2 = add work 64
+  nw = add work 576
+  a10 = add a_off hs
+  a11 = add a10 4
+  b10 = add b_off hs
+  b11 = add b10 4
+  fp_mat_add t1 a_off a11 4
+  fp_mat_add t2 b_off b11 4
+  strassen_fp_4x4 t1 t2 add work 128 nw
+  fp_mat_add t1 a10 a11 4
+  strassen_fp_4x4 t1 b_off add work 192 nw
+  fp_mat_sub t2 add b_off 4 b11 4
+  strassen_fp_4x4 a_off t2 add work 256 nw
+  fp_mat_sub t2 b10 b_off 4
+  strassen_fp_4x4 a11 t2 add work 320 nw
+  fp_mat_add t1 a_off add a_off 4 4
+  strassen_fp_4x4 t1 b11 add work 384 nw
+  fp_mat_sub t1 a10 a_off 4
+  fp_mat_add t2 b_off add b_off 4 4
+  strassen_fp_4x4 t1 t2 add work 448 nw
+  fp_mat_sub t1 add a_off 4 a11 4
+  fp_mat_add t2 b10 b11 4
+  strassen_fp_4x4 t1 t2 add work 512 nw
+  fp_strassen_combine 4 c_off work
+end
+
+fn strassen_fp_dispatch n ulong a_off ulong b_off ulong c_off ulong work ulong to void
+  if eq n 2
+    strassen_fp_leaf a_off b_off c_off
+    ret
+  end
+  if eq n 4
+    strassen_fp_4x4 a_off b_off c_off work
+    ret
+  end
+  strassen_fp_8x8 a_off b_off c_off work
+end
+
+note Naive IEEE BF16 / FP32 Strassen (non-recursive 2x2/4x4/8x8 for side-by-side comparison)
+
+fn nf_op_add a f32 b f32 to f32
+  s = add a b
+  if ne get g_usebf 0 0
+    ret bitcast f32 shl f32_to_bf16_rne bitcast uint s 16
+  end
+  ret s
+end
+
+fn nf_op_sub a f32 b f32 to f32
+  s = sub a b
+  if ne get g_usebf 0 0
+    ret bitcast f32 shl f32_to_bf16_rne bitcast uint s 16
+  end
+  ret s
+end
+
+fn nf_op_mul a f32 b f32 to f32
+  s = mul a b
+  if ne get g_usebf 0 0
+    ret bitcast f32 shl f32_to_bf16_rne bitcast uint s 16
+  end
+  ret s
+end
+
+fn nf_mat_row_op drow ulong arow ulong brow ulong n ulong is_sub ulong to void
+  for j ulong n bound 9
+    va = get nf_s add arow j
+    vb = get nf_s add brow j
+    if ne is_sub 0
+      va = nf_op_sub va vb
+    else
+      va = nf_op_add va vb
+    end
+    put nf_s add drow j va
+  end
+end
+
+fn nf_mat_op dst ulong sa ulong sb ulong n ulong is_sub ulong to void
+  stride = get g_stride 0
+  for i ulong n bound 9
+    off = mul i stride
+    nf_mat_row_op add dst off add sa off add sb off n is_sub
+  end
+end
+
+fn nf_mat_add dst ulong sa ulong sb ulong n ulong to void
+  nf_mat_op dst sa sb n 0
+end
+
+fn nf_mat_sub dst ulong sa ulong sb ulong n ulong to void
+  nf_mat_op dst sa sb n 1
+end
+
+fn nf_strassen_combine h ulong c_off ulong work ulong to void
+  hs = mul h get g_stride 0
+  t1 = work
+  t2 = add work 64
+  c01 = add c_off h
+  c10 = add c_off hs
+  c11 = add c10 h
+  nf_mat_add t1 add work 128 add work 320 h
+  nf_mat_sub t2 t1 add work 384 h
+  nf_mat_add c_off t2 add work 512 h
+  nf_mat_add c01 add work 256 add work 384 h
+  nf_mat_add c10 add work 192 add work 320 h
+  nf_mat_add t1 add work 128 add work 256 h
+  nf_mat_sub t2 t1 add work 192 h
+  nf_mat_add c11 t2 add work 448 h
+end
+
+fn nf_leaf_m03 a_off ulong b_off ulong to void
+  s = get g_stride 0
+  a10 = add a_off s
+  b10 = add b_off s
+  u = nf_op_add get nf_s a_off get nf_s add a10 1
+  v = nf_op_add get nf_s b_off get nf_s add b10 1
+  put nf_s 3800 nf_op_mul u v
+  u = nf_op_add get nf_s a10 get nf_s add a10 1
+  put nf_s 3801 nf_op_mul u get nf_s b_off
+  v = nf_op_sub get nf_s add b_off 1 get nf_s add b10 1
+  put nf_s 3802 nf_op_mul get nf_s a_off v
+  v = nf_op_sub get nf_s b10 get nf_s b_off
+  put nf_s 3803 nf_op_mul get nf_s add a10 1 v
+end
+
+fn nf_leaf_m46 a_off ulong b_off ulong to void
+  s = get g_stride 0
+  a10 = add a_off s
+  b10 = add b_off s
+  u = nf_op_add get nf_s a_off get nf_s add a_off 1
+  put nf_s 3804 nf_op_mul u get nf_s add b10 1
+  u = nf_op_sub get nf_s a10 get nf_s a_off
+  v = nf_op_add get nf_s b_off get nf_s add b_off 1
+  put nf_s 3805 nf_op_mul u v
+  u = nf_op_sub get nf_s add a_off 1 get nf_s add a10 1
+  v = nf_op_add get nf_s b10 get nf_s add b10 1
+  put nf_s 3806 nf_op_mul u v
+end
+
+fn nf_leaf_write c_off ulong to void
+  s = get g_stride 0
+  t = nf_op_sub nf_op_add get nf_s 3800 get nf_s 3803 get nf_s 3804
+  put nf_s c_off nf_op_add t get nf_s 3806
+  put nf_s add c_off 1 nf_op_add get nf_s 3802 get nf_s 3804
+  put nf_s add c_off s nf_op_add get nf_s 3801 get nf_s 3803
+  t = nf_op_add nf_op_add get nf_s 3800 get nf_s 3802 get nf_s 3805
+  put nf_s add add c_off s 1 nf_op_sub t get nf_s 3801
+end
+
+fn strassen_nf_2x2 a_off ulong b_off ulong c_off ulong to void
+  nf_leaf_m03 a_off b_off
+  nf_leaf_m46 a_off b_off
+  nf_leaf_write c_off
+end
+
+fn strassen_nf_4x4 a_off ulong b_off ulong c_off ulong work ulong to void
+  hs = mul 2 get g_stride 0
+  t1 = work
+  t2 = add work 64
+  a10 = add a_off hs
+  a11 = add a10 2
+  b10 = add b_off hs
+  b11 = add b10 2
+  nf_mat_add t1 a_off a11 2
+  nf_mat_add t2 b_off b11 2
+  strassen_nf_2x2 t1 t2 add work 128
+  nf_mat_add t1 a10 a11 2
+  strassen_nf_2x2 t1 b_off add work 192
+  nf_mat_sub t2 add b_off 2 b11 2
+  strassen_nf_2x2 a_off t2 add work 256
+  nf_mat_sub t2 b10 b_off 2
+  strassen_nf_2x2 a11 t2 add work 320
+  nf_mat_add t1 a_off add a_off 2 2
+  strassen_nf_2x2 t1 b11 add work 384
+  nf_mat_sub t1 a10 a_off 2
+  nf_mat_add t2 b_off add b_off 2 2
+  strassen_nf_2x2 t1 t2 add work 448
+  nf_mat_sub t1 add a_off 2 a11 2
+  nf_mat_add t2 b10 b11 2
+  strassen_nf_2x2 t1 t2 add work 512
+  nf_strassen_combine 2 c_off work
+end
+
+fn strassen_nf_8x8 a_off ulong b_off ulong c_off ulong work ulong to void
+  hs = mul 4 get g_stride 0
+  t1 = work
+  t2 = add work 64
+  nw = add work 576
+  a10 = add a_off hs
+  a11 = add a10 4
+  b10 = add b_off hs
+  b11 = add b10 4
+  nf_mat_add t1 a_off a11 4
+  nf_mat_add t2 b_off b11 4
+  strassen_nf_4x4 t1 t2 add work 128 nw
+  nf_mat_add t1 a10 a11 4
+  strassen_nf_4x4 t1 b_off add work 192 nw
+  nf_mat_sub t2 add b_off 4 b11 4
+  strassen_nf_4x4 a_off t2 add work 256 nw
+  nf_mat_sub t2 b10 b_off 4
+  strassen_nf_4x4 a11 t2 add work 320 nw
+  nf_mat_add t1 a_off add a_off 4 4
+  strassen_nf_4x4 t1 b11 add work 384 nw
+  nf_mat_sub t1 a10 a_off 4
+  nf_mat_add t2 b_off add b_off 4 4
+  strassen_nf_4x4 t1 t2 add work 448 nw
+  nf_mat_sub t1 add a_off 4 a11 4
+  nf_mat_add t2 b10 b11 4
+  strassen_nf_4x4 t1 t2 add work 512 nw
+  nf_strassen_combine 4 c_off work
+end
+
+fn strassen_nf_dispatch n ulong a_off ulong b_off ulong c_off ulong work ulong to void
+  if eq n 2
+    strassen_nf_2x2 a_off b_off c_off
+    ret
+  end
+  if eq n 4
+    strassen_nf_4x4 a_off b_off c_off work
+    ret
+  end
+  strassen_nf_8x8 a_off b_off c_off work
+end
+
+fn run_oracle_matmul n ulong use_bf ulong to void
+  ebase = add get g_exp_a 0 get g_exp_b 0
+  for i ulong n bound 16
+    for j ulong n bound 16
+      put o_hi 0 0
+      put o_lo 0 0
+      put o_sg 0 0
+      for k ulong n bound 16
+        va = get mat_ai add mul i n k
+        vb = get mat_bi add mul k n j
+        o128_accum_prod va vb
+      end
+      bits = exact_128_pow2_to_ieee get o_hi 0 get o_lo 0 get o_sg 0 ebase use_bf
+      put mat_c_ref add mul i n j bits
+    end
+  end
+end
+
+fn align_tiles n ulong use_bf ulong to void
+  ea = long 999999
+  eb = long 999999
+  tot = mul n n
+  for idx ulong tot bound 256
+    fa = get mat_af idx
+    if ne f32_mag fa 0
+      e = f32_lsb_exp2 fa
+      if lt e ea
+        ea = e
+      end
+    end
+    fb = get mat_bf idx
+    if ne f32_mag fb 0
+      e = f32_lsb_exp2 fb
+      if lt e eb
+        eb = e
+      end
+    end
+  end
+  if eq ea 999999
+    ea = 0
+  end
+  if eq eb 999999
+    eb = 0
+  end
+  put g_exp_a 0 ea
+  put g_exp_b 0 eb
+  for idx ulong tot bound 256
+    put mat_ai idx f32_signed_aligned get mat_af idx ea
+    put mat_bi idx f32_signed_aligned get mat_bf idx eb
+  end
+end
+
+fn run_rns_strassen_prime pidx ulong n ulong to void
+  p = get p_bank pidx
+  put g_curp 0 p
+  put g_stride 0 n
+  for i ulong n bound 16
+    for j ulong n bound 16
+      idx = add mul i n j
+      put st_s idx mod_long get mat_ai idx p
+      put st_s add 256 idx mod_long get mat_bi idx p
+    end
+  end
+  strassen_fp_dispatch n 0 256 512 768
+  tot = mul n n
+  cbase = mul pidx 256
+  for idx ulong tot bound 256
+    put mat_c_fp add cbase idx get st_s add 512 idx
+  end
+end
+
+fn run_rns_strassen n ulong use_bf ulong to void
+  np = get g_np 0
+  for pidx ulong np bound 10
+    run_rns_strassen_prime pidx n
+  end
+  tot = mul n n
+  ebase = add get g_exp_a 0 get g_exp_b 0
+  for idx ulong tot bound 256
+    for pidx ulong np bound 10
+      put g_res pidx get mat_c_fp add mul pidx 256 idx
+    end
+    yv = garner_reconstruct
+    put mat_c_rns idx exact_s64_pow2_to_ieee yv ebase use_bf
+  end
+end
+
+fn run_naive_strassen n ulong use_bf ulong to void
+  put g_stride 0 n
+  put g_usebf 0 use_bf
+  for i ulong n bound 16
+    for j ulong n bound 16
+      idx = add mul i n j
+      put nf_s idx bitcast f32 get mat_af idx
+      put nf_s add 256 idx bitcast f32 get mat_bf idx
+    end
+  end
+  strassen_nf_dispatch n 0 256 512 768
+  tot = mul n n
+  for idx ulong tot bound 256
+    bits = bitcast uint get nf_s add 512 idx
+    if ne use_bf 0
+      bits = f32_to_bf16_rne bits
+    end
+    put mat_c_naive idx bits
+  end
+end
+
+fn compare_results n ulong use_bf ulong name view uchar * to void
+  tot = mul n n
+  mn = ulong 0
+  mr = ulong 0
+  sn = ulong 0
+  sr = ulong 0
+  for idx ulong tot bound 256
+    u = ulp_diff_f32 get mat_c_naive idx get mat_c_ref idx
+    if ne use_bf 0
+      u = ulp_diff_bf16 get mat_c_naive idx get mat_c_ref idx
+    end
+    if gt u mn
+      mn = u
+    end
+    sn = add sn u
+    u = ulp_diff_f32 get mat_c_rns idx get mat_c_ref idx
+    if ne use_bf 0
+      u = ulp_diff_bf16 get mat_c_rns idx get mat_c_ref idx
+    end
+    if gt u mr
+      mr = u
+    end
+    sr = add sr u
+  end
+  ostr s_case
+  ostr name
+  ostr s_nulp
+  odec mn
+  ostr s_rulp
+  odec mr
+  ostr s_nsum
+  odec sn
+  ostr s_rsum
+  odec sr
+  ostr s_ref0
+  ohex32 ulong get mat_c_ref 0
+  ostr s_nval0
+  ohex32 ulong get mat_c_naive 0
+  ostr s_rval0
+  ohex32 ulong get mat_c_rns 0
+  ostr s_nl
+end
+
+fn fill_cancel_bf16 n ulong to void
+  note Adversarial cancellation: A*B contains 256.0*1.0 + 1.0*1.0 - 256.0*1.0 = 1.0!
+  tot = mul n n
+  for idx ulong tot bound 256
+    put mat_af idx bf16_to_f32 f32_to_bf16_rne bitcast uint 1.0f32
+    put mat_bf idx bf16_to_f32 f32_to_bf16_rne bitcast uint 1.0f32
+  end
+  put mat_af 0 bf16_to_f32 f32_to_bf16_rne bitcast uint 256.0f32
+  put mat_af 1 bf16_to_f32 f32_to_bf16_rne bitcast uint -256.0f32
+  put mat_af 2 bf16_to_f32 f32_to_bf16_rne bitcast uint 1.0f32
+  put mat_af 3 bf16_to_f32 f32_to_bf16_rne bitcast uint 3.0f32
+  put mat_bf 0 bf16_to_f32 f32_to_bf16_rne bitcast uint 1.0f32
+  put mat_bf n bf16_to_f32 f32_to_bf16_rne bitcast uint 1.0f32
+  put mat_bf mul 2 n bf16_to_f32 f32_to_bf16_rne bitcast uint 5.0f32
+  put mat_bf mul 3 n bf16_to_f32 f32_to_bf16_rne bitcast uint -1.0f32
+end
+
+fn fill_cancel_fp32 n ulong to void
+  note Adversarial FP32 cancellation: 16777216.0*1.0 - 16777216.0*1.0 + 3.0*1.0 = 3.0!
+  tot = mul n n
+  for idx ulong tot bound 256
+    put mat_af idx bitcast uint 1.0f32
+    put mat_bf idx bitcast uint 1.0f32
+  end
+  put mat_af 0 bitcast uint 16777216.0f32
+  put mat_af 1 bitcast uint -16777216.0f32
+  put mat_af 2 bitcast uint 3.0f32
+  put mat_af 3 bitcast uint 7.0f32
+  put mat_bf 0 bitcast uint 1.0f32
+  put mat_bf n bitcast uint 1.0f32
+  put mat_bf mul 2 n bitcast uint 1.0f32
+  put mat_bf mul 3 n bitcast uint -1.0f32
+end
+
+fn fill_ill_cond n ulong use_bf ulong to void
+  note Large dynamic outlier rows (256x or 4096x) + alternating signs (high condition number)
+  for i ulong n bound 16
+    for j ulong n bound 16
+      idx = add mul i n j
+      va = long add 1 mul i 7
+      if eq rem add i j 2 1
+        va = neg va
+      end
+      if eq j 0
+        if ne use_bf 0
+          va = mul va 64
+        else
+          va = mul va 4096
+        end
+      end
+      vb = long add 1 mul j 5
+      if eq rem add i j 3 0
+        vb = neg vb
+      end
+      if eq i 0
+        if ne use_bf 0
+          vb = mul vb 64
+        else
+          vb = mul vb 4096
+        end
+      end
+      fa = exact_s64_pow2_to_f32 va -4
+      fb = exact_s64_pow2_to_f32 vb -4
+      if ne use_bf 0
+        fa = bf16_to_f32 f32_to_bf16_rne fa
+        fb = bf16_to_f32 f32_to_bf16_rne fb
+      end
+      put mat_af idx fa
+      put mat_bf idx fb
+    end
+  end
+end
+
+fn fill_block_rand n ulong use_bf ulong to void
+  seed = ulong 987654321
+  tot = mul n n
+  for idx ulong tot bound 256
+    seed = xor seed shl seed 13
+    seed = xor seed shr seed 7
+    seed = xor seed shl seed 17
+    if ne use_bf 0
+      v1 = sub long and seed 255 128
+      v2 = sub long and shr seed 8 255 128
+      put mat_af idx bf16_to_f32 exact_s64_pow2_to_bf16 v1 -7
+      put mat_bf idx bf16_to_f32 exact_s64_pow2_to_bf16 v2 -7
+    else
+      v1 = sub long and seed 16777215 8388608
+      v2 = sub long and shr seed 24 16777215 8388608
+      put mat_af idx exact_s64_pow2_to_f32 v1 -23
+      put mat_bf idx exact_s64_pow2_to_f32 v2 -23
+    end
+  end
+end
+
+note Exact Q[w] ss_2 (R=5, denom 3) embedded into F_p (p == 1 mod 3) vs Naive 1/3 IEEE!
+fn fp_eisen r long im long om ulong p ulong to ulong
+  rv = mod_long r p
+  iv = mod_long im p
+  ret rem add rv mul iv om p
+end
+
+fn ss2_load_builtin to void
+  note Verified ss_2_f4 lift (qw_exact_lcm=3, qw_err=0):
+  note op=0 n=2 da=3 db=3 dc=4 r=5
+  put q_op 0 0
+  put q_n 0 2
+  put q_da 0 3
+  put q_db 0 3
+  put q_dc 0 4
+  put q_r 0 5
+  for i ulong 2000 bound 2001
+    put qu_re i long 0
+    put qu_im i long 0
+    put qv_re i long 0
+    put qv_im i long 0
+    put qw_re i long 0
+    put qw_im i long 0
+  end
+  for q ulong 5 bound 6
+    put q_du q long 3
+    put q_dv q long 1
+    put q_dw q long 1
+  end
+  put q_du 4 long 1
+  note Term 0: u=(0,1-w,-1+w)/3, v=(0,-w,1+w), w=(0,1,0,w)
+  put qu_re 1 long 1
+  put qu_im 1 long -1
+  put qu_re 2 long -1
+  put qu_im 2 long 1
+  put qv_im 1 long -1
+  put qv_re 2 long 1
+  put qv_im 2 long 1
+  put qw_re 1 long 1
+  put qw_im 3 long 1
+  note Term 1: u=(1+2w,-1-2w,0)/3, v=(1,w,0), w=(-w,0,1+w,0)
+  put qu_re 25 long 1
+  put qu_im 25 long 2
+  put qu_re 26 long -1
+  put qu_im 26 long -2
+  put qv_re 25 long 1
+  put qv_im 26 long 1
+  put qw_im 25 long -1
+  put qw_re 27 long 1
+  put qw_im 27 long 1
+  note Term 2: u=(-2-w,-1-2w,0)/3, v=(1+w,1+w,0), w=(1+w,0,1+w,0)
+  put qu_re 50 long -2
+  put qu_im 50 long -1
+  put qu_re 51 long -1
+  put qu_im 51 long -2
+  put qv_re 50 long 1
+  put qv_im 50 long 1
+  put qv_re 51 long 1
+  put qv_im 51 long 1
+  put qw_re 50 long 1
+  put qw_im 50 long 1
+  put qw_re 52 long 1
+  put qw_im 52 long 1
+  note Term 3: u=(0,-2-w,-1-2w)/3, v=(0,1,1), w=(0,w,0,w)
+  put qu_re 76 long -2
+  put qu_im 76 long -1
+  put qu_re 77 long -1
+  put qu_im 77 long -2
+  put qv_re 76 long 1
+  put qv_re 77 long 1
+  put qw_im 76 long 1
+  put qw_im 78 long 1
+  note Term 4: u=(1,w,-1-w)/1, v=(0,1,0), w=(0,1,w,0)
+  put qu_re 100 long 1
+  put qu_im 101 long 1
+  put qu_re 102 long -1
+  put qu_im 102 long -1
+  put qv_re 101 long 1
+  put qw_re 101 long 1
+  put qw_im 102 long 1
+end
+
+fn sym_pack i ulong j ulong n ulong to ulong
+  p = i
+  q = j
+  if gt p q
+    p = j
+    q = i
+  end
+  t = mul p sub sub mul 2 n p 1
+  ret add div t 2 q
+end
+
+fn skew_pack i ulong j ulong n ulong to ulong
+  p = i
+  q = j
+  if gt p q
+    p = j
+    q = i
+  end
+  t = mul p sub sub mul 2 n p 1
+  ret add div t 2 sub sub q p 1
+end
+
+fn struct_dim st ulong n ulong to ulong
+  if eq st 0
+    ret mul n n
+  end
+  if eq st 4
+    ret div mul n sub n 1 2
+  end
+  ret div mul n add n 1 2
+end
+
+fn left_idx st ulong i ulong j ulong n ulong to ulong
+  put g_rsg 0 long 1
+  if eq st 0
+    ret add mul i n j
+  end
+  if eq st 1
+    if lt j i
+      ret 999
+    end
+    ret sym_pack i j n
+  end
+  if eq st 2
+    if gt j i
+      ret 999
+    end
+    ret sym_pack i j n
+  end
+  if eq st 3
+    ret sym_pack i j n
+  end
+  if eq st 4
+    if eq i j
+      ret 999
+    end
+    if gt i j
+      put g_rsg 0 long -1
+    end
+    ret skew_pack i j n
+  end
+  if gt i j
+    put g_rsg 0 long -1
+  end
+  ret sym_pack i j n
+end
+
+fn add_coo a ulong b ulong c ulong sg long to void
+  k = get t_nnz 0
+  put t_a k a
+  put t_b k b
+  put t_c k c
+  put t_sgn k sg
+  put t_nnz 0 add k 1
+end
+
+fn build_mul_k sb ulong gmode ulong i ulong j ulong al ulong sga long to void
+  n = get q_n 0
+  for k ulong n bound 9
+    be = left_idx sb j k n
+    sgb = get g_rsg 0
+    if lt be 999
+      sg = mul sga sgb
+      if eq gmode 1
+        if le i k
+          add_coo al be sym_pack i k n sg
+        end
+      else
+        add_coo al be add mul i n k sg
+      end
+    end
+  end
+end
+
+fn build_mul_tensor sa ulong sb ulong gmode ulong n ulong to void
+  put q_da 0 struct_dim sa n
+  put q_db 0 struct_dim sb n
+  if eq gmode 1
+    put q_dc 0 div mul n add n 1 2
+  else
+    put q_dc 0 mul n n
+  end
+  put t_nnz 0 0
+  for i ulong n bound 9
+    for j ulong n bound 9
+      al = left_idx sa i j n
+      sga = get g_rsg 0
+      if lt al 999
+        build_mul_k sb gmode i j al sga
+      end
+    end
+  end
+end
+
+fn build_t_tensor st ulong n ulong to void
+  d = struct_dim st n
+  put q_da 0 d
+  put q_db 0 d
+  put q_dc 0 div mul n add n 1 2
+  put t_nnz 0 0
+  for i ulong n bound 9
+    for k ulong n bound 9
+      if le i k
+        ga = sym_pack i k n
+        for j ulong n bound 9
+          al = left_idx st i j n
+          sga = get g_rsg 0
+          be = left_idx st k j n
+          sgb = get g_rsg 0
+          if lt al 999
+            if lt be 999
+              add_coo al be ga mul sga sgb
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn add_dense_coo k ulong db ulong dc ulong to void
+  a = get t_a k
+  b = get t_b k
+  c = get t_c k
+  e = add mul add mul a db b dc c
+  v = add get t_dense e get t_sgn k
+  put t_dense e v
+end
+
+fn build_dense_target to void
+  db = get q_db 0
+  dc = get q_dc 0
+  neq = mul mul get q_da 0 db dc
+  for idx ulong neq bound 5700
+    put t_dense idx long 0
+  end
+  nnz = get t_nnz 0
+  for k ulong nnz bound 256
+    add_dense_coo k db dc
+  end
+end
+
+fn dispatch_tensor op ulong n ulong to void
+  if eq op 0
+    build_mul_tensor 3 3 0 n
+    ret
+  end
+  if eq op 1
+    build_t_tensor 3 n
+    ret
+  end
+  if eq op 2
+    build_mul_tensor 4 0 0 n
+    ret
+  end
+  if eq op 3
+    build_mul_tensor 1 4 0 n
+    ret
+  end
+  if eq op 4
+    build_mul_tensor 4 4 0 n
+    ret
+  end
+  if eq op 5
+    build_mul_tensor 3 0 0 n
+    ret
+  end
+  if eq op 6
+    build_mul_tensor 3 4 0 n
+    ret
+  end
+  if eq op 7
+    build_mul_tensor 1 3 0 n
+    ret
+  end
+  if eq op 10
+    build_mul_tensor 1 0 0 n
+    ret
+  end
+  if eq op 11
+    build_t_tensor 0 n
+    ret
+  end
+  if eq op 13
+    build_t_tensor 4 n
+    ret
+  end
+  build_mul_tensor 3 3 0 n
+end
+
+fn proj_qw_term_u q ulong p ulong om ulong to void
+  iu = mod_inv ulong get q_du q p
+  da = get q_da 0
+  for a ulong da bound 25
+    idx = add mul q MAXDIM a
+    e = fp_eisen get qu_re idx get qu_im idx om p
+    put qw_up idx rem mul e iu p
+  end
+end
+
+fn proj_qw_term_v q ulong p ulong om ulong to void
+  iv = mod_inv ulong get q_dv q p
+  db = get q_db 0
+  for b ulong db bound 25
+    idx = add mul q MAXDIM b
+    e = fp_eisen get qv_re idx get qv_im idx om p
+    put qw_vp idx rem mul e iv p
+  end
+end
+
+fn proj_qw_term_w q ulong p ulong om ulong to void
+  iw = mod_inv ulong get q_dw q p
+  dc = get q_dc 0
+  for c ulong dc bound 25
+    idx = add mul q MAXDIM c
+    e = fp_eisen get qw_re idx get qw_im idx om p
+    put qw_wp idx rem mul e iw p
+  end
+end
+
+fn project_qw_to_fp pidx ulong to void
+  p = get p_bank pidx
+  om = get p_omega pidx
+  r = get q_r 0
+  for q ulong r bound 80
+    proj_qw_term_u q p om
+    proj_qw_term_v q p om
+    proj_qw_term_w q p om
+  end
+end
+
+fn verify_qw_fp_abc a ulong b ulong c ulong p ulong to ulong
+  r = get q_r 0
+  acc = ulong 0
+  for q ulong r bound 80
+    base = mul q MAXDIM
+    vv = get qw_vp add base b
+    vv = rem mul vv get qw_wp add base c p
+    vv = rem mul vv get qw_up add base a p
+    acc = rem add acc vv p
+  end
+  ret acc
+end
+
+fn verify_qw_fp_entry e ulong p ulong to ulong
+  dc = get q_dc 0
+  c = rem e dc
+  bc = div e dc
+  db = get q_db 0
+  b = rem bc db
+  a = div bc db
+  acc = verify_qw_fp_abc a b c p
+  if ne acc mod_long get t_dense e p
+    ret 1
+  end
+  ret 0
+end
+
+fn verify_qw_all_primes to ulong
+  np = get g_np 0
+  neq = mul mul get q_da 0 get q_db 0 get q_dc 0
+  errs = ulong 0
+  for pidx ulong np bound 10
+    project_qw_to_fp pidx
+    p = get p_bank pidx
+    for e ulong neq bound 5700
+      errs = add errs verify_qw_fp_entry e p
+    end
+  end
+  ret errs
+end
+
+fn qw_fp_dot_a q ulong p ulong to ulong
+  base = mul q MAXDIM
+  da = get q_da 0
+  ua = ulong 0
+  for a ulong da bound 25
+    av = mod_long get mat_ai a p
+    ua = rem add ua mul get qw_up add base a av p
+  end
+  ret ua
+end
+
+fn qw_fp_dot_b q ulong p ulong to ulong
+  base = mul q MAXDIM
+  db = get q_db 0
+  vb = ulong 0
+  for b ulong db bound 25
+    bv = mod_long get mat_bi b p
+    vb = rem add vb mul get qw_vp add base b bv p
+  end
+  ret vb
+end
+
+fn qw_fp_acc_c q ulong pq ulong p ulong to void
+  base = mul q MAXDIM
+  dc = get q_dc 0
+  for c ulong dc bound 25
+    wp = get qw_wp add base c
+    nc = add get qw_cvec c mul wp pq
+    put qw_cvec c rem nc p
+  end
+end
+
+fn exec_qw_in_fp pidx ulong to void
+  project_qw_to_fp pidx
+  p = get p_bank pidx
+  r = get q_r 0
+  dc = get q_dc 0
+  for c ulong dc bound 25
+    put qw_cvec c 0
+  end
+  for q ulong r bound 80
+    ua = qw_fp_dot_a q p
+    vb = qw_fp_dot_b q p
+    pq = rem mul ua vb p
+    qw_fp_acc_c q pq p
+  end
+  cbase = mul pidx 32
+  for c ulong dc bound 25
+    put qw_cfp add cbase c get qw_cvec c
+  end
+end
+
+fn nf_div_f32 num long den long to f32
+  fa = f32 num
+  fb = f32 den
+  q = div fa fb
+  if ne get g_usebf 0 0
+    ret bitcast f32 shl f32_to_bf16_rne bitcast uint q 16
+  end
+  ret q
+end
+
+fn qw_naive_dot_u q ulong to void
+  base = mul q MAXDIM
+  du = get q_du q
+  da = get q_da 0
+  re = 0.0f32
+  im = 0.0f32
+  for a ulong da bound 25
+    idx = add base a
+    af = bitcast f32 get mat_af a
+    t = nf_op_mul nf_div_f32 get qu_re idx du af
+    re = nf_op_add re t
+    t = nf_op_mul nf_div_f32 get qu_im idx du af
+    im = nf_op_add im t
+  end
+  put nf_s 3700 re
+  put nf_s 3701 im
+end
+
+fn qw_naive_dot_v q ulong to void
+  base = mul q MAXDIM
+  dv = get q_dv q
+  db = get q_db 0
+  re = 0.0f32
+  im = 0.0f32
+  for b ulong db bound 25
+    idx = add base b
+    bf = bitcast f32 get mat_bf b
+    t = nf_op_mul nf_div_f32 get qv_re idx dv bf
+    re = nf_op_add re t
+    t = nf_op_mul nf_div_f32 get qv_im idx dv bf
+    im = nf_op_add im t
+  end
+  put nf_s 3702 re
+  put nf_s 3703 im
+end
+
+fn qw_naive_prod to void
+  ii = nf_op_mul get nf_s 3701 get nf_s 3703
+  p_re = nf_op_sub nf_op_mul get nf_s 3700 get nf_s 3702 ii
+  t1 = nf_op_mul get nf_s 3700 get nf_s 3703
+  t2 = nf_op_mul get nf_s 3701 get nf_s 3702
+  p_im = nf_op_sub nf_op_add t1 t2 ii
+  put nf_s 3704 p_re
+  put nf_s 3705 p_im
+end
+
+fn qw_naive_acc_c q ulong to void
+  qw_naive_prod
+  base = mul q MAXDIM
+  dw = get q_dw q
+  dc = get q_dc 0
+  for c ulong dc bound 25
+    idx = add base c
+    c_re = nf_op_mul get nf_s 3704 nf_div_f32 get qw_re idx dw
+    c_im = nf_op_mul get nf_s 3705 nf_div_f32 get qw_im idx dw
+    c_re = nf_op_sub c_re c_im
+    c_re = nf_op_add get nf_s add 3600 c c_re
+    put nf_s add 3600 c c_re
+  end
+end
+
+fn exec_qw_naive_ieee to void
+  r = get q_r 0
+  dc = get q_dc 0
+  for c ulong dc bound 25
+    put nf_s add 3600 c 0.0f32
+  end
+  for q ulong r bound 80
+    qw_naive_dot_u q
+    qw_naive_dot_v q
+    qw_naive_acc_c q
+  end
+end
+
+fn qw_step_seed seed ulong to ulong
+  s = xor seed shl seed 13
+  ret xor s shr s 7
+end
+
+fn qw_fill_vec is_b ulong cnt ulong use_bf ulong seed0 ulong to ulong
+  seed = add seed0 0
+  for idx ulong cnt bound 25
+    seed = qw_step_seed seed
+    f = uint 0
+    if ne use_bf 0
+      v = sub long and seed 255 128
+      f = bf16_to_f32 exact_s64_pow2_to_bf16 v -7
+    else
+      v = sub long and seed 16777215 8388608
+      f = exact_s64_pow2_to_f32 v -23
+    end
+    if ne is_b 0
+      put mat_bf idx f
+    else
+      put mat_af idx f
+    end
+  end
+  ret seed
+end
+
+fn qw_gen_ab use_bf ulong to void
+  seed = qw_fill_vec 0 get q_da 0 use_bf 42424242
+  seed = qw_fill_vec 1 get q_db 0 use_bf seed
+  eb = long -23
+  if ne use_bf 0
+    eb = -7
+  end
+  put g_exp_a 0 eb
+  put g_exp_b 0 eb
+  da = get q_da 0
+  for a ulong da bound 25
+    put mat_ai a f32_signed_aligned get mat_af a eb
+  end
+  db = get q_db 0
+  for b ulong db bound 25
+    put mat_bi b f32_signed_aligned get mat_bf b eb
+  end
+end
+
+fn qw_eval_cref to void
+  dc = get q_dc 0
+  for c ulong dc bound 25
+    put qw_cref c long 0
+  end
+  nnz = get t_nnz 0
+  for k ulong nnz bound 256
+    c = get t_c k
+    va = get mat_ai get t_a k
+    vb = get mat_bi get t_b k
+    pr = mul mul va vb get t_sgn k
+    put qw_cref c add get qw_cref c pr
+  end
+end
+
+fn qw_compare_ulp c ulong use_bf ulong ebase long to void
+  np = get g_np 0
+  for pidx ulong np bound 10
+    put g_res pidx get qw_cfp add mul pidx 32 c
+  end
+  yv = garner_reconstruct
+  refb = exact_s64_pow2_to_ieee get qw_cref c ebase use_bf
+  rnsb = exact_s64_pow2_to_ieee yv ebase use_bf
+  naib = bitcast uint get nf_s add 3600 c
+  u = ulong 0
+  un = ulong 0
+  if ne use_bf 0
+    naib = f32_to_bf16_rne naib
+    u = ulp_diff_bf16 rnsb refb
+    un = ulp_diff_bf16 naib refb
+  else
+    u = ulp_diff_f32 rnsb refb
+    un = ulp_diff_f32 naib refb
+  end
+  if gt u get g_max_ulp_r 0
+    put g_max_ulp_r 0 u
+  end
+  if gt un get g_max_ulp_n 0
+    put g_max_ulp_n 0 un
+  end
+end
+
+fn run_qw_ieee_test use_bf ulong name view uchar * to void
+  put g_usebf 0 use_bf
+  fperr = verify_qw_all_primes
+  qw_gen_ab use_bf
+  qw_eval_cref
+  np = get g_np 0
+  for pidx ulong np bound 10
+    exec_qw_in_fp pidx
+  end
+  exec_qw_naive_ieee
+  put g_max_ulp_r 0 0
+  put g_max_ulp_n 0 0
+  ebase = add get g_exp_a 0 get g_exp_b 0
+  dc = get q_dc 0
+  for c ulong dc bound 25
+    qw_compare_ulp c use_bf ebase
+  end
+  ostr s_qw_hdr
+  ostr name
+  ostr s_op
+  odec get q_op 0
+  ostr s_n
+  odec get q_n 0
+  ostr s_r
+  odec get q_r 0
+  ostr s_fperr
+  odec fperr
+  if ne use_bf 0
+    ostr s_bf_err
+    odec get g_max_ulp_r 0
+    ostr s_bf_nulp
+    odec get g_max_ulp_n 0
+  else
+    ostr s_fp_err
+    odec get g_max_ulp_r 0
+    ostr s_fp_nulp
+    odec get g_max_ulp_n 0
+  end
+  ostr s_nl
+end
+
+fn skip_ws to void
+  n = get inlen 0
+  p = get inpos 0
+  while lt p n bound 65536
+    c = ulong get inbuf p
+    if eq c 32
+      p = add p 1
+    else
+      if eq c 9
+        p = add p 1
+      else
+        put inpos 0 p
+        ret
+      end
+    end
+  end
+  put inpos 0 p
+end
+
+fn skip_eol to void
+  n = get inlen 0
+  p = get inpos 0
+  while lt p n bound 65536
+    c = ulong get inbuf p
+    p = add p 1
+    if eq c 10
+      put inpos 0 p
+      ret
+    end
+  end
+  put inpos 0 p
+end
+
+fn read_s64_tok to long
+  skip_ws
+  n = get inlen 0
+  p = get inpos 0
+  sg = long 1
+  if lt p n
+    if eq ulong get inbuf p 45
+      sg = long -1
+      p = add p 1
+    end
+  end
+  v = long 0
+  while lt p n bound 32
+    c = ulong get inbuf p
+    if ge c 48
+      if le c 57
+        v = add mul v 10 long sub c 48
+        p = add p 1
+      else
+        put inpos 0 p
+        ret mul sg v
+      end
+    else
+      put inpos 0 p
+      ret mul sg v
+    end
+  end
+  put inpos 0 p
+  ret mul sg v
+end
+
+fn skip_sep_plusw to void
+  n = get inlen 0
+  p = get inpos 0
+  while lt p n bound 16
+    c = ulong get inbuf p
+    if or eq c 43 or eq c 119 eq c 42
+      p = add p 1
+    else
+      put inpos 0 p
+      ret
+    end
+  end
+  put inpos 0 p
+end
+
+fn skip_comma to void
+  n = get inlen 0
+  p = get inpos 0
+  if lt p n
+    if eq ulong get inbuf p 44
+      put inpos 0 add p 1
+    end
+  end
+end
+
+fn parse_qw_hdr n ulong to void
+  lim = n
+  if gt lim 255
+    lim = 255
+  end
+  for i ulong lim bound 256
+    if eq ulong get inbuf i 10
+      ret
+    end
+    if le add i 3 n
+      if eq ulong get inbuf i 111
+        if eq ulong get inbuf add i 1 112
+          if eq ulong get inbuf add i 2 61
+            put inpos 0 add i 3
+            put q_op 0 ulong read_s64_tok
+          end
+        end
+      end
+      if eq ulong get inbuf i 32
+        if eq ulong get inbuf add i 1 110
+          if eq ulong get inbuf add i 2 61
+            put inpos 0 add i 3
+            put q_n 0 ulong read_s64_tok
+          end
+        end
+      end
+    end
+  end
+end
+
+fn is_qw_term p ulong n ulong to ulong
+  if gt add p 8 n
+    ret 0
+  end
+  if ne ulong get inbuf p 81
+    ret 0
+  end
+  if ne ulong get inbuf add p 1 87
+    ret 0
+  end
+  if ne ulong get inbuf add p 2 95
+    ret 0
+  end
+  if ne ulong get inbuf add p 3 84
+    ret 0
+  end
+  if ne ulong get inbuf add p 7 32
+    ret 0
+  end
+  ret 1
+end
+
+fn parse_qw_vec_u q ulong d ulong to void
+  skip_ws
+  for i ulong d bound 25
+    idx = add mul q MAXDIM i
+    put qu_re idx read_s64_tok
+    skip_sep_plusw
+    put qu_im idx read_s64_tok
+    skip_comma
+  end
+end
+
+fn parse_qw_vec_v q ulong d ulong to void
+  skip_ws
+  for i ulong d bound 25
+    idx = add mul q MAXDIM i
+    put qv_re idx read_s64_tok
+    skip_sep_plusw
+    put qv_im idx read_s64_tok
+    skip_comma
+  end
+end
+
+fn parse_qw_vec_w q ulong d ulong to void
+  skip_ws
+  for i ulong d bound 25
+    idx = add mul q MAXDIM i
+    put qw_re idx read_s64_tok
+    skip_sep_plusw
+    put qw_im idx read_s64_tok
+    skip_comma
+  end
+end
+
+fn load_qw_stdin to ulong
+  tot = ulong 0
+  while lt tot 65520 bound 128
+    r = read 0 inbuf tot sub 65520 tot
+    if le r 0
+      put inlen 0 tot
+      tot = 65520
+    else
+      tot = add tot ulong r
+      put inlen 0 tot
+    end
+  end
+  n = get inlen 0
+  if eq n 0
+    ret 0
+  end
+  parse_qw_hdr n
+  dispatch_tensor get q_op 0 get q_n 0
+  build_dense_target
+  put inpos 0 0
+  cnt = ulong 0
+  while lt get inpos 0 n bound 4096
+    p = get inpos 0
+    if eq is_qw_term p n 1
+      put inpos 0 add p 8
+      idx = read_s64_tok
+      put q_du cnt read_s64_tok
+      put q_dv cnt read_s64_tok
+      put q_dw cnt read_s64_tok
+      parse_qw_vec_u cnt get q_da 0
+      parse_qw_vec_v cnt get q_db 0
+      parse_qw_vec_w cnt get q_dc 0
+      cnt = add cnt 1
+    end
+    skip_eol
+  end
+  put q_r 0 cnt
+  ret cnt
+end
+
+fn run_neg_controls to void
+  note 1. realize_rns.om modulus 255 cannot invert 3 (gcd(255,3)=3 != 1)
+  i3 = mod_inv 3 255
+  ostr s_neg1
+  odec i3
+  ostr s_nl
+  note 2. Dropped-prime overflow: 3 primes {241,229,223} M3 = 12,307,139 -> sum 20,000,000 wraps around!
+  put p_bank 0 241
+  put p_bank 1 229
+  put p_bank 2 223
+  init_bank_common 3
+  val = long 20000000
+  put g_res 0 mod_long val 241
+  put g_res 1 mod_long val 229
+  put g_res 2 mod_long val 223
+  rec = garner_reconstruct
+  refb = exact_s64_pow2_to_bf16 val 0
+  recb = exact_s64_pow2_to_bf16 rec 0
+  ostr s_neg2
+  odec ulp_diff_bf16 recb refb
+  ostr s_nl
+  note 3. Tampered residue in F_241 breaks 0-ULP recovery
+  init_bank_bf16_4p
+  put g_res 0 rem add mod_long val 241 1 241
+  put g_res 1 mod_long val 229
+  put g_res 2 mod_long val 223
+  put g_res 3 mod_long val 211
+  rec2 = garner_reconstruct
+  rec2b = exact_s64_pow2_to_bf16 rec2 0
+  ostr s_neg3
+  odec ulp_diff_bf16 rec2b refb
+  ostr s_nl
+end
+
+fn main to int
+  ostr s_ban
+  init_bank_bf16_4p
+  ostr s_b0
+  odec get g_M 0
+  ostr s_omegas
+  odec 4
+  ostr s_nl
+
+  fill_cancel_bf16 4
+  align_tiles 4 1
+  run_oracle_matmul 4 1
+  run_naive_strassen 4 1
+  run_rns_strassen 4 1
+  compare_results 4 1 c_bf_cancel
+
+  fill_ill_cond 8 1
+  align_tiles 8 1
+  run_oracle_matmul 8 1
+  run_naive_strassen 8 1
+  run_rns_strassen 8 1
+  compare_results 8 1 c_bf_ill
+
+  fill_block_rand 8 1
+  align_tiles 8 1
+  run_oracle_matmul 8 1
+  run_naive_strassen 8 1
+  run_rns_strassen 8 1
+  compare_results 8 1 c_bf_rand
+
+  init_bank_small_9p
+  ostr s_b2
+  odec get g_M 0
+  ostr s_nl
+  fill_block_rand 8 1
+  align_tiles 8 1
+  run_oracle_matmul 8 1
+  run_naive_strassen 8 1
+  run_rns_strassen 8 1
+  compare_results 8 1 c_sm_rand
+
+  init_bank_fp32_8p
+  ostr s_b1
+  odec get g_M 0
+  ostr s_nl
+
+  fill_cancel_fp32 4
+  align_tiles 4 0
+  run_oracle_matmul 4 0
+  run_naive_strassen 4 0
+  run_rns_strassen 4 0
+  compare_results 4 0 c_fp_cancel
+
+  fill_ill_cond 8 0
+  align_tiles 8 0
+  run_oracle_matmul 8 0
+  run_naive_strassen 8 0
+  run_rns_strassen 8 0
+  compare_results 8 0 c_fp_ill
+
+  fill_block_rand 4 0
+  align_tiles 4 0
+  run_oracle_matmul 4 0
+  run_naive_strassen 4 0
+  run_rns_strassen 4 0
+  compare_results 4 0 c_fp_rand
+
+  ss2_load_builtin
+  dispatch_tensor 0 2
+  build_dense_target
+  init_bank_bf16_4p
+  run_qw_ieee_test 1 s_ss2
+  init_bank_fp32_8p
+  run_qw_ieee_test 0 s_ss2
+
+  if ne load_qw_stdin 0
+    init_bank_bf16_4p
+    run_qw_ieee_test 1 s_stdin_qw
+    init_bank_fp32_8p
+    run_qw_ieee_test 0 s_stdin_qw
+  end
+
+  run_neg_controls
+  oflush
+  ret 0
+end

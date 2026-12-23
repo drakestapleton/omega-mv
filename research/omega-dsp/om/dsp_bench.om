@@ -1,0 +1,483 @@
+note omega-dsp/om/dsp_bench.om: Pure-OM-2 Real-Time Isolation & Throughput Benchmark
+note Composed after: om2 header + seed/ng/sha256.om + om/dsp_core.om
+note CLI modes (argv[1]):
+note   paced-cfs        : 2000 paced 48kHz/128-sample buffers under inherited CFS mask (no cpuset)
+note   paced-iso        : 2000 paced 48kHz/128-sample buffers pinned via OM-2 cpuset to Cortex-X925 CPU 9
+note   throughput       : 100000 unpaced stereo 128-sample buffers pinned to CPU 9 (pure DSP + SHA-256 verify)
+note   execpure-stream  : 2000 stereo 128-sample buffers streamed through persistent execpure plug_tube_crush on CPU 9
+
+const B_PACED_N ulong 2000
+const B_DEADLINE_NS long 2666667
+const B_TP_N ulong 100000
+
+global b_arg uchar 64
+global b_tot_us ulong 2000
+global b_ren_us ulong 2000
+global b_jit_us ulong 2000
+global b_meta ulong 8
+global b_mask uchar 128
+global b_num uchar 24
+global b_hex uchar 65
+global b_pk uchar 256
+global b_pkl ulong 1
+global b_io_in uchar 520
+global b_io_out uchar 520
+global b_stat uchar 4
+
+text b_t_plg "bin/plug_tube_crush"
+text b_t_nl "\n"
+text b_t_cfs "PACED_CFS_SLEEP"
+text b_t_iso "PACED_ISO_X925_CPU9_SLEEP"
+text b_t_cfs_sp "PACED_CFS_CPURELAX"
+text b_t_iso_sp "PACED_ISO_X925_CPU9_CPURELAX"
+text b_t_tp "UNPACED_THROUGHPUT"
+text b_t_ep "EXECPURE_STREAM_PLUGIN"
+text b_l_bufs " bufs="
+text b_l_xruns " xruns="
+text b_l_migs " cpu_migrations="
+text b_l_min " total_min_us="
+text b_l_p50 " total_p50_us="
+text b_l_p95 " total_p95_us="
+text b_l_p99 " total_p99_us="
+text b_l_p999 " total_p999_us="
+text b_l_max " total_max_us="
+text b_l_rmax " render_max_us="
+text b_l_rp50 " render_p50_us="
+text b_l_jmax " wakeup_jitter_max_us="
+text b_l_wall " wall_us="
+text b_l_usbuf " us_per_buf_x100="
+text b_l_xrt " xrt_x10="
+text b_l_chk " fnv64="
+text b_l_sha2k " sha256_2k="
+text b_l_sha " sha256="
+text b_l_cpu " cpu="
+
+fn b_puts s view uchar * to void
+  w = write 1 s 0 len s
+end
+
+fn b_putu v ulong to void
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put b_num p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      w = write 1 b_num p sub 24 p
+      ret
+    end
+  end
+end
+
+fn b_put_sha to void
+  for i ulong 32
+    b = uint get sh_dig i
+    put b_hex mul i 2 sh_hexd shr b 4
+    put b_hex add mul i 2 1 sh_hexd and b 15
+  end
+  w = write 1 b_hex 0 64
+end
+
+fn b_pin_cpu9 to bool
+  for i ulong 128
+    put b_mask i 0
+  end
+  put b_mask 1 2
+  r = cpuset 0 b_mask 0 128
+  if ne r 0
+    ret false
+  end
+  ret eq cpunow 9
+end
+
+note In-place Shell sort on b_tot_us (0), b_ren_us (1), or b_jit_us (2)
+fn b_get_arr which ulong idx ulong to ulong
+  if eq which 0
+    ret get b_tot_us idx
+  end
+  if eq which 1
+    ret get b_ren_us idx
+  end
+  ret get b_jit_us idx
+end
+
+fn b_put_arr which ulong idx ulong val ulong to void
+  if eq which 0
+    put b_tot_us idx val
+    ret
+  end
+  if eq which 1
+    put b_ren_us idx val
+    ret
+  end
+  put b_jit_us idx val
+end
+
+fn b_sort_arr which ulong n ulong to void
+  gap = div n 2
+  while gt gap 0 bound 32
+    i = gap
+    while lt i n bound 4000
+      val = b_get_arr which i
+      j = i
+      while ge j gap bound 4000
+        prev = b_get_arr which sub j gap
+        if le prev val
+          break
+        end
+        b_put_arr which j prev
+        j = sub j gap
+      end
+      b_put_arr which j val
+      i = add i 1
+    end
+    gap = div gap 2
+  end
+end
+
+fn b_record_times b ulong t_target long t_wake long t_done long to bool
+  jit = sub t_wake t_target
+  if lt jit 0
+    jit = 0
+  end
+  ren = sub t_done t_wake
+  if lt ren 0
+    ren = 0
+  end
+  tot = sub t_done t_target
+  if lt tot ren
+    tot = ren
+  end
+  put b_tot_us b div ulong tot 1000
+  put b_ren_us b div ulong ren 1000
+  put b_jit_us b div ulong jit 1000
+  if gt tot B_DEADLINE_NS
+    put b_meta 0 add get b_meta 0 1
+    ret true
+  end
+  ret false
+end
+
+fn b_wait_until t_target long spin bool to void
+  if not spin
+    now = long monons
+    if lt now t_target
+      sl = sleepns sub t_target now
+    end
+    ret
+  end
+  while lt long monons t_target bound 50000000
+    cpurelax
+  end
+end
+
+fn b_paced_step b ulong t_base long spin bool to long
+  t_target = add t_base div mul long add b 1 8000000 3
+  b_wait_until t_target spin
+  t_wake = long monons
+  cur = ulong cpunow
+  if ne cur get b_meta 2
+    put b_meta 1 add get b_meta 1 1
+    put b_meta 2 cur
+  end
+  d_render_block
+  t_done = long monons
+  d_sha_feed_pcm
+  if b_record_times b t_target t_wake t_done
+    ret sub t_done div mul long add b 1 8000000 3
+  end
+  ret t_base
+end
+
+fn b_print_paced iso bool spin bool to void
+  if spin
+    if iso
+      b_puts b_t_iso_sp
+    else
+      b_puts b_t_cfs_sp
+    end
+  else
+    if iso
+      b_puts b_t_iso
+    else
+      b_puts b_t_cfs
+    end
+  end
+  b_puts b_l_bufs
+  b_putu B_PACED_N
+  b_puts b_l_xruns
+  b_putu get b_meta 0
+  b_puts b_l_migs
+  b_putu get b_meta 1
+  b_puts b_l_min
+  b_putu get b_tot_us 0
+  b_puts b_l_p50
+  b_putu get b_tot_us 1000
+  b_puts b_l_p95
+  b_putu get b_tot_us 1900
+  b_puts b_l_p99
+  b_putu get b_tot_us 1980
+  b_puts b_l_p999
+  b_putu get b_tot_us 1998
+  b_puts b_l_max
+  b_putu get b_tot_us 1999
+  b_puts b_l_rp50
+  b_putu get b_ren_us 1000
+  b_puts b_l_rmax
+  b_putu get b_ren_us 1999
+  b_puts b_l_jmax
+  b_putu get b_jit_us 1999
+  b_puts b_l_sha
+  b_put_sha
+  b_puts b_t_nl
+end
+
+fn b_run_paced iso bool spin bool to int
+  if iso
+    if not b_pin_cpu9
+      ret 2
+    end
+  end
+  d_reset
+  for w ulong 16
+    d_render_block
+  end
+  d_reset
+  d_sha_begin
+  put b_meta 0 0
+  put b_meta 1 0
+  put b_meta 2 ulong cpunow
+  t_base = long monons
+  for b ulong B_PACED_N
+    t_base = b_paced_step b t_base spin
+  end
+  d_sha_finish
+  b_sort_arr 0 B_PACED_N
+  b_sort_arr 1 B_PACED_N
+  b_sort_arr 2 B_PACED_N
+  b_print_paced iso spin
+  ret 0
+end
+
+fn b_run_throughput to int
+  if not b_pin_cpu9
+    ret 2
+  end
+  d_reset
+  for w ulong 64
+    d_render_block
+  end
+  d_reset
+  t0 = long monons
+  for b ulong B_TP_N
+    d_render_block
+  end
+  t1 = long monons
+  wall_us = div ulong sub t1 t0 1000
+  chk100k = get d_chk 0
+  if eq wall_us 0
+    wall_us = 1
+  end
+  us_x100 = div mul wall_us 100 B_TP_N
+  xrt_x10 = div ulong 2666666667 wall_us
+
+  d_reset
+  d_sha_begin
+  for b ulong 2000
+    d_render_block
+    d_sha_feed_pcm
+  end
+  d_sha_finish
+
+  b_puts b_t_tp
+  b_puts b_l_cpu
+  b_putu ulong cpunow
+  b_puts b_l_bufs
+  b_putu B_TP_N
+  b_puts b_l_wall
+  b_putu wall_us
+  b_puts b_l_usbuf
+  b_putu us_x100
+  b_puts b_l_xrt
+  b_putu xrt_x10
+  b_puts b_l_chk
+  b_putu chk100k
+  b_puts b_l_sha2k
+  b_put_sha
+  b_puts b_t_nl
+  ret 0
+end
+
+fn b_read_u32_le a view uchar * off ulong to int
+  v = or ulong get a off shl ulong get a add off 1 8
+  v = or v shl ulong get a add off 2 16
+  v = or v shl ulong get a add off 3 24
+  ret int v
+end
+
+fn b_write_io fd int n ulong to bool
+  sent = ulong 0
+  while lt sent n bound 4096
+    w = write fd b_io_in sent sub n sent
+    if le w 0
+      if eq w -4
+        continue
+      end
+      ret false
+    end
+    sent = add sent ulong w
+  end
+  ret true
+end
+
+fn b_read_io fd int n ulong to bool
+  got = ulong 0
+  while lt got n bound 4096
+    r = read fd b_io_out got sub n got
+    if le r 0
+      if eq r -4
+        continue
+      end
+      ret false
+    end
+    got = add got ulong r
+  end
+  ret true
+end
+
+fn b_pk_init to void
+  put b_pk 0 1
+  put b_pk 1 0
+  n = len b_t_plg
+  put b_pk 2 uchar and n 255
+  put b_pk 3 uchar and shr n 8 255
+  for i ulong n bound 240
+    put b_pk add 4 i get b_t_plg i
+  end
+  put b_pkl 0 add 4 n
+end
+
+fn b_stream_loop in_w int out_r int to ulong
+  d_reset
+  d_sha_begin
+  t_all0 = long monons
+  for b ulong B_PACED_N
+    d_render_block
+    put b_io_in 0 79
+    put b_io_in 1 77
+    put b_io_in 2 68
+    put b_io_in 3 80
+    put b_io_in 4 128
+    put b_io_in 5 0
+    put b_io_in 6 0
+    put b_io_in 7 64
+    for j ulong 512
+      put b_io_in add 8 j get d_pcm j
+    end
+    tb0 = long monons
+    if not b_write_io in_w 520
+      ret 0
+    end
+    if not b_read_io out_r 520
+      ret 0
+    end
+    put b_tot_us b div ulong sub long monons tb0 1000
+    for j ulong 512
+      put d_pcm j get b_io_out add 8 j
+    end
+    d_sha_feed_pcm
+  end
+  t_all1 = long monons
+  d_sha_finish
+  ret div ulong sub t_all1 t_all0 1000
+end
+
+fn b_print_ep wall_us ulong to void
+  w = wall_us
+  if eq w 0
+    w = 1
+  end
+  b_puts b_t_ep
+  b_puts b_l_bufs
+  b_putu B_PACED_N
+  b_puts b_l_wall
+  b_putu w
+  b_puts b_l_xrt
+  b_putu div ulong 53333333 w
+  b_puts b_l_min
+  b_putu get b_tot_us 0
+  b_puts b_l_p50
+  b_putu get b_tot_us 1000
+  b_puts b_l_p99
+  b_putu get b_tot_us 1980
+  b_puts b_l_max
+  b_putu get b_tot_us 1999
+  b_puts b_l_sha
+  b_put_sha
+  b_puts b_t_nl
+end
+
+fn b_run_execpure_stream to int
+  if not b_pin_cpu9
+    ret 2
+  end
+  pin = new uchar 8 0
+  pout = new uchar 8 0
+  if lt pipefds pin 0 8 524288 0
+    ret 3
+  end
+  if lt pipefds pout 0 8 524288 0
+    ret 3
+  end
+  b_pk_init
+  pid = fork
+  if eq pid 0
+    x = dupfd b_read_u32_le pin 0 0 0
+    x = dupfd b_read_u32_le pout 4 1 0
+    x = execpure b_pk 0 get b_pkl 0
+    exit 127
+  end
+  x = fclose b_read_u32_le pin 0
+  x = fclose b_read_u32_le pout 4
+  wall_us = b_stream_loop b_read_u32_le pin 4 b_read_u32_le pout 0
+  x = fclose b_read_u32_le pin 4
+  x = fclose b_read_u32_le pout 0
+  x = waitpid int pid b_stat 0 4 0
+  if eq wall_us 0
+    ret 4
+  end
+  b_sort_arr 0 B_PACED_N
+  b_print_ep wall_us
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    ret b_run_throughput
+  end
+  n = argread 1 b_arg 0 64
+  if le n 0
+    ret b_run_throughput
+  end
+  c0 = get b_arg 0
+  if eq c0 116
+    ret b_run_throughput
+  end
+  if eq c0 101
+    ret b_run_execpure_stream
+  end
+  if and eq c0 112 ge ulong n 8
+    iso = eq get b_arg 6 105
+    spin = false
+    if ge ulong n 11
+      if eq get b_arg 10 115
+        if eq get b_arg 11 112
+          spin = true
+        end
+      end
+    end
+    ret b_run_paced iso spin
+  end
+  ret 1
+end

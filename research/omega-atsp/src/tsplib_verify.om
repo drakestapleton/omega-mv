@@ -1,0 +1,506 @@
+om2
+
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/open_designs_atsp_push/tsplib_verify.om
+note Pure Seeded OM-2 TSPLIB95 ATSP Parser, Wire Converter, Zero-Trust Tour Verifier,
+note and Mandatory 3-Check Negative-Control Harness (zero C, zero gcc, zero Python).
+note Modes:
+note   --convert-shift0 : raw TSPLIB95 .atsp on stdin -> v29_atsp64_solver wire line (shift=0)
+note   --convert-shift1 : raw TSPLIB95 .atsp on stdin -> v29_atsp64_solver wire line (shift=+1)
+note   --verify         : raw TSPLIB95 .atsp + "TOUR_VERIFY <opt> <t0..t_{n-1}>" -> PASS/FAIL
+note   --tamper-test    : runs positive verify + 3 broken-tour negative controls (swap, dup, opt-1)
+
+const MAX_N      ulong 128
+const RAW_CAP    ulong 524288
+const OBUF_CAP   ulong 65536
+
+global raw_buf   uchar 524288
+global obuf      uchar 65536
+global argbuf    uchar 64
+global numbuf    uchar 32
+global mat       long 16384
+global tour      ulong 128
+global vis       uchar 128
+
+global g_rlen    ulong 1
+global g_rpos    ulong 1
+global g_olen    ulong 1
+global g_n       ulong 1
+global g_exp     long 1
+global g_cost    long 1
+
+text flag_c0     "--convert-shift0"
+text flag_c1     "--convert-shift1"
+text flag_ver    "--verify"
+text flag_tmp    "--tamper-test"
+
+text kw_dim      "DIMENSION"
+text kw_sec      "EDGE_WEIGHT_SECTION"
+text kw_tv       "TOUR_VERIFY"
+
+text s_pass      "TSPLIB_VERIFY PASS n="
+text s_fail      "TSPLIB_VERIFY FAIL code="
+text s_cost      " cost="
+text s_exp       " expected="
+text s_nc_pass   "TSPLIB_NEG_CTRL PASS n="
+text s_nc_fail   "TSPLIB_NEG_CTRL FAIL code="
+text s_opt       " opt="
+text s_swap      " swap_cost="
+text s_caught    " caught=3/3\n"
+text s_usage     "ERR_USAGE\n"
+text s_sp        " "
+text s_nl        "\n"
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n ulong 0
+    _w = write 1 obuf 0 n
+    put g_olen 0 ulong 0
+  end
+  ret
+end
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if ge n ulong 65000
+    oflush
+    n = get g_olen 0
+  end
+  put obuf n c
+  put g_olen 0 add n ulong 1
+  ret
+end
+
+fn ostr s view uchar * to void
+  i = ulong 0
+  while lt i len s bound 128
+    oput get s i
+    i = add i ulong 1
+  end
+  ret
+end
+
+fn oulong v ulong to void
+  if eq v ulong 0
+    oput uchar 48
+    ret
+  end
+  idx = ulong 0
+  x = v
+  while gt x ulong 0 bound 32
+    d = rem x ulong 10
+    put numbuf idx uchar add d ulong 48
+    idx = add idx ulong 1
+    x = div x ulong 10
+  end
+  while gt idx ulong 0 bound 32
+    idx = sub idx ulong 1
+    oput get numbuf idx
+  end
+  ret
+end
+
+fn olong v long to void
+  if lt v long 0
+    oput uchar 45
+    oulong ulong neg v
+    ret
+  end
+  oulong ulong v
+  ret
+end
+
+fn arg_eq idx ulong lit view uchar * to ulong
+  k = argread idx argbuf 0 ulong 64
+  if le k long 0
+    ret ulong 0
+  end
+  if ne ulong k len lit
+    ret ulong 0
+  end
+  i = ulong 0
+  while lt i len lit bound 64
+    if ne get argbuf i get lit i
+      ret ulong 0
+    end
+    i = add i ulong 1
+  end
+  ret ulong 1
+end
+
+fn read_all_stdin to void
+  tot = ulong 0
+  while lt tot RAW_CAP bound 2048
+    rem_b = sub RAW_CAP tot
+    if gt rem_b ulong 16384
+      rem_b = ulong 16384
+    end
+    r = read 0 raw_buf tot rem_b
+    if le r long 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  put g_rlen 0 tot
+  put g_rpos 0 ulong 0
+  ret
+end
+
+fn match_at pos ulong lit view uchar * to ulong
+  rlen = get g_rlen 0
+  llen = len lit
+  if gt add pos llen rlen
+    ret ulong 0
+  end
+  i = ulong 0
+  while lt i llen bound 64
+    if ne get raw_buf add pos i get lit i
+      ret ulong 0
+    end
+    i = add i ulong 1
+  end
+  ret ulong 1
+end
+
+fn find_kw lit view uchar * to ulong
+  rlen = get g_rlen 0
+  p = get g_rpos 0
+  while lt p rlen bound 524288
+    if eq match_at p lit ulong 1
+      put g_rpos 0 add p len lit
+      ret ulong 1
+    end
+    p = add p ulong 1
+  end
+  ret ulong 0
+end
+
+fn is_digit c uchar to ulong
+  if ge c uchar 48
+    if le c uchar 57
+      ret ulong 1
+    end
+  end
+  ret ulong 0
+end
+
+fn next_long to long
+  rlen = get g_rlen 0
+  p = get g_rpos 0
+  while lt p rlen bound 524288
+    c = get raw_buf p
+    if eq is_digit c ulong 1
+      break
+    end
+    if eq c uchar 45
+      if lt add p ulong 1 rlen
+        if eq is_digit get raw_buf add p ulong 1 ulong 1
+          break
+        end
+      end
+    end
+    p = add p ulong 1
+  end
+  if ge p rlen
+    put g_rpos 0 p
+    ret long -1
+  end
+  neg_f = ulong 0
+  if eq get raw_buf p uchar 45
+    neg_f = ulong 1
+    p = add p ulong 1
+  end
+  v = long 0
+  while lt p rlen bound 32
+    c = get raw_buf p
+    if eq is_digit c ulong 0
+      break
+    end
+    v = add mul v long 10 long sub c uchar 48
+    p = add p ulong 1
+  end
+  put g_rpos 0 p
+  if eq neg_f ulong 1
+    ret neg v
+  end
+  ret v
+end
+
+fn parse_tsplib to ulong
+  put g_rpos 0 ulong 0
+  if eq find_kw kw_dim ulong 0
+    ret ulong 0
+  end
+  n_l = next_long
+  if lt n_l long 3
+    ret ulong 0
+  end
+  if gt n_l long 128
+    ret ulong 0
+  end
+  n = ulong n_l
+  put g_n 0 n
+  if eq find_kw kw_sec ulong 0
+    ret ulong 0
+  end
+  tot = mul n n
+  i = ulong 0
+  while lt i tot bound 16384
+    w = next_long
+    if lt w long 0
+      ret ulong 0
+    end
+    put mat i w
+    i = add i ulong 1
+  end
+  ret ulong 1
+end
+
+fn parse_tour_trailer to ulong
+  n = get g_n 0
+  if eq find_kw kw_tv ulong 0
+    ret ulong 0
+  end
+  exp_l = next_long
+  if lt exp_l long 0
+    ret ulong 0
+  end
+  put g_exp 0 exp_l
+  i = ulong 0
+  while lt i n bound 128
+    v = next_long
+    if lt v long 0
+      ret ulong 0
+    end
+    put tour i ulong v
+    i = add i ulong 1
+  end
+  ret ulong 1
+end
+
+fn verify_current_tour exp_val long to ulong
+  n = get g_n 0
+  i = ulong 0
+  while lt i n bound 128
+    put vis i uchar 0
+    i = add i ulong 1
+  end
+  i = ulong 0
+  while lt i n bound 128
+    v = get tour i
+    if ge v n
+      ret ulong 1
+    end
+    if ne get vis v uchar 0
+      ret ulong 2
+    end
+    put vis v uchar 1
+    i = add i ulong 1
+  end
+  tot = long 0
+  i = ulong 0
+  while lt i n bound 128
+    u = get tour i
+    nxt = add i ulong 1
+    if eq nxt n
+      nxt = ulong 0
+    end
+    v = get tour nxt
+    if eq u v
+      ret ulong 3
+    end
+    tot = add tot get mat add mul u n v
+    i = add i ulong 1
+  end
+  put g_cost 0 tot
+  if ne tot exp_val
+    ret ulong 4
+  end
+  ret ulong 0
+end
+
+fn run_convert shift long to int
+  if eq parse_tsplib ulong 0
+    ostr s_fail
+    oulong ulong 10
+    ostr s_nl
+    oflush
+    ret int 1
+  end
+  n = get g_n 0
+  m = mul n sub n ulong 1
+  oulong n
+  ostr s_sp
+  oulong m
+  u = ulong 0
+  while lt u n bound 128
+    v = ulong 0
+    while lt v n bound 128
+      if ne u v
+        w = add get mat add mul u n v shift
+        ostr s_sp
+        oulong u
+        ostr s_sp
+        oulong v
+        ostr s_sp
+        olong w
+      end
+      v = add v ulong 1
+    end
+    u = add u ulong 1
+  end
+  ostr s_nl
+  oflush
+  ret int 0
+end
+
+fn run_verify to int
+  if eq parse_tsplib ulong 0
+    ostr s_fail
+    oulong ulong 10
+    ostr s_nl
+    oflush
+    ret int 1
+  end
+  if eq parse_tour_trailer ulong 0
+    ostr s_fail
+    oulong ulong 11
+    ostr s_nl
+    oflush
+    ret int 1
+  end
+  rc = verify_current_tour get g_exp 0
+  if eq rc ulong 0
+    ostr s_pass
+    oulong get g_n 0
+    ostr s_cost
+    olong get g_cost 0
+    ostr s_exp
+    olong get g_exp 0
+    ostr s_nl
+    oflush
+    ret int 0
+  end
+  ostr s_fail
+  oulong rc
+  ostr s_cost
+  olong get g_cost 0
+  ostr s_exp
+  olong get g_exp 0
+  ostr s_nl
+  oflush
+  ret int rc
+end
+
+fn run_tamper_test to int
+  if eq parse_tsplib ulong 0
+    ostr s_nc_fail
+    oulong ulong 10
+    ostr s_nl
+    oflush
+    ret int 1
+  end
+  if eq parse_tour_trailer ulong 0
+    ostr s_nc_fail
+    oulong ulong 11
+    ostr s_nl
+    oflush
+    ret int 1
+  end
+  n = get g_n 0
+  exp = get g_exp 0
+  note Positive baseline must pass first
+  if ne verify_current_tour exp ulong 0
+    ostr s_nc_fail
+    oulong ulong 1
+    ostr s_nl
+    oflush
+    ret int 1
+  end
+
+  note NC1: 1-edge adjacent vertex swap must fail cost check
+  swap_caught = ulong 0
+  swap_cost = long 0
+  k = ulong 0
+  while lt add k ulong 1 n bound 128
+    a = get tour k
+    b = get tour add k ulong 1
+    put tour k b
+    put tour add k ulong 1 a
+    rc1 = verify_current_tour exp
+    sc1 = get g_cost 0
+    put tour k a
+    put tour add k ulong 1 b
+    if eq rc1 ulong 4
+      swap_caught = ulong 1
+      swap_cost = sc1
+      break
+    end
+    k = add k ulong 1
+  end
+  if eq swap_caught ulong 0
+    ostr s_nc_fail
+    oulong ulong 2
+    ostr s_nl
+    oflush
+    ret int 2
+  end
+
+  note NC2: duplicate vertex (broken Hamiltonian bijection) must fail with code 2
+  sav = get tour sub n ulong 1
+  put tour sub n ulong 1 get tour 0
+  rc2 = verify_current_tour exp
+  put tour sub n ulong 1 sav
+  if ne rc2 ulong 2
+    ostr s_nc_fail
+    oulong ulong 3
+    ostr s_nl
+    oflush
+    ret int 3
+  end
+
+  note NC3: forged optimum (expected - 1) must fail with code 4
+  rc3 = verify_current_tour sub exp long 1
+  if ne rc3 ulong 4
+    ostr s_nc_fail
+    oulong ulong 4
+    ostr s_nl
+    oflush
+    ret int 4
+  end
+
+  ostr s_nc_pass
+  oulong n
+  ostr s_opt
+  olong exp
+  ostr s_swap
+  olong swap_cost
+  ostr s_caught
+  oflush
+  ret int 0
+end
+
+fn main to int
+  ac = argcnt
+  if lt ac 2
+    ostr s_usage
+    oflush
+    ret int 1
+  end
+  read_all_stdin
+  if eq arg_eq ulong 1 flag_c0 ulong 1
+    ret run_convert long 0
+  end
+  if eq arg_eq ulong 1 flag_c1 ulong 1
+    ret run_convert long 1
+  end
+  if eq arg_eq ulong 1 flag_ver ulong 1
+    ret run_verify
+  end
+  if eq arg_eq ulong 1 flag_tmp ulong 1
+    ret run_tamper_test
+  end
+  ostr s_usage
+  oflush
+  ret int 1
+end

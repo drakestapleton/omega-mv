@@ -1,0 +1,1206 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/overnight_1pflop_fmm/src/fmm_glz_flip_sparsifier.om
+note Pure Seeded OM-2 Bit-Packed GL_m(Z) x GL_n(Z) x GL_p(Z) Unimodular Shear + Ternary Flip-Graph Co-Optimizer v2
+note Objective: Minimize EXACT Addition Lower Bound LB = uniq_wt2(U) + uniq_wt2(V) + uniq_wt2(W^T) + (R - nW)
+note weighted with sparsity (score = LB * W_LB + nnz), while simultaneously hunting STRICT RANK REDUCTIONS (R' < R)!
+note Preserves EXACT standard-basis matrix multiplication C = A B over Z_T = {-1, 0, +1} by construction.
+note Zero C, zero gcc, zero CUDA, zero Python, zero Wolfram, zero heap allocation.
+note Usage: fmm_glz_flip_sparsifier <m> <n> <p> <seed> <time_ms> [w_lb] < in.fmm > best.fmm
+
+const MAX_R    ulong 256
+const HT_SZ    ulong 2048
+const HT_MASK  ulong 2047
+const IBUF_SZ  ulong 262144
+const OBUF_SZ  ulong 131072
+
+global up      ulong 256
+global un      ulong 256
+global vp      ulong 256
+global vn      ulong 256
+global wp      ulong 256
+global wn      ulong 256
+
+global b_up    ulong 256
+global b_un    ulong 256
+global b_vp    ulong 256
+global b_vn    ulong 256
+global b_wp    ulong 256
+global b_wn    ulong 256
+
+global orig_up ulong 256
+global orig_un ulong 256
+global orig_vp ulong 256
+global orig_vn ulong 256
+global orig_wp ulong 256
+global orig_wn ulong 256
+
+note O(1) gen-stamped hash table for exact unique-row counting (LB_U, LB_V, LB_WT)
+global ht_p    ulong 2048
+global ht_n    ulong 2048
+global ht_g    ulong 2048
+global g_gen   ulong 1
+
+global g_m     ulong 1
+global g_n     ulong 1
+global g_p     ulong 1
+global g_ring  ulong 1
+global g_nu    ulong 1
+global g_nv    ulong 1
+global g_nw    ulong 1
+global g_r     ulong 1
+global g_orig_r ulong 1
+global g_best_r ulong 1
+global g_best_lb ulong 1
+global g_best_nnz ulong 1
+global g_best_sc ulong 1
+global g_w_lb  ulong 1
+global g_axes  ulong 1
+global g_rng   ulong 1
+global g_tmax  ulong 1
+global g_t0    long  1
+global g_shears ulong 1
+global g_flips  ulong 1
+global g_reds   ulong 1
+global g_restarts ulong 1
+
+note Precomputed row/col masks for O(1) bit-parallel GL(Z) shear validation
+global m_row_u ulong 1
+global m_row_v ulong 1
+global m_row_w ulong 1
+global m_col_u ulong 1
+global m_col_v ulong 1
+global m_col_w ulong 1
+
+note Arithmetic & shear-param scratch
+global r_p     ulong 1
+global r_n     ulong 1
+global g_sh0   ulong 1
+global g_sh1   ulong 1
+global g_sh2   ulong 1
+global g_sh3   ulong 1
+global g_delta long  1
+
+global ibuf    uchar 262144
+global ilen    ulong 1
+global ipos    ulong 1
+global obuf    uchar 131072
+global olen    ulong 1
+global argbuf  uchar 64
+global digbuf  ulong 32
+
+text s_hdr   "# FMM_OM2_GLZ_LB_V2 rank="
+text s_lb    " lb="
+text s_nnz   " nnz="
+text s_sc    " score="
+text s_sh    " shears="
+text s_fl    " flips="
+text s_rd    " reds="
+text s_rs    " restarts="
+text s_ms    " ms="
+text s_sp    " "
+text s_nl    "\n"
+text s_err   "# ERROR bad_glz_input\n"
+
+note --- I/O ---
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 128000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digbuf d
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  n = ulong nr
+  v = ulong 0
+  for i ulong n bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn read_all_stdin to void
+  tot = ulong 0
+  while lt tot 262140 bound 4096
+    remn = sub 262140 tot
+    if gt remn 4096
+      remn = ulong 4096
+    end
+    got = read 0 ibuf tot remn
+    if le got 0
+      break
+    end
+    tot = add tot ulong got
+  end
+  put ilen 0 tot
+  put ipos 0 0
+end
+
+fn next_u64 to ulong
+  n = get ilen 0
+  p = get ipos 0
+  while lt p n bound 262144
+    c = ulong get ibuf p
+    if eq c 35
+      while lt p n bound 4096
+        if eq ulong get ibuf p 10
+          break
+        end
+        p = add p 1
+      end
+    else
+      if ge c 48
+        if le c 57
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  v = ulong 0
+  while lt p n bound 32
+    c = ulong get ibuf p
+    if lt c 48
+      break
+    end
+    if gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  put ipos 0 p
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn popcnt64 x ulong to ulong
+  v = sub x and shr x 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  ret shr mul v 0x0101010101010101 56
+end
+
+fn elapsed_ms to ulong
+  dt = sub monons get g_t0 0
+  if le dt long 0
+    ret 0
+  end
+  ret ulong div dt long 1000000
+end
+
+note --- Exact ternary u64 arithmetic ---
+
+fn tadd xp ulong xn ulong yp ulong yn ulong to ulong
+  if ne or and xp yp and xn yn 0
+    ret 0
+  end
+  can = or and xp yn and xn yp
+  put r_p 0 xor or xp yp can
+  put r_n 0 xor or xn yn can
+  ret 1
+end
+
+fn tadd_s xp ulong xn ulong yp ulong yn ulong s ulong to ulong
+  if eq s 0
+    ret tadd xp xn yp yn
+  end
+  ret tadd xp xn yn yp
+end
+
+fn vec_match ap ulong an ulong bp ulong bn ulong to ulong
+  if eq ap bp
+    if eq an bn
+      ret 1
+    end
+  end
+  if eq ap bn
+    if eq an bp
+      ret 2
+    end
+  end
+  ret 0
+end
+
+fn init_masks to void
+  m = get g_m 0
+  n = get g_n 0
+  p = get g_p 0
+  put m_row_u 0 sub shl ulong 1 n 1
+  put m_row_v 0 sub shl ulong 1 p 1
+  put m_row_w 0 sub shl ulong 1 p 1
+  cu = ulong 0
+  for a ulong m bound 16
+    cu = or cu shl ulong 1 mul a n
+  end
+  put m_col_u 0 cu
+  cv = ulong 0
+  for b ulong n bound 16
+    cv = or cv shl ulong 1 mul b p
+  end
+  put m_col_v 0 cv
+  cw = ulong 0
+  for a ulong m bound 16
+    cw = or cw shl ulong 1 mul a p
+  end
+  put m_col_w 0 cw
+end
+
+note --- Exact O(R) Addition Lower Bound LB = uniq_wt2(U) + uniq_wt2(V) + uniq_wt2(W^T) + (R - nW) ---
+
+fn ht_add_unique p ulong n ulong to ulong
+  m = or p n
+  if le popcnt64 m 1
+    ret 0
+  end
+  cp = p
+  cn = n
+  if ne and n and m neg m 0
+    cp = n
+    cn = p
+  end
+  h = mul xor cp mul cn 0x9e3779b97f4a7c15 0xbf58476d1ce4e5b9
+  slot = and xor h shr h 23 HT_MASK
+  gen = get g_gen 0
+  for step ulong 32
+    if ne get ht_g slot gen
+      put ht_p slot cp
+      put ht_n slot cn
+      put ht_g slot gen
+      ret 1
+    end
+    if eq get ht_p slot cp
+      if eq get ht_n slot cn
+        ret 0
+      end
+    end
+    slot = and add slot 1 HT_MASK
+  end
+  ret 1
+end
+
+fn calc_lb_u to ulong
+  put g_gen 0 add get g_gen 0 1
+  R = get g_r 0
+  cnt = ulong 0
+  for r ulong R bound 256
+    cnt = add cnt ht_add_unique get up r get un r
+  end
+  ret cnt
+end
+
+fn calc_lb_v to ulong
+  put g_gen 0 add get g_gen 0 1
+  R = get g_r 0
+  cnt = ulong 0
+  for r ulong R bound 256
+    cnt = add cnt ht_add_unique get vp r get vn r
+  end
+  ret cnt
+end
+
+fn calc_lb_wt to ulong
+  put g_gen 0 add get g_gen 0 1
+  R = get g_r 0
+  cnt = ulong 0
+  for r ulong R bound 256
+    cnt = add cnt ht_add_unique get wp r get wn r
+  end
+  nw = get g_nw 0
+  if gt R nw
+    cnt = add cnt sub R nw
+  end
+  ret cnt
+end
+
+fn calc_nnz to ulong
+  R = get g_r 0
+  tot = ulong 0
+  for r ulong R bound 256
+    tot = add tot popcnt64 or get up r get un r
+    tot = add tot popcnt64 or get vp r get vn r
+    tot = add tot popcnt64 or get wp r get wn r
+  end
+  ret tot
+end
+
+fn calc_lb to ulong
+  a = calc_lb_u
+  b = calc_lb_v
+  c = calc_lb_wt
+  ret add a add b c
+end
+
+fn calc_score to ulong
+  lb = calc_lb
+  nnz = calc_nnz
+  ret add mul lb get g_w_lb 0 nnz
+end
+
+fn save_best to void
+  R = get g_r 0
+  lb = calc_lb
+  nnz = calc_nnz
+  sc = add mul lb get g_w_lb 0 nnz
+  better = ulong 0
+  if lt R get g_best_r 0
+    better = ulong 1
+  else
+    if eq R get g_best_r 0
+      if lt sc get g_best_sc 0
+        better = ulong 1
+      end
+    end
+  end
+  if eq better 1
+    put g_best_r 0 R
+    put g_best_lb 0 lb
+    put g_best_nnz 0 nnz
+    put g_best_sc 0 sc
+    for r ulong R bound 256
+      put b_up r get up r
+      put b_un r get un r
+      put b_vp r get vp r
+      put b_vn r get vn r
+      put b_wp r get wp r
+      put b_wn r get wn r
+    end
+  end
+end
+
+fn load_best_to_cur to void
+  R = get g_best_r 0
+  put g_r 0 R
+  for r ulong R bound 256
+    put up r get b_up r
+    put un r get b_un r
+    put vp r get b_vp r
+    put vn r get b_vn r
+    put wp r get b_wp r
+    put wn r get b_wn r
+  end
+end
+
+fn load_orig_to_cur to void
+  R = get g_orig_r 0
+  put g_r 0 R
+  for r ulong R bound 256
+    put up r get orig_up r
+    put un r get orig_un r
+    put vp r get orig_vp r
+    put vn r get orig_vn r
+    put wp r get orig_wp r
+    put wn r get orig_wn r
+  end
+end
+
+note --- Bit-Parallel GL_m(Z) x GL_n(Z) x GL_p(Z) Shear Helpers ---
+
+fn eval_slice_u r ulong sh_dst ulong sh_src ulong msk ulong s ulong to ulong
+  dp = and shr get up r sh_dst msk
+  dn = and shr get un r sh_dst msk
+  sp = and shr get up r sh_src msk
+  sn = and shr get un r sh_src msk
+  if eq tadd_s dp dn sp sn s 0
+    ret 0
+  end
+  d = sub long popcnt64 or get r_p 0 get r_n 0 long popcnt64 or dp dn
+  put g_delta 0 add get g_delta 0 d
+  ret 1
+end
+
+fn eval_slice_v r ulong sh_dst ulong sh_src ulong msk ulong s ulong to ulong
+  dp = and shr get vp r sh_dst msk
+  dn = and shr get vn r sh_dst msk
+  sp = and shr get vp r sh_src msk
+  sn = and shr get vn r sh_src msk
+  if eq tadd_s dp dn sp sn s 0
+    ret 0
+  end
+  d = sub long popcnt64 or get r_p 0 get r_n 0 long popcnt64 or dp dn
+  put g_delta 0 add get g_delta 0 d
+  ret 1
+end
+
+fn eval_slice_w r ulong sh_dst ulong sh_src ulong msk ulong s ulong to ulong
+  dp = and shr get wp r sh_dst msk
+  dn = and shr get wn r sh_dst msk
+  sp = and shr get wp r sh_src msk
+  sn = and shr get wn r sh_src msk
+  if eq tadd_s dp dn sp sn s 0
+    ret 0
+  end
+  d = sub long popcnt64 or get r_p 0 get r_n 0 long popcnt64 or dp dn
+  put g_delta 0 add get g_delta 0 d
+  ret 1
+end
+
+fn apply_slice_u r ulong sh_dst ulong sh_src ulong msk ulong s ulong to void
+  dp = and shr get up r sh_dst msk
+  dn = and shr get un r sh_dst msk
+  ok = tadd_s dp dn and shr get up r sh_src msk and shr get un r sh_src msk s
+  clr = xor shl msk sh_dst 0xffffffffffffffff
+  put up r or and get up r clr shl get r_p 0 sh_dst
+  put un r or and get un r clr shl get r_n 0 sh_dst
+end
+
+fn apply_slice_v r ulong sh_dst ulong sh_src ulong msk ulong s ulong to void
+  dp = and shr get vp r sh_dst msk
+  dn = and shr get vn r sh_dst msk
+  ok = tadd_s dp dn and shr get vp r sh_src msk and shr get vn r sh_src msk s
+  clr = xor shl msk sh_dst 0xffffffffffffffff
+  put vp r or and get vp r clr shl get r_p 0 sh_dst
+  put vn r or and get vn r clr shl get r_n 0 sh_dst
+end
+
+fn apply_slice_w r ulong sh_dst ulong sh_src ulong msk ulong s ulong to void
+  dp = and shr get wp r sh_dst msk
+  dn = and shr get wn r sh_dst msk
+  ok = tadd_s dp dn and shr get wp r sh_src msk and shr get wn r sh_src msk s
+  clr = xor shl msk sh_dst 0xffffffffffffffff
+  put wp r or and get wp r clr shl get r_p 0 sh_dst
+  put wn r or and get wn r clr shl get r_n 0 sh_dst
+end
+
+fn eval_p_shear i ulong j ulong s ulong to ulong
+  put g_sh0 0 mul j get g_n 0
+  put g_sh1 0 mul i get g_n 0
+  put g_sh2 0 mul i get g_p 0
+  put g_sh3 0 mul j get g_p 0
+  put g_delta 0 long 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    if eq eval_slice_u r get g_sh0 0 get g_sh1 0 get m_row_u 0 s 0
+      ret 0
+    end
+    if eq eval_slice_w r get g_sh2 0 get g_sh3 0 get m_row_w 0 ns 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn apply_p_shear i ulong j ulong s ulong to void
+  put g_sh0 0 mul j get g_n 0
+  put g_sh1 0 mul i get g_n 0
+  put g_sh2 0 mul i get g_p 0
+  put g_sh3 0 mul j get g_p 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    apply_slice_u r get g_sh0 0 get g_sh1 0 get m_row_u 0 s
+    apply_slice_w r get g_sh2 0 get g_sh3 0 get m_row_w 0 ns
+  end
+  put g_shears 0 add get g_shears 0 1
+end
+
+fn eval_q_shear i ulong j ulong s ulong to ulong
+  put g_sh2 0 mul j get g_p 0
+  put g_sh3 0 mul i get g_p 0
+  put g_delta 0 long 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    if eq eval_slice_u r i j get m_col_u 0 s 0
+      ret 0
+    end
+    if eq eval_slice_v r get g_sh2 0 get g_sh3 0 get m_row_v 0 ns 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn apply_q_shear i ulong j ulong s ulong to void
+  put g_sh2 0 mul j get g_p 0
+  put g_sh3 0 mul i get g_p 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    apply_slice_u r i j get m_col_u 0 s
+    apply_slice_v r get g_sh2 0 get g_sh3 0 get m_row_v 0 ns
+  end
+  put g_shears 0 add get g_shears 0 1
+end
+
+fn eval_s_shear i ulong j ulong s ulong to ulong
+  put g_delta 0 long 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    if eq eval_slice_v r i j get m_col_v 0 s 0
+      ret 0
+    end
+    if eq eval_slice_w r j i get m_col_w 0 ns 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn apply_s_shear i ulong j ulong s ulong to void
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    apply_slice_v r i j get m_col_v 0 s
+    apply_slice_w r j i get m_col_w 0 ns
+  end
+  put g_shears 0 add get g_shears 0 1
+end
+
+note Try shear and keep ONLY if exact LB-weighted score strictly improves (otherwise apply inverse!)
+fn try_p_improve i ulong j ulong s ulong to ulong
+  if eq eval_p_shear i j s 0
+    ret 0
+  end
+  old_sc = calc_score
+  apply_p_shear i j s
+  new_sc = calc_score
+  if lt new_sc old_sc
+    ret 1
+  end
+  apply_p_shear i j xor s 1
+  ret 0
+end
+
+fn try_q_improve i ulong j ulong s ulong to ulong
+  if eq eval_q_shear i j s 0
+    ret 0
+  end
+  old_sc = calc_score
+  apply_q_shear i j s
+  new_sc = calc_score
+  if lt new_sc old_sc
+    ret 1
+  end
+  apply_q_shear i j xor s 1
+  ret 0
+end
+
+fn try_s_improve i ulong j ulong s ulong to ulong
+  if eq eval_s_shear i j s 0
+    ret 0
+  end
+  old_sc = calc_score
+  apply_s_shear i j s
+  new_sc = calc_score
+  if lt new_sc old_sc
+    ret 1
+  end
+  apply_s_shear i j xor s 1
+  ret 0
+end
+
+fn greedy_shear_sweep to ulong
+  moved = ulong 0
+  ax = get g_axes 0
+  if ne and ax 1 0
+    m = get g_m 0
+    for i ulong m bound 16
+      for j ulong m bound 16
+        if ne i j
+          moved = add moved try_p_improve i j 0
+          moved = add moved try_p_improve i j 1
+        end
+      end
+    end
+  end
+  if ne and ax 2 0
+    n = get g_n 0
+    for i ulong n bound 16
+      for j ulong n bound 16
+        if ne i j
+          moved = add moved try_q_improve i j 0
+          moved = add moved try_q_improve i j 1
+        end
+      end
+    end
+  end
+  if ne and ax 4 0
+    p = get g_p 0
+    for i ulong p bound 16
+      for j ulong p bound 16
+        if ne i j
+          moved = add moved try_s_improve i j 0
+          moved = add moved try_s_improve i j 1
+        end
+      end
+    end
+  end
+  ret moved
+end
+
+fn random_shear_kick max_inc long to ulong
+  kind = rem rng_next 3
+  s = and rng_next 1
+  if eq kind 0
+    m = get g_m 0
+    i = rem rng_next m
+    j = rem rng_next m
+    if eq i j
+      ret 0
+    end
+    if eq eval_p_shear i j s 1
+      if le get g_delta 0 max_inc
+        apply_p_shear i j s
+        ret 1
+      end
+    end
+    ret 0
+  end
+  if eq kind 1
+    n = get g_n 0
+    i = rem rng_next n
+    j = rem rng_next n
+    if eq i j
+      ret 0
+    end
+    if eq eval_q_shear i j s 1
+      if le get g_delta 0 max_inc
+        apply_q_shear i j s
+        ret 1
+      end
+    end
+    ret 0
+  end
+  p = get g_p 0
+  i = rem rng_next p
+  j = rem rng_next p
+  if eq i j
+    ret 0
+  end
+  if eq eval_s_shear i j s 1
+    if le get g_delta 0 max_inc
+      apply_s_shear i j s
+      ret 1
+    end
+  end
+  ret 0
+end
+
+note --- Exact Ternary Flips & Rank Reductions (LB-guided!) ---
+
+fn drop_zeros to ulong
+  R = get g_r 0
+  dst = ulong 0
+  dropped = ulong 0
+  for r ulong R bound 256
+    z = ulong 0
+    if eq or get up r get un r 0
+      z = ulong 1
+    end
+    if eq or get vp r get vn r 0
+      z = ulong 1
+    end
+    if eq or get wp r get wn r 0
+      z = ulong 1
+    end
+    if eq z 1
+      dropped = add dropped 1
+    else
+      if ne dst r
+        put up dst get up r
+        put un dst get un r
+        put vp dst get vp r
+        put vn dst get vn r
+        put wp dst get wp r
+        put wn dst get wn r
+      end
+      dst = add dst 1
+    end
+  end
+  if gt dropped 0
+    put g_r 0 dst
+    put g_reds 0 add get g_reds 0 dropped
+  end
+  ret dropped
+end
+
+fn try_reduce_pair a ulong b ulong to ulong
+  mu = vec_match get up a get un a get up b get un b
+  mv = vec_match get vp a get vn a get vp b get vn b
+  mw = vec_match get wp a get wn a get wp b get wn b
+  if gt mu 0
+    if gt mv 0
+      sgn = xor sub mu 1 sub mv 1
+      if eq tadd_s get wp a get wn a get wp b get wn b sgn 1
+        put wp a get r_p 0
+        put wn a get r_n 0
+        put wp b 0
+        put wn b 0
+        dz = drop_zeros
+        ret 1
+      end
+    end
+    if gt mw 0
+      sgn = xor sub mu 1 sub mw 1
+      if eq tadd_s get vp a get vn a get vp b get vn b sgn 1
+        put vp a get r_p 0
+        put vn a get r_n 0
+        put vp b 0
+        put vn b 0
+        dz = drop_zeros
+        ret 1
+      end
+    end
+  end
+  if gt mv 0
+    if gt mw 0
+      sgn = xor sub mv 1 sub mw 1
+      if eq tadd_s get up a get un a get up b get un b sgn 1
+        put up a get r_p 0
+        put un a get r_n 0
+        put up b 0
+        put un b 0
+        dz = drop_zeros
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn scan_exact_reduction to ulong
+  R = get g_r 0
+  for a ulong R bound 256
+    b = add a 1
+    while lt b R bound 256
+      if eq try_reduce_pair a b 1
+        ret 1
+      end
+      b = add b 1
+    end
+  end
+  ret 0
+end
+
+fn try_flip_w_lb a ulong b ulong strict ulong to ulong
+  mw = vec_match get wp a get wn a get wp b get wn b
+  if eq mw 0
+    ret 0
+  end
+  if eq tadd_s get vp a get vn a get vp b get vn b sub mw 1 0
+    ret 0
+  end
+  put g_sh0 0 get r_p 0
+  put g_sh1 0 get r_n 0
+  if eq tadd get up b get un b get un a get up a 0
+    ret 0
+  end
+  put g_sh2 0 get r_p 0
+  put g_sh3 0 get r_n 0
+  old_sc = calc_score
+  ovp = get vp a
+  ovn = get vn a
+  oup = get up b
+  oun = get un b
+  put vp a get g_sh0 0
+  put vn a get g_sh1 0
+  put up b get g_sh2 0
+  put un b get g_sh3 0
+  new_sc = calc_score
+  if eq strict 1
+    if ge new_sc old_sc
+      put vp a ovp
+      put vn a ovn
+      put up b oup
+      put un b oun
+      ret 0
+    end
+  else
+    if gt new_sc add old_sc 24
+      put vp a ovp
+      put vn a ovn
+      put up b oup
+      put un b oun
+      ret 0
+    end
+  end
+  put g_flips 0 add get g_flips 0 1
+  dz = drop_zeros
+  ret 1
+end
+
+fn try_flip_v_lb a ulong b ulong strict ulong to ulong
+  mv = vec_match get vp a get vn a get vp b get vn b
+  if eq mv 0
+    ret 0
+  end
+  if eq tadd_s get up a get un a get up b get un b sub mv 1 0
+    ret 0
+  end
+  put g_sh0 0 get r_p 0
+  put g_sh1 0 get r_n 0
+  if eq tadd get wp b get wn b get wn a get wp a 0
+    ret 0
+  end
+  put g_sh2 0 get r_p 0
+  put g_sh3 0 get r_n 0
+  old_sc = calc_score
+  oup = get up a
+  oun = get un a
+  owp = get wp b
+  o_wn = get wn b
+  put up a get g_sh0 0
+  put un a get g_sh1 0
+  put wp b get g_sh2 0
+  put wn b get g_sh3 0
+  new_sc = calc_score
+  if eq strict 1
+    if ge new_sc old_sc
+      put up a oup
+      put un a oun
+      put wp b owp
+      put wn b o_wn
+      ret 0
+    end
+  else
+    if gt new_sc add old_sc 24
+      put up a oup
+      put un a oun
+      put wp b owp
+      put wn b o_wn
+      ret 0
+    end
+  end
+  put g_flips 0 add get g_flips 0 1
+  dz = drop_zeros
+  ret 1
+end
+
+fn try_flip_u_lb a ulong b ulong strict ulong to ulong
+  mu = vec_match get up a get un a get up b get un b
+  if eq mu 0
+    ret 0
+  end
+  if eq tadd_s get wp a get wn a get wp b get wn b sub mu 1 0
+    ret 0
+  end
+  put g_sh0 0 get r_p 0
+  put g_sh1 0 get r_n 0
+  if eq tadd get vp b get vn b get vn a get vp a 0
+    ret 0
+  end
+  put g_sh2 0 get r_p 0
+  put g_sh3 0 get r_n 0
+  old_sc = calc_score
+  owp = get wp a
+  o_wn = get wn a
+  ovp = get vp b
+  ovn = get vn b
+  put wp a get g_sh0 0
+  put wn a get g_sh1 0
+  put vp b get g_sh2 0
+  put vn b get g_sh3 0
+  new_sc = calc_score
+  if eq strict 1
+    if ge new_sc old_sc
+      put wp a owp
+      put wn a o_wn
+      put vp b ovp
+      put vn b ovn
+      ret 0
+    end
+  else
+    if gt new_sc add old_sc 24
+      put wp a owp
+      put wn a o_wn
+      put vp b ovp
+      put vn b ovn
+      ret 0
+    end
+  end
+  put g_flips 0 add get g_flips 0 1
+  dz = drop_zeros
+  ret 1
+end
+
+fn try_pair_flip a ulong b ulong strict ulong to ulong
+  if eq try_flip_w_lb a b strict 1
+    ret 1
+  end
+  if eq try_flip_v_lb a b strict 1
+    ret 1
+  end
+  ret try_flip_u_lb a b strict
+end
+
+fn greedy_flip_sweep to ulong
+  moved = ulong 0
+  R = get g_r 0
+  for a ulong R bound 256
+    for b ulong R bound 256
+      if ne a b
+        if ge a get g_r 0
+          ret moved
+        end
+        if ge b get g_r 0
+          break
+        end
+        if eq try_pair_flip a b 1 1
+          moved = add moved 1
+          R = get g_r 0
+        end
+      end
+    end
+  end
+  ret moved
+end
+
+fn random_flip_walk steps ulong to void
+  for k ulong steps bound 2000
+    R = get g_r 0
+    if lt R 2
+      ret
+    end
+    a = rem rng_next R
+    b = rem rng_next R
+    if ne a b
+      ok = try_pair_flip a b 0
+    end
+  end
+end
+
+fn descend_full to void
+  ax = get g_axes 0
+  for it ulong 32
+    r1 = scan_exact_reduction
+    m1 = greedy_shear_sweep
+    m2 = ulong 0
+    if ne and ax 8 0
+      m2 = greedy_flip_sweep
+    end
+    if eq add r1 add m1 m2 0
+      break
+    end
+  end
+  save_best
+end
+
+note --- Input / Output (standard .fmm: ring nU nV nW R) ---
+
+fn load_fmm_stdin to ulong
+  read_all_stdin
+  if eq get ilen 0 0
+    ret 0
+  end
+  ring = next_u64
+  nu = next_u64
+  nv = next_u64
+  nw = next_u64
+  R = next_u64
+  if ne nu mul get g_m 0 get g_n 0
+    ret 0
+  end
+  if ne nv mul get g_n 0 get g_p 0
+    ret 0
+  end
+  if ne nw mul get g_m 0 get g_p 0
+    ret 0
+  end
+  if eq R 0
+    ret 0
+  end
+  if gt R MAX_R
+    ret 0
+  end
+  put g_ring 0 ring
+  put g_nu 0 nu
+  put g_nv 0 nv
+  put g_nw 0 nw
+  put g_r 0 R
+  put g_orig_r 0 R
+  for r ulong R bound 256
+    p0 = next_u64
+    n0 = next_u64
+    p1 = next_u64
+    n1 = next_u64
+    p2 = next_u64
+    n2 = next_u64
+    put up r p0
+    put un r n0
+    put vp r p1
+    put vn r n1
+    put wp r p2
+    put wn r n2
+    put orig_up r p0
+    put orig_un r n0
+    put orig_vp r p1
+    put orig_vn r n1
+    put orig_wp r p2
+    put orig_wn r n2
+  end
+  put g_best_r 0 999999
+  put g_best_lb 0 999999
+  put g_best_nnz 0 999999999
+  put g_best_sc 0 999999999
+  save_best
+  ret 1
+end
+
+fn emit_best to void
+  ostr s_hdr
+  odec get g_best_r 0
+  ostr s_lb
+  odec get g_best_lb 0
+  ostr s_nnz
+  odec get g_best_nnz 0
+  ostr s_sc
+  odec get g_best_sc 0
+  ostr s_sh
+  odec get g_shears 0
+  ostr s_fl
+  odec get g_flips 0
+  ostr s_rd
+  odec get g_reds 0
+  ostr s_rs
+  odec get g_restarts 0
+  ostr s_ms
+  odec elapsed_ms
+  ostr s_nl
+  odec get g_ring 0
+  ostr s_sp
+  odec get g_nu 0
+  ostr s_sp
+  odec get g_nv 0
+  ostr s_sp
+  odec get g_nw 0
+  ostr s_sp
+  odec get g_best_r 0
+  ostr s_nl
+  R = get g_best_r 0
+  for r ulong R bound 256
+    odec get b_up r
+    ostr s_sp
+    odec get b_un r
+    ostr s_sp
+    odec get b_vp r
+    ostr s_sp
+    odec get b_vn r
+    ostr s_sp
+    odec get b_wp r
+    ostr s_sp
+    odec get b_wn r
+    ostr s_nl
+  end
+  oflush
+end
+
+fn main to int
+  put g_t0 0 monons
+  put g_m 0 parse_u64_arg 1 4
+  put g_n 0 parse_u64_arg 2 4
+  put g_p 0 parse_u64_arg 3 6
+  put g_rng 0 add parse_u64_arg 4 42 1
+  put g_tmax 0 parse_u64_arg 5 3000
+  put g_w_lb 0 parse_u64_arg 6 12
+  put g_axes 0 parse_u64_arg 7 15
+  if eq load_fmm_stdin 0
+    ostr s_err
+    oflush
+    ret 1
+  end
+  init_masks
+  descend_full
+  tmax = get g_tmax 0
+  if eq and get g_axes 0 8 0
+    emit_best
+    ret 0
+  end
+  for ep ulong 100000
+    if ge elapsed_ms tmax
+      break
+    end
+    put g_restarts 0 add ep 1
+    if eq rem ep 5 0
+      load_orig_to_cur
+    else
+      load_best_to_cur
+    end
+    mode = rem ep 4
+    if eq mode 0
+      for k ulong 8
+        ok = random_shear_kick long 32
+      end
+      random_flip_walk 80
+    end
+    if eq mode 1
+      for k ulong 16
+        ok = random_shear_kick long 64
+      end
+    end
+    if eq mode 2
+      random_flip_walk 160
+      for k ulong 8
+        ok = random_shear_kick long 40
+      end
+    end
+    if eq mode 3
+      for k ulong 4
+        ok = random_shear_kick long 0
+      end
+      random_flip_walk 200
+    end
+    descend_full
+  end
+  emit_best
+  ret 0
+end

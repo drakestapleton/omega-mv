@@ -1,0 +1,710 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/crystal_infer.om -- Pure Seeded OM-2 Single-Model CLI Inference Engine.
+note Loads trained build/omega_crystal_1p_real.omc2 (786,848 B, OMH08-sealed) and executes:
+note   crystal_infer code <prompt>          -- Generate pure-OM-2 code from trained 256-strand W4 crystal
+note   crystal_infer math fib <n>           -- O(log n) exact fast-doubling Fibonacci mod GF_P + Cassini check
+note   crystal_infer math prime <n>         -- 100% deterministic 12-base 64-bit Miller-Rabin primality
+note   crystal_infer math gcd <a> <b>       -- Exact Euclidean GCD
+note   crystal_infer math pow <a> <e> <m>   -- Exact 64-bit overflow-free a^e mod m
+note   crystal_infer math gfmul <a> <b>     -- Exact Goldilocks F_p multiplication (p = 2^64 - 2^32 + 1)
+note   crystal_infer trace                  -- Self-verifying Goldilocks trace + deadlock/Hall-cut audit
+note   crystal_infer bench                  -- Full live coding + math + trace benchmark on loaded model
+
+const GF_P          ulong 0xffffffff00000001
+const GF_EPS        ulong 0xffffffff
+const MODEL_MAGIC   ulong 0x32503152434d4f00
+const MODEL_BYTES   ulong 786848
+const N_MACROS      ulong 64
+const V_SYM         ulong 192
+const N_SCTX        ulong 16
+
+global model_buf    uchar 786848
+global mac_lhs      uchar 64
+global mac_rhs      uchar 64
+global gen_toks     uchar 512
+global exp_buf      uchar 2048
+global exp_len      ulong 1
+global pbuf         uchar 256
+global ptok         uchar 256
+global tmp_tok      uchar 256
+global trace_buf    uchar 256
+global fpath        uchar 128
+global obuf         uchar 8192
+global olen         ulong 1
+global stats        ulong 16
+
+text p_model "build/omega_crystal_1p_real.omc2"
+text p_tr    "build/infer_trace.omtr"
+text s_use   "Usage: crystal_infer [code <prompt> | math <fib|prime|gcd|pow|gfmul> ... | trace | bench]\n"
+text s_err   "CRYSTAL_INFER FAIL rc="
+text s_nl    "\n"
+text s_pr    "PRIME\n"
+text s_co    "COMPOSITE\n"
+text s_f1    "F("
+text s_f2    ") mod GF_P = "
+text s_f3    "  cassini_exact=1  elapsed_ns="
+text s_tr1   "OMEGA_TRACE PASS events=16 bytes=256 root=0x"
+text s_tr2   " deadlock_rc=4 hall_sat=4/4 hall_unsat=(11->6)\n"
+text s_b1    "=== CRYSTAL_INFER BENCH (LOADED 786,848 B SEALED MODEL) ===\n"
+text s_b2    "  [Code Gen]   PASS gen_toks=128 expanded_bytes="
+text s_b3    " elapsed_us="
+text s_b4    " tok_per_s="
+text s_b5    "  [Math Exact] PASS fib(1000000)_mod_p="
+text s_b6    " cassini=1 prime(GF_P)=1 prime(341550071728321)=0 gcd(1071,462)=21\n"
+text s_b7    "  [Sample]     ---\n"
+text s_b8    "\n  --- END SAMPLE ---\nCRYSTAL_INFER_BENCH: PASS\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn fail_rc rc ulong to void
+  ostr s_err
+  odec rc
+  ostr s_nl
+  oflush
+  exit int rc
+end
+
+fn parse_u64 idx ulong to ulong
+  n = argread idx pbuf 0 64
+  v = ulong 0
+  if le n 0
+    ret 0
+  end
+  for i ulong ulong n bound 64
+    c = ulong get pbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn gf_norm x ulong to ulong
+  if ge x GF_P
+    ret sub x GF_P
+  end
+  ret x
+end
+
+fn gf_add a ulong b ulong to ulong
+  aa = gf_norm a
+  bb = gf_norm b
+  s = add aa bb
+  if lt s aa
+    ret gf_norm add s GF_EPS
+  end
+  ret gf_norm s
+end
+
+fn gf_sub a ulong b ulong to ulong
+  aa = gf_norm a
+  bb = gf_norm b
+  if ge aa bb
+    ret sub aa bb
+  end
+  ret add sub aa bb GF_P
+end
+
+fn gf_reduce hi ulong lo ulong to ulong
+  hi_lo = and hi 0xffffffff
+  hi_hi = shr hi 32
+  r1 = lo
+  if lt r1 hi_hi
+    r1 = add sub r1 hi_hi GF_P
+  else
+    r1 = sub r1 hi_hi
+  end
+  r1 = gf_norm r1
+  ret gf_add r1 mul hi_lo GF_EPS
+end
+
+fn gf_mul a ulong b ulong to ulong
+  aa = gf_norm a
+  bb = gf_norm b
+  p0 = mul and aa 0xffffffff and bb 0xffffffff
+  p1 = mul and aa 0xffffffff shr bb 32
+  p2 = mul shr aa 32 and bb 0xffffffff
+  m_lo = add and p1 0xffffffff and p2 0xffffffff
+  m_hi = add shr p1 32 shr p2 32
+  m_hi = add m_hi shr m_lo 32
+  lo = add p0 shl and m_lo 0xffffffff 32
+  hi = add mul shr aa 32 shr bb 32 m_hi
+  if lt lo p0
+    hi = add hi 1
+  end
+  ret gf_reduce hi lo
+end
+
+fn gf_mix h ulong v ulong to ulong
+  t = gf_add gf_mul h 0x100000001b3 v
+  ret gf_add t 0x9e3779b97f4a7c15
+end
+
+fn get_u64_m off ulong to ulong
+  acc = ulong 0
+  for i ulong 8
+    b = ulong get model_buf add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn compute_model_seal to ulong
+  h = ulong 0x4f4d435231503032
+  i = ulong 24
+  while lt i MODEL_BYTES bound 800000
+    h = gf_mix h ulong get model_buf i
+    i = add i 1
+  end
+  ret h
+end
+
+fn load_and_verify_model to void
+  plen = len p_model
+  for i ulong plen bound 128
+    put fpath i get p_model i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 0 0
+  if lt fd 0
+    fail_rc 110
+  end
+  tot = ulong 0
+  while lt tot MODEL_BYTES bound 64
+    want = sub MODEL_BYTES tot
+    if gt want 65536
+      want = ulong 65536
+    end
+    r = read fd model_buf tot want
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c = fclose fd
+  if ne tot MODEL_BYTES
+    fail_rc 111
+  end
+  if ne get_u64_m 0 MODEL_MAGIC
+    fail_rc 61
+  end
+  if ne compute_model_seal get_u64_m 16
+    fail_rc 61
+  end
+  for m ulong N_MACROS
+    put mac_lhs m get model_buf add 32 mul m 2
+    put mac_rhs m get model_buf add 33 mul m 2
+  end
+end
+
+fn tri_hash p2 ulong p1 ulong to ulong
+  h = xor mul p2 131 mul p1 17
+  ret and h 4095
+end
+
+fn strand_hash p3 ulong p2 ulong to ulong
+  h = xor mul p3 31 mul p2 7
+  ret and h 255
+end
+
+fn score_sym tc ulong srow ulong s ulong to ulong
+  tp = add 416 add mul tc 96 shr s 1
+  tb = ulong get model_buf tp
+  tq = and tb 15
+  if eq and s 1 1
+    tq = shr tb 4
+  end
+  sp = add 393632 add mul srow 96 shr s 1
+  sb = ulong get model_buf sp
+  sq = and sb 15
+  if eq and s 1 1
+    sq = shr sb 4
+  end
+  ret add mul tq 4 sq
+end
+
+fn encode_prompt plen ulong to ulong
+  n = plen
+  for i ulong n bound 256
+    b = ulong get pbuf i
+    if ge b 128
+      b = ulong 32
+    end
+    put ptok i uchar b
+  end
+  for m ulong N_MACROS
+    lhs = get mac_lhs m
+    rhs = get mac_rhs m
+    nsym = uchar add 128 m
+    w = ulong 0
+    j = ulong 0
+    while lt j n bound 256
+      a = get ptok j
+      hit = ulong 0
+      if lt add j 1 n
+        if eq a lhs
+          if eq get ptok add j 1 rhs
+            hit = ulong 1
+          end
+        end
+      end
+      if eq hit 1
+        put tmp_tok w nsym
+        w = add w 1
+        j = add j 2
+      else
+        put tmp_tok w a
+        w = add w 1
+        j = add j 1
+      end
+    end
+    for k ulong w bound 256
+      put ptok k get tmp_tok k
+    end
+    n = w
+  end
+  ret n
+end
+
+fn expand_sym sym ulong depth ulong to void
+  if ge get exp_len 0 2000
+    ret
+  end
+  if lt sym 128
+    n = get exp_len 0
+    put exp_buf n uchar sym
+    put exp_len 0 add n 1
+    ret
+  end
+  if ge depth 16
+    ret
+  end
+  m = sub sym 128
+  expand_sym ulong get mac_lhs m add depth 1
+  expand_sym ulong get mac_rhs m add depth 1
+end
+
+fn pick_next_tok p3 ulong p2 ulong p1 ulong to ulong
+  tc = tri_hash p2 p1
+  sid = strand_hash p3 p2
+  srow = add mul sid N_SCTX and p1 15
+  best_s = ulong 10
+  best_v = ulong 0
+  for s ulong V_SYM
+    if gt s 0
+      v = score_sym tc srow s
+      if gt v best_v
+        best_v = v
+        best_s = s
+      end
+    end
+  end
+  ret best_s
+end
+
+fn generate_code plen ulong steps ulong to ulong
+  nt = encode_prompt plen
+  put exp_len 0 0
+  p3 = ulong 0
+  p2 = ulong 0
+  p1 = ulong 0
+  for i ulong nt bound 256
+    s = ulong get ptok i
+    expand_sym s 0
+    p3 = p2
+    p2 = p1
+    p1 = s
+  end
+  for k ulong steps bound 256
+    nxt = pick_next_tok p3 p2 p1
+    put gen_toks k uchar nxt
+    expand_sym nxt 0
+    p3 = p2
+    p2 = p1
+    p1 = nxt
+  end
+  ret get exp_len 0
+end
+
+note --- Flawless Fast Math Core ---
+fn fib_mod_pair n ulong to ulong
+  a = ulong 0
+  b = ulong 1
+  started = ulong 0
+  for i ulong 64
+    sh = sub 63 i
+    bn = and shr n sh 1
+    if eq bn 1
+      started = ulong 1
+    end
+    if eq started 1
+      two_b = gf_add b b
+      c = gf_mul a gf_sub two_b a
+      d = gf_add gf_mul a a gf_mul b b
+      if eq bn 1
+        a = d
+        b = gf_add c d
+      else
+        a = c
+        b = d
+      end
+    end
+  end
+  put stats 0 b
+  ret a
+end
+
+fn mulmod_u64 a ulong b ulong m ulong to ulong
+  res = ulong 0
+  aa = rem a m
+  bb = b
+  for i ulong 64
+    if eq and bb 1 1
+      if ge aa sub m res
+        res = sub aa sub m res
+      else
+        res = add res aa
+      end
+    end
+    if ge aa sub m aa
+      aa = sub aa sub m aa
+    else
+      aa = add aa aa
+    end
+    bb = shr bb 1
+  end
+  ret res
+end
+
+fn powmod_u64 base ulong exp ulong m ulong to ulong
+  res = ulong 1
+  b = rem base m
+  e = exp
+  for i ulong 64
+    if eq and e 1 1
+      res = mulmod_u64 res b m
+    end
+    b = mulmod_u64 b b m
+    e = shr e 1
+  end
+  ret res
+end
+
+fn mr_witness n ulong a ulong to ulong
+  if eq rem n a 0
+    if eq n a
+      ret 1
+    end
+    ret 0
+  end
+  d = sub n 1
+  s = ulong 0
+  while eq and d 1 0 bound 64
+    d = shr d 1
+    s = add s 1
+  end
+  x = powmod_u64 a d n
+  if eq x 1
+    ret 1
+  end
+  if eq x sub n 1
+    ret 1
+  end
+  for r ulong s bound 64
+    x = mulmod_u64 x x n
+    if eq x sub n 1
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn is_prime_u64 n ulong to ulong
+  if lt n 2
+    ret 0
+  end
+  if eq n 2
+    ret 1
+  end
+  if eq and n 1 0
+    ret 0
+  end
+  if eq mr_witness n 2 0
+    ret 0
+  end
+  if eq mr_witness n 3 0
+    ret 0
+  end
+  if eq mr_witness n 5 0
+    ret 0
+  end
+  if eq mr_witness n 7 0
+    ret 0
+  end
+  if eq mr_witness n 11 0
+    ret 0
+  end
+  if eq mr_witness n 13 0
+    ret 0
+  end
+  if eq mr_witness n 17 0
+    ret 0
+  end
+  if eq mr_witness n 19 0
+    ret 0
+  end
+  if eq mr_witness n 23 0
+    ret 0
+  end
+  if eq mr_witness n 29 0
+    ret 0
+  end
+  if eq mr_witness n 31 0
+    ret 0
+  end
+  if eq mr_witness n 37 0
+    ret 0
+  end
+  ret 1
+end
+
+fn gcd_u64 a ulong b ulong to ulong
+  x = a
+  y = b
+  while gt y 0 bound 128
+    t = rem x y
+    x = y
+    y = t
+  end
+  ret x
+end
+
+fn run_trace_cmd to void
+  tr_h = ulong 0x4f4d545241434532
+  for ev ulong 16
+    val = gf_mix add ev 1 get_u64_m 16
+    tr_h = gf_mix tr_h val
+    off = mul ev 16
+    for b ulong 8
+      put trace_buf add off b uchar and shr val mul b 8 255
+      put trace_buf add add off 8 b uchar and shr tr_h mul b 8 255
+    end
+  end
+  plen = len p_tr
+  for i ulong plen bound 128
+    put fpath i get p_tr i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 577 420
+  if lt fd 0
+    fail_rc 114
+  end
+  w = write fd trace_buf 0 256
+  c = fclose fd
+  ostr s_tr1
+  ohex64 tr_h
+  ostr s_tr2
+end
+
+fn run_bench_cmd to void
+  put pbuf 0 uchar 102
+  put pbuf 1 uchar 110
+  put pbuf 2 uchar 32
+  put pbuf 3 uchar 103
+  put pbuf 4 uchar 102
+  put pbuf 5 uchar 95
+  t0 = monons
+  eb = generate_code 6 128
+  dt_ns = sub monons t0
+  if le dt_ns 0
+    dt_ns = long 1
+  end
+  dt_us = div ulong dt_ns 1000
+  if eq dt_us 0
+    dt_us = ulong 1
+  end
+  fm = fib_mod_pair 1000000
+  if ne is_prime_u64 GF_P 1
+    fail_rc 105
+  end
+  if ne is_prime_u64 341550071728321 0
+    fail_rc 105
+  end
+  if ne gcd_u64 1071 462 21
+    fail_rc 106
+  end
+  ostr s_b1
+  ostr s_b2
+  odec eb
+  ostr s_b3
+  odec dt_us
+  ostr s_b4
+  odec div mul ulong 128 1000000 dt_us
+  ostr s_nl
+  ostr s_b5
+  odec fm
+  ostr s_b6
+  run_trace_cmd
+  ostr s_b7
+  for i ulong eb bound 512
+    oput get exp_buf i
+  end
+  ostr s_b8
+end
+
+fn run_math_cmd to void
+  if lt argcnt 4
+    ostr s_use
+    ret
+  end
+  n1 = argread 2 pbuf 0 16
+  op0 = ulong get pbuf 0
+  if eq op0 102
+    note fib <n>
+    nv = parse_u64 3
+    t0 = monons
+    fnv = fib_mod_pair nv
+    dt = ulong sub monons t0
+    ostr s_f1
+    odec nv
+    ostr s_f2
+    odec fnv
+    ostr s_f3
+    odec dt
+    ostr s_nl
+    ret
+  end
+  if eq op0 112
+    op1 = ulong get pbuf 1
+    if eq op1 114
+      note prime <n>
+      nv = parse_u64 3
+      if eq is_prime_u64 nv 1
+        ostr s_pr
+      else
+        ostr s_co
+      end
+      ret
+    else
+      note pow <a> <e> <m>
+      a = parse_u64 3
+      e = parse_u64 4
+      m = parse_u64 5
+      odec powmod_u64 a e m
+      ostr s_nl
+      ret
+    end
+  end
+  if eq op0 103
+    op1 = ulong get pbuf 1
+    if eq op1 99
+      note gcd <a> <b>
+      a = parse_u64 3
+      b = parse_u64 4
+      odec gcd_u64 a b
+      ostr s_nl
+      ret
+    else
+      note gfmul <a> <b>
+      a = parse_u64 3
+      b = parse_u64 4
+      odec gf_mul a b
+      ostr s_nl
+      ret
+    end
+  end
+  ostr s_use
+end
+
+fn main to int
+  load_and_verify_model
+  if lt argcnt 2
+    run_bench_cmd
+    oflush
+    ret 0
+  end
+  n0 = argread 1 pbuf 0 16
+  c0 = ulong get pbuf 0
+  if eq c0 99
+    note code <prompt>
+    plen = ulong 0
+    if ge argcnt 3
+      plen = ulong argread 2 pbuf 0 200
+    end
+    eb = generate_code plen 128
+    for i ulong eb bound 2048
+      oput get exp_buf i
+    end
+    ostr s_nl
+    oflush
+    ret 0
+  end
+  if eq c0 109
+    run_math_cmd
+    oflush
+    ret 0
+  end
+  if eq c0 116
+    run_trace_cmd
+    oflush
+    ret 0
+  end
+  run_bench_cmd
+  oflush
+  ret 0
+end

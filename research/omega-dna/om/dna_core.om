@@ -1,0 +1,1103 @@
+note SPDX-License-Identifier: Apache-2.0
+note omega-dna core: pure seeded OM-2 2-bit packed DNA aligner, Myers bit-parallel
+note edit distance, exact banded integer Smith-Waterman, exact algebraic delta
+note variant re-calling, and FIPS 180-4 SHA-256 clinical Merkle chain-of-custody.
+note Composed after: printf "om2\n" + seed/ng/sha256.om
+
+const DNA_REF_LEN ulong 65536
+const DNA_REF_WORDS ulong 2048
+const DNA_READ_LEN ulong 128
+const DNA_READ_WORDS ulong 4
+const DNA_N_LOCI ulong 1024
+const DNA_LOCUS_BP ulong 64
+const DNA_READS_PER_LOC ulong 100
+const DNA_N_READS ulong 102400
+const DNA_MAX_POS ulong 65408
+const DNA_HT_SIZE ulong 65536
+const DNA_EMPTY uint 4294967295
+const DNA_DIRTY_START ulong 320
+const DNA_DIRTY_COUNT ulong 51
+
+global g_rng ulong 1
+global g_ref ulong 2048
+global g_true_snp uchar 65536
+global g_reads ulong 409600
+global g_delta_reads ulong 20400
+global g_ht_hd uint 65536
+global g_ht_nx uint 65536
+global g_ht_km uint 65536
+global g_rpos uint 102400
+global g_rsco int 102400
+global g_rfl uchar 102400
+global g_pile uint 262144
+global g_call ulong 65536
+global g_mtree uchar 65536
+global g_dirty uchar 1024
+global g_ndirty uchar 2048
+global g_peq ulong 8
+global g_my ulong 5
+global g_sw_a int 16
+global g_sw_b int 16
+global g_tmp_r uchar 128
+global g_tmp_t uchar 144
+global g_al_pos uint 1
+global g_al_sco int 1
+global g_al_fl uchar 1
+global g_al_done uchar 1
+global g_stat ulong 16
+global g_bench ulong 16
+global g_init_root uchar 32
+global g_saved_root uchar 32
+global g_saved_call ulong 65536
+global g_saved_pile uint 262144
+global g_obuf uchar 8192
+global g_opos ulong 1
+global g_dig_buf uchar 32
+
+note --- Buffered stdout helpers ---
+
+fn io_flush to void
+n = get g_opos 0
+if eq n 0
+ret
+end
+off = ulong 0
+while lt off n bound 1024
+k = write 1 g_obuf off sub n off
+if le k 0
+put g_opos 0 0
+ret
+end
+off = add off ulong k
+end
+put g_opos 0 0
+end
+
+fn io_ch c uchar to void
+p = get g_opos 0
+if ge p 8000
+io_flush
+p = 0
+end
+put g_obuf p c
+put g_opos 0 add p 1
+end
+
+fn io_str s view uchar * to void
+n = len s
+for i ulong n bound 1024
+io_ch get s i
+end
+end
+
+fn io_u64 v ulong to void
+if eq v 0
+io_ch uchar 48
+ret
+end
+d = new uchar 24 0
+cnt = ulong 0
+x = v
+while gt x 0 bound 24
+q = div x 10
+r = rem x 10
+put d cnt uchar add r 48
+cnt = add cnt 1
+x = q
+end
+while gt cnt 0 bound 24
+cnt = sub cnt 1
+io_ch get d cnt
+end
+end
+
+fn io_i64 v long to void
+if lt v 0
+io_ch uchar 45
+if eq v long -9223372036854775807
+io_u64 ulong 9223372036854775807
+ret
+end
+io_u64 ulong neg v
+ret
+end
+io_u64 ulong v
+end
+
+fn io_hex_dig to void
+for i ulong 32
+b = uint get g_dig_buf i
+io_ch sh_hexd shr b 4
+io_ch sh_hexd and b 15
+end
+end
+
+fn io_hex_root to void
+for i ulong 32
+put g_dig_buf i get g_mtree add i 32
+end
+io_hex_dig
+end
+
+note --- Deterministic SplitMix64 PRNG ---
+
+fn rng_seed s ulong to void
+put g_rng 0 s
+end
+
+fn rng_next to ulong
+s = add get g_rng 0 ulong 0x9e3779b97f4a7c15
+put g_rng 0 s
+z = mul xor s shr s 30 ulong 0xbf58476d1ce4e5b9
+z = mul xor z shr z 27 ulong 0x94d049bb133111eb
+ret xor z shr z 31
+end
+
+note --- 2-bit DNA Encoding, Strict Validation, and Accessors ---
+
+fn dna_char_to_2bit c uchar to int
+if eq c uchar 65
+ret 0
+end
+if eq c uchar 67
+ret 1
+end
+if eq c uchar 71
+ret 2
+end
+if eq c uchar 84
+ret 3
+end
+ret -1
+end
+
+fn dna_2bit_to_char b ulong to uchar
+if eq b 0
+ret uchar 65
+end
+if eq b 1
+ret uchar 67
+end
+if eq b 2
+ret uchar 71
+end
+ret uchar 84
+end
+
+note Pack ASCII read from g_tmp_r[0..slen) into g_reads[rid*4..+3].
+note Refuses wrong length (-2) or invalid nucleotide byte (-1).
+fn dna_pack_ascii_read rid ulong slen ulong to int
+if ne slen 128
+ret -2
+end
+base_idx = mul rid 4
+for w ulong 4
+word = ulong 0
+for j ulong 32
+c = get g_tmp_r add mul w 32 j
+b = dna_char_to_2bit c
+if lt b 0
+ret -1
+end
+word = or word shl ulong b mul j 2
+end
+put g_reads add base_idx w word
+end
+ret 0
+end
+
+fn dna_ref_base pos ulong to ulong inline
+w = get g_ref shr pos 5
+sh = mul and pos 31 2
+ret and shr w sh 3
+end
+
+fn dna_set_ref_base pos ulong b ulong to void
+wi = shr pos 5
+sh = mul and pos 31 2
+w = get g_ref wi
+mask = not shl ulong 3 sh
+put g_ref wi or and w mask shl and b 3 sh
+end
+
+fn dna_read_base rid ulong pos ulong to ulong
+wi = add mul rid 4 shr pos 5
+sh = mul and pos 31 2
+ret and shr get g_reads wi sh 3
+end
+
+fn dna_set_read_base rid ulong pos ulong b ulong to void
+wi = add mul rid 4 shr pos 5
+sh = mul and pos 31 2
+w = get g_reads wi
+mask = not shl ulong 3 sh
+put g_reads wi or and w mask shl and b 3 sh
+end
+
+fn dna_ref_word pos ulong to ulong
+wi = shr pos 5
+sh = mul and pos 31 2
+lo = get g_ref wi
+if eq sh 0
+ret lo
+end
+hi = get g_ref add wi 1
+ret or shr lo sh shl hi sub 64 sh
+end
+
+note --- Synthetic Clinical Genome + 102,400 Read Cohort Generator ---
+
+fn dna_gen_ref to void
+rng_seed ulong 0x51a07d4a20260001
+for w ulong 2048
+put g_ref w rng_next
+end
+for p ulong 65536
+put g_true_snp p uchar 0
+end
+for p ulong 65536
+r = rng_next
+if eq and r 255 0
+mut = add rem shr r 8 3 1
+het = and shr r 16 1
+tag = or mut shl het 7
+put g_true_snp p uchar tag
+end
+end
+end
+
+fn dna_patient_base pos ulong rid ulong to ulong
+b = dna_ref_base pos
+tag = ulong get g_true_snp pos
+if eq tag 0
+ret b
+end
+mut = and tag 3
+if ne and tag 128 0
+if eq and rid 1 0
+ret b
+end
+end
+ret xor b mut
+end
+
+fn dna_pack_tmp_to_read rid ulong to void
+base_idx = mul rid 4
+for w ulong 4
+word = ulong 0
+for j ulong 32
+b = ulong get g_tmp_r add mul w 32 j
+word = or word shl b mul j 2
+end
+put g_reads add base_idx w word
+end
+end
+
+fn dna_gen_one_read rid ulong loc ulong is_indel ulong to void
+r0 = rng_next
+origin = add mul loc 64 and r0 63
+if gt origin 65408
+origin = 65408
+end
+for j ulong 128
+put g_tmp_r j uchar dna_patient_base add origin j rid
+end
+if ne is_indel 0
+cut = add and shr r0 8 31 48
+kind = and shr r0 16 1
+if eq kind 0
+for j ulong 128
+if ge j cut
+src = add add origin j 1
+if lt src 65536
+put g_tmp_r j uchar dna_patient_base src rid
+else
+put g_tmp_r j uchar 0
+end
+end
+end
+else
+j = ulong 127
+while gt j cut bound 128
+put g_tmp_r j get g_tmp_r sub j 1
+j = sub j 1
+end
+put g_tmp_r cut uchar and shr r0 24 3
+end
+else
+ecnt = rem shr r0 8 3
+for e ulong ecnt bound 4
+re = rng_next
+epos = and re 127
+emut = add rem shr re 8 3 1
+old_b = ulong get g_tmp_r epos
+put g_tmp_r epos uchar xor old_b emut
+end
+end
+dna_pack_tmp_to_read rid
+end
+
+fn dna_gen_reads to void
+rng_seed ulong 0x51a07d4a20260002
+for loc ulong 1024
+for i ulong 100
+rid = add mul loc 100 i
+is_indel = ulong 0
+if ge i 98
+is_indel = 1
+end
+dna_gen_one_read rid loc is_indel
+end
+end
+end
+
+note Prepare 5% clinical locus window (loci 320..370, 5,100 reads) into g_delta_reads
+fn dna_prep_5pct_reseq to void
+put g_true_snp 20812 uchar 2
+put g_true_snp 21659 uchar 131
+put g_true_snp 22569 uchar 1
+put g_true_snp 23443 uchar 129
+rng_seed ulong 0x51a07d4a20260003
+for d ulong 51
+loc = add d 320
+for i ulong 100
+rid = add mul loc 100 i
+is_indel = ulong 0
+if ge i 98
+is_indel = 1
+end
+dna_gen_one_read rid loc is_indel
+dst = mul add mul d 100 i 4
+src = mul rid 4
+for w ulong 4
+put g_delta_reads add dst w get g_reads add src w
+end
+end
+end
+end
+
+fn dna_install_5pct_reads to void
+for d ulong 51
+loc = add d 320
+for i ulong 100
+src = mul add mul d 100 i 4
+dst = mul add mul loc 100 i 4
+for w ulong 4
+put g_reads add dst w get g_delta_reads add src w
+end
+end
+end
+end
+
+note --- Fixed-Slab Zero-Alloc k=16 Rolling K-mer Index ---
+
+fn dna_build_index to void
+for i ulong 65536
+put g_ht_hd i DNA_EMPTY
+end
+kmer = uint 0
+for p ulong 65536
+b = uint dna_ref_base p
+kmer = or shr kmer 2 shl b 30
+if ge p 15
+pos = sub p 15
+put g_ht_km pos kmer
+h = ulong shr mul kmer uint 2654435761 16
+put g_ht_nx pos get g_ht_hd h
+put g_ht_hd h uint pos
+end
+end
+end
+
+note --- 2-Bit Word-Parallel Fast-Path Scoring (32 bases in 13 ops) ---
+
+fn dna_word_mm rw ulong tw ulong to ulong
+d = xor rw tw
+m = and or d shr d 1 ulong 0x5555555555555555
+m = add and m ulong 0x3333333333333333 and shr m 2 ulong 0x3333333333333333
+m = and add m shr m 4 ulong 0x0f0f0f0f0f0f0f0f
+ret shr mul m ulong 0x0101010101010101 56
+end
+
+fn dna_eval_gapless rid ulong cand ulong to ulong
+bidx = mul rid 4
+wi = shr cand 5
+sh = mul and cand 31 2
+if eq sh 0
+mm = dna_word_mm get g_reads bidx get g_ref wi
+mm = add mm dna_word_mm get g_reads add bidx 1 get g_ref add wi 1
+mm = add mm dna_word_mm get g_reads add bidx 2 get g_ref add wi 2
+ret add mm dna_word_mm get g_reads add bidx 3 get g_ref add wi 3
+end
+rsh = sub 64 sh
+r0 = get g_ref wi
+r1 = get g_ref add wi 1
+mm = dna_word_mm get g_reads bidx or shr r0 sh shl r1 rsh
+r0 = get g_ref add wi 2
+mm = add mm dna_word_mm get g_reads add bidx 1 or shr r1 sh shl r0 rsh
+r1 = get g_ref add wi 3
+mm = add mm dna_word_mm get g_reads add bidx 2 or shr r0 sh shl r1 rsh
+r0 = get g_ref add wi 4
+ret add mm dna_word_mm get g_reads add bidx 3 or shr r1 sh shl r0 rsh
+end
+
+note --- 128-bit Myers Bit-Parallel Semi-Global Edit Distance ---
+
+fn my_add_word word ulong hbase ulong boff ulong to void
+for j ulong 32
+b = and shr word mul j 2 3
+idx = add hbase b
+bit = shl ulong 1 add j boff
+put g_peq idx or get g_peq idx bit
+end
+end
+
+fn my_build_peq rid ulong to void
+for k ulong 8
+put g_peq k ulong 0
+end
+bidx = mul rid 4
+my_add_word get g_reads bidx 0 0
+my_add_word get g_reads add bidx 1 0 32
+my_add_word get g_reads add bidx 2 4 0
+my_add_word get g_reads add bidx 3 4 32
+end
+
+fn my_fill_win cand ulong to ulong
+wstart = ulong 0
+if ge cand 4
+wstart = sub cand 4
+end
+if gt wstart 65400
+wstart = 65400
+end
+for j ulong 136
+put g_tmp_t j uchar dna_ref_base add wstart j
+end
+ret wstart
+end
+
+fn my_adv_w0 ch ulong to ulong
+pv = get g_my 0
+mv = get g_my 1
+ev = get g_peq ch
+xv = or ev mv
+xh = add and ev pv pv
+xh = or xor xh pv ev
+ph = or mv not or xh pv
+mh = and pv xh
+carry = or shl and shr ph 63 1 1 and shr mh 63 1
+ph = shl ph 1
+mh = shl mh 1
+put g_my 0 or mh not or xv ph
+put g_my 1 and ph xv
+ret carry
+end
+
+fn my_adv_w1 ch ulong carry ulong to ulong
+pv = get g_my 2
+mv = get g_my 3
+ev = get g_peq add ch 4
+xv = or ev mv
+if ne and carry 1 0
+ev = or ev 1
+end
+xh = add and ev pv pv
+xh = or xor xh pv ev
+ph = or mv not or xh pv
+mh = and pv xh
+if ne and shr ph 63 1 0
+put g_my 4 add get g_my 4 1
+else
+if ne and shr mh 63 1 0
+put g_my 4 sub get g_my 4 1
+end
+end
+ph = or shl ph 1 shr carry 1
+mh = or shl mh 1 and carry 1
+put g_my 2 or mh not or xv ph
+put g_my 3 and ph xv
+ret get g_my 4
+end
+
+fn my_edit_dist128 rid ulong cand ulong to ulong
+my_build_peq rid
+ws = my_fill_win cand
+if eq ws 999999
+ret 128
+end
+put g_my 0 ulong 0xffffffffffffffff
+put g_my 1 ulong 0
+put g_my 2 ulong 0xffffffffffffffff
+put g_my 3 ulong 0
+put g_my 4 ulong 128
+best = ulong 128
+for j ulong 136
+ch = ulong get g_tmp_t j
+carry = my_adv_w0 ch
+sc = my_adv_w1 ch carry
+if lt sc best
+best = sc
+end
+end
+ret best
+end
+
+note --- Exact Banded Integer Smith-Waterman (band +-4, +2 / -4 / -6) ---
+
+fn sw_unpack_read rid ulong to void
+bidx = mul rid 4
+for w ulong 4
+word = get g_reads add bidx w
+for j ulong 32
+put g_tmp_r add mul w 32 j uchar and shr word mul j 2 3
+end
+end
+end
+
+fn sw_row_step rb uchar i ulong use_b ulong to void
+for d ulong 9
+tb = get g_tmp_t add sub i 1 d
+diag = int -4
+if eq rb tb
+diag = int 2
+end
+if eq use_b 0
+best = add get g_sw_a d diag
+if gt d 0
+delv = sub get g_sw_b sub d 1 6
+if gt delv best
+best = delv
+end
+end
+if lt d 8
+insv = sub get g_sw_a add d 1 6
+if gt insv best
+best = insv
+end
+end
+put g_sw_b d best
+else
+best = add get g_sw_b d diag
+if gt d 0
+delv = sub get g_sw_a sub d 1 6
+if gt delv best
+best = delv
+end
+end
+if lt d 8
+insv = sub get g_sw_b add d 1 6
+if gt insv best
+best = insv
+end
+end
+put g_sw_a d best
+end
+end
+end
+
+fn sw_banded_score rid ulong cand ulong to int
+sw_unpack_read rid
+ws = my_fill_win cand
+if eq ws 999999
+ret -1000000
+end
+for d ulong 9
+put g_sw_a d int 0
+put g_sw_b d int 0
+end
+for r ulong 128
+rb = get g_tmp_r r
+sw_row_step rb add r 1 and r 1
+end
+best = get g_sw_a 0
+for d ulong 9
+v = get g_sw_a d
+if gt v best
+best = v
+end
+end
+ret best
+end
+
+note --- Deterministic Seed-and-Extend Read Aligner ---
+
+fn dna_get_seed rid ulong s ulong to uint inline
+wi = add mul rid 4 shr s 1
+word = get g_reads wi
+if eq and s 1 0
+ret uint and word ulong 0xffffffff
+end
+ret uint shr word 32
+end
+
+fn dna_update_best cand ulong sc int fl uchar to void
+bsco = get g_al_sco 0
+bpos = get g_al_pos 0
+better = ulong 0
+if gt sc bsco
+better = 1
+else
+if eq sc bsco
+if lt uint cand bpos
+better = 1
+end
+end
+end
+if ne better 0
+put g_al_sco 0 sc
+put g_al_pos 0 uint cand
+put g_al_fl 0 fl
+end
+end
+
+fn dna_try_cand rid ulong cand ulong to void
+mm = dna_eval_gapless rid cand
+if le mm 4
+sc = sub int 256 mul int mm 6
+dna_update_best cand sc uchar 1
+if le mm 2
+put g_al_done 0 uchar 1
+end
+ret
+end
+if lt get g_al_sco 0 232
+ed = my_edit_dist128 rid cand
+if le ed 10
+sc = sw_banded_score rid cand
+if ge sc 180
+dna_update_best cand sc uchar 2
+if ge sc 236
+put g_al_done 0 uchar 1
+end
+end
+end
+end
+end
+
+fn dna_align_seed rid ulong s ulong to void
+kmer = dna_get_seed rid s
+soff = mul s 16
+h = ulong shr mul kmer uint 2654435761 16
+hit = get g_ht_hd h
+while ne hit DNA_EMPTY bound 64
+if eq get g_ht_km hit kmer
+uhit = ulong hit
+if ge uhit soff
+cand = sub uhit soff
+if le cand 65408
+dna_try_cand rid cand
+if ne get g_al_done 0 0
+ret
+end
+end
+end
+end
+hit = get g_ht_nx hit
+end
+end
+
+fn dna_align_read rid ulong to void
+put g_al_pos 0 DNA_EMPTY
+put g_al_sco 0 int -1000000
+put g_al_fl 0 uchar 0
+put g_al_done 0 uchar 0
+for s ulong 8
+if eq get g_al_done 0 0
+dna_align_seed rid s
+end
+end
+put g_rpos rid get g_al_pos 0
+put g_rsco rid get g_al_sco 0
+put g_rfl rid get g_al_fl 0
+end
+
+note --- Exact Algebraic Pileup (+1 / -1) and O(1) Dirty-Locus Marking ---
+
+fn dna_mark_span pos ulong to void
+l0 = shr pos 6
+l1 = shr add pos 127 6
+put g_dirty l0 uchar 1
+if gt l1 l0
+put g_dirty add l0 1 uchar 1
+end
+if gt l1 add l0 1
+put g_dirty l1 uchar 1
+end
+end
+
+fn dna_pile_add rid ulong pos ulong to void
+bidx = mul rid 4
+p4 = mul pos 4
+for w ulong 4
+word = get g_reads add bidx w
+for j ulong 32
+idx = add p4 and word 3
+put g_pile idx add get g_pile idx 1
+word = shr word 2
+p4 = add p4 4
+end
+end
+end
+
+fn dna_pile_sub rid ulong pos ulong to void
+bidx = mul rid 4
+p4 = mul pos 4
+for w ulong 4
+word = get g_reads add bidx w
+for j ulong 32
+idx = add p4 and word 3
+put g_pile idx sub get g_pile idx 1
+word = shr word 2
+p4 = add p4 4
+end
+end
+end
+
+note --- Exact Integer Clinical Variant Caller (Zero Floats) ---
+
+fn dna_pack_call ref_b ulong call_b ulong flags ulong depth ulong alt_cnt ulong qual ulong to ulong
+dc = depth
+if gt dc 65535
+dc = 65535
+end
+ac = alt_cnt
+if gt ac 65535
+ac = 65535
+end
+rec = or ref_b shl call_b 2
+rec = or rec shl flags 4
+rec = or rec shl dc 8
+rec = or rec shl ac 24
+ret or rec shl qual 40
+end
+
+fn dna_call_decide ref_b ulong p4 ulong depth ulong alt_b ulong alt_cnt ulong to ulong
+flags = ulong 0
+call_b = ref_b
+qual = ulong 0
+if ge depth 10
+flags = 4
+if ge mul alt_cnt 100 mul depth 25
+if ge alt_cnt 4
+flags = 5
+call_b = alt_b
+if lt mul alt_cnt 100 mul depth 75
+flags = 7
+end
+qual = div mul alt_cnt 1000 depth
+else
+qual = div mul ulong get g_pile add p4 ref_b 1000 depth
+end
+else
+qual = div mul ulong get g_pile add p4 ref_b 1000 depth
+end
+if gt qual 999
+qual = 999
+end
+end
+ret dna_pack_call ref_b call_b flags depth alt_cnt qual
+end
+
+fn dna_call_base p ulong to ulong
+ref_b = dna_ref_base p
+p4 = mul p 4
+depth = ulong 0
+alt_b = ulong 0
+alt_cnt = ulong 0
+for b ulong 4
+cb = ulong get g_pile add p4 b
+depth = add depth cb
+if ne b ref_b
+if gt cb alt_cnt
+alt_cnt = cb
+alt_b = b
+end
+end
+end
+ret dna_call_decide ref_b p4 depth alt_b alt_cnt
+end
+
+fn dna_call_locus loc ulong to void
+base = mul loc 64
+for j ulong 64
+p = add base j
+put g_call p dna_call_base p
+end
+end
+
+fn dna_call_all to void
+for loc ulong 1024
+dna_call_locus loc
+end
+end
+
+note --- FIPS 180-4 SHA-256 Clinical Chain-of-Custody Merkle Tree ---
+
+fn mk_put_u32 off ulong v uint to void
+put sh_dat off uchar and v 255
+put sh_dat add off 1 uchar and shr v 8 255
+put sh_dat add off 2 uchar and shr v 16 255
+put sh_dat add off 3 uchar and shr v 24 255
+end
+
+fn mk_put_u64 off ulong v ulong to void
+put sh_dat off uchar and v 255
+put sh_dat add off 1 uchar and shr v 8 255
+put sh_dat add off 2 uchar and shr v 16 255
+put sh_dat add off 3 uchar and shr v 24 255
+put sh_dat add off 4 uchar and shr v 32 255
+put sh_dat add off 5 uchar and shr v 40 255
+put sh_dat add off 6 uchar and shr v 48 255
+put sh_dat add off 7 uchar and shr v 56 255
+end
+
+fn mk_hash_leaf_hdr loc ulong to void
+put sh_dat 0 uchar 79
+put sh_dat 1 uchar 77
+put sh_dat 2 uchar 68
+put sh_dat 3 uchar 78
+put sh_dat 4 uchar 65
+put sh_dat 5 uchar 48
+put sh_dat 6 uchar 49
+put sh_dat 7 uchar 0
+mk_put_u32 8 uint loc
+mk_put_u64 12 get g_ref mul loc 2
+mk_put_u64 20 get g_ref add mul loc 2 1
+end
+
+fn mk_hash_leaf_reads loc ulong to void
+rbase = mul loc 100
+off = ulong 28
+for i ulong 100
+wbase = mul add rbase i 4
+for w ulong 4
+mk_put_u64 off get g_reads add wbase w
+off = add off 8
+end
+end
+for i ulong 100
+rid = add rbase i
+mk_put_u32 off get g_rpos rid
+off = add off 4
+sc = get g_rsco rid
+scu = uint 0
+if lt sc 0
+scu = sub uint 0 uint neg sc
+else
+scu = uint sc
+end
+mk_put_u32 off scu
+off = add off 4
+put sh_dat off get g_rfl rid
+off = add off 1
+end
+end
+
+fn mk_hash_leaf loc ulong to void
+mk_hash_leaf_hdr loc
+mk_hash_leaf_reads loc
+cbase = mul loc 64
+off = ulong 4128
+for j ulong 64
+mk_put_u64 off get g_call add cbase j
+off = add off 8
+end
+sh_all 4640
+dst = mul add loc 1024 32
+for k ulong 32
+put g_mtree add dst k get sh_dig k
+end
+put g_stat 8 add get g_stat 8 1
+end
+
+fn mk_hash_node idx ulong to void
+put sh_dat 0 uchar 78
+put sh_dat 1 uchar 68
+put sh_dat 2 uchar 48
+put sh_dat 3 uchar 49
+lo = mul mul idx 2 32
+ro = mul add mul idx 2 1 32
+for k ulong 32
+put sh_dat add k 4 get g_mtree add lo k
+put sh_dat add k 36 get g_mtree add ro k
+end
+sh_all 68
+dst = mul idx 32
+for k ulong 32
+put g_mtree add dst k get sh_dig k
+end
+put g_stat 8 add get g_stat 8 1
+end
+
+fn mk_build_full to void
+for loc ulong 1024
+mk_hash_leaf loc
+end
+idx = ulong 1023
+while gt idx 0 bound 1024
+mk_hash_node idx
+idx = sub idx 1
+end
+end
+
+fn mk_update_delta to void
+for i ulong 2048
+put g_ndirty i uchar 0
+end
+dloc = ulong 0
+dnode = ulong 0
+for loc ulong 1024
+if ne get g_dirty loc 0
+mk_hash_leaf loc
+put g_ndirty add loc 1024 uchar 1
+put g_dirty loc uchar 0
+dloc = add dloc 1
+end
+end
+idx = ulong 1023
+while gt idx 0 bound 1024
+lc = get g_ndirty mul idx 2
+rc = get g_ndirty add mul idx 2 1
+if or ne lc 0 ne rc 0
+mk_hash_node idx
+put g_ndirty idx uchar 1
+dnode = add dnode 1
+end
+idx = sub idx 1
+end
+put g_stat 9 dloc
+put g_stat 10 dnode
+end
+
+note --- Full Pipeline & Exact 5%-Locus Delta Pipeline ---
+
+fn dna_run_full to void
+t0 = monons
+for i ulong 262144
+put g_pile i uint 0
+end
+put g_stat 8 ulong 0
+for rid ulong 102400
+dna_align_read rid
+if eq get g_rfl rid 1
+dna_pile_add rid ulong get g_rpos rid
+end
+end
+dna_call_all
+t1 = monons
+mk_build_full
+t2 = monons
+put g_stat 11 ulong sub t1 t0
+put g_stat 12 ulong sub t2 t1
+end
+
+fn dna_run_delta_5pct to void
+t0 = monons
+for i ulong 1024
+put g_dirty i uchar 0
+end
+put g_stat 8 ulong 0
+for d ulong 51
+loc = add d 320
+put g_dirty loc uchar 1
+for i ulong 100
+rid = add mul loc 100 i
+if eq get g_rfl rid 1
+pos = ulong get g_rpos rid
+dna_pile_sub rid pos
+dna_mark_span pos
+end
+end
+end
+dna_install_5pct_reads
+for d ulong 51
+loc = add d 320
+for i ulong 100
+rid = add mul loc 100 i
+dna_align_read rid
+if eq get g_rfl rid 1
+pos = ulong get g_rpos rid
+dna_pile_add rid pos
+dna_mark_span pos
+end
+end
+end
+for loc ulong 1024
+if ne get g_dirty loc 0
+dna_call_locus loc
+end
+end
+t1 = monons
+mk_update_delta
+t2 = monons
+put g_stat 13 ulong sub t1 t0
+put g_stat 14 ulong sub t2 t1
+end
+
+note --- Summary Statistics & Variant-Table SHA-256 ---
+
+fn dna_stats_reads to void
+mapped = ulong 0
+fastp = ulong 0
+gapped = ulong 0
+unmap = ulong 0
+scsum = long 0
+for rid ulong 102400
+fl = get g_rfl rid
+if eq fl 0
+unmap = add unmap 1
+else
+mapped = add mapped 1
+scsum = add scsum long get g_rsco rid
+if eq fl 1
+fastp = add fastp 1
+else
+gapped = add gapped 1
+end
+end
+end
+put g_stat 0 mapped
+put g_stat 1 unmap
+put g_stat 2 fastp
+put g_stat 3 gapped
+put g_stat 7 ulong scsum
+end
+
+fn dna_stats_calls to void
+snps = ulong 0
+hets = ulong 0
+homs = ulong 0
+for p ulong 65536
+rec = get g_call p
+cfl = and shr rec 4 15
+if ne and cfl 1 0
+snps = add snps 1
+if ne and cfl 2 0
+hets = add hets 1
+else
+homs = add homs 1
+end
+end
+end
+put g_stat 4 snps
+put g_stat 5 hets
+put g_stat 6 homs
+end
+
+fn dna_collect_stats to void
+dna_stats_reads
+dna_stats_calls
+end
+
+fn dna_hash_variants to void
+off = ulong 0
+for p ulong 65536
+mk_put_u64 off get g_call p
+off = add off 8
+end
+sh_all 524288
+for k ulong 32
+put g_dig_buf k get sh_dig k
+end
+end

@@ -1,0 +1,1314 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_bsd_rank4_higher_derivatives_20core.om -- 20-Core Grace ARMv9 Rank-4 BSD Deep-Sweep Engine
+note 100% Pure Seeded OM-2 (zero Wolfram, zero C, zero gcc, zero libc, zero libm, zero Python).
+note Target: Linux AArch64 (DGX Spark 20-core Grace ARMv9).
+note
+note Sweeps ALL square-free D <= 50,000 with w(E_D)=+1, T(D)=0, s_2(E_D) >= 4 across 20 forked workers:
+note   - Computes exact L(E_D,1), L''(E_D,1)/2!, L^(4)(E_D,1)/4! with sparse a_n(E_1) up to N_LIM=350,000
+note   - Separates every single s_2 >= 4, w=+1, T=0 curve into EXACT_RANK_2 (4||Sha| or 16||Sha|) vs EXACT_RANK_4
+note   - Discovers and prints ALL rank-4 congruent numbers D <= 50,000 (including D=29,274 and any larger hits)
+note   - Verifies r_an <= s_2 and parity r_an == s_2 (mod 2) with 0 exceptions
+
+const PI_F64        f64 3.1415926535897932
+const LN2_F64       f64 0.6931471805599453
+const EULER_G       f64 0.5772156649015329
+const ZETA2_H       f64 0.8224670334241132
+const ZETA3_T       f64 0.4006856343865314
+const ZETA4_C4      f64 0.6088068189625152
+
+const NUM_WORKERS   ulong 20
+const D_MAX         ulong 50000
+const D_HALF        ulong 25000
+const N_LIM         ulong 550000
+const SPARSE_MAX    ulong 150000
+const GR_TBL_N      ulong 1921
+const MAX_CANDS     ulong 1024
+
+global spf          uint 550001
+global sqf          uchar 50001
+global tun_odd      int 50001
+global tun_even     int 25001
+global ap_e1        int 550001
+global an_e1        int 550001
+global sp_n         uint 150000
+global sp_an        int 150000
+global sp_cnt       ulong 1
+
+global gl_x         f64 32
+global gl_w         f64 32
+global gr_tbl       f64 9605
+global t_ctx        f64 3
+
+note 2-Selmer scratch
+global pfac         ulong 12
+global s_rows       ulong 24
+global loc2_h       ulong 3
+global loc2_f       ulong 6
+
+note Candidate list (all square-free D <= 50,000 with w=+1, T=0, s_2 >= 4)
+global cand_d       ulong 1024
+global cand_s2      ulong 1024
+global cand_cnt     ulong 1
+
+note Results per candidate (populated by parent from 20 worker pipes)
+global res_ran      ulong 1024
+global res_l0       long 1024
+global res_l2       long 1024
+global res_l4       long 1024
+global res_err      ulong 1024
+
+note IPC buffers
+global pbuf         uchar 16
+global pids         int 20
+global rd_fds       int 20
+global wstatus      uchar 16
+global io_raw       uchar 4096
+
+global stats        ulong 16
+global obuf         uchar 8192
+global olen         ulong 1
+
+text s_hdr     "OMSC01_BSD_RANK4_HIGHER_DERIVATIVES_20CORE\n"
+text s_cand    "  sweep_50k_init sqfree="
+text s_wpt0    " wpos_T0="
+text s_s24     " s2_ge4_T0="
+text s_hit4    "  rank4_50k_hit D="
+text s_s2      " s2="
+text s_l0      " L0="
+text s_l2      " L2/2!="
+text s_l4      " L4/4!="
+text s_l4t     " L4_t115="
+text s_sum     "  sweep_50k_done D_max=50000 workers=20 exact_rank2="
+text s_r4      " exact_rank4="
+text s_sh4     " r2_sha_div4="
+text s_sh16    " r2_sha_div16="
+text s_err     " selmer_err="
+text s_ms      "  wall_ms="
+text s_ok      "OMSC01_BSD_RANK4_HIGHER_DERIVATIVES_20CORE: PASS\n"
+text s_fail    "OMSC01_BSD_RANK4_HIGHER_DERIVATIVES_20CORE: FAIL code="
+text s_nl      "\n"
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+w = write 1 obuf 0 n
+put olen 0 0
+end
+end
+
+fn oput c uchar to void
+n = get olen 0
+if ge n 8000
+oflush
+n = get olen 0
+end
+put obuf n c
+put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+for i ulong len s bound 256
+oput get s i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+n = ulong 0
+x = v
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+while gt x 0 bound 24
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+end
+while gt n 0 bound 24
+n = sub n 1
+oput get d n
+end
+end
+
+fn omicro v long to void
+u = v
+if lt u 0
+oput uchar 45
+u = neg u
+end
+uv = ulong u
+ip = div uv 1000000
+fp = rem uv 1000000
+odec ip
+oput uchar 46
+divd = ulong 100000
+for k ulong 6
+dig = div fp divd
+oput uchar add dig 48
+fp = rem fp divd
+divd = div divd 10
+end
+end
+
+fn popcnt64 x ulong to ulong
+v = sub x and shr x 1 0x5555555555555555
+v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+ret shr mul v 0x0101010101010101 56
+end
+
+fn om_exp x f64 to f64
+if lt x -700.0f64
+ret 0.0f64
+end
+if gt x 700.0f64
+ret 1.0e300f64
+end
+kf = div x LN2_F64
+ki = long 0
+if ge kf 0.0f64
+ki = long add kf 0.5f64
+else
+ki = long sub kf 0.5f64
+end
+r = sub x mul f64 ki LN2_F64
+term = 1.0f64
+sum = 1.0f64
+for j ulong 20
+jf = f64 add j 1
+term = div mul term r jf
+sum = add sum term
+end
+if gt ki 0
+for j ulong ulong ki bound 1024
+sum = mul sum 2.0f64
+end
+else
+if lt ki 0
+nk = ulong neg ki
+for j ulong nk bound 1024
+sum = mul sum 0.5f64
+end
+end
+end
+ret sum
+end
+
+fn om_ln x f64 to f64
+m = x
+e = long 0
+while gt m 1.4142135623730951f64 bound 1024
+m = mul m 0.5f64
+e = add e 1
+end
+while lt m 0.7071067811865475f64 bound 1024
+m = mul m 2.0f64
+e = sub e 1
+end
+t = div sub m 1.0f64 add m 1.0f64
+t2 = mul t t
+term = t
+sum = t
+for j ulong 16
+term = mul term t2
+den = f64 add mul 2 add j 1 1
+sum = add sum div term den
+end
+ret add mul 2.0f64 sum mul f64 e LN2_F64
+end
+
+fn om_cos ang f64 to f64
+a2 = mul ang ang
+ct = 1.0f64
+cs = 1.0f64
+for k ulong 14
+kf = f64 add k 1
+t1 = sub mul 2.0f64 kf 1.0f64
+t2 = mul 2.0f64 kf
+ct = div mul neg ct a2 mul t1 t2
+cs = add cs ct
+end
+ret cs
+end
+
+fn gl32_one i ulong to void
+ang = div mul PI_F64 add f64 i 0.75f64 32.5f64
+z = om_cos ang
+dp = 1.0f64
+for it ulong 12
+p0 = 1.0f64
+p1 = z
+for j ulong 31
+jf = f64 add j 1
+c1 = add mul 2.0f64 jf 1.0f64
+t1 = mul mul c1 z p1
+t2 = mul jf p0
+p2 = div sub t1 t2 add jf 1.0f64
+p0 = p1
+p1 = p2
+end
+num = mul 32.0f64 sub mul z p1 p0
+den = sub mul z z 1.0f64
+dp = div num den
+z = sub z div p1 dp
+end
+w = div 2.0f64 mul sub 1.0f64 mul z z mul dp dp
+put gl_x i mul 0.5f64 sub 1.0f64 z
+put gl_w i mul 0.5f64 w
+put gl_x sub 31 i mul 0.5f64 add 1.0f64 z
+put gl_w sub 31 i mul 0.5f64 w
+end
+
+fn init_gl32 to void
+for i ulong 16
+gl32_one i
+end
+end
+
+fn eval_gr_series r ulong x f64 to f64
+if eq r 0
+ret om_exp neg x
+end
+u = neg add om_ln x EULER_G
+base = 0.0f64
+if eq r 1
+base = u
+else
+if eq r 2
+base = add mul 0.5f64 mul u u ZETA2_H
+else
+if eq r 3
+base = sub add div mul mul u u u 6.0f64 mul ZETA2_H u ZETA3_T
+else
+u2 = mul u u
+u4 = mul u2 u2
+t0 = div u4 24.0f64
+t1 = mul mul 0.5f64 ZETA2_H u2
+t2 = mul ZETA3_T u
+base = add sub add t0 t1 t2 ZETA4_C4
+end
+end
+end
+sign = 1.0f64
+if eq rem r 2 1
+sign = -1.0f64
+end
+pow_nx = 1.0f64
+fact = 1.0f64
+ser = 0.0f64
+for k ulong 36
+kf = f64 add k 1
+pow_nx = mul pow_nx neg x
+fact = mul fact kf
+kr = kf
+if eq r 2
+kr = mul kf kf
+end
+if eq r 3
+kr = mul mul kf kf kf
+end
+if eq r 4
+k2 = mul kf kf
+kr = mul k2 k2
+end
+ser = add ser div pow_nx mul kr fact
+end
+ret add base mul sign ser
+end
+
+fn eval_gr_quad r ulong x f64 to f64
+if eq r 0
+ret om_exp neg x
+end
+if gt x 45.0f64
+ret 0.0f64
+end
+ex = om_exp neg x
+acc = 0.0f64
+for seg ulong 3
+a = 0.0f64
+b = 4.0f64
+if eq seg 1
+a = 4.0f64
+b = 14.0f64
+end
+if eq seg 2
+a = 14.0f64
+b = 42.0f64
+end
+span = sub b a
+for i ulong 32
+u = add a mul span get gl_x i
+w = mul span get gl_w i
+val = div om_exp neg u add x u
+if eq r 2
+l1 = om_ln add 1.0f64 div u x
+val = mul val l1
+end
+if eq r 3
+l1 = om_ln add 1.0f64 div u x
+val = mul val mul 0.5f64 mul l1 l1
+end
+if eq r 4
+l1 = om_ln add 1.0f64 div u x
+val = mul val div mul mul l1 l1 l1 6.0f64
+end
+acc = add acc mul w val
+end
+end
+ret mul ex acc
+end
+
+fn eval_gr r ulong x f64 to f64
+if eq r 0
+ret om_exp neg x
+end
+if le x 2.5f64
+ret eval_gr_series r x
+end
+ret eval_gr_quad r x
+end
+
+fn init_gr_table to void
+for k ulong GR_TBL_N
+x = add 2.0f64 mul f64 k 0.015625f64
+base = mul k 5
+put gr_tbl base om_exp neg x
+put gr_tbl add base 1 eval_gr 1 x
+put gr_tbl add base 2 eval_gr 2 x
+put gr_tbl add base 3 eval_gr 3 x
+put gr_tbl add base 4 eval_gr 4 x
+end
+end
+
+fn eval_gr_fast1 k ulong x f64 to f64
+xk = add 2.0f64 mul f64 k 0.015625f64
+h = sub x xk
+invx = div 1.0f64 xk
+base = mul k 5
+g0 = get gr_tbl base
+d1 = mul neg g0 invx
+d2 = mul mul g0 add 1.0f64 xk mul invx invx
+d3 = add add 2.0f64 mul 2.0f64 xk mul xk xk
+d3 = mul neg mul g0 d3 mul invx mul invx invx
+d2 = add mul 0.5f64 d2 mul h div d3 6.0f64
+d1 = add d1 mul h d2
+ret add get gr_tbl add base 1 mul h d1
+end
+
+fn eval_gr_fast2 k ulong x f64 to f64
+xk = add 2.0f64 mul f64 k 0.015625f64
+h = sub x xk
+invx = div 1.0f64 xk
+base = mul k 5
+g0 = get gr_tbl base
+g1 = get gr_tbl add base 1
+d1 = mul neg g1 invx
+d2 = mul add g1 g0 mul invx invx
+d3 = add mul 2.0f64 g1 mul add 3.0f64 xk g0
+d3 = mul neg d3 mul invx mul invx invx
+d2 = add mul 0.5f64 d2 mul h div d3 6.0f64
+d1 = add d1 mul h d2
+ret add get gr_tbl add base 2 mul h d1
+end
+
+fn eval_gr_fast3 k ulong x f64 to f64
+xk = add 2.0f64 mul f64 k 0.015625f64
+h = sub x xk
+invx = div 1.0f64 xk
+base = mul k 5
+g1 = get gr_tbl add base 1
+g2 = get gr_tbl add base 2
+d1 = mul neg g2 invx
+d2 = mul add g2 g1 mul invx invx
+d3 = mul 2.0f64 g2
+d3 = add d3 mul 3.0f64 g1
+d3 = add d3 get gr_tbl base
+d3 = mul neg d3 mul invx mul invx invx
+d2 = add mul 0.5f64 d2 mul h div d3 6.0f64
+d1 = add d1 mul h d2
+ret add get gr_tbl add base 3 mul h d1
+end
+
+fn eval_gr_fast4 k ulong x f64 to f64
+xk = add 2.0f64 mul f64 k 0.015625f64
+h = sub x xk
+invx = div 1.0f64 xk
+base = mul k 5
+g2 = get gr_tbl add base 2
+g3 = get gr_tbl add base 3
+d1 = mul neg g3 invx
+d2 = mul add g3 g2 mul invx invx
+d3 = mul 2.0f64 g3
+d3 = add d3 mul 3.0f64 g2
+d3 = add d3 get gr_tbl add base 1
+d3 = mul neg d3 mul invx mul invx invx
+d2 = add mul 0.5f64 d2 mul h div d3 6.0f64
+d1 = add d1 mul h d2
+ret add get gr_tbl add base 4 mul h d1
+end
+
+fn eval_gr_fast r ulong x f64 to f64
+if eq r 0
+if gt x 32.0f64
+ret 0.0f64
+end
+ret om_exp neg x
+end
+if le x 2.0f64
+ret eval_gr_series r x
+end
+if gt x 32.0f64
+ret 0.0f64
+end
+k = ulong add mul sub x 2.0f64 64.0f64 0.5f64
+if ge k GR_TBL_N
+k = sub GR_TBL_N 1
+end
+if eq r 1
+ret eval_gr_fast1 k x
+end
+if eq r 2
+ret eval_gr_fast2 k x
+end
+if eq r 3
+ret eval_gr_fast3 k x
+end
+ret eval_gr_fast4 k x
+end
+
+fn init_sieves to void
+for i ulong add N_LIM 1
+put spf i uint 0
+end
+for i ulong add D_MAX 1
+put sqf i uchar 1
+end
+put sqf 0 uchar 0
+i = ulong 2
+while le mul i i N_LIM bound 800
+if eq get spf i 0
+j = mul i i
+while le j N_LIM bound 600000
+if eq get spf j 0
+put spf j uint i
+end
+j = add j i
+end
+if le mul i i D_MAX
+sq = mul i i
+k = sq
+while le k D_MAX bound 60000
+put sqf k uchar 0
+k = add k sq
+end
+end
+end
+i = add i 1
+end
+end
+
+fn init_e1_sparse to void
+for i ulong add N_LIM 1
+put ap_e1 i int 0
+put an_e1 i int 0
+end
+a = ulong 1
+while le mul a a N_LIM bound 800
+b = ulong 2
+while le add mul a a mul b b N_LIM bound 800
+p = add mul a a mul b b
+if and gt p 2 eq get spf p 0
+sa = long a
+if ne and add a b 3 1
+sa = neg sa
+end
+put ap_e1 p int mul 2 sa
+end
+b = add b 2
+end
+a = add a 2
+end
+put an_e1 1 int 1
+cnt = ulong 0
+put sp_n cnt uint 1
+put sp_an cnt int 1
+cnt = 1
+n = ulong 2
+while le n N_LIM bound 600000
+p = ulong get spf n
+val = long 0
+if eq p 0
+val = long get ap_e1 n
+else
+m = n
+pk = ulong 1
+while eq rem m p 0 bound 32
+m = div m p
+pk = mul pk p
+end
+if eq m 1
+if ne p 2
+ap = long get ap_e1 p
+prev1 = long get an_e1 div n p
+prev2 = long get an_e1 div n mul p p
+val = sub mul ap prev1 mul long p prev2
+end
+else
+val = mul long get an_e1 pk long get an_e1 m
+end
+end
+put an_e1 n int val
+if ne val 0
+if lt cnt SPARSE_MAX
+put sp_n cnt uint n
+put sp_an cnt int val
+cnt = add cnt 1
+end
+end
+n = add n 1
+end
+put sp_cnt 0 cnt
+end
+
+fn smod x long p long to long
+r = rem x p
+if lt r 0
+r = add r p
+end
+ret r
+end
+
+fn powmod a ulong e ulong p ulong to ulong
+res = ulong 1
+base = rem a p
+exp = e
+while gt exp 0 bound 64
+if eq and exp 1 1
+res = rem mul res base p
+end
+base = rem mul base base p
+exp = shr exp 1
+end
+ret res
+end
+
+fn legendre a long p ulong to long
+pl = long p
+am = smod a pl
+if eq am 0
+ret 0
+end
+r = powmod ulong am shr sub p 1 1 p
+if eq r 1
+ret 1
+end
+ret -1
+end
+
+fn jacobi a_in ulong n_in ulong to long
+a = rem a_in n_in
+n = n_in
+t = long 1
+while ne a 0 bound 64
+while eq and a 1 0 bound 64
+a = shr a 1
+r8 = and n 7
+if or eq r8 3 eq r8 5
+t = neg t
+end
+end
+tmp = a
+a = n
+n = tmp
+if and eq and a 3 3 eq and n 3 3
+t = neg t
+end
+a = rem a n
+end
+if eq n 1
+ret t
+end
+ret 0
+end
+
+fn eval_ed_lr d_val ulong r ulong to f64
+scale = div PI_F64 mul 2.0f64 mul f64 d_val fsqrt 2.0f64
+if eq and d_val 1 0
+scale = div PI_F64 mul 2.0f64 f64 d_val
+end
+cnt = get sp_cnt 0
+sum = 0.0f64
+for idx ulong cnt bound 150000
+n = ulong get sp_n idx
+x = mul scale f64 n
+if gt x 26.0f64
+break
+end
+j = jacobi d_val n
+if ne j 0
+an = mul long get sp_an idx j
+gr = eval_gr_fast r x
+sum = add sum div mul f64 an gr f64 n
+end
+end
+ret mul 2.0f64 sum
+end
+
+fn eval_gr_tsplit_fast r ulong nf f64 to f64
+x1 = mul get t_ctx 0 nf
+x2 = mul get t_ctx 1 nf
+lnt = get t_ctx 2
+term = 0.0f64
+coeff = 1.0f64
+sgn = 1.0f64
+for j ulong add r 1 bound 6
+if gt j 0
+coeff = div mul coeff lnt f64 j
+sgn = neg sgn
+end
+g1 = eval_gr_fast sub r j x1
+g1 = add g1 mul sgn eval_gr_fast sub r j x2
+term = add term mul coeff g1
+end
+ret term
+end
+
+fn eval_ed_l4_t d_val ulong t f64 to f64
+put t_ctx 0 div PI_F64 mul 2.0f64 mul f64 d_val fsqrt 2.0f64
+if eq and d_val 1 0
+put t_ctx 0 div PI_F64 mul 2.0f64 f64 d_val
+end
+put t_ctx 1 div get t_ctx 0 t
+put t_ctx 0 mul get t_ctx 0 t
+put t_ctx 2 om_ln t
+sum = 0.0f64
+for idx ulong get sp_cnt 0 bound 150000
+n = ulong get sp_n idx
+if gt mul get t_ctx 1 f64 n 28.0f64
+break
+end
+j = jacobi d_val n
+if ne j 0
+an = mul long get sp_an idx j
+sum = add sum div mul f64 an eval_gr_tsplit_fast 4 f64 n f64 n
+end
+end
+ret sum
+end
+
+fn sieve_odd_y zx ulong w long to void
+y = ulong 1
+while le add zx mul y y D_MAX bound 300
+d = add zx mul y y
+put tun_odd d int add long get tun_odd d w
+y = add y 2
+end
+end
+
+fn sieve_tunnell_odd to void
+for i ulong add D_MAX 1
+put tun_odd i int 0
+end
+z = ulong 0
+while le mul 8 mul z z D_MAX bound 150
+z8 = mul 8 mul z z
+wz = long 2
+if eq z 0
+wz = 1
+end
+if eq and z 1 0
+wz = neg wz
+end
+x = ulong 0
+while le add z8 mul 2 mul x x D_MAX bound 250
+wx = mul wz 2
+if gt x 0
+wx = mul wx 2
+end
+sieve_odd_y add z8 mul 2 mul x x wx
+x = add x 1
+end
+z = add z 1
+end
+end
+
+fn sieve_even_y zx ulong w long to void
+y = ulong 1
+while le add zx mul y y D_HALF bound 250
+m = add zx mul y y
+put tun_even m int add long get tun_even m w
+y = add y 2
+end
+end
+
+fn sieve_tunnell_even to void
+for i ulong add D_HALF 1
+put tun_even i int 0
+end
+z = ulong 0
+while le mul 8 mul z z D_HALF bound 120
+z8 = mul 8 mul z z
+wz = long 2
+if eq z 0
+wz = 1
+end
+if eq and z 1 0
+wz = neg wz
+end
+x = ulong 0
+while le add z8 mul 4 mul x x D_HALF bound 200
+wx = mul wz 2
+if gt x 0
+wx = mul wx 2
+end
+sieve_even_y add z8 mul 4 mul x x wx
+x = add x 1
+end
+z = add z 1
+end
+end
+
+fn tunnell_is_zero d ulong to ulong
+tv = long 0
+if eq and d 1 1
+tv = long get tun_odd d
+else
+tv = long get tun_even shr d 1
+end
+if eq tv 0
+ret 1
+end
+ret 0
+end
+
+fn enc2_u x long to ulong
+v2 = ulong 0
+u = x
+if lt u 0
+u = neg u
+end
+while eq and u 1 0 bound 64
+u = shr u 1
+v2 = xor v2 1
+end
+r = ulong and u 7
+if lt x 0
+r = and sub 8 r 7
+end
+b1 = ulong 0
+b2 = ulong 0
+if or eq r 3 eq r 7
+b1 = 1
+end
+if or eq r 3 eq r 5
+b2 = 1
+end
+ret or v2 or shl b1 1 shl b2 2
+end
+
+fn enc2_pair a long b long to ulong
+ret or enc2_u a shl enc2_u b 3
+end
+
+fn find_loc2_duals w0 ulong w1 ulong w2 ulong to void
+cnt = ulong 0
+b0 = ulong 0
+b1 = ulong 0
+for m ulong 64
+if gt m 0
+p0 = and popcnt64 and m w0 1
+p1 = and popcnt64 and m w1 1
+p2 = and popcnt64 and m w2 1
+if and and eq p0 0 eq p1 0 eq p2 0
+if eq cnt 0
+put loc2_h 0 m
+b0 = m
+cnt = 1
+else
+if eq cnt 1
+if ne m b0
+put loc2_h 1 m
+b1 = m
+cnt = 2
+end
+else
+if and ne m b0 and ne m b1 ne m xor b0 b1
+put loc2_h 2 m
+cnt = 3
+break
+end
+end
+end
+end
+end
+end
+end
+
+fn gf2_rank n_rows ulong n_cols ulong to ulong
+r = ulong 0
+for col ulong n_cols bound 24
+bit = shl ulong 1 col
+piv = ulong 99
+i = r
+while lt i n_rows bound 24
+if ne and get s_rows i bit 0
+piv = i
+break
+end
+i = add i 1
+end
+if ne piv 99
+tmp = get s_rows r
+put s_rows r get s_rows piv
+put s_rows piv tmp
+pv = get s_rows r
+j = add r 1
+while lt j n_rows bound 24
+rv = get s_rows j
+if ne and rv bit 0
+put s_rows j xor rv pv
+end
+j = add j 1
+end
+r = add r 1
+end
+end
+ret r
+end
+
+fn selmer2_lmask k ulong i ulong p ulong to ulong
+lmask = ulong 0
+if eq and p 3 3
+lmask = or lmask 1
+end
+if or eq and p 7 3 eq and p 7 5
+lmask = or lmask 2
+end
+for j ulong k bound 12
+if ne j i
+if eq legendre long get pfac j p -1
+lmask = or lmask shl ulong 1 add j 2
+end
+end
+end
+ret lmask
+end
+
+fn selmer2_one_p d ulong k ulong n_half ulong i ulong rn ulong to ulong
+p = get pfac i
+c_dp = ulong 0
+if eq legendre long div d p p -1
+c_dp = 1
+end
+c_m1 = ulong 0
+if eq and p 3 3
+c_m1 = 1
+end
+c_2 = ulong 0
+if or eq and p 7 3 eq and p 7 5
+c_2 = 1
+end
+lmask = selmer2_lmask k i p
+row1 = lmask
+if eq c_dp 1
+row1 = xor row1 shl ulong 1 add i 2
+end
+if eq c_m1 1
+row1 = xor row1 shl ulong 1 add add n_half i 2
+end
+put s_rows rn row1
+row2 = shl lmask n_half
+if eq c_2 1
+row2 = xor row2 shl ulong 1 add i 2
+end
+if eq xor c_m1 c_dp 1
+row2 = xor row2 shl ulong 1 add add n_half i 2
+end
+put s_rows add rn 1 row2
+ret add rn 2
+end
+
+fn selmer2_add_p_eqs d ulong k ulong n_half ulong to ulong
+rn = ulong 1
+for i ulong k bound 12
+rn = selmer2_one_p d k n_half i rn
+end
+ret rn
+end
+
+fn selmer2_add_loc2 d ulong k ulong n_half ulong rn_in ulong to ulong
+for b ulong 6
+put loc2_f b 0
+end
+for idx ulong n_half bound 12
+val = long -1
+if eq idx 1
+val = 2
+end
+if ge idx 2
+val = long get pfac sub idx 2
+end
+e = enc2_u val
+b1 = shl ulong 1 idx
+b2 = shl ulong 1 add idx n_half
+if eq and e 1 1
+put loc2_f 0 or get loc2_f 0 b1
+put loc2_f 3 or get loc2_f 3 b2
+end
+if eq and e 2 2
+put loc2_f 1 or get loc2_f 1 b1
+put loc2_f 4 or get loc2_f 4 b2
+end
+if eq and e 4 4
+put loc2_f 2 or get loc2_f 2 b1
+put loc2_f 5 or get loc2_f 5 b2
+end
+end
+dl = long d
+w0 = enc2_pair -1 neg dl
+w1 = enc2_pair dl 2
+w2 = enc2_pair 1 5
+if eq and d 1 0
+w2 = enc2_pair 5 sub 5 dl
+end
+find_loc2_duals w0 w1 w2
+rn = rn_in
+for a ulong 3
+h = get loc2_h a
+row = ulong 0
+for bit ulong 6
+if ne and h shl ulong 1 bit 0
+row = xor row get loc2_f bit
+end
+end
+put s_rows rn row
+rn = add rn 1
+end
+ret rn
+end
+
+fn compute_selmer2_rank d ulong to ulong
+t = d
+if eq and t 1 0
+t = shr t 1
+end
+k = ulong 0
+while gt t 1 bound 12
+p = ulong get spf t
+if eq p 0
+put pfac k t
+k = add k 1
+break
+end
+put pfac k p
+k = add k 1
+t = div t p
+end
+n_half = add k 2
+n_vars = mul n_half 2
+put s_rows 0 or ulong 1 shl ulong 1 n_half
+rn = selmer2_add_p_eqs d k n_half
+rn = selmer2_add_loc2 d k n_half rn
+rk = gf2_rank rn n_vars
+ret sub sub n_vars rk 2
+end
+
+note ============================================================
+note 20-Core Grace IPC Helpers
+note ============================================================
+fn put_u64_le off ulong v ulong to void
+for b ulong 8
+put io_raw add off b uchar and shr v mul b 8 255
+end
+end
+
+fn get_u64_le off ulong to ulong
+r = ulong 0
+for b ulong 8
+r = or r shl ulong get io_raw add off b mul b 8
+end
+ret r
+end
+
+fn send_all fd int n ulong to void
+sent = ulong 0
+while lt sent n bound 4096
+w = write fd io_raw sent sub n sent
+if le w 0
+break
+end
+sent = add sent ulong w
+end
+end
+
+fn recv_all fd int n ulong to ulong
+got = ulong 0
+while lt got n bound 4096
+r = read fd io_raw got sub n got
+if le r 0
+ret 0
+end
+got = add got ulong r
+end
+ret 1
+end
+
+fn read_pbuf_i32 off ulong to int
+v = ulong 0
+for b ulong 4
+v = or v shl ulong get pbuf add off b mul b 8
+end
+ret int v
+end
+
+fn f64_to_micro x f64 to long
+if ge x 0.0f64
+ret long add mul x 1000000.0f64 0.5f64
+end
+ret neg long add mul neg x 1000000.0f64 0.5f64
+end
+
+note Each worker evaluates its stride of candidate D values and writes 48-byte records to pipe:
+note   [0..7]=idx, [8..15]=r_an, [16..23]=l0_micro, [24..31]=l2_micro, [32..39]=l4_micro, [40..47]=err
+fn eval_one_cand idx ulong out_cnt ulong to void
+d = get cand_d idx
+s2 = get cand_s2 idx
+l0 = eval_ed_lr d 0
+l2 = eval_ed_lr d 2
+l4 = eval_ed_lr d 4
+err = ulong 0
+if gt fabs l0 0.01f64
+err = 1
+end
+r_an = ulong 2
+if lt l2 0.005f64
+if and lt fabs l2 0.005f64 gt l4 0.05f64
+r_an = 4
+else
+err = 1
+end
+end
+if or gt r_an s2 ne and r_an 1 and s2 1
+err = 1
+end
+base = add 8 mul out_cnt 48
+put_u64_le base idx
+put_u64_le add base 8 r_an
+put_u64_le add base 16 ulong add f64_to_micro l0 1000000000000
+put_u64_le add base 24 ulong add f64_to_micro l2 1000000000000
+put_u64_le add base 32 ulong add f64_to_micro l4 1000000000000
+put_u64_le add base 40 err
+end
+
+fn run_worker w ulong wfd int to void
+total = get cand_cnt 0
+out_cnt = ulong 0
+idx = w
+while lt idx total bound 1024
+eval_one_cand idx out_cnt
+out_cnt = add out_cnt 1
+idx = add idx NUM_WORKERS
+end
+put_u64_le 0 out_cnt
+send_all wfd add 8 mul out_cnt 48
+cf = fclose wfd
+exit 0
+end
+
+fn spawn_all_workers to ulong
+for w ulong NUM_WORKERS
+prc = pipefds pbuf 0 8 0
+if lt prc 0
+ret 0
+end
+rfd = read_pbuf_i32 0
+wfd = read_pbuf_i32 4
+pid = int fork
+if eq pid 0
+cf = fclose rfd
+run_worker w wfd
+end
+cf = fclose wfd
+put pids w pid
+put rd_fds w rfd
+end
+ret 1
+end
+
+fn reap_all_workers to ulong
+for w ulong NUM_WORKERS
+rfd = get rd_fds w
+if eq recv_all rfd 8 0
+ret 10
+end
+cnt = get_u64_le 0
+if gt cnt 64
+ret 11
+end
+if gt cnt 0
+if eq recv_all rfd mul cnt 48 0
+ret 12
+end
+for k ulong cnt bound 64
+base = mul k 48
+idx = get_u64_le base
+if lt idx MAX_CANDS
+put res_ran idx get_u64_le add base 8
+put res_l0 idx sub long get_u64_le add base 16 1000000000000
+put res_l2 idx sub long get_u64_le add base 24 1000000000000
+put res_l4 idx sub long get_u64_le add base 32 1000000000000
+put res_err idx get_u64_le add base 40
+end
+end
+end
+cf = fclose rfd
+wp = waitpid get pids w wstatus 0 16 0
+if lt wp 0
+ret 13
+end
+if or ne get wstatus 0 0 ne get wstatus 1 0
+ret add 100 ulong get wstatus 1
+end
+end
+ret 1
+end
+
+fn main to int
+ostr s_hdr
+oflush
+t0 = monons
+init_gl32
+init_gr_table
+init_sieves
+init_e1_sparse
+sieve_tunnell_odd
+sieve_tunnell_even
+
+for i ulong 16
+put stats i 0
+end
+put cand_cnt 0 0
+
+d = ulong 1
+while le d D_MAX bound 55000
+if eq get sqf d 1
+put stats 0 add get stats 0 1
+r8 = and d 7
+if or eq r8 1 or eq r8 2 eq r8 3
+if eq tunnell_is_zero d 1
+put stats 1 add get stats 1 1
+s2 = compute_selmer2_rank d
+if ge s2 4
+cc = get cand_cnt 0
+if lt cc MAX_CANDS
+put cand_d cc d
+put cand_s2 cc s2
+put cand_cnt 0 add cc 1
+end
+end
+end
+end
+end
+d = add d 1
+end
+
+ostr s_cand
+odec get stats 0
+ostr s_wpt0
+odec get stats 1
+ostr s_s24
+odec get cand_cnt 0
+ostr s_nl
+oflush
+
+if ne spawn_all_workers 1
+ostr s_fail
+odec 2
+ostr s_nl
+oflush
+ret 2
+end
+
+rrc = reap_all_workers
+if ne rrc 1
+ostr s_fail
+odec rrc
+ostr s_nl
+oflush
+ret 3
+end
+
+cnt = get cand_cnt 0
+for i ulong cnt bound 1024
+d_i = get cand_d i
+s2_i = get cand_s2 i
+ran = get res_ran i
+if ne get res_err i 0
+put stats 7 add get stats 7 1
+end
+if eq ran 2
+put stats 3 add get stats 3 1
+if eq s2_i 4
+put stats 5 add get stats 5 1
+end
+if ge s2_i 6
+put stats 6 add get stats 6 1
+end
+else
+put stats 4 add get stats 4 1
+l4_t115 = f64_to_micro eval_ed_l4_t d_i 1.15f64
+diff_t = sub get res_l4 i l4_t115
+if lt diff_t 0
+diff_t = neg diff_t
+end
+if ge diff_t 10000
+put stats 7 add get stats 7 1
+end
+ostr s_hit4
+odec d_i
+ostr s_s2
+odec s2_i
+ostr s_l0
+omicro get res_l0 i
+ostr s_l2
+omicro get res_l2 i
+ostr s_l4
+omicro get res_l4 i
+ostr s_l4t
+omicro l4_t115
+ostr s_nl
+end
+end
+
+ostr s_sum
+odec get stats 3
+ostr s_r4
+odec get stats 4
+ostr s_sh4
+odec get stats 5
+ostr s_sh16
+odec get stats 6
+ostr s_err
+odec get stats 7
+ostr s_nl
+
+t1 = monons
+dt_ms = div sub ulong t1 ulong t0 1000000
+ostr s_ms
+odec dt_ms
+ostr s_nl
+
+if or ne get stats 7 0 eq get stats 4 0
+ostr s_fail
+odec 9
+ostr s_nl
+oflush
+ret 9
+end
+
+ostr s_ok
+oflush
+ret 0
+end

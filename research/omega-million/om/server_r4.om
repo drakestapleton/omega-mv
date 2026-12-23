@@ -1,0 +1,1531 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/server_r4.om: Rung 4 Pure OM-2 Silicon-Accelerated Million Users Server.
+note   - Native omc silicon `gzpack` (ARMv8.1 CRC32X + 64-bit LZ77 + RBIT/CLZ Fixed Huffman, 1.27 GB/s)
+note   - Zero-copy TX staging: gzpack writes directly at g_tx_tmp[160..], HTTP headers prepended in-place
+note   - Single-process 8-lane Read (PG Binary Wire Rows + minute-cached TIMESTAMPTZ) + 4-lane Write PG
+note   - Native Linux epoll (epcreate/epctl/epwait), 1,048,576 sockets per worker
+note   - Zero-500 backpressure: pauses client reads if all 8 PG read lanes (7,360 slots) are full
+
+const R4_MAX_CONNS ulong 1048576
+const R4_POOL ulong 512
+const R4_RBUF_SZ ulong 20480
+const R4_WBUF_SZ ulong 16384
+const R4_IDLE_S uint 90
+const R4_BACKLOG int 8192
+const R4_EV_BYTES ulong 8192
+const R4_HDR_PAD ulong 160
+
+global g_env uchar 2048
+global g_host_ip uchar 4
+global g_port1 ulong 1
+global g_port2 ulong 1
+global g_workers ulong 1
+global g_gzip_on ulong 1
+global g_nopin ulong 1
+global g_lfd1 int 1
+global g_lfd2 int 1
+global g_saddr uchar 16
+global g_one uchar 4
+global g_epev uchar 8192
+
+note Compact per-connection state (1,048,576 sockets in 1 process!)
+global g_cfd int 1048576
+global g_cst uchar 1048576
+global g_cflg uchar 1048576
+global g_cbuf ushort 1048576
+global g_cgen uint 1048576
+global g_clast uint 1048576
+global g_cfree uint 1048576
+global g_cftop ulong 1
+global g_nconns ulong 1
+global g_sweep_cur ulong 1
+
+note Active partial I/O buffer pool (512 slots)
+global g_pfree ushort 512
+global g_pftop ulong 1
+global g_prlen ulong 512
+global g_pwpos ulong 512
+global g_pwlen ulong 512
+global g_prbuf uchar 10485760
+global g_pwbuf uchar 8388608
+
+note Fast-path zero-copy scratch buffers
+global g_rx_tmp uchar 20480
+global g_tx_tmp uchar 65536
+global g_hdr_tmp uchar 160
+global g_hdr_len ulong 1
+
+note Parsed HTTP request metadata
+global g_rmeth ulong 1
+global g_rpath uchar 512
+global g_rplen ulong 1
+global g_rclen ulong 1
+global g_rhdr_end ulong 1
+global g_rkeep ulong 1
+global g_rgzip ulong 1
+
+text t_env_db "DATABASE_URL="
+text t_env_jwt "JWT_SECRET="
+text t_env_host "HOST="
+text t_env_p1 "PORT="
+text t_env_p2 "EXTRA_PORT="
+text t_env_wk "WORKERS="
+text t_env_gz "OMEGA_GZIP="
+text t_env_np "OMEGA_NOPIN="
+text t_def_jwt "million-users-challenge"
+text t_def_user "postgres"
+text t_def_db "feed"
+text t_localhost "localhost"
+
+text t_h_200 "HTTP/1.1 200 OK"
+text t_h_201 "HTTP/1.1 201 Created"
+text t_h_400 "HTTP/1.1 400 Bad Request"
+text t_h_401 "HTTP/1.1 401 Unauthorized"
+text t_h_404 "HTTP/1.1 404 Not Found"
+text t_h_500 "HTTP/1.1 500 Internal Server Error"
+text t_h_503 "HTTP/1.1 503 Service Unavailable"
+text t_h_ct "Content-Type: application/json"
+text t_h_cegz "Content-Encoding: gzip"
+text t_h_cl "Content-Length: "
+text t_h_ka "Connection: keep-alive"
+text t_h_close "Connection: close"
+
+text t_p_health "/health"
+text t_p_feed "/feed"
+text t_p_posts "/posts"
+text t_p_posts_sl "/posts/"
+text t_p_like "/like"
+text t_hn_cl "content-length"
+text t_hn_auth "authorization"
+text t_hn_conn "connection"
+text t_hn_ae "accept-encoding"
+text t_hv_close "close"
+text t_hv_ka "keep-alive"
+text t_msg_up "omega-million-r4: epoll+gzpack+8lane-pg ready\n"
+text t_msg_berr "omega-million-r4: bind/epoll failed\n"
+
+note ---- env & DATABASE_URL parsing ----
+fn env_starts pat view uchar * n ulong to bool
+  pl = len pat
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_env i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64_env off ulong n ulong to ulong
+  v = ulong 0
+  if eq n 0
+    ret 0
+  end
+  for i ulong n bound 20
+    c = get g_env add off i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn parse_ipv4_env off ulong n ulong dst ulong to bool
+  if eq n len t_localhost
+    ok = ulong 1
+    for i ulong len t_localhost
+      if ne get g_env add off i get t_localhost i
+        ok = 0
+      end
+    end
+    if eq ok 1
+      if eq dst 0
+        put g_host_ip 0 uchar 127
+        put g_host_ip 1 uchar 0
+        put g_host_ip 2 uchar 0
+        put g_host_ip 3 uchar 1
+      else
+        put g_pg_ip 0 uchar 127
+        put g_pg_ip 1 uchar 0
+        put g_pg_ip 2 uchar 0
+        put g_pg_ip 3 uchar 1
+      end
+      ret true
+    end
+  end
+  oct = new uchar 4 0
+  idx = ulong 0
+  cur = ulong 0
+  digs = ulong 0
+  for i ulong n bound 32
+    c = get g_env add off i
+    if eq c 46
+      if or eq digs 0 gt cur 255
+        ret false
+      end
+      if ge idx 3
+        ret false
+      end
+      put oct idx uchar cur
+      idx = add idx 1
+      cur = 0
+      digs = 0
+    else
+      if or lt c 48 gt c 57
+        ret false
+      end
+      cur = add mul cur 10 ulong sub c 48
+      digs = add digs 1
+    end
+  end
+  if or ne idx 3 or eq digs 0 gt cur 255
+    ret false
+  end
+  put oct 3 uchar cur
+  for j ulong 4
+    if eq dst 0
+      put g_host_ip j get oct j
+    else
+      put g_pg_ip j get oct j
+    end
+  end
+  ret true
+end
+
+fn parse_db_userinfo p ulong atp ulong to void
+  col = atp
+  k = p
+  while lt k atp bound 256
+    if eq get g_env k 58
+      col = k
+      break
+    end
+    k = add k 1
+  end
+  ul = sub col p
+  if gt ul 127
+    ul = 127
+  end
+  for i ulong ul bound 128
+    put g_pg_user i get g_env add p i
+  end
+  put g_pg_ulen 0 ul
+  if lt col atp
+    ps = add col 1
+    pl = sub atp ps
+    if gt pl 127
+      pl = 127
+    end
+    for i ulong pl bound 128
+      put g_pg_pass i get g_env add ps i
+    end
+    put g_pg_plen 0 pl
+  else
+    put g_pg_plen 0 0
+  end
+end
+
+fn parse_db_hostport p ulong slp ulong to void
+  hcol = slp
+  k = p
+  while lt k slp bound 256
+    if eq get g_env k 58
+      hcol = k
+      break
+    end
+    k = add k 1
+  end
+  ok_ip = parse_ipv4_env p sub hcol p 1
+  if not ok_ip
+    put g_pg_ip 0 uchar 127
+    put g_pg_ip 1 uchar 0
+    put g_pg_ip 2 uchar 0
+    put g_pg_ip 3 uchar 1
+  end
+  if lt hcol slp
+    pr = parse_u64_env add hcol 1 sub sub slp hcol 1
+    if gt pr 0
+      put g_pg_port 0 pr
+    end
+  end
+end
+
+fn parse_db_name slp ulong e ulong to void
+  if ge add slp 1 e
+    ret
+  end
+  ds = add slp 1
+  de = ds
+  while lt de e bound 128
+    if eq get g_env de 63
+      break
+    end
+    de = add de 1
+  end
+  dl = sub de ds
+  if gt dl 127
+    dl = 127
+  end
+  for i ulong dl bound 128
+    put g_pg_db i get g_env add ds i
+  end
+  put g_pg_dlen 0 dl
+end
+
+fn parse_db_url off ulong n ulong to void
+  p = off
+  e = add off n
+  while lt p e bound 32
+    if eq get g_env p 58
+      if lt add p 2 e
+        if and eq get g_env add p 1 47 eq get g_env add p 2 47
+          p = add p 3
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  atp = e
+  slp = e
+  q = p
+  while lt q e bound 1024
+    c = get g_env q
+    if and eq c 64 eq atp e
+      atp = q
+    end
+    if and eq c 47 eq slp e
+      slp = q
+      break
+    end
+    q = add q 1
+  end
+  if lt atp slp
+    parse_db_userinfo p atp
+    p = add atp 1
+  end
+  parse_db_hostport p slp
+  parse_db_name slp e
+end
+
+fn init_defaults to void
+  put g_pg_fd 0 int -1
+  put g_pg_ready 0 0
+  put g_epfd 0 int -1
+  put g_pg_ip 0 uchar 127
+  put g_pg_ip 1 uchar 0
+  put g_pg_ip 2 uchar 0
+  put g_pg_ip 3 uchar 1
+  put g_pg_port 0 5432
+  for i ulong len t_def_user
+    put g_pg_user i get t_def_user i
+  end
+  put g_pg_ulen 0 len t_def_user
+  put g_pg_plen 0 0
+  for i ulong len t_def_db
+    put g_pg_db i get t_def_db i
+  end
+  put g_pg_dlen 0 len t_def_db
+  for i ulong len t_def_jwt
+    put g_jwt_sec i get t_def_jwt i
+  end
+  put g_jwt_slen 0 len t_def_jwt
+  for i ulong 4
+    put g_host_ip i uchar 0
+  end
+  put g_port1 0 3000
+  put g_port2 0 3001
+  put g_workers 0 1
+  put g_gzip_on 0 1
+  put g_nopin 0 0
+  put g_lfd1 0 int -1
+  put g_lfd2 0 int -1
+  put g_one 0 uchar 1
+  pgm_init_lanes
+end
+
+fn init_worker_tables to void
+  for i ulong R4_MAX_CONNS bound 1048576
+    put g_cfd i int -1
+    put g_cst i uchar 0
+    put g_cflg i uchar 0
+    put g_cbuf i ushort 65535
+    put g_cgen i uint 1
+    put g_cfree i uint sub sub R4_MAX_CONNS 1 i
+  end
+  put g_cftop 0 R4_MAX_CONNS
+  put g_nconns 0 0
+  put g_sweep_cur 0 0
+  for i ulong R4_POOL bound 512
+    put g_pfree i ushort sub sub R4_POOL 1 i
+    put g_prlen i 0
+    put g_pwpos i 0
+    put g_pwlen i 0
+  end
+  put g_pftop 0 R4_POOL
+end
+
+fn load_env to void
+  init_defaults
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_env 0 2048
+    if gt n 0
+      un = ulong n
+      if env_starts t_env_db un
+        parse_db_url len t_env_db sub un len t_env_db
+      end
+      if env_starts t_env_jwt un
+        pl = len t_env_jwt
+        vl = sub un pl
+        if gt vl 255
+          vl = 255
+        end
+        for k ulong vl bound 256
+          put g_jwt_sec k get g_env add pl k
+        end
+        put g_jwt_slen 0 vl
+      end
+      if env_starts t_env_host un
+        pl = len t_env_host
+        ok = parse_ipv4_env pl sub un pl 0
+      end
+      if env_starts t_env_p1 un
+        pl = len t_env_p1
+        v = parse_u64_env pl sub un pl
+        if gt v 0
+          put g_port1 0 v
+        end
+      end
+      if env_starts t_env_p2 un
+        pl = len t_env_p2
+        v = parse_u64_env pl sub un pl
+        put g_port2 0 v
+      end
+      if env_starts t_env_wk un
+        pl = len t_env_wk
+        v = parse_u64_env pl sub un pl
+        if and ge v 1 le v 64
+          put g_workers 0 v
+        end
+      end
+      if env_starts t_env_gz un
+        pl = len t_env_gz
+        v = parse_u64_env pl sub un pl
+        put g_gzip_on 0 v
+      end
+      if env_starts t_env_np un
+        pl = len t_env_np
+        v = parse_u64_env pl sub un pl
+        put g_nopin 0 v
+      end
+    end
+  end
+end
+
+note ---- Pool & slot allocators (O(1)) ----
+fn slot_alloc to ulong
+  top = get g_cftop 0
+  if eq top 0
+    ret R4_MAX_CONNS
+  end
+  top = sub top 1
+  put g_cftop 0 top
+  ret ulong get g_cfree top
+end
+
+fn buf_alloc to ulong
+  top = get g_pftop 0
+  if eq top 0
+    ret 65535
+  end
+  top = sub top 1
+  put g_pftop 0 top
+  b = ulong get g_pfree top
+  put g_prlen b 0
+  put g_pwpos b 0
+  put g_pwlen b 0
+  ret b
+end
+
+fn buf_free b ulong to void
+  if ge b R4_POOL
+    ret
+  end
+  top = get g_pftop 0
+  if lt top R4_POOL
+    put g_pfree top ushort b
+    put g_pftop 0 add top 1
+  end
+end
+
+fn r4_conn_close slot ulong to void
+  fd = get g_cfd slot
+  if ge fd 0
+    x1 = epctl get g_epfd 0 2 fd uint 0 ulong 0
+    x2 = fclose fd
+    put g_cfd slot int -1
+    b = ulong get g_cbuf slot
+    if lt b R4_POOL
+      buf_free b
+      put g_cbuf slot ushort 65535
+    end
+    put g_cst slot uchar 0
+    put g_cgen slot add get g_cgen slot uint 1
+    top = get g_cftop 0
+    if lt top R4_MAX_CONNS
+      put g_cfree top uint slot
+      put g_cftop 0 add top 1
+    end
+    nc = get g_nconns 0
+    if gt nc 0
+      put g_nconns 0 sub nc 1
+    end
+  end
+end
+
+note ---- Zero-copy HTTP header builder (into g_hdr_tmp[0..g_hdr_len), then prepended at R4_HDR_PAD - hlen) ----
+fn hdr_ch c uchar to void
+  p = get g_hdr_len 0
+  if lt p 160
+    put g_hdr_tmp p c
+    put g_hdr_len 0 add p 1
+  end
+end
+
+fn hdr_txt s view uchar * to void
+  n = len s
+  p = get g_hdr_len 0
+  for i ulong n bound 64
+    if lt p 160
+      put g_hdr_tmp p get s i
+      p = add p 1
+    end
+  end
+  put g_hdr_len 0 p
+end
+
+fn hdr_crlf to void
+  hdr_ch uchar 13
+  hdr_ch uchar 10
+end
+
+fn hdr_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    hdr_ch uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    hdr_ch get tmp k
+  end
+end
+
+fn set_err_json msg view uchar * to void
+  jo_reset
+  jo_txt_fast msg
+end
+
+fn r4_build_hdr status ulong use_gz ulong blen ulong keep ulong to ulong
+  put g_hdr_len 0 0
+  if eq status 200
+    hdr_txt t_h_200
+  end
+  if eq status 201
+    hdr_txt t_h_201
+  end
+  if eq status 400
+    hdr_txt t_h_400
+  end
+  if eq status 401
+    hdr_txt t_h_401
+  end
+  if eq status 404
+    hdr_txt t_h_404
+  end
+  if eq status 500
+    hdr_txt t_h_500
+  end
+  if eq status 503
+    hdr_txt t_h_503
+  end
+  hdr_crlf
+  hdr_txt t_h_ct
+  hdr_crlf
+  if eq use_gz 1
+    hdr_txt t_h_cegz
+    hdr_crlf
+  end
+  hdr_txt t_h_cl
+  hdr_u64 blen
+  hdr_crlf
+  if eq keep 1
+    hdr_txt t_h_ka
+  else
+    hdr_txt t_h_close
+  end
+  hdr_crlf
+  hdr_crlf
+  ret get g_hdr_len 0
+end
+
+fn r4_queue_tail slot ulong fd int start_off ulong remn ulong to void
+  b = ulong get g_cbuf slot
+  if ge b R4_POOL
+    b = buf_alloc
+    if ge b R4_POOL
+      r4_conn_close slot
+      ret
+    end
+    put g_cbuf slot ushort b
+  end
+  wbase = mul b R4_WBUF_SZ
+  for i ulong remn bound 16384
+    put g_pwbuf add wbase i get g_tx_tmp add start_off i
+  end
+  put g_pwpos b 0
+  put g_pwlen b remn
+  put g_cst slot uchar 4
+  rc = epctl get g_epfd 0 3 fd uint 5 slot
+end
+
+fn r4_send_staged slot ulong fd int off ulong tot ulong keep ulong to void
+  w = send fd g_tx_tmp off tot 16448
+  sent = ulong 0
+  if gt w 0
+    sent = ulong w
+  else
+    if ne w long -11
+      r4_conn_close slot
+      ret
+    end
+  end
+  if ge sent tot
+    if eq keep 0
+      r4_conn_close slot
+      ret
+    end
+    b = ulong get g_cbuf slot
+    if lt b R4_POOL
+      if eq get g_prlen b 0
+        buf_free b
+        put g_cbuf slot ushort 65535
+      end
+    end
+    put g_cst slot uchar 1
+    ret
+  end
+  remn = sub tot sent
+  if gt remn R4_WBUF_SZ
+    r4_conn_close slot
+    ret
+  end
+  r4_queue_tail slot fd add off sent remn
+end
+
+fn r4_emit_and_send slot ulong fd int use_gz ulong blen ulong keep ulong to void
+  hlen = get g_hdr_len 0
+  if eq use_gz 1
+    soff = sub R4_HDR_PAD hlen
+    for i ulong hlen bound 160
+      put g_tx_tmp add soff i get g_hdr_tmp i
+    end
+    r4_send_staged slot fd soff add hlen blen keep
+  else
+    for i ulong hlen bound 160
+      put g_tx_tmp i get g_hdr_tmp i
+    end
+    for i ulong blen bound 65000
+      put g_tx_tmp add hlen i get g_jout i
+    end
+    r4_send_staged slot fd 0 add hlen blen keep
+  end
+end
+
+note Zero-copy silicon gzpack directly into g_tx_tmp[R4_HDR_PAD..], prepend HTTP headers, send immediately!
+fn r4_reply_client slot ulong gen ulong status ulong to void
+  if ge slot R4_MAX_CONNS
+    ret
+  end
+  if ne ulong get g_cgen slot gen
+    ret
+  end
+  fd = get g_cfd slot
+  if lt fd 0
+    ret
+  end
+  flg = ulong get g_cflg slot
+  keep = and flg 1
+  use_gz = ulong 0
+  blen = get g_jolen 0
+  if eq get g_gzip_on 0 1
+    if ne and flg 2 0
+      if ge blen 128
+        gl = gzpack g_jout 0 blen g_tx_tmp R4_HDR_PAD 65000
+        if and gt gl 0 lt ulong gl blen
+          use_gz = 1
+          blen = ulong gl
+        end
+      end
+    end
+  end
+  hlen = r4_build_hdr status use_gz blen keep
+  r4_emit_and_send slot fd use_gz blen keep
+end
+
+fn r4_drain_write slot ulong to void
+  fd = get g_cfd slot
+  if lt fd 0
+    ret
+  end
+  b = ulong get g_cbuf slot
+  if ge b R4_POOL
+    ret
+  end
+  wp = get g_pwpos b
+  wl = get g_pwlen b
+  if ge wp wl
+    ret
+  end
+  wbase = mul b R4_WBUF_SZ
+  w = send fd g_pwbuf add wbase wp sub wl wp 16448
+  if lt w 0
+    if ne w long -11
+      r4_conn_close slot
+    end
+    ret
+  end
+  wp = add wp ulong w
+  put g_pwpos b wp
+  if ge wp wl
+    put g_pwpos b 0
+    put g_pwlen b 0
+    keep = and ulong get g_cflg slot 1
+    if eq keep 0
+      r4_conn_close slot
+      ret
+    end
+    if eq get g_prlen b 0
+      buf_free b
+      put g_cbuf slot ushort 65535
+    end
+    put g_cst slot uchar 1
+    rc = epctl get g_epfd 0 3 fd uint 1 slot
+  end
+end
+
+note ---- HTTP parsing directly on g_rx_tmp[0..rlen) ----
+fn to_lower c uchar to uchar
+  if and ge c 65 le c 90
+    ret add c 32
+  end
+  ret c
+end
+
+fn rx_name_eq off ulong n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 64
+    if ne to_lower get g_rx_tmp add off i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rx_has_gzip off ulong n ulong to bool
+  if lt n 4
+    ret false
+  end
+  lim = sub n 3
+  for i ulong lim bound 256
+    if eq to_lower get g_rx_tmp add off i 103
+      if eq to_lower get g_rx_tmp add off add i 1 122
+        if eq to_lower get g_rx_tmp add off add i 2 105
+          if eq to_lower get g_rx_tmp add off add i 3 112
+            ret true
+          end
+        end
+      end
+    end
+  end
+  ret false
+end
+
+fn path_eq pat view uchar * to bool
+  pl = get g_rplen 0
+  if ne pl len pat
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_rpath i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn path_starts pat view uchar * to bool
+  pl = get g_rplen 0
+  tl = len pat
+  if lt pl tl
+    ret false
+  end
+  for i ulong tl bound 64
+    if ne get g_rpath i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn path_ends_like to bool
+  pl = get g_rplen 0
+  if lt pl 13
+    ret false
+  end
+  off = sub pl 5
+  for i ulong 5
+    if ne get g_rpath add off i get t_p_like i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_pos_id off ulong n ulong to ulong
+  if or eq n 0 gt n 16
+    ret 0
+  end
+  c0 = get g_rpath off
+  if or lt c0 49 gt c0 57
+    ret 0
+  end
+  v = ulong 0
+  for i ulong n bound 16
+    c = get g_rpath add off i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn rx_find_hend rlen ulong to ulong
+  if lt rlen 4
+    ret 0
+  end
+  lim = sub rlen 3
+  for i ulong lim bound 8192
+    if eq get g_rx_tmp i 13
+      if eq get g_rx_tmp add i 1 10
+        if eq get g_rx_tmp add i 2 13
+          if eq get g_rx_tmp add i 3 10
+            ret add i 4
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn rx_parse_method sp1 ulong to void
+  put g_rmeth 0 0
+  if eq sp1 3
+    if eq get g_rx_tmp 0 71
+      if eq get g_rx_tmp 1 69
+        if eq get g_rx_tmp 2 84
+          put g_rmeth 0 1
+        end
+      end
+    end
+  end
+  if eq sp1 4
+    if eq get g_rx_tmp 0 80
+      if eq get g_rx_tmp 1 79
+        if eq get g_rx_tmp 2 83
+          if eq get g_rx_tmp 3 84
+            put g_rmeth 0 2
+          end
+        end
+      end
+    end
+  end
+end
+
+fn rx_parse_req_line le0 ulong to bool
+  sp1 = ulong 0
+  while lt sp1 le0 bound 32
+    if eq get g_rx_tmp sp1 32
+      break
+    end
+    sp1 = add sp1 1
+  end
+  if ge sp1 le0
+    ret false
+  end
+  rx_parse_method sp1
+  ps = add sp1 1
+  sp2 = ps
+  while lt sp2 le0 bound 1024
+    if eq get g_rx_tmp sp2 32
+      break
+    end
+    sp2 = add sp2 1
+  end
+  if ge sp2 le0
+    ret false
+  end
+  pe = sp2
+  k = ps
+  while lt k sp2 bound 512
+    if eq get g_rx_tmp k 63
+      pe = k
+      break
+    end
+    k = add k 1
+  end
+  pl = sub pe ps
+  if gt pl 512
+    ret false
+  end
+  for i ulong pl bound 512
+    put g_rpath i get g_rx_tmp add ps i
+  end
+  put g_rplen 0 pl
+  vs = add sp2 1
+  if ge sub le0 vs 8
+    if eq get g_rx_tmp add vs 7 48
+      put g_rkeep 0 0
+    end
+  end
+  ret true
+end
+
+fn rx_hdr_cl vs ulong vl ulong to bool
+  clv = ulong 0
+  for i ulong vl bound 16
+    dc = get g_rx_tmp add vs i
+    if or lt dc 48 gt dc 57
+      ret false
+    end
+    clv = add mul clv 10 ulong sub dc 48
+  end
+  put g_rclen 0 clv
+  ret true
+end
+
+fn rx_hdr_auth vs ulong vl ulong to void
+  if le vl 4096
+    for i ulong vl bound 4096
+      put g_auth_hdr i get g_rx_tmp add vs i
+    end
+    put g_auth_len 0 vl
+  end
+end
+
+fn rx_parse_one_hdr p ulong le1 ulong to bool
+  col = p
+  while lt col le1 bound 256
+    if eq get g_rx_tmp col 58
+      break
+    end
+    col = add col 1
+  end
+  if ge col le1
+    ret true
+  end
+  nlen = sub col p
+  vs = add col 1
+  while lt vs le1 bound 64
+    c = get g_rx_tmp vs
+    if and ne c 32 ne c 9
+      break
+    end
+    vs = add vs 1
+  end
+  ve = le1
+  while gt ve vs bound 64
+    c = get g_rx_tmp sub ve 1
+    if and ne c 32 ne c 9
+      break
+    end
+    ve = sub ve 1
+  end
+  vl = sub ve vs
+  if rx_name_eq p nlen t_hn_cl
+    if not rx_hdr_cl vs vl
+      ret false
+    end
+  end
+  if rx_name_eq p nlen t_hn_auth
+    rx_hdr_auth vs vl
+  end
+  if rx_name_eq p nlen t_hn_conn
+    if rx_name_eq vs vl t_hv_close
+      put g_rkeep 0 0
+    end
+    if rx_name_eq vs vl t_hv_ka
+      put g_rkeep 0 1
+    end
+  end
+  if rx_name_eq p nlen t_hn_ae
+    if rx_has_gzip vs vl
+      put g_rgzip 0 1
+    end
+  end
+  ret true
+end
+
+fn rx_parse_headers off0 ulong hend2 ulong to bool
+  p = off0
+  while lt p hend2 bound 128
+    le1 = p
+    while lt le1 hend2 bound 4096
+      if eq get g_rx_tmp le1 13
+        break
+      end
+      le1 = add le1 1
+    end
+    if not rx_parse_one_hdr p le1
+      ret false
+    end
+    p = add le1 2
+  end
+  ret true
+end
+
+fn rx_parse_http rlen ulong to ulong
+  hend = rx_find_hend rlen
+  if eq hend 0
+    if ge rlen 8192
+      ret 2
+    end
+    ret 0
+  end
+  put g_rhdr_end 0 hend
+  put g_rclen 0 0
+  put g_auth_len 0 0
+  put g_rkeep 0 1
+  put g_rgzip 0 0
+  le0 = ulong 0
+  while lt le0 hend bound 2048
+    if eq get g_rx_tmp le0 13
+      break
+    end
+    le0 = add le0 1
+  end
+  if not rx_parse_req_line le0
+    ret 2
+  end
+  if not rx_parse_headers add le0 2 sub hend 2
+    ret 2
+  end
+  cl = get g_rclen 0
+  if gt cl 16384
+    ret 2
+  end
+  if lt rlen add hend cl
+    ret 0
+  end
+  ret 1
+end
+
+note ---- Async route dispatcher (8 read lanes + 4 write lanes) ----
+fn r4_dispatch_post_create slot ulong gen ulong to void
+  ar = verify_jwt
+  if eq ar 1
+    set_err_json t_e_noauth
+    r4_reply_client slot gen 401
+    ret
+  end
+  if eq ar 2
+    set_err_json t_e_badtok
+    r4_reply_client slot gen 401
+    ret
+  end
+  if eq ar 3
+    set_err_json t_e_badpay
+    r4_reply_client slot gen 401
+    ret
+  end
+  boff = get g_rhdr_end 0
+  blen = get g_rclen 0
+  for i ulong blen bound 16384
+    put g_js_buf i get g_rx_tmp add boff i
+  end
+  put g_js_len 0 blen
+  br = parse_post_body
+  if eq br 1
+    set_err_json t_e_badjs
+    r4_reply_client slot gen 400
+    ret
+  end
+  if eq br 2
+    set_err_json t_e_breq
+    r4_reply_client slot gen 400
+    ret
+  end
+  if eq br 3
+    set_err_json t_e_blong
+    r4_reply_client slot gen 400
+    ret
+  end
+  put g_cst slot uchar 3
+  if not pgm_enq_create slot gen get g_jwt_uid 0
+    set_err_json t_e_int
+    r4_reply_client slot gen 500
+  end
+end
+
+fn r4_dispatch_like slot ulong gen ulong to void
+  ar = verify_jwt
+  if eq ar 1
+    set_err_json t_e_noauth
+    r4_reply_client slot gen 401
+    ret
+  end
+  if eq ar 2
+    set_err_json t_e_badtok
+    r4_reply_client slot gen 401
+    ret
+  end
+  if eq ar 3
+    set_err_json t_e_badpay
+    r4_reply_client slot gen 401
+    ret
+  end
+  pl = get g_rplen 0
+  pid = parse_pos_id 7 sub pl 12
+  if eq pid 0
+    set_err_json t_e_badid
+    r4_reply_client slot gen 400
+    ret
+  end
+  put g_cst slot uchar 3
+  if not pgm_enq_like slot gen get g_jwt_uid 0 pid
+    set_err_json t_e_int
+    r4_reply_client slot gen 500
+  end
+end
+
+fn r4_dispatch_req slot ulong gen ulong to void
+  m = get g_rmeth 0
+  if eq m 1
+    if path_eq t_p_health
+      put g_cst slot uchar 3
+      if not pgm_enq_read slot gen 1 0
+        set_err_json t_e_deg
+        r4_reply_client slot gen 503
+      end
+      ret
+    end
+    if path_eq t_p_feed
+      put g_cst slot uchar 3
+      if not pgm_enq_read slot gen 2 0
+        set_err_json t_e_int
+        r4_reply_client slot gen 500
+      end
+      ret
+    end
+    if path_starts t_p_posts_sl
+      pl = get g_rplen 0
+      has_sl = ulong 0
+      for i ulong sub pl 7 bound 512
+        if eq get g_rpath add 7 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        pid = parse_pos_id 7 sub pl 7
+        if eq pid 0
+          set_err_json t_e_badid
+          r4_reply_client slot gen 400
+          ret
+        end
+        put g_cst slot uchar 3
+        if not pgm_enq_read slot gen 3 pid
+          set_err_json t_e_int
+          r4_reply_client slot gen 500
+        end
+        ret
+      end
+    end
+  end
+  if eq m 2
+    if path_eq t_p_posts
+      r4_dispatch_post_create slot gen
+      ret
+    end
+    if and path_starts t_p_posts_sl path_ends_like
+      pl = get g_rplen 0
+      idlen = sub pl 12
+      has_sl = ulong 0
+      for i ulong idlen bound 512
+        if eq get g_rpath add 7 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        r4_dispatch_like slot gen
+        ret
+      end
+    end
+  end
+  set_err_json t_e_nf
+  r4_reply_client slot gen 404
+end
+
+note ---- Fast-path client read handler with Zero-500 backpressure ----
+fn r4_save_partial slot ulong off ulong remn ulong to void
+  if eq remn 0
+    b = ulong get g_cbuf slot
+    if lt b R4_POOL
+      put g_prlen b 0
+      if eq get g_pwlen b 0
+        buf_free b
+        put g_cbuf slot ushort 65535
+      end
+    end
+    ret
+  end
+  b = ulong get g_cbuf slot
+  if ge b R4_POOL
+    b = buf_alloc
+    if ge b R4_POOL
+      r4_conn_close slot
+      ret
+    end
+    put g_cbuf slot ushort b
+  end
+  rbase = mul b R4_RBUF_SZ
+  for i ulong remn bound 20480
+    put g_prbuf add rbase i get g_rx_tmp add off i
+  end
+  put g_prlen b remn
+end
+
+fn r4_on_client_read slot ulong now_s uint to void
+  fd = get g_cfd slot
+  if lt fd 0
+    ret
+  end
+  st = ulong get g_cst slot
+  if or eq st 3 eq st 4
+    ret
+  end
+  b = ulong get g_cbuf slot
+  rlen = ulong 0
+  if lt b R4_POOL
+    rlen = get g_prlen b
+    rbase = mul b R4_RBUF_SZ
+    for i ulong rlen bound 20480
+      put g_rx_tmp i get g_prbuf add rbase i
+    end
+  end
+  if ge rlen R4_RBUF_SZ
+    r4_conn_close slot
+    ret
+  end
+  k = recv fd g_rx_tmp rlen sub R4_RBUF_SZ rlen 64
+  if lt k 0
+    if ne k long -11
+      r4_conn_close slot
+    end
+    ret
+  end
+  if eq k 0
+    r4_conn_close slot
+    ret
+  end
+  rlen = add rlen ulong k
+  put g_clast slot now_s
+  pst = rx_parse_http rlen
+  if eq pst 0
+    r4_save_partial slot 0 rlen
+    put g_cst slot uchar 2
+    ret
+  end
+  gen = ulong get g_cgen slot
+  if eq pst 2
+    put g_cflg slot uchar 0
+    set_err_json t_e_badjs
+    r4_reply_client slot gen 400
+    ret
+  end
+  flg = get g_rkeep 0
+  if eq get g_rgzip 0 1
+    flg = or flg 2
+  end
+  put g_cflg slot uchar flg
+  consumed = add get g_rhdr_end 0 get g_rclen 0
+  r4_save_partial slot consumed sub rlen consumed
+  r4_dispatch_req slot gen
+end
+
+note ---- Accept drain + epoll event loop ----
+fn r4_accept_drain lfd int now_s uint to void
+  if lt lfd 0
+    ret
+  end
+  ep = get g_epfd 0
+  for iter ulong 256
+    cfd = accept lfd 526336
+    if lt cfd 0
+      ret
+    end
+    x = sockopt int cfd 6 1 g_one 0 4
+    sl = slot_alloc
+    if ge sl R4_MAX_CONNS
+      xc = fclose int cfd
+    else
+      put g_cfd sl int cfd
+      put g_cst sl uchar 1
+      put g_cflg sl uchar 1
+      put g_cbuf sl ushort 65535
+      put g_clast sl now_s
+      put g_nconns 0 add get g_nconns 0 1
+      rc = epctl ep 1 int cfd uint 1 sl
+      if lt rc 0
+        r4_conn_close sl
+      end
+    end
+  end
+end
+
+fn ev_u32 off ulong to uint
+  b0 = uint get g_epev off
+  b1 = uint get g_epev add off 1
+  b2 = uint get g_epev add off 2
+  b3 = uint get g_epev add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn ev_u64 off ulong to ulong
+  lo = ulong ev_u32 off
+  hi = ulong ev_u32 add off 4
+  ret or lo shl hi 32
+end
+
+fn r4_bind_port port ulong to int
+  fd = socknew 2 526337 0
+  if lt fd 0
+    ret int -1
+  end
+  x1 = sockopt int fd 1 2 g_one 0 4
+  x2 = sockopt int fd 1 15 g_one 0 4
+  x3 = sockopt int fd 6 1 g_one 0 4
+  for i ulong 16
+    put g_saddr i uchar 0
+  end
+  put g_saddr 0 uchar 2
+  put g_saddr 2 uchar and shr port 8 255
+  put g_saddr 3 uchar and port 255
+  put g_saddr 4 get g_host_ip 0
+  put g_saddr 5 get g_host_ip 1
+  put g_saddr 6 get g_host_ip 2
+  put g_saddr 7 get g_host_ip 3
+  r = bind int fd g_saddr 0 16
+  if lt r 0
+    xc = fclose int fd
+    ret int -1
+  end
+  r2 = listen int fd R4_BACKLOG
+  if lt r2 0
+    xc = fclose int fd
+    ret int -1
+  end
+  ret int fd
+end
+
+fn r4_pin_cpu wid ulong to void
+  if ne get g_nopin 0 0
+    ret
+  end
+  mask = new uchar 16 0
+  cpu = rem wid 64
+  by = div cpu 8
+  bi = rem cpu 8
+  put mask by uchar shl uint 1 uint bi
+  x = cpuset 0 mask 0 16
+end
+
+fn r4_handle_pg_ev tag ulong ev uint to void
+  if and ge tag TAG_PGR_BASE lt tag add TAG_PGR_BASE N_RLANES
+    ln = sub tag TAG_PGR_BASE
+    if ne and ev 24 0
+      pgm_fail_rlane ln
+      ret
+    end
+    if ne and ev 4 0
+      pgm_flush_rlane ln
+    end
+    if ne and ev 1 0
+      pgm_on_read_in ln
+    end
+    ret
+  end
+  if and ge tag TAG_PGW_BASE lt tag add TAG_PGW_BASE N_WLANES
+    ln = sub tag TAG_PGW_BASE
+    if ne and ev 24 0
+      pgm_fail_wlane ln
+      ret
+    end
+    if ne and ev 4 0
+      pgm_flush_wlane ln
+    end
+    if ne and ev 1 0
+      pgm_on_write_in ln
+    end
+  end
+end
+
+fn r4_handle_one_ev idx ulong now_s uint can_read ulong to void
+  off = mul idx 16
+  ev = ev_u32 off
+  tag = ev_u64 add off 8
+  if eq tag TAG_LFD1
+    r4_accept_drain get g_lfd1 0 now_s
+    ret
+  end
+  if eq tag TAG_LFD2
+    r4_accept_drain get g_lfd2 0 now_s
+    ret
+  end
+  if ge tag TAG_PGR_BASE
+    r4_handle_pg_ev tag ev
+    ret
+  end
+  if lt tag R4_MAX_CONNS
+    if ne and ev 24 0
+      r4_conn_close tag
+      ret
+    end
+    if ne and ev 4 0
+      r4_drain_write tag
+    end
+    if and eq can_read 1 ne and ev 1 0
+      r4_on_client_read tag now_s
+    end
+  end
+end
+
+fn r4_sweep_slice now_s uint to void
+  cur = get g_sweep_cur 0
+  for k ulong 4096
+    if ge get g_cfd cur 0
+      if eq get g_cst cur 1
+        ls = get g_clast cur
+        if gt now_s ls
+          if gt sub now_s ls R4_IDLE_S
+            r4_conn_close cur
+          end
+        end
+      end
+    end
+    cur = add cur 1
+    if ge cur R4_MAX_CONNS
+      cur = 0
+    end
+  end
+  put g_sweep_cur 0 cur
+end
+
+fn worker_setup wid ulong to bool
+  r4_pin_cpu wid
+  init_worker_tables
+  ep = epcreate 524288
+  if lt ep 0
+    ret false
+  end
+  put g_epfd 0 int ep
+  l1 = r4_bind_port get g_port1 0
+  if lt l1 0
+    ret false
+  end
+  put g_lfd1 0 l1
+  x1 = epctl int ep 1 l1 uint 1 TAG_LFD1
+  p2 = get g_port2 0
+  if and gt p2 0 ne p2 get g_port1 0
+    l2 = r4_bind_port p2
+    if lt l2 0
+      ret false
+    end
+    put g_lfd2 0 l2
+    x2 = epctl int ep 1 l2 uint 1 TAG_LFD2
+  end
+  pgm_open_all
+  ret true
+end
+
+fn worker_loop wid ulong to int
+  if not worker_setup wid
+    w = write 2 t_msg_berr 0 len t_msg_berr
+    ret 1
+  end
+  ep = get g_epfd 0
+  last_sw = monons
+  while true bound 9223372036854775807
+    nr = epwait ep g_epev 0 R4_EV_BYTES 20
+    now = monons
+    ns_s = div ulong now 1000000000
+    now_s = uint and ns_s 4294967295
+    can_rd = ulong 0
+    if pgm_read_has_room
+      can_rd = 1
+    end
+    if gt nr 0
+      for i ulong ulong nr bound 512
+        r4_handle_one_ev i now_s can_rd
+      end
+    end
+    pgm_flush_all
+    if gt sub now last_sw 100000000
+      last_sw = now
+      r4_sweep_slice now_s
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  put g_start_ns 0 monons
+  load_env
+  nw = get g_workers 0
+  if le nw 1
+    w = write 2 t_msg_up 0 len t_msg_up
+    ret worker_loop 0
+  end
+  for i ulong nw bound 64
+    pid = fork
+    if eq pid 0
+      ret worker_loop i
+    end
+  end
+  w = write 2 t_msg_up 0 len t_msg_up
+  st = new uchar 8 0
+  while true bound 9223372036854775807
+    r = waitpid int -1 st 0 4 0
+    if le r 0
+      break
+    end
+  end
+  ret 0
+end

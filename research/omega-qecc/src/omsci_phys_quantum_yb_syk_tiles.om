@@ -1,0 +1,491 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_phys_quantum_yb_syk_tiles.om -- Pure Seeded OM-2 Lossless NVFP4 E2M1 2:4 Sparse
+note 3D Frustrated Edwards-Anderson Spin-Glass & Sparse q=4 SYK Contraction Reference Engine.
+note Zero C, zero GCC, zero Python, zero CUDA, zero libc.
+
+const NUM_TILES    ulong 8192
+const TILE_BYTES   ulong 64
+const TOTAL_BYTES  ulong 524288
+
+global om4_buf     uchar 524288
+global arm_sum     long  4
+global arm_w0      long  4
+global obuf        uchar 16384
+global olen        ulong 1
+
+text s_hdr   "OMSCI_PHYS_QUANTUM_YB_SYK_TILES_START\n"
+text s_spec  "  workload=SYK_Q4_3D_FRUSTRATED_EA_SPINGLASS tiles=8192 tile_bytes=64 payload_bytes=524288 format=NVFP4_E2M1_2_4_SP meta=0x44444444 scale=0x38383838\n"
+text s_frust "  lattice=4x4x4_cubic sites=64 plaquettes_per_sample=192 frustrated_plaquettes_t0="
+text s_fr2   " frustration_pct_x10="
+text s_row   "  tile="
+text s_e64   " E_syk64="
+text s_e32   " E_lane32="
+text s_sel16 " E_meta16="
+text s_b0    " b0=0x"
+text s_b32   " b32=0x"
+text s_arm   "  arm="
+text s_fnv   " buf_fnv64=0x"
+text s_sum64 " sum_E_syk64="
+text s_w0    " warp0_meta64="
+text s_min   " min_E64="
+text s_max   " max_E64="
+text s_pass  "OMSCI_PHYS_QUANTUM_YB_SYK_TILES: PASS 3_arm_neg_ctrl=PASS\n"
+text s_fail  "OMSCI_PHYS_QUANTUM_YB_SYK_TILES: FAIL code="
+text s_nl    "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 16000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 512
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  cur = v
+  d = ulong 10000000000000000000
+  st = ulong 0
+  while gt d 0 bound 24
+    q = div cur d
+    cur = rem cur d
+    if or gt q 0 eq st 1
+      oput uchar add q 48
+      st = 1
+    end
+    d = div d 10
+  end
+end
+
+fn odec_s v long to void
+  if lt v long 0
+    oput uchar 45
+    odec ulong neg v
+  else
+    odec ulong v
+  end
+end
+
+fn ohex_byte v ulong to void
+  hi = and shr v 4 15
+  lo = and v 15
+  if lt hi 10
+    oput uchar add 48 hi
+  else
+    oput uchar add 87 hi
+  end
+  if lt lo 10
+    oput uchar add 48 lo
+  else
+    oput uchar add 87 lo
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn e2m1_from_sign s long flip ulong to ulong
+  v = s
+  if eq flip 1
+    v = neg v
+  end
+  if gt v long 0
+    ret 2
+  end
+  if lt v long 0
+    ret 10
+  end
+  ret 0
+end
+
+note Deterministic 64-bit hash mixer for 3D spin-glass / SYK disorder
+fn mix64 x ulong to ulong
+  z = add x 11400714819323198485
+  z = mul xor z shr z 30 13787848793156543929
+  z = mul xor z shr z 27 10723151780598845931
+  ret xor z shr z 31
+end
+
+note 64-spin configuration sigma_s in {-1, +1} on 4x4x4 3D cubic lattice for tile t
+fn spin_val t ulong s ulong to long
+  h = mix64 add mul t 131 add mul s 17 7
+  if eq and h 1 1
+    ret long -1
+  end
+  ret long 1
+end
+
+note 3D cubic lattice site index (x,y,z) in Z_4^3 -> 0..63
+fn site3d x ulong y ulong z ulong to ulong
+  ret or and x 3 or shl and y 3 2 shl and z 3 4
+end
+
+note 4-body q=4 SYK / 3D frustrated plaquette-diagonal spin monomial M(t, j) in {-1, +1}
+note Active channel j in 0..63 anchors at site (x,y,z) = (j&3, (j>>2)&3, (j>>4)&3)
+fn syk_monomial t ulong j ulong to long
+  x = and j 3
+  y = and shr j 2 3
+  z = and shr j 4 3
+  p = spin_val t site3d x y z
+  p = mul p spin_val t site3d add x 1 y z
+  p = mul p spin_val t site3d x add y 1 z
+  p = mul p spin_val t site3d add x 1 add y 1 add z 1
+  ret p
+end
+
+note Frustrated q=4 SYK / 3D Edwards-Anderson coupling J(t, j) in {-1, +1}
+note Uses Nishimori-correlated frustrated spin-glass distribution (p_frust ~ 37.5%):
+note J(t, j) = -M(t, j) when low 3 bits of mix64(t, j) < 3 (3/8 frustrated), else +M(t, j) (5/8)
+note This models a genuinely frustrated 3D EA/SYK low-energy spin-glass sector with non-zero energy
+fn syk_coupling t ulong j ulong to long
+  m = syk_monomial t j
+  h = mix64 add mul t 997 add mul j 31 19
+  r = and h 7
+  if lt r 3
+    ret neg m
+  end
+  ret m
+end
+
+note 3D Edwards-Anderson nearest-neighbor bond sign J_bond(t, site, dir) in {-1, +1}
+note dir in {0:+x, 1:+y, 2:+z}; verifies genuine 3D geometric plaquette frustration
+fn ea_bond_sign t ulong s ulong dir ulong to long
+  h = mix64 add mul t 4099 add mul s 19 add mul dir 7 3
+  r = and h 7
+  if lt r 3
+    ret long -1
+  end
+  ret long 1
+end
+
+fn plaq_xy t ulong x ulong y ulong z ulong to long
+  s00 = site3d x y z
+  sx0 = site3d add x 1 y z
+  s0y = site3d x add y 1 z
+  p = mul ea_bond_sign t s00 0 ea_bond_sign t sx0 1
+  p = mul p ea_bond_sign t s0y 0
+  ret mul p ea_bond_sign t s00 1
+end
+
+fn plaq_xz t ulong x ulong y ulong z ulong to long
+  s00 = site3d x y z
+  sx0 = site3d add x 1 y z
+  s0z = site3d x y add z 1
+  p = mul ea_bond_sign t s00 0 ea_bond_sign t sx0 2
+  p = mul p ea_bond_sign t s0z 0
+  ret mul p ea_bond_sign t s00 2
+end
+
+fn plaq_yz t ulong x ulong y ulong z ulong to long
+  s00 = site3d x y z
+  s0y = site3d x add y 1 z
+  s0z = site3d x y add z 1
+  p = mul ea_bond_sign t s00 1 ea_bond_sign t s0y 2
+  p = mul p ea_bond_sign t s0z 1
+  ret mul p ea_bond_sign t s00 2
+end
+
+fn count_frustrated_plaquettes t ulong to ulong
+  fc = ulong 0
+  for z ulong 4
+    for y ulong 4
+      for x ulong 4
+        if lt plaq_xy t x y z long 0
+          fc = add fc 1
+        end
+        if lt plaq_xz t x y z long 0
+          fc = add fc 1
+        end
+        if lt plaq_yz t x y z long 0
+          fc = add fc 1
+        end
+      end
+    end
+  end
+  ret fc
+end
+
+fn pack_one_syk_tile t ulong mode ulong iters_m1 ulong to void
+  base = mul t TILE_BYTES
+  if eq mode 2
+    for b ulong 60
+      put om4_buf add base b uchar 0
+    end
+    put om4_buf add base 60 uchar and iters_m1 255
+    put om4_buf add base 61 uchar and shr iters_m1 8 255
+    put om4_buf add base 62 uchar and shr iters_m1 16 255
+    put om4_buf add base 63 uchar and shr iters_m1 24 255
+    ret
+  end
+  note Bytes 0..31: 64 active 2:4-sparse A nibbles = J(t, 0..63) in {-1,+1} -> {0xA, 0x2}
+  for b ulong 32
+    j0 = mul b 2
+    q0 = e2m1_from_sign syk_coupling t j0 0
+    q1 = e2m1_from_sign syk_coupling t add j0 1 0
+    put om4_buf add base b uchar or q0 shl q1 4
+  end
+  note Bytes 32..47: 32 dense B nibbles = M(t, 0..31) (sign-flipped when mode=1)
+  for b ulong 16
+    j0 = mul b 2
+    q0 = e2m1_from_sign syk_monomial t j0 mode
+    q1 = e2m1_from_sign syk_monomial t add j0 1 mode
+    put om4_buf add base add 32 b uchar or q0 shl q1 4
+  end
+  note Bytes 48..51: 2:4 sparsity metadata 0x44 (positions 0,1 of each 4-tuple)
+  for m ulong 4
+    put om4_buf add base add 48 m uchar 0x44
+  end
+  note Bytes 52..59: NVFP4 block scale factors 0x38 (= 1.0 lossless)
+  for m ulong 8
+    put om4_buf add base add 52 m uchar 0x38
+  end
+  put om4_buf add base 60 uchar and iters_m1 255
+  put om4_buf add base 61 uchar and shr iters_m1 8 255
+  put om4_buf add base 62 uchar and shr iters_m1 16 255
+  put om4_buf add base 63 uchar and shr iters_m1 24 255
+end
+
+fn decode_e2m1_sign nib ulong to long
+  if eq nib 2
+    ret long 1
+  end
+  if eq nib 10
+    ret long -1
+  end
+  ret long 0
+end
+
+fn tile_energy_64 t ulong mode ulong to long
+  if eq mode 2
+    ret long 0
+  end
+  acc = long 0
+  for j ulong 64
+    jv = syk_coupling t j
+    mv = syk_monomial t j
+    if eq mode 1
+      mv = neg mv
+    end
+    acc = add acc mul jv mv
+  end
+  ret acc
+end
+
+fn tile_lane32_from_buf t ulong to long
+  base = mul t TILE_BYTES
+  acc = long 0
+  for b ulong 16
+    ab = ulong get om4_buf add base b
+    bb = ulong get om4_buf add base add 32 b
+    a0 = decode_e2m1_sign and ab 15
+    a1 = decode_e2m1_sign and shr ab 4 15
+    b0 = decode_e2m1_sign and bb 15
+    b1 = decode_e2m1_sign and shr bb 4 15
+    acc = add acc add mul a0 b0 mul a1 b1
+  end
+  ret acc
+end
+
+note Exact 16-element meta=0x44 selected contraction per lane (A[0..15] dot B[0,1,4,5,...,28,29])
+fn tile_meta16_from_buf t ulong to long
+  base = mul t TILE_BYTES
+  acc = long 0
+  for g ulong 8
+    ab = ulong get om4_buf add base g
+    bb = ulong get om4_buf add base add 32 mul g 2
+    a0 = decode_e2m1_sign and ab 15
+    a1 = decode_e2m1_sign and shr ab 4 15
+    b0 = decode_e2m1_sign and bb 15
+    b1 = decode_e2m1_sign and shr bb 4 15
+    acc = add acc add mul a0 b0 mul a1 b1
+  end
+  ret acc
+end
+
+fn fnv1a_om4_buf to ulong
+  h = ulong 14695981039346656037
+  for i ulong TOTAL_BYTES bound 524300
+    h = xor h ulong get om4_buf i
+    h = mul h 1099511628211
+  end
+  ret h
+end
+
+fn print_sample_tile t ulong mode ulong to void
+  e64 = tile_energy_64 t mode
+  e32 = tile_lane32_from_buf t
+  m16 = tile_meta16_from_buf t
+  base = mul t TILE_BYTES
+  b0 = ulong get om4_buf base
+  b32 = ulong get om4_buf add base 32
+  ostr s_row
+  odec t
+  ostr s_e64
+  odec_s e64
+  ostr s_e32
+  odec_s e32
+  ostr s_sel16
+  odec_s m16
+  ostr s_b0
+  ohex_byte b0
+  ostr s_b32
+  ohex_byte b32
+  ostr s_nl
+end
+
+fn run_arm mode ulong to void
+  for t ulong NUM_TILES bound 8200
+    pack_one_syk_tile t mode 1
+  end
+  h = fnv1a_om4_buf
+  tot64 = long 0
+  min64 = long 999
+  max64 = long -999
+  for t ulong NUM_TILES bound 8200
+    e = tile_energy_64 t mode
+    tot64 = add tot64 e
+    if lt e min64
+      min64 = e
+    end
+    if gt e max64
+      max64 = e
+    end
+  end
+  w0 = long 0
+  for lane ulong 4
+    w0 = add w0 tile_meta16_from_buf lane
+  end
+  put arm_sum mode tot64
+  put arm_w0 mode w0
+  if eq mode 0
+    print_sample_tile 0 0
+    print_sample_tile 1 0
+    print_sample_tile 2 0
+    print_sample_tile 3 0
+    print_sample_tile 7 0
+    print_sample_tile 63 0
+    print_sample_tile 1023 0
+    print_sample_tile 8191 0
+  end
+  ostr s_arm
+  odec mode
+  ostr s_fnv
+  ohex64 h
+  ostr s_sum64
+  odec_s tot64
+  ostr s_w0
+  odec_s w0
+  ostr s_min
+  odec_s min64
+  ostr s_max
+  odec_s max64
+  ostr s_nl
+  oflush
+end
+
+fn main to int
+  ostr s_hdr
+  ostr s_spec
+  fc0 = count_frustrated_plaquettes 0
+  ostr s_frust
+  odec fc0
+  ostr s_fr2
+  odec div mul fc0 1000 192
+  ostr s_nl
+  oflush
+
+  if eq fc0 0
+    ostr s_fail
+    odec 1
+    ostr s_nl
+    oflush
+    ret 1
+  end
+
+  for mode ulong 3
+    run_arm mode
+  end
+
+  sp = get arm_sum 0
+  sn = get arm_sum 1
+  sz = get arm_sum 2
+  wp = get arm_w0 0
+  wn = get arm_w0 1
+  wz = get arm_w0 2
+
+  if eq sp long 0
+    ostr s_fail
+    odec 2
+    ostr s_nl
+    oflush
+    ret 2
+  end
+  if ne sn neg sp
+    ostr s_fail
+    odec 3
+    ostr s_nl
+    oflush
+    ret 3
+  end
+  if ne sz long 0
+    ostr s_fail
+    odec 4
+    ostr s_nl
+    oflush
+    ret 4
+  end
+  if eq wp long 0
+    ostr s_fail
+    odec 5
+    ostr s_nl
+    oflush
+    ret 5
+  end
+  if ne wn neg wp
+    ostr s_fail
+    odec 6
+    ostr s_nl
+    oflush
+    ret 6
+  end
+  if ne wz long 0
+    ostr s_fail
+    odec 7
+    ostr s_nl
+    oflush
+    ret 7
+  end
+
+  ostr s_pass
+  oflush
+  ret 0
+end

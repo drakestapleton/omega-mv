@@ -1,0 +1,1080 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/brouwer_cwc_records/cwc_orbit_search.om
+note Pure Seeded OM-2 Odd-Order Involution-Free Affine Orbit & Self-Complementary Banded Doubling Search Engine
+note Targets live Brouwer A(n,d,w) world records using progressive neighborhood condensation + bitset 1-to-2 swap BLS.
+note Usage: cwc_orbit_search <mode 1..7> <w> <d> <seed> <rounds> <pool_sz>
+
+const MAX_POOL   ulong 1024
+const POOL_WORDS ulong 16
+const MAX_CLQ    ulong 64
+const MAX_MORD   ulong 8
+
+note Group and problem parameters
+global g_mode    ulong 1
+global g_p       ulong 1
+global g_mord    ulong 1
+global g_gen     ulong 1
+global g_extra   ulong 1
+global g_n       ulong 1
+global g_w       ulong 1
+global g_d       ulong 1
+global g_banded  ulong 1
+global g_min_ov  ulong 1
+global g_max_ov  ulong 1
+global g_pmask   ulong 1
+global g_hmask   ulong 1
+global g_ord     ulong 1
+global g_rounds  ulong 1
+global g_pool_cap ulong 1
+global g_rng     ulong 1
+
+note Multiplicative permutation table: mul_perm[a * 32 + bit]
+global mul_perm  ulong 256
+global debruijn  ulong 64
+
+note Pool of candidate self-compatible orbits and their multiplied masks
+global pool_rep  ulong 1024
+global pool_mul  ulong 8192
+global pool_n    ulong 1
+
+note Bitset adjacency matrix: MAX_POOL * POOL_WORDS = 16384 ulongs
+global adj       ulong 16384
+
+note Best clique and working clique
+global best_rep  ulong 64
+global best_mul  ulong 512
+global best_k    ulong 1
+
+global core_rep  ulong 64
+global core_mul  ulong 512
+global core_k    ulong 1
+
+global cur_clq   ulong 64
+global cur_k     ulong 1
+global sub_best  ulong 64
+global sub_k     ulong 1
+global cand_bs   ulong 16
+global tmp_bs    ulong 16
+global one_miss  ulong 1024
+global one_cnt   ulong 1
+
+note Scratch buffers for CLI parsing and stdout formatting
+global argbuf    uchar 64
+global obuf      uchar 4096
+global opos      ulong 1
+global bits_arr  ulong 32
+
+note Bucketed 1-to-2 streaming swap tables: 64 buckets x 32 slots = 2048 reps
+global bkt_rep   ulong 2048
+global bkt_cnt   ulong 64
+global swap_cidx ulong 1
+
+fn emit_byte b uchar to void
+  p = get opos 0
+  if ge p 4000
+    w = write 1 obuf 0 p
+    put opos 0 0
+    p = ulong 0
+  end
+  put obuf p b
+  put opos 0 add p 1
+end
+
+fn flush_out to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn emit_u64 v ulong to void
+  if eq v 0
+    emit_byte uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put bits_arr d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    emit_byte uchar add 48 get bits_arr d
+  end
+end
+
+fn emit_hex32 v ulong to void
+  emit_byte uchar 48
+  emit_byte uchar 120
+  s = ulong 28
+  for i ulong 8 bound 8
+    nib = and shr v s 15
+    if lt nib 10
+      emit_byte uchar add 48 nib
+    else
+      emit_byte uchar add 87 nib
+    end
+    if gt s 0
+      s = sub s 4
+    end
+  end
+end
+
+fn emit_sp to void
+  emit_byte uchar 32
+end
+
+fn emit_nl to void
+  emit_byte uchar 10
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  n = ulong nr
+  v = ulong 0
+  for i ulong n bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn popcnt32 x ulong to ulong
+  v = and x 0xffffffff
+  v = sub v and shr v 1 0x55555555
+  v = add and v 0x33333333 and shr v 2 0x33333333
+  v = and add v shr v 4 0x0f0f0f0f
+  v = mul v 0x01010101
+  ret and shr v 24 63
+end
+
+fn popcnt64 x ulong to ulong
+  v = x
+  v = sub v and shr v 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  v = mul v 0x0101010101010101
+  ret shr v 56
+end
+
+fn init_debruijn to void
+  for b ulong 64 bound 64
+    idx = shr mul shl ulong 1 b 0x03f79d71b4cb0a89 58
+    put debruijn idx b
+  end
+end
+
+fn ctz64 x ulong to ulong
+  if eq x 0
+    ret 64
+  end
+  lsb = and x sub ulong 0 x
+  idx = shr mul lsb 0x03f79d71b4cb0a89 58
+  ret get debruijn idx
+end
+
+fn init_group to void
+  p = get g_p 0
+  mord = get g_mord 0
+  gen = get g_gen 0
+  put g_pmask 0 sub shl ulong 1 p 1
+  if eq get g_extra 0 1
+    put g_hmask 0 shl ulong 1 p
+  else
+    put g_hmask 0 0
+  end
+  put g_n 0 add p get g_extra 0
+  put g_ord 0 mul p mord
+
+  mult = ulong 1
+  for a ulong mord bound 8
+    base = mul a 32
+    for b ulong p bound 32
+      put mul_perm add base b rem mul mult b p
+    end
+    mult = rem mul mult gen p
+  end
+end
+
+fn apply_mul x ulong a ulong to ulong
+  p = get g_p 0
+  base = mul a 32
+  y = and x get g_hmask 0
+  lo = and x get g_pmask 0
+  while gt lo 0 bound 32
+    b = ctz64 lo
+    lo = and lo sub lo 1
+    dst = get mul_perm add base b
+    y = or y shl ulong 1 dst
+  end
+  ret y
+end
+
+fn rot_p x ulong s ulong to ulong
+  p = get g_p 0
+  pmask = get g_pmask 0
+  lo = and x pmask
+  hi = and x get g_hmask 0
+  if eq s 0
+    ret x
+  end
+  r = and or shl lo s shr lo sub p s pmask
+  ret or hi r
+end
+
+fn is_self_compat x ulong to ulong
+  p = get g_p 0
+  mord = get g_mord 0
+  max_ov = get g_max_ov 0
+  min_ov = get g_min_ov 0
+  for a ulong mord bound 8
+    mx = apply_mul x a
+    for s ulong p bound 32
+      if eq a 0
+        if eq s 0
+          continue
+        end
+      end
+      y = rot_p mx s
+      if eq y x
+        ret 0
+      end
+      ov = popcnt32 and x y
+      if gt ov max_ov
+        ret 0
+      end
+      if lt ov min_ov
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn pair_compat_core x ulong cidx ulong to ulong
+  p = get g_p 0
+  mord = get g_mord 0
+  max_ov = get g_max_ov 0
+  min_ov = get g_min_ov 0
+  base = mul cidx 8
+  for a ulong mord bound 8
+    mx = get core_mul add base a
+    for s ulong p bound 32
+      y = rot_p mx s
+      ov = popcnt32 and x y
+      if gt ov max_ov
+        ret 0
+      end
+      if lt ov min_ov
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn pair_compat_best x ulong bidx ulong to ulong
+  p = get g_p 0
+  mord = get g_mord 0
+  max_ov = get g_max_ov 0
+  min_ov = get g_min_ov 0
+  base = mul bidx 8
+  for a ulong mord bound 8
+    mx = get best_mul add base a
+    for s ulong p bound 32
+      y = rot_p mx s
+      ov = popcnt32 and x y
+      if gt ov max_ov
+        ret 0
+      end
+      if lt ov min_ov
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn pair_compat_pool x ulong pidx ulong to ulong
+  p = get g_p 0
+  mord = get g_mord 0
+  max_ov = get g_max_ov 0
+  min_ov = get g_min_ov 0
+  base = mul pidx 8
+  for a ulong mord bound 8
+    mx = get pool_mul add base a
+    for s ulong p bound 32
+      y = rot_p mx s
+      ov = popcnt32 and x y
+      if gt ov max_ov
+        ret 0
+      end
+      if lt ov min_ov
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn compat_all_core x ulong to ulong
+  ck = get core_k 0
+  for i ulong ck bound 64
+    if eq pair_compat_core x i 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn compat_all_best x ulong to ulong
+  bk = get best_k 0
+  for i ulong bk bound 64
+    if eq pair_compat_best x i 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn rand_weight_w to ulong
+  n = get g_n 0
+  w = get g_w 0
+  for i0 ulong n bound 32
+    put bits_arr i0 i0
+  end
+  x = ulong 0
+  for i1 ulong w bound 32
+    rem_n = sub n i1
+    j = add i1 rem rng_next rem_n
+    bi = get bits_arr i1
+    bj = get bits_arr j
+    put bits_arr i1 bj
+    put bits_arr j bi
+    x = or x shl ulong 1 bj
+  end
+  ret x
+end
+
+fn mutate_mask x ulong swaps ulong to ulong
+  n = get g_n 0
+  y = x
+  for s ulong swaps bound 8
+    p1 = rem rng_next n
+    found1 = ulong 0
+    for t0 ulong n bound 32
+      b0 = rem add p1 t0 n
+      if ne and shr y b0 1 0
+        p1 = b0
+        found1 = ulong 1
+        break
+      end
+    end
+    p0 = rem rng_next n
+    found0 = ulong 0
+    for t1 ulong n bound 32
+      b1 = rem add p0 t1 n
+      if eq and shr y b1 1 0
+        p0 = b1
+        found0 = ulong 1
+        break
+      end
+    end
+    if eq found1 1
+      if eq found0 1
+        y = xor y shl ulong 1 p1
+        y = or y shl ulong 1 p0
+      end
+    end
+  end
+  ret y
+end
+
+fn add_to_pool x ulong to ulong
+  pn = get pool_n 0
+  if ge pn get g_pool_cap 0
+    ret 0
+  end
+  put pool_rep pn x
+  mord = get g_mord 0
+  base = mul pn 8
+  for a ulong mord bound 8
+    put pool_mul add base a apply_mul x a
+  end
+  put pool_n 0 add pn 1
+  ret 1
+end
+
+fn adj_set u ulong v ulong to void
+  idx = add mul u POOL_WORDS shr v 6
+  bit = shl ulong 1 and v 63
+  put adj idx or get adj idx bit
+end
+
+fn build_pool_adj to void
+  pn = get pool_n 0
+  nw = div add pn 63 64
+  for i0 ulong pn bound 1024
+    rbase = mul i0 POOL_WORDS
+    for w0 ulong nw bound 16
+      put adj add rbase w0 0
+    end
+  end
+  for i1 ulong pn bound 1024
+    ri = get pool_rep i1
+    j = add i1 1
+    while lt j pn bound 1024
+      if eq pair_compat_pool ri j 1
+        adj_set i1 j
+        adj_set j i1
+      end
+      j = add j 1
+    end
+  end
+end
+
+fn bs_deg_in_cand v ulong nw ulong to ulong
+  rbase = mul v POOL_WORDS
+  deg = ulong 0
+  for w ulong nw bound 16
+    deg = add deg popcnt64 and get adj add rbase w get cand_bs w
+  end
+  ret deg
+end
+
+fn bs_count_cand nw ulong to ulong
+  c = ulong 0
+  for w ulong nw bound 16
+    c = add c popcnt64 get cand_bs w
+  end
+  ret c
+end
+
+fn mask_cur_clq_out to void
+  ck = get cur_k 0
+  for i1 ulong ck bound 64
+    u = get cur_clq i1
+    uw = shr u 6
+    ubit = shl ulong 1 and u 63
+    put tmp_bs uw and get tmp_bs uw xor 0xffffffffffffffff ubit
+  end
+end
+
+fn collect_tmp_bs nw ulong to ulong
+  oc = ulong 0
+  for w2 ulong nw bound 16
+    word = get tmp_bs w2
+    while ne word 0 bound 64
+      b = ctz64 word
+      word = and word sub word 1
+      put one_miss oc add shl w2 6 b
+      oc = add oc 1
+    end
+  end
+  ret oc
+end
+
+fn build_one_miss drop ulong nw ulong to ulong
+  pn = get pool_n 0
+  ck = get cur_k 0
+  for w0 ulong nw bound 16
+    put tmp_bs w0 0xffffffffffffffff
+  end
+  rem_bits = and pn 63
+  if ne rem_bits 0
+    put tmp_bs sub nw 1 sub shl ulong 1 rem_bits 1
+  end
+  for i0 ulong ck bound 64
+    if eq i0 drop
+      continue
+    end
+    ubase = mul get cur_clq i0 POOL_WORDS
+    for w1 ulong nw bound 16
+      cur_w = get tmp_bs w1
+      adj_w = get adj add ubase w1
+      put tmp_bs w1 and cur_w adj_w
+    end
+  end
+  mask_cur_clq_out
+  ret collect_tmp_bs nw
+end
+
+fn adj_has u ulong v ulong to ulong
+  idx = add mul u POOL_WORDS shr v 6
+  word = get adj idx
+  bit = shl ulong 1 and v 63
+  if ne and word bit 0
+    ret 1
+  end
+  ret 0
+end
+
+fn try_pair_swap drop ulong oc ulong to ulong
+  ck = get cur_k 0
+  if ge ck sub MAX_CLQ 1
+    ret 0
+  end
+  for ia ulong oc bound 1024
+    va = get one_miss ia
+    ib = add ia 1
+    while lt ib oc bound 1024
+      vb = get one_miss ib
+      if eq adj_has va vb 1
+        put cur_clq drop va
+        put cur_clq ck vb
+        put cur_k 0 add ck 1
+        ret 1
+      end
+      ib = add ib 1
+    end
+  end
+  ret 0
+end
+
+fn local_swap_improve nw ulong to void
+  improved = ulong 1
+  while eq improved 1 bound 64
+    improved = ulong 0
+    ck = get cur_k 0
+    for drop ulong ck bound 64
+      oc = build_one_miss drop nw
+      if ge oc 2
+        if eq try_pair_swap drop oc 1
+          improved = ulong 1
+          break
+        end
+      end
+    end
+  end
+end
+
+fn pick_next_greedy nw ulong to ulong
+  best0 = ulong 0
+  best1 = ulong 0
+  d0 = ulong 0
+  d1 = ulong 0
+  cnt = ulong 0
+  for w ulong nw bound 16
+    word = get cand_bs w
+    while ne word 0 bound 64
+      b = ctz64 word
+      word = and word sub word 1
+      v = add shl w 6 b
+      dv = add bs_deg_in_cand v nw 1
+      if eq cnt 0
+        best0 = v
+        d0 = dv
+        cnt = ulong 1
+      else
+        if gt dv d0
+          best1 = best0
+          d1 = d0
+          best0 = v
+          d0 = dv
+          cnt = ulong 2
+        else
+          if eq cnt 1
+            best1 = v
+            d1 = dv
+            cnt = ulong 2
+          else
+            if gt dv d1
+              best1 = v
+              d1 = dv
+            end
+          end
+        end
+      end
+    end
+  end
+  if ge cnt 2
+    if lt rem rng_next 10 3
+      ret best1
+    end
+  end
+  ret best0
+end
+
+fn cand_and_row v ulong nw ulong to void
+  rbase = mul v POOL_WORDS
+  for w ulong nw bound 16
+    cw = get cand_bs w
+    aw = get adj add rbase w
+    put cand_bs w and cw aw
+  end
+end
+
+fn run_one_trial nw ulong to void
+  pn = get pool_n 0
+  put cur_k 0 0
+  for w0 ulong nw bound 16
+    put cand_bs w0 0xffffffffffffffff
+  end
+  rem_bits = and pn 63
+  if ne rem_bits 0
+    put cand_bs sub nw 1 sub shl ulong 1 rem_bits 1
+  end
+  v0 = rem rng_next pn
+  put cur_clq 0 v0
+  put cur_k 0 1
+  cand_and_row v0 nw
+  while gt bs_count_cand nw 0 bound 64
+    ck = get cur_k 0
+    if ge ck MAX_CLQ
+      break
+    end
+    pick = pick_next_greedy nw
+    put cur_clq ck pick
+    put cur_k 0 add ck 1
+    cand_and_row pick nw
+  end
+  local_swap_improve nw
+end
+
+fn solve_pool_clique trials ulong to void
+  pn = get pool_n 0
+  put sub_k 0 0
+  if eq pn 0
+    ret
+  end
+  nw = div add pn 63 64
+  for tr ulong trials bound 1024
+    run_one_trial nw
+    ck = get cur_k 0
+    if gt ck get sub_k 0
+      put sub_k 0 ck
+      for i ulong ck bound 64
+        put sub_best i get cur_clq i
+      end
+    end
+  end
+end
+
+fn sync_best_mul to void
+  bk = get best_k 0
+  mord = get g_mord 0
+  for i ulong bk bound 64
+    r = get best_rep i
+    base = mul i 8
+    for a ulong mord bound 8
+      put best_mul add base a apply_mul r a
+    end
+  end
+end
+
+fn sync_core_mul to void
+  ck = get core_k 0
+  mord = get g_mord 0
+  for i ulong ck bound 64
+    r = get core_rep i
+    base = mul i 8
+    for a ulong mord bound 8
+      put core_mul add base a apply_mul r a
+    end
+  end
+end
+
+fn print_best tag ulong to void
+  bk = get best_k 0
+  mult = ulong 1
+  if eq get g_banded 0 1
+    mult = ulong 2
+  end
+  tot = mul mul mult bk get g_ord 0
+  if eq tag 0
+    note "BEST "
+    emit_byte uchar 66
+    emit_byte uchar 69
+    emit_byte uchar 83
+    emit_byte uchar 84
+  else
+    note "FINAL "
+    emit_byte uchar 70
+    emit_byte uchar 73
+    emit_byte uchar 78
+    emit_byte uchar 65
+    emit_byte uchar 76
+  end
+  emit_sp
+  emit_byte uchar 107
+  emit_byte uchar 61
+  emit_u64 bk
+  emit_sp
+  emit_byte uchar 77
+  emit_byte uchar 61
+  emit_u64 tot
+  emit_sp
+  for i ulong bk bound 64
+    emit_hex32 get best_rep i
+    emit_sp
+  end
+  emit_nl
+  flush_out
+end
+
+fn verify_best_final to ulong
+  bk = get best_k 0
+  w = get g_w 0
+  n = get g_n 0
+  limit_mask = sub shl ulong 1 n 1
+  for i ulong bk bound 64
+    ri = get best_rep i
+    if ne and ri limit_mask ri
+      ret 0
+    end
+    if ne popcnt32 ri w
+      ret 0
+    end
+    if eq is_self_compat ri 0
+      ret 0
+    end
+    j = add i 1
+    while lt j bk bound 64
+      if eq pair_compat_best ri j 0
+        ret 0
+      end
+      j = add j 1
+    end
+  end
+  ret 1
+end
+
+fn setup_mode mode ulong w ulong d ulong to void
+  put g_mode 0 mode
+  put g_w 0 w
+  put g_d 0 d
+  put g_banded 0 0
+  put g_extra 0 0
+  if eq mode 1
+    put g_p 0 31
+    put g_mord 0 5
+    put g_gen 0 2
+  end
+  if eq mode 2
+    put g_p 0 31
+    put g_mord 0 5
+    put g_gen 0 2
+    put g_banded 0 1
+  end
+  if eq mode 3
+    put g_p 0 31
+    put g_mord 0 5
+    put g_gen 0 2
+    put g_extra 0 1
+  end
+  if eq mode 4
+    put g_p 0 31
+    put g_mord 0 1
+    put g_gen 0 1
+    put g_extra 0 1
+  end
+  if eq mode 5
+    put g_p 0 31
+    put g_mord 0 3
+    put g_gen 0 5
+    put g_extra 0 1
+  end
+  if eq mode 6
+    put g_p 0 29
+    put g_mord 0 1
+    put g_gen 0 1
+    put g_banded 0 1
+  end
+  if eq mode 7
+    put g_p 0 29
+    put g_mord 0 7
+    put g_gen 0 16
+    put g_extra 0 1
+  end
+  half_d = shr d 1
+  put g_max_ov 0 sub w half_d
+  if eq get g_banded 0 1
+    put g_min_ov 0 half_d
+  else
+    put g_min_ov 0 0
+  end
+  init_group
+end
+
+fn run_phase_a to void
+  pcap = get g_pool_cap 0
+  put pool_n 0 0
+  tries = ulong 0
+  while lt get pool_n 0 pcap bound 2000000
+    x = rand_weight_w
+    if eq is_self_compat x 1
+      ok = add_to_pool x
+    end
+    tries = add tries 1
+    if ge tries 200000
+      break
+    end
+  end
+  build_pool_adj
+  solve_pool_clique 128
+  sk = get sub_k 0
+  put best_k 0 sk
+  for i ulong sk bound 64
+    put best_rep i get pool_rep get sub_best i
+  end
+  sync_best_mul
+  print_best 0
+end
+
+fn pick_core rd ulong to ulong
+  bk = get best_k 0
+  drop = add 1 rem rd 4
+  if ge drop bk
+    drop = ulong 1
+  end
+  ck = sub bk drop
+  if eq rem rd 3 0
+    if gt ck 6
+      ck = add 2 rem rng_next sub bk 3
+    end
+  end
+  for i0 ulong bk bound 64
+    put cur_clq i0 i0
+  end
+  for i1 ulong ck bound 64
+    j = add i1 rem rng_next sub bk i1
+    ti = get cur_clq i1
+    tj = get cur_clq j
+    put cur_clq i1 tj
+    put cur_clq j ti
+    put core_rep i1 get best_rep tj
+  end
+  put core_k 0 ck
+  sync_core_mul
+  put pool_n 0 0
+  i = ck
+  while lt i bk bound 64
+    ok = add_to_pool get best_rep get cur_clq i
+    i = add i 1
+  end
+  ret drop
+end
+
+fn run_one_round rd ulong to void
+  bk = get best_k 0
+  if eq bk 0
+    ret
+  end
+  drop = pick_core rd
+  ck = get core_k 0
+  pcap = get g_pool_cap 0
+  st = ulong 0
+  while lt get pool_n 0 pcap bound 500000
+    if ge st 250000
+      break
+    end
+    st = add st 1
+    x = ulong 0
+    if lt rem rng_next 4 3
+      x = rand_weight_w
+    else
+      x = mutate_mask get best_rep rem rng_next bk 2
+    end
+    if eq compat_all_core x 0
+      continue
+    end
+    if eq is_self_compat x 1
+      ok = add_to_pool x
+    end
+  end
+  if gt get pool_n 0 drop
+    build_pool_adj
+    solve_pool_clique 96
+    sk = get sub_k 0
+    if gt add ck sk bk
+      for i0 ulong ck bound 64
+        put best_rep i0 get core_rep i0
+      end
+      for i1 ulong sk bound 64
+        put best_rep add ck i1 get pool_rep get sub_best i1
+      end
+      put best_k 0 add ck sk
+      sync_best_mul
+      print_best 0
+    end
+  end
+end
+
+fn pair_compat_two x ulong r2 ulong to ulong
+  p = get g_p 0
+  mord = get g_mord 0
+  max_ov = get g_max_ov 0
+  min_ov = get g_min_ov 0
+  for a ulong mord bound 8
+    mx = apply_mul r2 a
+    for s ulong p bound 32
+      y = rot_p mx s
+      ov = popcnt32 and x y
+      if gt ov max_ov
+        ret 0
+      end
+      if lt ov min_ov
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn count_best_conflicts x ulong to ulong
+  bk = get best_k 0
+  conf = ulong 0
+  for i ulong bk bound 64
+    if eq pair_compat_best x i 0
+      conf = add conf 1
+      put swap_cidx 0 i
+      if ge conf 2
+        ret 2
+      end
+    end
+  end
+  ret conf
+end
+
+fn clear_buckets to void
+  for i ulong 64 bound 64
+    put bkt_cnt i 0
+  end
+end
+
+fn handle_one_conflict x ulong to ulong
+  c = get swap_cidx 0
+  cnt = get bkt_cnt c
+  base = mul c 32
+  for i ulong cnt bound 32
+    y = get bkt_rep add base i
+    if eq pair_compat_two x y 1
+      bk = get best_k 0
+      if lt bk MAX_CLQ
+        put best_rep c x
+        put best_rep bk y
+        put best_k 0 add bk 1
+        sync_best_mul
+        clear_buckets
+        print_best 0
+        ret 1
+      end
+    end
+  end
+  if lt cnt 32
+    put bkt_rep add base cnt x
+    put bkt_cnt c add cnt 1
+  end
+  ret 0
+end
+
+fn plateau_kick to void
+  bk = get best_k 0
+  if eq bk 0
+    ret
+  end
+  start = rem rng_next bk
+  for t ulong bk bound 64
+    c = rem add start t bk
+    cnt = get bkt_cnt c
+    if gt cnt 0
+      pick = get bkt_rep add mul c 32 rem rng_next cnt
+      put best_rep c pick
+      sync_best_mul
+      clear_buckets
+      ret
+    end
+  end
+end
+
+fn run_stream_swap steps ulong to void
+  clear_buckets
+  since_imp = ulong 0
+  for st ulong steps bound 20000000
+    bk = get best_k 0
+    if ge bk MAX_CLQ
+      break
+    end
+    x = ulong 0
+    if lt rem rng_next 5 4
+      x = rand_weight_w
+    else
+      x = mutate_mask get best_rep rem rng_next bk 2
+    end
+    conf = count_best_conflicts x
+    if eq conf 0
+      if eq is_self_compat x 1
+        put best_rep bk x
+        put best_k 0 add bk 1
+        sync_best_mul
+        clear_buckets
+        print_best 0
+        since_imp = ulong 0
+      end
+    else
+      if eq conf 1
+        if eq is_self_compat x 1
+          if eq handle_one_conflict x 1
+            since_imp = ulong 0
+          end
+        end
+      end
+    end
+    since_imp = add since_imp 1
+    if ge since_imp 150000
+      plateau_kick
+      since_imp = ulong 0
+    end
+  end
+end
+
+fn main to int
+  init_debruijn
+  mode = parse_u64_arg 1 1
+  w = parse_u64_arg 2 15
+  d = parse_u64_arg 3 10
+  seed = parse_u64_arg 4 42
+  rounds = parse_u64_arg 5 24
+  pcap = parse_u64_arg 6 512
+  if gt pcap MAX_POOL
+    pcap = MAX_POOL
+  end
+  put g_rng 0 xor seed 0x517cc1b727220a95
+  put g_rounds 0 rounds
+  put g_pool_cap 0 pcap
+  setup_mode mode w d
+  run_phase_a
+  for rd ulong rounds bound 1024
+    run_one_round rd
+  end
+  run_stream_swap 4000000
+  if eq verify_best_final 0
+    ret 99
+  end
+  print_best 1
+  ret 0
+end

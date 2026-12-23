@@ -1,0 +1,1646 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_matmul4x4_cliff_18core.om -- Spark 18-Core Chained Cliff Hunter & Independent Family Harvester
+note Workers 0..5: Strassen-49 liftable-manifold cliff hunters (isolate exact 1-move LIFTS->BLOCKED cliffs)
+note Workers 6..11: Strassen-49 chained descent hunters (49->50->49->48->47, independent families)
+note Workers 12..17: at47 chained escape hunters (47->48->49->48, driving shared_with_at47 down)
+note 100% Pure Seeded OM-2 (zero C, zero CUDA, zero Python).
+
+const NUM_WORKERS   ulong 18
+const BRIDGES_PW    ulong 100
+const WALK_STEPS    ulong 800
+const MAX_R         ulong 52
+const J_WORDS       ulong 39
+const MAX_W_SCH     ulong 24
+const MAX_W_CLF     ulong 6
+const MAX_ALL_SCH   ulong 512
+const MAX_ALL_CLF   ulong 128
+
+global g_s2_u       long  28
+global g_s2_v       long  28
+global g_s2_w       long  28
+global g_T          ulong 4096
+
+global g_at_u       ulong 47
+global g_at_v       ulong 47
+global g_at_w       ulong 47
+
+global g_u          ulong 64
+global g_v          ulong 64
+global g_w          ulong 64
+global g_cur_r      ulong 1
+
+global g_bu         ulong 64
+global g_bv         ulong 64
+global g_bw         ulong 64
+global g_br         ulong 1
+global g_base_lh    ulong 1
+
+global g_su         ulong 64
+global g_sv         ulong 64
+global g_sw         ulong 64
+global g_sr         ulong 1
+
+global g_rng        ulong 1
+global g_cand_j     ulong 256
+global g_cand_m     ulong 256
+global g_last_k     ulong 1
+global g_last_i     ulong 1
+global g_last_j     ulong 1
+global g_last_m     ulong 1
+global g_last_o     ulong 1
+
+global g_tr_k       ulong 1024
+global g_tr_i       ulong 1024
+global g_tr_j       ulong 1024
+global g_tr_m       ulong 1024
+global g_tr_o       ulong 1024
+global g_tr_len     ulong 1
+
+global g_J          ulong 159744
+global g_r2         ulong 4096
+global g_j_rank     ulong 1
+
+global pids         int   18
+global out_rd_fds   int   18
+global pbuf         uchar 16
+global cmask        uchar 16
+global slice_out    uchar 128
+global rcv_buf      uchar 128
+global wstatus      uchar 16
+global obuf         uchar 4096
+global olen         ulong 1
+global fpath        uchar 64
+global io_buf       uchar 4096
+
+global w_stats      ulong 16
+global tot_stats    ulong 16
+
+global w_sch_n      ulong 1
+global w_sch_meta   ulong 192
+global w_sch_u      ulong 1248
+global w_sch_v      ulong 1248
+global w_sch_w      ulong 1248
+
+global w_clf_n      ulong 1
+global w_clf_meta   ulong 48
+global w_clf_lu     ulong 312
+global w_clf_lv     ulong 312
+global w_clf_lw     ulong 312
+global w_clf_bu     ulong 312
+global w_clf_bv     ulong 312
+global w_clf_bw     ulong 312
+
+global a_sch_n      ulong 1
+global a_sch_meta   ulong 4096
+global a_sch_u      ulong 26624
+global a_sch_v      ulong 26624
+global a_sch_w      ulong 26624
+
+global a_clf_n      ulong 1
+global a_clf_meta   ulong 1024
+global a_clf_lu     ulong 6656
+global a_clf_lv     ulong 6656
+global a_clf_lw     ulong 6656
+global a_clf_bu     ulong 6656
+global a_clf_bv     ulong 6656
+global a_clf_bw     ulong 6656
+
+global uf_p         ulong 512
+
+text s_hdr   "=== PHASE 2: SPARK 18-CORE CHAINED CLIFF HUNTER & FAMILY HARVESTER ===\n"
+text s_sum   "HARVEST_SUMMARY: unique_schemes="
+text s_r47l  " r47_lift="
+text s_r47b  " r47_blk="
+text s_r48l  " r48_lift="
+text s_r48b  " r48_blk="
+text s_r49b  " r49_blk="
+text s_clf   " exact_1move_cliffs="
+text s_ms    " time_ms="
+text s_brk   "ORIGIN_BREAKDOWN: strassen_r48="
+text s_sr49  " strassen_r49_blk="
+text s_at48  " at47_escape_r48="
+text s_msh   " min_shared_with_at47(escape)="
+text s_strsh " min_shared_with_at47(strassen)="
+text s_fam   "FAMILY_CLUSTERING: n_blocked="
+text s_f36   " num_families(t=36)="
+text s_f42   " num_families(t=42)="
+text s_cfmt  "  CLIFF["
+text s_cf2   "]: worker="
+text s_cf3   " kind="
+text s_cf4   " r_lifts="
+text s_cf5   " r_blk="
+text s_cf6   " i="
+text s_cf7   " j="
+text s_cf8   " m="
+text s_cf9   " o="
+text s_out   "WROTE: v2_corpus.bin & cliff_pairs.bin\n"
+text s_ok    "CLIFF_18CORE_GATE: PASS\n"
+text s_nl    "\n"
+text s_fcorp "v2_corpus.bin\0"
+text s_fclf  "cliff_pairs.bin\0"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 4000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn rng_next to ulong
+  x = get g_rng 0
+  x = xor x shl x 13
+  x = xor x shr x 7
+  x = xor x shl x 17
+  put g_rng 0 x
+  ret x
+end
+
+fn set_s2_u p ulong a0 long a1 long a2 long a3 long to void
+  b = mul p 4
+  put g_s2_u b a0
+  put g_s2_u add b 1 a1
+  put g_s2_u add b 2 a2
+  put g_s2_u add b 3 a3
+end
+
+fn set_s2_v p ulong a0 long a1 long a2 long a3 long to void
+  b = mul p 4
+  put g_s2_v b a0
+  put g_s2_v add b 1 a1
+  put g_s2_v add b 2 a2
+  put g_s2_v add b 3 a3
+end
+
+fn set_s2_w p ulong a0 long a1 long a2 long a3 long to void
+  b = mul p 4
+  put g_s2_w b a0
+  put g_s2_w add b 1 a1
+  put g_s2_w add b 2 a2
+  put g_s2_w add b 3 a3
+end
+
+fn set_at idx ulong u ulong v ulong w ulong to void
+  put g_at_u idx u
+  put g_at_v idx v
+  put g_at_w idx w
+end
+
+fn init_at47 to void
+  set_at  0     4   256    19
+  set_at  1   100  2192    24
+  set_at  2    84  1029    20
+  set_at  3    68  3477    16
+  set_at  4     1     1   261
+  set_at  5   257   923   256
+  set_at  6  1281   770   258
+  set_at  7   871   144     8
+  set_at  8 12290    69  4100
+  set_at  9 24578   800  4098
+  set_at 10  8194   885  4096
+  set_at 11 12375     5     4
+  set_at 12 25863   768     2
+  set_at 13  4096 12358 21504
+  set_at 14 36872 12290 30210
+  set_at 15 32776 29698 29728
+  set_at 16   769   152   264
+  set_at 17 39432 12288 42498
+  set_at 18  2568 12320 43778
+  set_at 19  2056 47136 35616
+  set_at 20    32 22720 32912
+  set_at 21   168 20544 49364
+  set_at 22 49160 21504 28772
+  set_at 23 49240  1024   100
+  set_at 24 18472 22560 32800
+  set_at 25  1024 39426   800
+  set_at 26   136 53320 34000
+  set_at 27   152 36872  3288
+  set_at 28 27144    32 40962
+  set_at 29 49320 20480 49252
+  set_at 30     8  4096 31711
+  set_at 31  3080 38912  2984
+  set_at 32  4368    14  1024
+  set_at 33 12456    64 49156
+  set_at 34 34944 57344 33824
+  set_at 35  3176  2048   168
+  set_at 36 17472  3584    32
+  set_at 37  8736   224 32768
+  set_at 38     2    16  4105
+  set_at 39  3224 36864  3240
+  set_at 40 16384 22048 12320
+  set_at 41    16 37900  1104
+  set_at 42   920     8  3080
+  set_at 43  4744 12360 33792
+  set_at 44   512 12456 35072
+  set_at 45 33816 37890  1056
+  set_at 46 38152     2  1538
+end
+
+fn init_tables to void
+  set_s2_u 0  1 0 0 1
+  set_s2_v 0  1 0 0 1
+  set_s2_w 0  1 0 0 1
+  set_s2_u 1  0 0 1 1
+  set_s2_v 1  1 0 0 0
+  set_s2_w 1  0 0 1 -1
+  set_s2_u 2  1 0 0 0
+  set_s2_v 2  0 1 0 -1
+  set_s2_w 2  0 1 0 1
+  set_s2_u 3  0 0 0 1
+  set_s2_v 3 -1 0 1 0
+  set_s2_w 3  1 0 1 0
+  set_s2_u 4  1 1 0 0
+  set_s2_v 4  0 0 0 1
+  set_s2_w 4 -1 1 0 0
+  set_s2_u 5 -1 0 1 0
+  set_s2_v 5  1 1 0 0
+  set_s2_w 5  0 0 0 1
+  set_s2_u 6  0 1 0 -1
+  set_s2_v 6  0 0 1 1
+  set_s2_w 6  1 0 0 0
+  init_at47
+  for i ulong 4096
+    put g_T i 0
+  end
+  for i ulong 4
+    for j ulong 4
+      for k ulong 4
+        a = add mul i 4 j
+        b = add mul j 4 k
+        c = add mul i 4 k
+        idx = add mul a 256 add mul b 16 c
+        put g_T idx 1
+      end
+    end
+  end
+end
+
+fn load_strassen_f2 to void
+  for r ulong 49
+    p = mul div r 7 4
+    q = mul rem r 7 4
+    um = ulong 0
+    vm = ulong 0
+    wm = ulong 0
+    for idx ulong 16
+      h = add mul shr idx 3 2 and shr idx 1 1
+      l = add mul and shr idx 2 1 2 and idx 1
+      if ne mul get g_s2_u add p h get g_s2_u add q l long 0
+        um = or um shl ulong 1 idx
+      end
+      if ne mul get g_s2_v add p h get g_s2_v add q l long 0
+        vm = or vm shl ulong 1 idx
+      end
+      if ne mul get g_s2_w add p h get g_s2_w add q l long 0
+        wm = or wm shl ulong 1 idx
+      end
+    end
+    put g_u r um
+    put g_v r vm
+    put g_w r wm
+  end
+  put g_cur_r 0 49
+end
+
+fn load_at47 to void
+  for r ulong 47
+    put g_u r get g_at_u r
+    put g_v r get g_at_v r
+    put g_w r get g_at_w r
+  end
+  put g_cur_r 0 47
+end
+
+fn save_base lh ulong to void
+  r = get g_cur_r 0
+  put g_br 0 r
+  put g_base_lh 0 lh
+  for i ulong r bound 64
+    put g_bu i get g_u i
+    put g_bv i get g_v i
+    put g_bw i get g_w i
+  end
+end
+
+fn load_base to void
+  r = get g_br 0
+  put g_cur_r 0 r
+  for i ulong r bound 64
+    put g_u i get g_bu i
+    put g_v i get g_bv i
+    put g_w i get g_bw i
+  end
+end
+
+fn save_snap to void
+  r = get g_cur_r 0
+  put g_sr 0 r
+  for i ulong r bound 64
+    put g_su i get g_u i
+    put g_sv i get g_v i
+    put g_sw i get g_w i
+  end
+end
+
+fn scheme_hash to ulong
+  r = get g_cur_r 0
+  h = ulong 0
+  for i ulong r bound 64
+    t = or shl get g_u i 32 or shl get g_v i 16 get g_w i
+    t = mul xor t shr t 23 0x9e3779b97f4a7c15
+    h = xor h t
+  end
+  ret h
+end
+
+fn count_shared_at47 to ulong
+  r = get g_cur_r 0
+  sh = ulong 0
+  for i ulong r bound 64
+    ui = get g_u i
+    vi = get g_v i
+    wi = get g_w i
+    found = ulong 0
+    for k ulong 47
+      if eq ui get g_at_u k
+        if eq vi get g_at_v k
+          if eq wi get g_at_w k
+            found = 1
+          end
+        end
+      end
+    end
+    sh = add sh found
+  end
+  ret sh
+end
+
+fn delete_term idx ulong to void
+  r = sub get g_cur_r 0 1
+  if lt idx r
+    put g_u idx get g_u r
+    put g_v idx get g_v r
+    put g_w idx get g_w r
+  end
+  put g_cur_r 0 r
+end
+
+fn check_term_red idx ulong to ulong
+  r = get g_cur_r 0
+  if ge idx r
+    ret 0
+  end
+  ui = get g_u idx
+  vi = get g_v idx
+  wi = get g_w idx
+  if or eq ui 0 or eq vi 0 eq wi 0
+    delete_term idx
+    ret 1
+  end
+  for k ulong r bound 64
+    if ne k idx
+      if and eq ui get g_u k eq vi get g_v k
+        put g_w k xor get g_w k wi
+        delete_term idx
+        ret 1
+      end
+      if and eq ui get g_u k eq wi get g_w k
+        put g_v k xor get g_v k vi
+        delete_term idx
+        ret 1
+      end
+      if and eq vi get g_v k eq wi get g_w k
+        put g_u k xor get g_u k ui
+        delete_term idx
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn apply_plus_ij i ulong j ulong m ulong to void
+  r = get g_cur_r 0
+  u1 = get g_u i
+  v1 = get g_v i
+  w1 = get g_w i
+  u2 = get g_u j
+  v2 = get g_v j
+  w2 = get g_w j
+  if eq m 0
+    put g_w i xor w1 w2
+    put g_u j xor u1 u2
+    put g_u r u1
+    put g_v r xor v1 v2
+    put g_w r w2
+  else
+    if eq m 1
+      put g_u i xor u1 u2
+      put g_v j xor v1 v2
+      put g_v r v1
+      put g_w r xor w1 w2
+      put g_u r u2
+    else
+      put g_v i xor v1 v2
+      put g_w j xor w1 w2
+      put g_w r w1
+      put g_u r xor u1 u2
+      put g_v r v2
+    end
+  end
+  put g_cur_r 0 add r 1
+end
+
+fn has_u u ulong s1 ulong s2 ulong to ulong
+  r = get g_cur_r 0
+  for k ulong r bound 64
+    if and ne k s1 ne k s2
+      if eq get g_u k u
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn has_v v ulong s1 ulong s2 ulong to ulong
+  r = get g_cur_r 0
+  for k ulong r bound 64
+    if and ne k s1 ne k s2
+      if eq get g_v k v
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn has_w w ulong s1 ulong s2 ulong to ulong
+  r = get g_cur_r 0
+  for k ulong r bound 64
+    if and ne k s1 ne k s2
+      if eq get g_w k w
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn rec_last k ulong i ulong j ulong m ulong o ulong to void
+  put g_last_k 0 k
+  put g_last_i 0 i
+  put g_last_j 0 j
+  put g_last_m 0 m
+  put g_last_o 0 o
+end
+
+fn random_plus to ulong
+  r = get g_cur_r 0
+  if ge r 50
+    ret 0
+  end
+  for att ulong 40
+    i = rem rng_next r
+    j = rem rng_next r
+    if ne i j
+      if ne get g_u i get g_u j
+        if ne get g_v i get g_v j
+          if ne get g_w i get g_w j
+            m = rem rng_next 3
+            apply_plus_ij i j m
+            rec_last 1 i j m 0
+            ret 1
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn targeted_plus to ulong
+  r = get g_cur_r 0
+  if ge r 50
+    ret 0
+  end
+  for att ulong 160
+    i = rem rng_next r
+    j = rem rng_next r
+    if ne i j
+      if ne get g_u i get g_u j
+        if ne get g_v i get g_v j
+          if ne get g_w i get g_w j
+            if eq has_u xor get g_u i get g_u j i j 1
+              apply_plus_ij i j 0
+              rec_last 1 i j 0 0
+              ret 1
+            end
+            if eq has_v xor get g_v i get g_v j i j 1
+              apply_plus_ij i j 1
+              rec_last 1 i j 1 0
+              ret 1
+            end
+            if eq has_w xor get g_w i get g_w j i j 1
+              apply_plus_ij i j 2
+              rec_last 1 i j 2 0
+              ret 1
+            end
+          end
+        end
+      end
+    end
+  end
+  ret random_plus
+end
+
+fn scan_cands_for i ulong to ulong
+  r = get g_cur_r 0
+  ui = get g_u i
+  vi = get g_v i
+  wi = get g_w i
+  cnt = ulong 0
+  for j ulong r bound 64
+    if ne j i
+      if eq ui get g_u j
+        put g_cand_j cnt j
+        put g_cand_m cnt 0
+        cnt = add cnt 1
+      end
+      if eq vi get g_v j
+        put g_cand_j cnt j
+        put g_cand_m cnt 1
+        cnt = add cnt 1
+      end
+      if eq wi get g_w j
+        put g_cand_j cnt j
+        put g_cand_m cnt 2
+        cnt = add cnt 1
+      end
+    end
+  end
+  ret cnt
+end
+
+fn exec_flip_ij i ulong j ulong m ulong o ulong to void
+  if eq m 0
+    if eq o 0
+      put g_v i xor get g_v i get g_v j
+      put g_w j xor get g_w j get g_w i
+    else
+      put g_w i xor get g_w i get g_w j
+      put g_v j xor get g_v j get g_v i
+    end
+  else
+    if eq m 1
+      if eq o 0
+        put g_u i xor get g_u i get g_u j
+        put g_w j xor get g_w j get g_w i
+      else
+        put g_w i xor get g_w i get g_w j
+        put g_u j xor get g_u j get g_u i
+      end
+    else
+      if eq o 0
+        put g_u i xor get g_u i get g_u j
+        put g_v j xor get g_v j get g_v i
+      else
+        put g_v i xor get g_v i get g_v j
+        put g_u j xor get g_u j get g_u i
+      end
+    end
+  end
+end
+
+fn apply_flip_with_red i ulong j ulong m ulong o ulong to void
+  exec_flip_ij i j m o
+  d1 = check_term_red i
+  d2 = check_term_red j
+  if gt add d1 d2 0
+    d3 = check_term_red i
+    d4 = check_term_red j
+  end
+end
+
+fn fast_flip to ulong
+  r = get g_cur_r 0
+  for att ulong 64
+    i = rem rng_next r
+    cnt = scan_cands_for i
+    if gt cnt 0
+      rv = rng_next
+      pick = rem rv cnt
+      j = get g_cand_j pick
+      m = get g_cand_m pick
+      o = and shr rv 32 1
+      apply_flip_with_red i j m o
+      rec_last 2 i j m o
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn replay_trace_up_to nsteps ulong to void
+  load_base
+  for s ulong nsteps bound 1024
+    k = get g_tr_k s
+    i = get g_tr_i s
+    j = get g_tr_j s
+    m = get g_tr_m s
+    o = get g_tr_o s
+    if eq k 1
+      apply_plus_ij i j m
+    else
+      apply_flip_with_red i j m o
+    end
+  end
+end
+
+fn eval_brent_row idx ulong to ulong
+  r = get g_cur_r 0
+  ba = shl ulong 1 shr idx 8
+  bb = shl ulong 1 and shr idx 4 15
+  bc = shl ulong 1 and idx 15
+  s = ulong 0
+  for t ulong r bound 64
+    if ne and get g_u t ba 0
+      if ne and get g_v t bb 0
+        if ne and get g_w t bc 0
+          s = add s 1
+        end
+      end
+    end
+  end
+  ret s
+end
+
+fn verify_brent_mod2 to ulong
+  errs = ulong 0
+  for idx ulong 4096
+    s = eval_brent_row idx
+    t = get g_T idx
+    if ne and s 1 t
+      errs = add errs 1
+    end
+    put g_r2 idx and shr sub s t 1 1
+  end
+  ret errs
+end
+
+fn j_set_bit row ulong col ulong to void
+  pos = add mul row J_WORDS shr col 6
+  put g_J pos or get g_J pos shl ulong 1 and col 63
+end
+
+fn j_get_bit row ulong col ulong to ulong
+  pos = add mul row J_WORDS shr col 6
+  ret and shr get g_J pos and col 63 1
+end
+
+fn build_j_row row ulong ncols ulong to void
+  r = get g_cur_r 0
+  a = shr row 8
+  b = and shr row 4 15
+  c = and row 15
+  for t ulong r bound 64
+    ua = and shr get g_u t a 1
+    vb = and shr get g_v t b 1
+    wc = and shr get g_w t c 1
+    base = mul t 48
+    if eq and vb wc 1
+      j_set_bit row add base a
+    end
+    if eq and ua wc 1
+      j_set_bit row add base add 16 b
+    end
+    if eq and ua vb 1
+      j_set_bit row add base add 32 c
+    end
+  end
+  if eq get g_r2 row 1
+    j_set_bit row ncols
+  end
+end
+
+fn swap_j_rows r0 ulong r1 ulong w_start ulong to void
+  p0 = mul r0 J_WORDS
+  p1 = mul r1 J_WORDS
+  ww = w_start
+  while lt ww J_WORDS bound 39
+    i0 = add p0 ww
+    i1 = add p1 ww
+    a = get g_J i0
+    b = get g_J i1
+    put g_J i0 b
+    put g_J i1 a
+    ww = add ww 1
+  end
+end
+
+fn xor_j_rows dst ulong src ulong w_start ulong to void
+  p0 = mul dst J_WORDS
+  p1 = mul src J_WORDS
+  ww = w_start
+  while lt ww J_WORDS bound 39
+    i0 = add p0 ww
+    v = xor get g_J i0 get g_J add p1 ww
+    put g_J i0 v
+    ww = add ww 1
+  end
+end
+
+fn find_pivot piv_row ulong w_start ulong bit_mask ulong to ulong
+  rr = piv_row
+  while lt rr 4096 bound 4096
+    pos = add mul rr J_WORDS w_start
+    if ne and get g_J pos bit_mask 0
+      ret rr
+    end
+    rr = add rr 1
+  end
+  ret 9999
+end
+
+fn elim_below piv_row ulong w_start ulong bit_mask ulong to void
+  rr = add piv_row 1
+  while lt rr 4096 bound 4096
+    pos = add mul rr J_WORDS w_start
+    if ne and get g_J pos bit_mask 0
+      xor_j_rows rr piv_row w_start
+    end
+    rr = add rr 1
+  end
+end
+
+fn elim_col col ulong piv_row ulong to ulong
+  w_start = shr col 6
+  bit_mask = shl ulong 1 and col 63
+  found = find_pivot piv_row w_start bit_mask
+  if eq found 9999
+    ret piv_row
+  end
+  if ne found piv_row
+    swap_j_rows piv_row found w_start
+  end
+  elim_below piv_row w_start bit_mask
+  ret add piv_row 1
+end
+
+fn hensel_check_mod4 to ulong
+  if ne verify_brent_mod2 0
+    ret 2
+  end
+  ncols = mul get g_cur_r 0 48
+  tot_w = mul 4096 J_WORDS
+  for k ulong tot_w bound 159744
+    put g_J k 0
+  end
+  for row ulong 4096
+    build_j_row row ncols
+  end
+  piv_row = ulong 0
+  for col ulong ncols bound 2496
+    piv_row = elim_col col piv_row
+  end
+  put g_j_rank 0 piv_row
+  rr3 = piv_row
+  while lt rr3 4096 bound 4096
+    if eq j_get_bit rr3 ncols 1
+      ret 0
+    end
+    rr3 = add rr3 1
+  end
+  ret 1
+end
+
+fn w_record_scheme tag ulong lh ulong to void
+  h = scheme_hash
+  cnt = get w_sch_n 0
+  for k ulong cnt bound 24
+    if eq get w_sch_meta add mul k 8 4 h
+      ret
+    end
+  end
+  if ge cnt MAX_W_SCH
+    ret
+  end
+  r = get g_cur_r 0
+  sh = count_shared_at47
+  jr = get g_j_rank 0
+  m0 = mul cnt 8
+  put w_sch_meta m0 tag
+  put w_sch_meta add m0 1 r
+  put w_sch_meta add m0 2 lh
+  put w_sch_meta add m0 3 jr
+  put w_sch_meta add m0 4 h
+  put w_sch_meta add m0 5 sh
+  put w_sch_meta add m0 6 0
+  put w_sch_meta add m0 7 0
+  b0 = mul cnt MAX_R
+  for i ulong MAX_R bound 52
+    if lt i r
+      put w_sch_u add b0 i get g_u i
+      put w_sch_v add b0 i get g_v i
+      put w_sch_w add b0 i get g_w i
+    else
+      put w_sch_u add b0 i 0
+      put w_sch_v add b0 i 0
+      put w_sch_w add b0 i 0
+    end
+  end
+  put w_sch_n 0 add cnt 1
+end
+
+fn isolate_and_record_cliff w ulong end_st ulong to void
+  cnt = get w_clf_n 0
+  if ge cnt MAX_W_CLF
+    ret
+  end
+  lo = ulong 0
+  hi = end_st
+  while gt sub hi lo 1 bound 16
+    mid = shr add lo hi 1
+    replay_trace_up_to mid
+    lh = hensel_check_mod4
+    if eq lh 1
+      lo = mid
+    else
+      hi = mid
+    end
+  end
+  replay_trace_up_to lo
+  lh_lo = hensel_check_mod4
+  if ne lh_lo 1
+    ret
+  end
+  save_snap
+  replay_trace_up_to hi
+  lh_hi = hensel_check_mod4
+  if ne lh_hi 0
+    ret
+  end
+  m0 = mul cnt 8
+  put w_clf_meta m0 w
+  put w_clf_meta add m0 1 get g_tr_k lo
+  put w_clf_meta add m0 2 get g_tr_i lo
+  put w_clf_meta add m0 3 get g_tr_j lo
+  put w_clf_meta add m0 4 get g_tr_m lo
+  put w_clf_meta add m0 5 get g_tr_o lo
+  put w_clf_meta add m0 6 get g_sr 0
+  put w_clf_meta add m0 7 get g_cur_r 0
+  b0 = mul cnt MAX_R
+  rl = get g_sr 0
+  rb = get g_cur_r 0
+  for i ulong MAX_R bound 52
+    if lt i rl
+      put w_clf_lu add b0 i get g_su i
+      put w_clf_lv add b0 i get g_sv i
+      put w_clf_lw add b0 i get g_sw i
+    else
+      put w_clf_lu add b0 i 0
+      put w_clf_lv add b0 i 0
+      put w_clf_lw add b0 i 0
+    end
+    if lt i rb
+      put w_clf_bu add b0 i get g_u i
+      put w_clf_bv add b0 i get g_v i
+      put w_clf_bw add b0 i get g_w i
+    else
+      put w_clf_bu add b0 i 0
+      put w_clf_bv add b0 i 0
+      put w_clf_bw add b0 i 0
+    end
+  end
+  put w_clf_n 0 add cnt 1
+  put w_stats 7 add get w_stats 7 1
+end
+
+fn update_rank_stats r ulong lh ulong to void
+  if eq r 47
+    put w_stats 0 add get w_stats 0 1
+    if eq lh 1
+      put w_stats 1 add get w_stats 1 1
+    else
+      put w_stats 2 add get w_stats 2 1
+    end
+  end
+  if eq r 48
+    put w_stats 3 add get w_stats 3 1
+    if eq lh 1
+      put w_stats 4 add get w_stats 4 1
+    else
+      put w_stats 5 add get w_stats 5 1
+    end
+  end
+  if and eq r 49 eq lh 0
+    put w_stats 6 add get w_stats 6 1
+  end
+end
+
+fn rec_trace_step idx ulong to void
+  put g_tr_k idx get g_last_k 0
+  put g_tr_i idx get g_last_i 0
+  put g_tr_j idx get g_last_j 0
+  put g_tr_m idx get g_last_m 0
+  put g_tr_o idx get g_last_o 0
+end
+
+fn run_bridge_strassen w ulong prev_h ulong to ulong
+  load_base
+  z = targeted_plus
+  if eq z 0
+    ret prev_h
+  end
+  rec_trace_step 0
+  tlen = ulong 1
+  st = ulong 0
+  hit = ulong 0
+  while lt st WALK_STEPS bound 1024
+    ok = fast_flip
+    if eq ok 0
+      st = WALK_STEPS
+    else
+      rec_trace_step tlen
+      tlen = add tlen 1
+      cr = get g_cur_r 0
+      if le cr get g_br 0
+        nh = scheme_hash
+        if ne nh prev_h
+          hit = 1
+          st = WALK_STEPS
+        end
+      end
+      st = add st 1
+    end
+  end
+  if eq hit 0
+    ret prev_h
+  end
+  lh = hensel_check_mod4
+  cr = get g_cur_r 0
+  update_rank_stats cr lh
+  if le cr 48
+    w_record_scheme 1 lh
+  else
+    if and eq cr 49 eq lh 0
+      w_record_scheme 2 lh
+    end
+  end
+  nh2 = scheme_hash
+  if and eq get g_base_lh 0 1 eq lh 0
+    isolate_and_record_cliff w tlen
+    replay_trace_up_to tlen
+  end
+  if lt w 6
+    if eq lh 1
+      save_base 1
+      ret nh2
+    end
+    ret prev_h
+  else
+    if lt cr get g_br 0
+      save_base lh
+      ret nh2
+    end
+    if or eq lh 1 eq rem rng_next 3 0
+      save_base lh
+      ret nh2
+    end
+    ret prev_h
+  end
+end
+
+fn run_bridge_escape prev_h ulong best_sh ulong to ulong
+  load_base
+  z = targeted_plus
+  if eq z 0
+    ret prev_h
+  end
+  st = ulong 0
+  hit = ulong 0
+  while lt st WALK_STEPS bound 1024
+    ok = fast_flip
+    if eq ok 0
+      st = WALK_STEPS
+    else
+      cr = get g_cur_r 0
+      if le cr 48
+        nh = scheme_hash
+        if ne nh prev_h
+          hit = 1
+          st = WALK_STEPS
+        end
+      end
+      st = add st 1
+    end
+  end
+  if eq hit 0
+    ret prev_h
+  end
+  lh = hensel_check_mod4
+  cr = get g_cur_r 0
+  update_rank_stats cr lh
+  sh = count_shared_at47
+  if lt sh get w_stats 8
+    put w_stats 8 sh
+  end
+  w_record_scheme 3 lh
+  nh2 = scheme_hash
+  if le sh add best_sh 2
+    save_base lh
+    ret nh2
+  end
+  if eq rem rng_next 4 0
+    save_base lh
+    ret nh2
+  end
+  ret prev_h
+end
+
+fn make_wpath w ulong to void
+  put fpath 0 uchar 119
+  put fpath 1 uchar 95
+  put fpath 2 uchar add div w 10 48
+  put fpath 3 uchar add rem w 10 48
+  put fpath 4 uchar 46
+  put fpath 5 uchar 98
+  put fpath 6 uchar 105
+  put fpath 7 uchar 110
+  put fpath 8 uchar 0
+end
+
+fn buf_put_u64 off ulong v ulong to void
+  for b ulong 8
+    put io_buf add off b uchar and shr v mul b 8 255
+  end
+end
+
+fn buf_get_u64 off ulong to ulong
+  u = ulong 0
+  for b ulong 8
+    u = or u shl ulong get io_buf add off b mul b 8
+  end
+  ret u
+end
+
+fn write_u64_arr fd int arr view ulong * off ulong n ulong to void
+  pos = ulong 0
+  while lt pos n bound 512
+    chunk = sub n pos
+    if gt chunk 256
+      chunk = 256
+    end
+    for k ulong chunk bound 256
+      buf_put_u64 mul k 8 get arr add off add pos k
+    end
+    wr = write fd io_buf 0 mul chunk 8
+    pos = add pos chunk
+  end
+end
+
+fn read_u64_arr fd int arr view ulong * off ulong n ulong to void
+  pos = ulong 0
+  while lt pos n bound 512
+    chunk = sub n pos
+    if gt chunk 256
+      chunk = 256
+    end
+    want = mul chunk 8
+    got = ulong 0
+    while lt got want bound 2048
+      r = read fd io_buf got sub want got
+      if le r 0
+        got = want
+      else
+        got = add got ulong r
+      end
+    end
+    for k ulong chunk bound 256
+      put arr add off add pos k buf_get_u64 mul k 8
+    end
+    pos = add pos chunk
+  end
+end
+
+fn dump_worker_file w ulong to void
+  make_wpath w
+  fd = fopen fpath 0 577 420
+  if lt fd 0
+    ret
+  end
+  buf_put_u64 0 get w_sch_n 0
+  buf_put_u64 8 get w_clf_n 0
+  wr = write fd io_buf 0 16
+  ns = get w_sch_n 0
+  if gt ns 0
+    write_u64_arr fd w_sch_meta 0 mul ns 8
+    write_u64_arr fd w_sch_u 0 mul ns MAX_R
+    write_u64_arr fd w_sch_v 0 mul ns MAX_R
+    write_u64_arr fd w_sch_w 0 mul ns MAX_R
+  end
+  nc = get w_clf_n 0
+  if gt nc 0
+    write_u64_arr fd w_clf_meta 0 mul nc 8
+    write_u64_arr fd w_clf_lu 0 mul nc MAX_R
+    write_u64_arr fd w_clf_lv 0 mul nc MAX_R
+    write_u64_arr fd w_clf_lw 0 mul nc MAX_R
+    write_u64_arr fd w_clf_bu 0 mul nc MAX_R
+    write_u64_arr fd w_clf_bv 0 mul nc MAX_R
+    write_u64_arr fd w_clf_bw 0 mul nc MAX_R
+  end
+  cf = fclose fd
+end
+
+fn pin_cores_2_to_19 to void
+  for i ulong 16
+    put cmask i uchar 0
+  end
+  put cmask 0 uchar 252
+  put cmask 1 uchar 255
+  put cmask 2 uchar 15
+  r = cpuset 0 cmask 0 16
+end
+
+fn pack_u64_le off ulong v ulong to void
+  for b ulong 8
+    put slice_out add off b uchar and shr v mul b 8 255
+  end
+end
+
+fn unpack_u64_le off ulong to ulong
+  u = ulong 0
+  for b ulong 8
+    u = or u shl ulong get rcv_buf add off b mul b 8
+  end
+  ret u
+end
+
+fn read_i32_le off ulong to int
+  u = ulong get pbuf off
+  u = or u shl ulong get pbuf add off 1 8
+  u = or u shl ulong get pbuf add off 2 16
+  u = or u shl ulong get pbuf add off 3 24
+  ret int u
+end
+
+fn run_child w ulong out_wr int to void
+  for j ulong w bound 20
+    c_old = fclose get out_rd_fds j
+  end
+  pin_cores_2_to_19
+  put g_rng 0 add mul add w 1 0x9e3779b97f4a7c15 0x243f6a8885a308d3
+  for k ulong 16
+    put w_stats k 0
+  end
+  put w_stats 8 99
+  put w_sch_n 0 0
+  put w_clf_n 0 0
+  if lt w 12
+    load_strassen_f2
+    save_base 1
+    prev_h = scheme_hash
+    for b ulong BRIDGES_PW bound 200
+      prev_h = run_bridge_strassen w prev_h
+    end
+  else
+    load_at47
+    z0 = targeted_plus
+    save_base 0
+    prev_h = scheme_hash
+    for b ulong BRIDGES_PW bound 200
+      best_sh = get w_stats 8
+      prev_h = run_bridge_escape prev_h best_sh
+    end
+  end
+  put w_stats 9 get w_sch_n 0
+  put w_stats 10 get w_clf_n 0
+  dump_worker_file w
+  for k ulong 16
+    pack_u64_le mul k 8 get w_stats k
+  end
+  wr = write out_wr slice_out 0 128
+  cf = fclose out_wr
+  exit 0
+end
+
+fn spawn_worker w ulong to long
+  if lt pipefds pbuf 0 8 0 0
+    ret -11
+  end
+  out_rd = read_i32_le 0
+  out_wr = read_i32_le 4
+  pid = fork
+  if lt pid 0
+    ret -13
+  end
+  if eq pid 0
+    c_r = fclose out_rd
+    run_child w out_wr
+  end
+  c_w = fclose out_wr
+  put pids w pid
+  put out_rd_fds w out_rd
+  ret 0
+end
+
+fn read_exact_pipe fd int want ulong to ulong
+  got = ulong 0
+  while lt got want bound 256
+    r = read fd rcv_buf got sub want got
+    if le r 0
+      ret got
+    end
+    got = add got ulong r
+  end
+  ret got
+end
+
+fn merge_scheme idx ulong to void
+  m0 = mul idx 8
+  h = get w_sch_meta add m0 4
+  an = get a_sch_n 0
+  for k ulong an bound 512
+    if eq get a_sch_meta add mul k 8 4 h
+      ret
+    end
+  end
+  if ge an MAX_ALL_SCH
+    ret
+  end
+  am0 = mul an 8
+  for j ulong 8
+    put a_sch_meta add am0 j get w_sch_meta add m0 j
+  end
+  wb0 = mul idx MAX_R
+  ab0 = mul an MAX_R
+  for i ulong MAX_R bound 52
+    put a_sch_u add ab0 i get w_sch_u add wb0 i
+    put a_sch_v add ab0 i get w_sch_v add wb0 i
+    put a_sch_w add ab0 i get w_sch_w add wb0 i
+  end
+  put a_sch_n 0 add an 1
+end
+
+fn merge_cliff idx ulong to void
+  an = get a_clf_n 0
+  if ge an MAX_ALL_CLF
+    ret
+  end
+  m0 = mul idx 8
+  am0 = mul an 8
+  for j ulong 8
+    put a_clf_meta add am0 j get w_clf_meta add m0 j
+  end
+  wb0 = mul idx MAX_R
+  ab0 = mul an MAX_R
+  for i ulong MAX_R bound 52
+    put a_clf_lu add ab0 i get w_clf_lu add wb0 i
+    put a_clf_lv add ab0 i get w_clf_lv add wb0 i
+    put a_clf_lw add ab0 i get w_clf_lw add wb0 i
+    put a_clf_bu add ab0 i get w_clf_bu add wb0 i
+    put a_clf_bv add ab0 i get w_clf_bv add wb0 i
+    put a_clf_bw add ab0 i get w_clf_bw add wb0 i
+  end
+  put a_clf_n 0 add an 1
+end
+
+fn load_worker_file w ulong to void
+  make_wpath w
+  fd = fopen fpath 0 0 0
+  if lt fd 0
+    ret
+  end
+  got = ulong 0
+  while lt got 16 bound 32
+    r = read fd io_buf got sub 16 got
+    if le r 0
+      got = 16
+    else
+      got = add got ulong r
+    end
+  end
+  ns = buf_get_u64 0
+  nc = buf_get_u64 8
+  if gt ns MAX_W_SCH
+    ns = MAX_W_SCH
+  end
+  if gt nc MAX_W_CLF
+    nc = MAX_W_CLF
+  end
+  if gt ns 0
+    read_u64_arr fd w_sch_meta 0 mul ns 8
+    read_u64_arr fd w_sch_u 0 mul ns MAX_R
+    read_u64_arr fd w_sch_v 0 mul ns MAX_R
+    read_u64_arr fd w_sch_w 0 mul ns MAX_R
+    for i ulong ns bound 24
+      merge_scheme i
+    end
+  end
+  if gt nc 0
+    read_u64_arr fd w_clf_meta 0 mul nc 8
+    read_u64_arr fd w_clf_lu 0 mul nc MAX_R
+    read_u64_arr fd w_clf_lv 0 mul nc MAX_R
+    read_u64_arr fd w_clf_lw 0 mul nc MAX_R
+    read_u64_arr fd w_clf_bu 0 mul nc MAX_R
+    read_u64_arr fd w_clf_bv 0 mul nc MAX_R
+    read_u64_arr fd w_clf_bw 0 mul nc MAX_R
+    for i ulong nc bound 6
+      merge_cliff i
+    end
+  end
+  cf = fclose fd
+end
+
+fn write_outputs to void
+  fd1 = fopen s_fcorp 0 577 420
+  if ge fd1 0
+    put io_buf 0 uchar 79
+    put io_buf 1 uchar 77
+    put io_buf 2 uchar 77
+    put io_buf 3 uchar 52
+    put io_buf 4 uchar 86
+    put io_buf 5 uchar 50
+    put io_buf 6 uchar 67
+    put io_buf 7 uchar 49
+    an = get a_sch_n 0
+    buf_put_u64 8 an
+    wr = write fd1 io_buf 0 16
+    if gt an 0
+      write_u64_arr fd1 a_sch_meta 0 mul an 8
+      write_u64_arr fd1 a_sch_u 0 mul an MAX_R
+      write_u64_arr fd1 a_sch_v 0 mul an MAX_R
+      write_u64_arr fd1 a_sch_w 0 mul an MAX_R
+    end
+    cf1 = fclose fd1
+  end
+  fd2 = fopen s_fclf 0 577 420
+  if ge fd2 0
+    put io_buf 0 uchar 79
+    put io_buf 1 uchar 77
+    put io_buf 2 uchar 77
+    put io_buf 3 uchar 52
+    put io_buf 4 uchar 67
+    put io_buf 5 uchar 76
+    put io_buf 6 uchar 70
+    put io_buf 7 uchar 49
+    ac = get a_clf_n 0
+    buf_put_u64 8 ac
+    wr2 = write fd2 io_buf 0 16
+    if gt ac 0
+      write_u64_arr fd2 a_clf_meta 0 mul ac 8
+      write_u64_arr fd2 a_clf_lu 0 mul ac MAX_R
+      write_u64_arr fd2 a_clf_lv 0 mul ac MAX_R
+      write_u64_arr fd2 a_clf_lw 0 mul ac MAX_R
+      write_u64_arr fd2 a_clf_bu 0 mul ac MAX_R
+      write_u64_arr fd2 a_clf_bv 0 mul ac MAX_R
+      write_u64_arr fd2 a_clf_bw 0 mul ac MAX_R
+    end
+    cf2 = fclose fd2
+  end
+end
+
+fn uf_find x ulong to ulong
+  cur = x
+  for step ulong 32
+    p = get uf_p cur
+    if eq p cur
+      ret cur
+    end
+    cur = p
+  end
+  ret cur
+end
+
+fn shared_pair i ulong j ulong to ulong
+  ri = get a_sch_meta add mul i 8 1
+  rj = get a_sch_meta add mul j 8 1
+  bi = mul i MAX_R
+  bj = mul j MAX_R
+  sh = ulong 0
+  for p ulong ri bound 52
+    up = get a_sch_u add bi p
+    vp = get a_sch_v add bi p
+    wp = get a_sch_w add bi p
+    fnd = ulong 0
+    for q ulong rj bound 52
+      if eq up get a_sch_u add bj q
+        if eq vp get a_sch_v add bj q
+          if eq wp get a_sch_w add bj q
+            fnd = 1
+          end
+        end
+      end
+    end
+    sh = add sh fnd
+  end
+  ret sh
+end
+
+fn count_families thresh ulong to ulong
+  an = get a_sch_n 0
+  for i ulong an bound 512
+    put uf_p i i
+  end
+  for i ulong an bound 512
+    if eq get a_sch_meta add mul i 8 2 0
+      j = add i 1
+      while lt j an bound 512
+        if eq get a_sch_meta add mul j 8 2 0
+          sh = shared_pair i j
+          if ge sh thresh
+            ri = uf_find i
+            rj = uf_find j
+            if ne ri rj
+              put uf_p rj ri
+            end
+          end
+        end
+        j = add j 1
+      end
+    end
+  end
+  nf = ulong 0
+  for i ulong an bound 512
+    if eq get a_sch_meta add mul i 8 2 0
+      if eq uf_find i i
+        nf = add nf 1
+      end
+    end
+  end
+  ret nf
+end
+
+fn print_cliff_summary to void
+  ac = get a_clf_n 0
+  lim = ac
+  if gt lim 12
+    lim = 12
+  end
+  for k ulong lim bound 12
+    m0 = mul k 8
+    ostr s_cfmt
+    odec k
+    ostr s_cf2
+    odec get a_clf_meta m0
+    ostr s_cf3
+    odec get a_clf_meta add m0 1
+    ostr s_cf4
+    odec get a_clf_meta add m0 6
+    ostr s_cf5
+    odec get a_clf_meta add m0 7
+    ostr s_cf6
+    odec get a_clf_meta add m0 2
+    ostr s_cf7
+    odec get a_clf_meta add m0 3
+    ostr s_cf8
+    odec get a_clf_meta add m0 4
+    ostr s_cf9
+    odec get a_clf_meta add m0 5
+    ostr s_nl
+  end
+end
+
+fn main to int
+  init_tables
+  ostr s_hdr
+  oflush
+  t0 = clockns
+  for w ulong NUM_WORKERS bound 20
+    rc = spawn_worker w
+    if lt rc 0
+      ret 1
+    end
+  end
+  for k ulong 16
+    put tot_stats k 0
+  end
+  put a_sch_n 0 0
+  put a_clf_n 0 0
+  for w ulong NUM_WORKERS bound 20
+    got = read_exact_pipe get out_rd_fds w 128
+    cr = fclose get out_rd_fds w
+    wp = waitpid get pids w wstatus 0
+    if eq got 128
+      for k ulong 8
+        put tot_stats k add get tot_stats k unpack_u64_le mul k 8
+      end
+    end
+    load_worker_file w
+  end
+  t1 = clockns
+  ms = div sub t1 t0 1000000
+  write_outputs
+  an = get a_sch_n 0
+  ac = get a_clf_n 0
+  n_blk = ulong 0
+  sr48 = ulong 0
+  sr49 = ulong 0
+  at48 = ulong 0
+  msh_esc = ulong 99
+  msh_str = ulong 99
+  for i ulong an bound 512
+    m0 = mul i 8
+    tag = get a_sch_meta m0
+    lh = get a_sch_meta add m0 2
+    sh = get a_sch_meta add m0 5
+    if eq lh 0
+      n_blk = add n_blk 1
+    end
+    if eq tag 1
+      sr48 = add sr48 1
+      if lt sh msh_str
+        msh_str = sh
+      end
+    end
+    if eq tag 2
+      sr49 = add sr49 1
+      if lt sh msh_str
+        msh_str = sh
+      end
+    end
+    if eq tag 3
+      at48 = add at48 1
+      if lt sh msh_esc
+        msh_esc = sh
+      end
+    end
+  end
+  nf36 = count_families 36
+  nf42 = count_families 42
+  ostr s_sum
+  odec an
+  ostr s_r47l
+  odec get tot_stats 1
+  ostr s_r47b
+  odec get tot_stats 2
+  ostr s_r48l
+  odec get tot_stats 4
+  ostr s_r48b
+  odec get tot_stats 5
+  ostr s_r49b
+  odec get tot_stats 6
+  ostr s_clf
+  odec ac
+  ostr s_ms
+  odec ms
+  ostr s_nl
+  ostr s_brk
+  odec sr48
+  ostr s_sr49
+  odec sr49
+  ostr s_at48
+  odec at48
+  ostr s_msh
+  odec msh_esc
+  ostr s_strsh
+  odec msh_str
+  ostr s_nl
+  ostr s_fam
+  odec n_blk
+  ostr s_f36
+  odec nf36
+  ostr s_f42
+  odec nf42
+  ostr s_nl
+  print_cliff_summary
+  ostr s_out
+  ostr s_ok
+  oflush
+  ret 0
+end

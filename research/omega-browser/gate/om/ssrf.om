@@ -1,0 +1,378 @@
+note SPDX-License-Identifier: Apache-2.0
+note gate/om/ssrf.om -- Fail-closed URI parser & SSRF IPv4/hostname blocklist.
+note Refuses plaintext http://, private/loopback/link-local/metadata IPv4 ranges,
+note integer/octal/hex IP bypass tricks, localhost, *.local, *.internal, and IPv6 literals.
+
+text wg_p_om "om://"
+text wg_p_https "https://"
+text wg_p_http "http://"
+text wg_p_file "file://"
+text wg_p_js "javascript:"
+text wg_p_data "data:"
+text wg_p_ftp "ftp://"
+text wg_p_gopher "gopher://"
+text wg_r_home "home"
+text wg_r_harmonia "harmonia"
+text wg_r_shield "shield"
+text wg_r_spark "spark"
+text wg_r_wos "wall-of-shame"
+text wg_r_map "map"
+text wg_h_aienos "aienos.com"
+text wg_h_www_aienos "www.aienos.com"
+text wg_h_localhost "localhost"
+text wg_s_dotlocal ".local"
+text wg_s_dotlocalhost ".localhost"
+text wg_s_dotinternal ".internal"
+text wg_s_metadata "metadata.google.internal"
+
+fn wg_url_starts pref view uchar * to bool
+pl = len pref
+ul = get wg_u64 U_ULEN
+if lt ul pl
+ret false
+end
+for i ulong pl bound 64
+if ne wg_low get wg_url i get pref i
+ret false
+end
+end
+ret true
+end
+
+fn wg_host_eq s view uchar * to bool
+hl = get wg_u64 U_HLEN
+if ne hl len s
+ret false
+end
+for i ulong hl bound 260
+if ne wg_low get wg_host i get s i
+ret false
+end
+end
+ret true
+end
+
+fn wg_host_ends suf view uchar * to bool
+hl = get wg_u64 U_HLEN
+sl = len suf
+if lt hl sl
+ret false
+end
+base = sub hl sl
+for i ulong sl bound 64
+if ne wg_low get wg_host add base i get suf i
+ret false
+end
+end
+ret true
+end
+
+note Returns true if IPv4 a.b.c.d is private, loopback, link-local, CGNAT, multicast, or reserved.
+fn wg_ssrf_ip4_blocked a ulong b ulong c ulong d ulong to bool
+note 0.0.0.0/8 ("this network")
+if eq a 0
+ret true
+end
+note 10.0.0.0/8 (RFC 1918)
+if eq a 10
+ret true
+end
+note 100.64.0.0/10 (CGNAT / RFC 6598)
+if and eq a 100 and ge b 64 le b 127
+ret true
+end
+note 127.0.0.0/8 (loopback)
+if eq a 127
+ret true
+end
+note 169.254.0.0/16 (link-local & cloud metadata 169.254.169.254!)
+if and eq a 169 eq b 254
+ret true
+end
+note 172.16.0.0/12 (RFC 1918)
+if and eq a 172 and ge b 16 le b 31
+ret true
+end
+note 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16
+if and eq a 192 eq b 168
+ret true
+end
+if and eq a 192 and eq b 0 or eq c 0 eq c 2
+ret true
+end
+note 198.18.0.0/15 (benchmarking), 198.51.100.0/24
+if and eq a 198 or eq b 18 eq b 19
+ret true
+end
+if and eq a 198 and eq b 51 eq c 100
+ret true
+end
+note 203.0.113.0/24 (TEST-NET-3)
+if and eq a 203 and eq b 0 eq c 113
+ret true
+end
+note 224.0.0.0/4 multicast and 240.0.0.0/4 reserved/broadcast
+if ge a 224
+ret true
+end
+ret false
+end
+
+fn wg_parse_strict_ip4 hl ulong to ulong
+oct = new ulong 4 0
+oi = ulong 0
+val = ulong 0
+dlen = ulong 0
+lead0 = false
+for i ulong hl bound 260
+ch = get wg_host i
+if eq ch 46
+if or eq dlen 0 ge oi 3
+ret 2
+end
+if and lead0 gt dlen 1
+ret 2
+end
+put oct oi val
+oi = add oi 1
+val = ulong 0
+dlen = ulong 0
+lead0 = false
+else
+if and eq dlen 0 eq ch 48
+lead0 = true
+end
+val = add mul val 10 ulong sub ch 48
+if gt val 255
+ret 2
+end
+dlen = add dlen 1
+end
+end
+if or ne oi 3 eq dlen 0
+ret 2
+end
+if and lead0 gt dlen 1
+ret 2
+end
+put oct 3 val
+put wg_u64 U_IP0 get oct 0
+put wg_u64 U_IP1 get oct 1
+put wg_u64 U_IP2 get oct 2
+put wg_u64 U_IP3 get oct 3
+if wg_ssrf_ip4_blocked get oct 0 get oct 1 get oct 2 get oct 3
+ret 2
+end
+ret 1
+end
+
+note Check if wg_host is a numeric/IPv4 literal (including decimal/hex/octal obfuscation).
+note Returns: 0 = valid public hostname (not IP), 1 = valid public IPv4, 2 = BLOCKED IP/obfuscated.
+fn wg_host_check_ip_literal to ulong
+hl = get wg_u64 U_HLEN
+if eq hl 0
+ret 2
+end
+all_num = true
+has_dot = false
+for i ulong hl bound 260
+ch = get wg_host i
+if eq ch 46
+has_dot = true
+else
+if not wg_is_digit ch
+all_num = false
+end
+end
+end
+if and all_num not has_dot
+ret 2
+end
+if ge hl 2
+if and eq get wg_host 0 48 eq wg_low get wg_host 1 120
+ret 2
+end
+end
+if not all_num
+ret 0
+end
+ret wg_parse_strict_ip4 hl
+end
+
+note Validate wg_host characters and hostname SSRF rules. Returns true if BLOCKED.
+fn wg_host_is_blocked to bool
+hl = get wg_u64 U_HLEN
+if or eq hl 0 gt hl 253
+ret true
+end
+note Reject IPv6 brackets, userinfo @, colons (custom ports), spaces
+for i ulong hl bound 260
+ch = get wg_host i
+ok = false
+if or wg_is_alpha ch wg_is_digit ch
+ok = true
+end
+if or eq ch 45 eq ch 46
+ok = true
+end
+if not ok
+ret true
+end
+end
+if or eq get wg_host 0 46 eq get wg_host sub hl 1 46
+ret true
+end
+if wg_host_eq wg_h_localhost
+ret true
+end
+if wg_host_ends wg_s_dotlocal
+ret true
+end
+if wg_host_ends wg_s_dotlocalhost
+ret true
+end
+if wg_host_ends wg_s_dotinternal
+ret true
+end
+if wg_host_eq wg_s_metadata
+ret true
+end
+ipk = wg_host_check_ip_literal
+if eq ipk 2
+ret true
+end
+note Require a dot in non-native hostnames (refuse bare intranet names like "metadata" or "spark")
+if eq ipk 0
+has_d = false
+for i ulong hl bound 260
+if eq get wg_host i 46
+has_d = true
+end
+end
+if not has_d
+ret true
+end
+end
+ret false
+end
+
+note Split wg_url[start..ulen) into wg_host and wg_path (default "/"). Strips #fragment.
+fn wg_split_host_path start ulong to bool
+ul = get wg_u64 U_ULEN
+if ge start ul
+ret false
+end
+hl = ulong 0
+pl = ulong 0
+in_path = false
+for i ulong sub ul start bound 1032
+ch = get wg_url add start i
+if eq ch 35
+break
+end
+if not in_path
+if or eq ch 47 eq ch 63
+in_path = true
+if eq ch 63
+put wg_path 0 47
+put wg_path 1 63
+pl = ulong 2
+else
+put wg_path 0 47
+pl = ulong 1
+end
+else
+if ge hl 253
+ret false
+end
+put wg_host hl wg_low ch
+hl = add hl 1
+end
+else
+if lt pl 1020
+put wg_path pl ch
+pl = add pl 1
+end
+end
+end
+if eq hl 0
+ret false
+end
+if eq pl 0
+put wg_path 0 47
+pl = ulong 1
+end
+put wg_u64 U_HLEN hl
+put wg_u64 U_PLEN pl
+ret true
+end
+
+note Normalize bare "aienos.com" -> "www.aienos.com" so om://aienos.com lands cleanly on 200 OK
+fn wg_normalize_known_host to void
+if wg_host_eq wg_h_aienos
+n = len wg_h_www_aienos
+for i ulong n bound 32
+put wg_host i get wg_h_www_aienos i
+end
+put wg_u64 U_HLEN n
+end
+end
+
+note Validate wg_url bytes (printable ASCII 0x21..0x7E) and classify route.
+fn wg_classify_url to ulong
+ul = get wg_u64 U_ULEN
+if or eq ul 0 gt ul WG_MAX_URL
+ret RT_BAD_URL
+end
+for i ulong ul bound 1032
+ch = get wg_url i
+if or lt ch 33 gt ch 126
+ret RT_BAD_URL
+end
+end
+if wg_url_starts wg_p_http
+ret RT_BLOCKED_HTTP
+end
+if or wg_url_starts wg_p_file or wg_url_starts wg_p_js or wg_url_starts wg_p_data or wg_url_starts wg_p_ftp wg_url_starts wg_p_gopher
+ret RT_BLOCKED_HTTP
+end
+if wg_url_starts wg_p_om
+if not wg_split_host_path 5
+ret RT_BAD_URL
+end
+if wg_host_eq wg_r_home
+ret RT_HOME
+end
+if wg_host_eq wg_r_harmonia
+ret RT_HARMONIA
+end
+if wg_host_eq wg_r_shield
+ret RT_SHIELD
+end
+if wg_host_eq wg_r_spark
+ret RT_SPARK
+end
+if wg_host_eq wg_r_wos
+ret RT_WOS
+end
+if wg_host_eq wg_r_map
+ret RT_MAP
+end
+wg_normalize_known_host
+if wg_host_is_blocked
+ret RT_BLOCKED_HOST
+end
+ret RT_OM_WEB
+end
+if wg_url_starts wg_p_https
+if not wg_split_host_path 8
+ret RT_BAD_URL
+end
+wg_normalize_known_host
+if wg_host_is_blocked
+ret RT_BLOCKED_HOST
+end
+ret RT_HTTPS
+end
+ret RT_BAD_URL
+end

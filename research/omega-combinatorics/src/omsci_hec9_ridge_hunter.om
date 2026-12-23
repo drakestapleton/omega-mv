@@ -1,0 +1,1168 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omsci_hec9_ridge_hunter.om -- Pure Seeded OM-2 466D Hybrid Random + Cardinality-Weighted L1-Subgradient
+note + Optional Z2-Symmetric Subspace Facet Hunter for N=9 (10-party, 511D) Holographic Entropy Cone!
+note Zero C, zero GCC, zero CUDA, zero Python runtime dependency.
+note
+note Inputs via pre-opened file descriptors:
+note   fd 0 : 16 or 24 bytes (2 or 3 x u64): worker_id, n_trials [, sym_flag: 0=auto, 1=nonsym, 2=z2sym]
+note   fd 3 : data/rays466_i16.bin          (N_RAYS x 466 x int16 LE, S10-closed realized ray bank)
+note   fd 4 : data/T511_i8.bin              (511 x 511 x int8, exact Mobius involution T^2 = I)
+note   fd 5 : data/seed_facets466_i16.bin   (N_SEEDS x 466 x int16 LE, superbalanced N=9 facets)
+note   fd 6 : data/sub9_mask_u16.bin        (511 x uint16 LE, canonical N=9 subset bitmasks)
+
+const DIM466    ulong 466
+const DIM511    ulong 511
+const T_OFF     ulong 45
+const MAX_RAYS  ulong 65536
+const MAX_SEEDS ulong 1024
+const MAX_SEEN  ulong 8192
+
+global io_buf     uchar 65536
+global n_rays     ulong 1
+global n_seeds    ulong 1
+global rays466_0  short 16777216
+global rays466_1  short 16777216
+global seeds466   short 477184
+global tmat       byte  261121
+global sub_mask   ulong 511
+global sub_card   ulong 511
+global mask_idx   ulong 512
+
+global perm_p     ulong 9
+global perm511    ulong 511
+global cur_sym    ulong 1
+
+global rng_st     ulong 1
+global qmat       f64   217156
+global q_rk       ulong 1
+global gvec       f64   466
+global vvec       f64   466
+global w_s        f64   511
+global s_cur      f64   511
+global s_tmp      f64   511
+global shoot_lam  f64   1
+global b_rays     uint  465
+
+global fnew466    long  466
+global fnew511    long  511
+
+global seen_h     ulong 8192
+global n_seen     ulong 1
+global stats_tr   ulong 1
+global stats_sn   ulong 1
+global stats_nw   ulong 1
+
+global obuf       uchar 32768
+global olen       ulong 1
+
+text s_start "HEC9_L1_HUNTER_START wid="
+text s_nr    " n_rays="
+text s_nsd   " n_seeds="
+text s_new   "CAND9 m="
+text s_ns    " n_split="
+text s_lw    " lhs_wt="
+text s_mc    " maxc="
+text s_zr    " zeros="
+text s_sm    " sym="
+text s_hx    " hash=0x"
+text s_vc    " vec="
+text s_stat  "HEC9_L1_HUNTER_DONE wid="
+text s_tr    " tries="
+text s_sn    " snapped="
+text s_nw    " unique_nonlift="
+text s_cm    ","
+text s_nl    "\n"
+
+fn oflush to void
+  k = get olen 0
+  if gt k 0
+    w = write 1 obuf 0 k
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  k = get olen 0
+  if ge k 32000
+    oflush
+    k = get olen 0
+  end
+  put obuf k c
+  put olen 0 add k 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  cur = v
+  d = ulong 10000000000000000000
+  st = ulong 0
+  while gt d 0 bound 24
+    q = div cur d
+    cur = rem cur d
+    if or gt q 0 eq st 1
+      oput uchar add q 48
+      st = 1
+    end
+    d = div d 10
+  end
+end
+
+fn odec_s v long to void
+  if lt v long 0
+    oput uchar 45
+    odec ulong neg v
+  else
+    odec ulong v
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn rng_next to ulong
+  x = get rng_st 0
+  x = xor x shl x 13
+  x = xor x shr x 7
+  x = xor x shl x 17
+  put rng_st 0 x
+  ret x
+end
+
+fn rng_f64 to f64
+  u = and rng_next 0x1fffffffffffff
+  f = div f64 u 9007199254740992.0f64
+  ret sub mul f 2.0f64 1.0f64
+end
+
+fn rng_u01 to f64
+  u = and rng_next 0x1fffffffffffff
+  ret div f64 u 9007199254740992.0f64
+end
+
+fn abs_i64 x long to ulong
+  if lt x long 0
+    ret ulong neg x
+  end
+  ret ulong x
+end
+
+fn gcd_u64 a ulong b ulong to ulong
+  aa = a
+  bb = b
+  while gt bb 0 bound 128
+    r = rem aa bb
+    aa = bb
+    bb = r
+  end
+  ret aa
+end
+
+fn round_f64_i64 x f64 to long
+  if ge x 0.0f64
+    ret long add x 0.5f64
+  end
+  ret neg long add neg x 0.5f64
+end
+
+fn pop9 x ulong to ulong
+  c = ulong 0
+  for i ulong 9
+    if eq and shr x i 1 1
+      c = add c 1
+    end
+  end
+  ret c
+end
+
+fn rd_u64_buf off ulong to ulong
+  acc = ulong 0
+  for i ulong 8
+    b = ulong get io_buf add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn rd_i16_at idx ulong to short
+  o = mul idx 2
+  v = or ulong get io_buf o shl ulong get io_buf add o 1 8
+  sv = long v
+  if ge v 32768
+    sv = sub sv long 65536
+  end
+  ret short sv
+end
+
+fn ray_get idx ulong to short
+  if lt idx 16777216
+    ret get rays466_0 idx
+  end
+  ret get rays466_1 sub idx 16777216
+end
+
+fn ray_put idx ulong v short to void
+  if lt idx 16777216
+    put rays466_0 idx v
+  else
+    put rays466_1 sub idx 16777216 v
+  end
+end
+
+fn load_rays fd int to ulong
+  got = ulong 0
+  max_s = mul MAX_RAYS DIM466
+  while lt got max_s bound 2000000
+    want_b = ulong 65536
+    rem_s = sub max_s got
+    if lt mul rem_s 2 want_b
+      want_b = mul rem_s 2
+    end
+    n = read fd io_buf 0 want_b
+    if le n long 0
+      break
+    end
+    ns = div ulong n 2
+    for i ulong ns bound 32768
+      ray_put add got i rd_i16_at i
+    end
+    got = add got ns
+  end
+  nr = div got DIM466
+  put n_rays 0 nr
+  ret nr
+end
+
+fn load_seeds fd int to ulong
+  got = ulong 0
+  max_s = mul MAX_SEEDS DIM466
+  while lt got max_s bound 5000
+    want_b = ulong 65536
+    rem_s = sub max_s got
+    if lt mul rem_s 2 want_b
+      want_b = mul rem_s 2
+    end
+    n = read fd io_buf 0 want_b
+    if le n long 0
+      break
+    end
+    ns = div ulong n 2
+    for i ulong ns bound 32768
+      put seeds466 add got i rd_i16_at i
+    end
+    got = add got ns
+  end
+  nsd = div got DIM466
+  put n_seeds 0 nsd
+  ret nsd
+end
+
+fn load_T511 fd int to ulong
+  got = ulong 0
+  while lt got 261121 bound 1000
+    want = sub 261121 got
+    if gt want 65536
+      want = ulong 65536
+    end
+    n = read fd io_buf 0 want
+    if le n long 0
+      break
+    end
+    un = ulong n
+    for i ulong un bound 65536
+      ub = ulong get io_buf i
+      sb = long ub
+      if ge ub 128
+        sb = sub sb long 256
+      end
+      put tmat add got i byte sb
+    end
+    got = add got un
+  end
+  ret got
+end
+
+fn load_sub fd int to ulong
+  got = ulong 0
+  while lt got 1022 bound 32
+    n = read fd io_buf got sub 1022 got
+    if le n long 0
+      break
+    end
+    got = add got ulong n
+  end
+  if ne got 1022
+    ret 0
+  end
+  for m0 ulong 512
+    put mask_idx m0 0
+  end
+  for i ulong 511
+    o = mul i 2
+    m = or ulong get io_buf o shl ulong get io_buf add o 1 8
+    put sub_mask i m
+    if lt m 512
+      put mask_idx m i
+    end
+    pc = pop9 m
+    if gt pc 5
+      pc = sub 10 pc
+    end
+    put sub_card i pc
+  end
+  ret 1
+end
+
+fn init_z2_involution n_pairs ulong to void
+  for i ulong 9
+    put perm_p i i
+  end
+  for i2 ulong 8
+    rem_n = sub 9 i2
+    j = add i2 rem rng_next rem_n
+    a = get perm_p i2
+    b = get perm_p j
+    put perm_p i2 b
+    put perm_p j a
+  end
+  note Build involution swapping (perm_p[0],perm_p[1]), ..., up to n_pairs pairs (<=4)
+  for sidx ulong 511
+    m = get sub_mask sidx
+    m2 = m
+    for pr ulong n_pairs bound 4
+      p0 = get perm_p mul pr 2
+      p1 = get perm_p add mul pr 2 1
+      b0 = and shr m p0 1
+      b1 = and shr m p1 1
+      if ne b0 b1
+        m2 = xor m2 shl ulong 1 p0
+        m2 = xor m2 shl ulong 1 p1
+      end
+    end
+    put perm511 sidx get mask_idx m2
+  end
+end
+
+fn sym_project_g to void
+  for j ulong 511
+    put s_cur j 0.0f64
+  end
+  for k ulong 466
+    gk = get gvec k
+    if gt fabs gk 1.0e-14f64
+      rowb = mul add T_OFF k DIM511
+      for j2 ulong 511
+        tk = long get tmat add rowb j2
+        if ne tk long 0
+          if gt tk long 0
+            put s_cur j2 add get s_cur j2 gk
+          else
+            put s_cur j2 sub get s_cur j2 gk
+          end
+        end
+      end
+    end
+  end
+  for j3 ulong 511
+    pj = get perm511 j3
+    put s_tmp j3 mul 0.5f64 add get s_cur j3 get s_cur pj
+  end
+  for k2 ulong 466
+    col = add T_OFF k2
+    acc = 0.0f64
+    for j4 ulong 511
+      tk2 = long get tmat add mul j4 DIM511 col
+      if ne tk2 long 0
+        if gt tk2 long 0
+          acc = add acc get s_tmp j4
+        else
+          acc = sub acc get s_tmp j4
+        end
+      end
+    end
+    put gvec k2 acc
+  end
+end
+
+fn sym_project_v to void
+  for j ulong 511
+    put s_cur j 0.0f64
+  end
+  for k ulong 466
+    vk = get vvec k
+    if gt fabs vk 1.0e-14f64
+      rowb = mul add T_OFF k DIM511
+      for j2 ulong 511
+        tk = long get tmat add rowb j2
+        if ne tk long 0
+          if gt tk long 0
+            put s_cur j2 add get s_cur j2 vk
+          else
+            put s_cur j2 sub get s_cur j2 vk
+          end
+        end
+      end
+    end
+  end
+  for j3 ulong 511
+    pj = get perm511 j3
+    put s_tmp j3 mul 0.5f64 add get s_cur j3 get s_cur pj
+  end
+  for k2 ulong 466
+    col = add T_OFF k2
+    acc = 0.0f64
+    for j4 ulong 511
+      tk2 = long get tmat add mul j4 DIM511 col
+      if ne tk2 long 0
+        if gt tk2 long 0
+          acc = add acc get s_tmp j4
+        else
+          acc = sub acc get s_tmp j4
+        end
+      end
+    end
+    put vvec k2 acc
+  end
+end
+
+fn dot_fnew_ray ri ulong to long
+  rb = mul ri DIM466
+  s = long 0
+  for k ulong 466
+    s = add s mul get fnew466 k long ray_get add rb k
+  end
+  ret s
+end
+
+fn dot_g_ray ri ulong to f64
+  rb = mul ri DIM466
+  s = 0.0f64
+  for k ulong 466
+    s = add s mul get gvec k f64 long ray_get add rb k
+  end
+  ret s
+end
+
+fn dot_v_ray ri ulong to f64
+  rb = mul ri DIM466
+  s = 0.0f64
+  for k ulong 466
+    s = add s mul get vvec k f64 long ray_get add rb k
+  end
+  ret s
+end
+
+fn orth_v_once to void
+  rk = get q_rk 0
+  for i ulong rk bound 466
+    qb = mul i DIM466
+    d = 0.0f64
+    for k ulong 466
+      d = add d mul get qmat add qb k get vvec k
+    end
+    for k2 ulong 466
+      put vvec k2 sub get vvec k2 mul d get qmat add qb k2
+    end
+  end
+end
+
+fn norm_v to f64
+  s = 0.0f64
+  for k ulong 466
+    x = get vvec k
+    s = add s mul x x
+  end
+  nrm = fsqrt s
+  if gt nrm 1.0e-12f64
+    inv = div 1.0f64 nrm
+    for k2 ulong 466
+      put vvec k2 mul get vvec k2 inv
+    end
+  end
+  ret nrm
+end
+
+fn norm_g to f64
+  s = 0.0f64
+  for k ulong 466
+    x = get gvec k
+    s = add s mul x x
+  end
+  nrm = fsqrt s
+  if gt nrm 1.0e-12f64
+    inv = div 1.0f64 nrm
+    for k2 ulong 466
+      put gvec k2 mul get gvec k2 inv
+    end
+  end
+  ret nrm
+end
+
+fn push_ray_to_q ri ulong to ulong
+  rk = get q_rk 0
+  if ge rk 465
+    ret 0
+  end
+  base = mul ri DIM466
+  for k ulong 466
+    put vvec k f64 long ray_get add base k
+  end
+  orth_v_once
+  orth_v_once
+  nrm = norm_v
+  if le nrm 1.0e-9f64
+    ret 0
+  end
+  qb = mul rk DIM466
+  for k2 ulong 466
+    put qmat add qb k2 get vvec k2
+  end
+  put b_rays rk uint ri
+  put q_rk 0 add rk 1
+  ret 1
+end
+
+fn push_simultaneous_tight to void
+  nr = get n_rays 0
+  added = ulong 0
+  for ri ulong nr bound 65536
+    if ge get q_rk 0 465
+      ret
+    end
+    if ge added 8
+      ret
+    end
+    if lt fabs dot_g_ray ri 1.0e-7f64
+      if eq push_ray_to_q ri 1
+        added = add added 1
+      end
+    end
+  end
+end
+
+fn init_g_seeds use_sym ulong to ulong
+  for k ulong 466
+    put gvec k 0.0f64
+  end
+  nsd = get n_seeds 0
+  for fi ulong nsd bound 1024
+    fb = mul fi DIM466
+    wt = add 0.5f64 fabs rng_f64
+    for k2 ulong 466
+      sv = f64 long get seeds466 add fb k2
+      put gvec k2 add get gvec k2 mul wt sv
+    end
+  end
+  if eq use_sym 1
+    sym_project_g
+  end
+  if le norm_g 1.0e-12f64
+    ret 0
+  end
+  ret 1
+end
+
+fn init_l1_weights mode ulong to void
+  note Cardinality-weighted L1 objective: penalize cd=1,2, favor cd=3,4,5!
+  for j ulong 511
+    cd = get sub_card j
+    bw = 0.6f64
+    if eq mode 0
+      if eq cd 1
+        bw = 6.0f64
+      end
+      if eq cd 2
+        bw = 3.5f64
+      end
+      if eq cd 3
+        bw = 1.2f64
+      end
+      if eq cd 4
+        bw = 0.8f64
+      end
+      if eq cd 5
+        bw = 0.6f64
+      end
+    end
+    if eq mode 1
+      if eq cd 1
+        bw = 12.0f64
+      end
+      if eq cd 2
+        bw = 6.0f64
+      end
+      if eq cd 3
+        bw = 1.0f64
+      end
+      if eq cd 4
+        bw = 0.6f64
+      end
+      if eq cd 5
+        bw = 0.4f64
+      end
+    end
+    if eq mode 2
+      if eq cd 1
+        bw = 10.0f64
+      end
+      if eq cd 2
+        bw = 5.0f64
+      end
+      if eq cd 3
+        bw = 0.7f64
+      end
+      if eq cd 4
+        bw = 0.9f64
+      end
+      if eq cd 5
+        bw = 0.7f64
+      end
+    end
+    if eq mode 3
+      if eq cd 1
+        bw = 15.0f64
+      end
+      if eq cd 2
+        bw = 8.0f64
+      end
+      if eq cd 3
+        bw = 1.4f64
+      end
+      if eq cd 4
+        bw = 0.5f64
+      end
+      if eq cd 5
+        bw = 0.3f64
+      end
+    end
+    jit = add 0.7f64 mul 0.6f64 rng_u01
+    put w_s j mul bw jit
+  end
+end
+
+fn set_v_l1_subgrad to void
+  for j ulong 511
+    put s_cur j 0.0f64
+  end
+  for k ulong 466
+    gk = get gvec k
+    if gt fabs gk 1.0e-14f64
+      rowb = mul add T_OFF k DIM511
+      for j2 ulong 511
+        tk = long get tmat add rowb j2
+        if ne tk long 0
+          if gt tk long 0
+            put s_cur j2 add get s_cur j2 gk
+          else
+            put s_cur j2 sub get s_cur j2 gk
+          end
+        end
+      end
+    end
+  end
+  for j3 ulong 511
+    sv = get s_cur j3
+    wv = get w_s j3
+    if gt sv 1.0e-9f64
+      put s_cur j3 neg wv
+    else
+      if lt sv -1.0e-9f64
+        put s_cur j3 wv
+      else
+        put s_cur j3 0.0f64
+      end
+    end
+  end
+  for k2 ulong 466
+    rowb2 = mul add T_OFF k2 DIM511
+    acc = mul 0.05f64 rng_f64
+    for j4 ulong 511
+      tk2 = long get tmat add rowb2 j4
+      if ne tk2 long 0
+        if gt tk2 long 0
+          acc = add acc get s_cur j4
+        else
+          acc = sub acc get s_cur j4
+        end
+      end
+    end
+    put vvec k2 acc
+  end
+end
+
+fn scan_shoot_all to ulong
+  nr = get n_rays 0
+  best_r = ulong 999999999
+  best_lam = 1.0e300f64
+  for ri ulong nr bound 65536
+    gr = dot_g_ray ri
+    if gt gr 1.0e-9f64
+      vr = dot_v_ray ri
+      if lt vr -1.0e-9f64
+        lam = div gr neg vr
+        if lt lam best_lam
+          best_lam = lam
+          best_r = ri
+        end
+      end
+    end
+  end
+  put shoot_lam 0 best_lam
+  ret best_r
+end
+
+fn shoot_one_step use_l1 ulong use_sym ulong to ulong
+  if eq use_l1 0
+    for k ulong 466
+      put vvec k rng_f64
+    end
+  else
+    set_v_l1_subgrad
+  end
+  if eq use_sym 1
+    sym_project_v
+  end
+  orth_v_once
+  orth_v_once
+  if eq use_sym 1
+    sym_project_v
+    orth_v_once
+  end
+  if le norm_v 1.0e-9f64
+    for k_fb ulong 466
+      put vvec k_fb rng_f64
+    end
+    orth_v_once
+    orth_v_once
+    if le norm_v 1.0e-9f64
+      ret 999999999
+    end
+  end
+  best_r = scan_shoot_all
+  if eq best_r 999999999
+    for k2 ulong 466
+      put vvec k2 neg get vvec k2
+    end
+    best_r = scan_shoot_all
+  end
+  if eq best_r 999999999
+    ret 999999999
+  end
+  bl = get shoot_lam 0
+  for k3 ulong 466
+    put gvec k3 add get gvec k3 mul bl get vvec k3
+  end
+  if le norm_g 1.0e-12f64
+    ret 999999999
+  end
+  ret best_r
+end
+
+fn snap_find_min_nz to f64
+  max_a = 0.0f64
+  for k ulong 466
+    a = fabs get gvec k
+    if gt a max_a
+      max_a = a
+    end
+  end
+  if le max_a 1.0e-12f64
+    ret 0.0f64
+  end
+  thresh = mul 1.0e-7f64 max_a
+  min_nz = max_a
+  for k2 ulong 466
+    a2 = fabs get gvec k2
+    if gt a2 thresh
+      if lt a2 min_nz
+        min_nz = a2
+      end
+    end
+  end
+  ret min_nz
+end
+
+fn snap_try_scale sf f64 to ulong
+  max_err = 0.0f64
+  gg = ulong 0
+  for k3 ulong 466
+    scaled = mul get gvec k3 sf
+    iv = round_f64_i64 scaled
+    err = fabs sub scaled f64 iv
+    if gt err max_err
+      max_err = err
+    end
+    put fnew466 k3 iv
+    av = abs_i64 iv
+    if gt av 0
+      if eq gg 0
+        gg = av
+      else
+        gg = gcd_u64 gg av
+      end
+    end
+  end
+  if and lt max_err 2.5e-3f64 gt gg 0
+    for k4 ulong 466
+      put fnew466 k4 div get fnew466 k4 long gg
+    end
+    ret 1
+  end
+  ret 0
+end
+
+fn snap_verify_fnew nr ulong to ulong
+  pos_c = ulong 0
+  neg_c = ulong 0
+  for t ulong 64
+    ri = rem mul t 3119 nr
+    dv = dot_fnew_ray ri
+    if gt dv long 0
+      pos_c = add pos_c 1
+    end
+    if lt dv long 0
+      neg_c = add neg_c 1
+    end
+  end
+  if gt neg_c pos_c
+    for k5 ulong 466
+      put fnew466 k5 neg get fnew466 k5
+    end
+  end
+  for bi ulong 465
+    if ne dot_fnew_ray ulong get b_rays bi long 0
+      ret 0
+    end
+  end
+  for ri2 ulong nr bound 65536
+    if lt dot_fnew_ray ri2 long 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn snap_gvec_exact to ulong
+  min_nz = snap_find_min_nz
+  if le min_nz 1.0e-12f64
+    ret 0
+  end
+  nr = get n_rays 0
+  for ml ulong 48
+    mult = add ml 1
+    sf = div f64 mult min_nz
+    if eq snap_try_scale sf 1
+      if eq snap_verify_fnew nr 1
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn count_zeros_fnew to ulong
+  nr = get n_rays 0
+  z = ulong 0
+  for ri ulong nr bound 65536
+    if eq dot_fnew_ray ri long 0
+      z = add z 1
+    end
+  end
+  ret z
+end
+
+fn convert_466_to_511 to void
+  gg = ulong 0
+  for j ulong 511
+    s = long 0
+    for k ulong 466
+      tk = long get tmat add mul add T_OFF k DIM511 j
+      if ne tk long 0
+        s = add s mul get fnew466 k tk
+      end
+    end
+    put fnew511 j s
+    av = abs_i64 s
+    if gt av 0
+      if eq gg 0
+        gg = av
+      else
+        gg = gcd_u64 gg av
+      end
+    end
+  end
+  if gt gg 1
+    for j2 ulong 511
+      put fnew511 j2 div get fnew511 j2 long gg
+    end
+  end
+end
+
+fn hash_s10 to ulong
+  h1 = ulong 0
+  h2 = ulong 0
+  h3 = ulong 0
+  h4 = ulong 0
+  h5 = ulong 0
+  for j ulong 511
+    c = get fnew511 j
+    if ne c long 0
+      uc = bitcast ulong c
+      term = mul xor uc 0x9e3779b97f4a7c15 0xbf58476d1ce4e5b9
+      term = xor term shr term 27
+      term = mul term 0x94d049bb133111eb
+      cd = get sub_card j
+      if eq cd 1
+        h1 = add h1 term
+      end
+      if eq cd 2
+        h2 = add h2 term
+      end
+      if eq cd 3
+        h3 = add h3 term
+      end
+      if eq cd 4
+        h4 = add h4 term
+      end
+      if eq cd 5
+        h5 = add h5 term
+      end
+    end
+  end
+  h = xor h1 mul h2 0x517cc1b727220a95
+  h = xor h mul h3 0x2545f4914f6cdd1d
+  h = xor h mul h4 0x9e3779b97f4a7c15
+  h = xor h mul h5 0xbf58476d1ce4e5b9
+  h = xor h shr h 30
+  ret h
+end
+
+fn is_seen h ulong to ulong
+  ns = get n_seen 0
+  for i ulong ns bound 8192
+    if eq get seen_h i h
+      ret 1
+    end
+  end
+  if lt ns MAX_SEEN
+    put seen_h ns h
+    put n_seen 0 add ns 1
+  end
+  ret 0
+end
+
+fn check_pair_sep p ulong q ulong to ulong
+  for j ulong 511
+    if ne get fnew511 j long 0
+      msk = get sub_mask j
+      bp = ulong 0
+      if lt p 9
+        bp = and shr msk p 1
+      end
+      bq = ulong 0
+      if lt q 9
+        bq = and shr msk q 1
+      end
+      if ne bp bq
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn check_all_45_sep to ulong
+  for p ulong 10
+    for q ulong 10
+      if gt q p
+        if eq check_pair_sep p q 0
+          ret 0
+        end
+      end
+    end
+  end
+  ret 1
+end
+
+fn report_candidate m ulong n_sp ulong lw ulong maxc ulong zeros ulong h ulong to void
+  ostr s_new
+  odec m
+  ostr s_ns
+  odec n_sp
+  ostr s_lw
+  odec lw
+  ostr s_mc
+  odec maxc
+  ostr s_zr
+  odec zeros
+  ostr s_sm
+  odec get cur_sym 0
+  ostr s_hx
+  ohex64 h
+  ostr s_vc
+  for j ulong 511
+    if gt j 0
+      ostr s_cm
+    end
+    odec_s get fnew511 j
+  end
+  ostr s_nl
+  oflush
+end
+
+fn eval_and_report_cand to void
+  if eq check_all_45_sep 0
+    ret
+  end
+  m = ulong 0
+  n_sp = ulong 0
+  lw = ulong 0
+  maxc = ulong 0
+  for j ulong 511
+    v = get fnew511 j
+    av = abs_i64 v
+    if gt av maxc
+      maxc = av
+    end
+    if gt v long 0
+      m = add m 1
+      lw = add lw ulong v
+    else
+      if lt v long 0
+        n_sp = add n_sp ulong neg v
+      end
+    end
+  end
+  if le m 24
+    h = hash_s10
+    if eq is_seen h 0
+      zeros = count_zeros_fnew
+      put stats_nw 0 add get stats_nw 0 1
+      report_candidate m n_sp lw maxc zeros h
+    end
+  end
+end
+
+fn run_one_descent k_rand ulong mode ulong use_sym ulong to void
+  put stats_tr 0 add get stats_tr 0 1
+  put cur_sym 0 use_sym
+  if eq use_sym 1
+    n_pr = add 2 rem rng_next 3
+    init_z2_involution n_pr
+  end
+  if eq init_g_seeds use_sym 0
+    ret
+  end
+  init_l1_weights mode
+  put q_rk 0 0
+  step = ulong 0
+  while lt get q_rk 0 465 bound 466
+    use_l1 = ulong 1
+    if lt step k_rand
+      use_l1 = 0
+    end
+    br = shoot_one_step use_l1 use_sym
+    if eq br 999999999
+      ret
+    end
+    if eq push_ray_to_q br 0
+      ret
+    end
+    if and eq use_sym 1 lt get q_rk 0 465
+      push_simultaneous_tight
+    end
+    step = add step 1
+  end
+  if eq snap_gvec_exact 0
+    ret
+  end
+  put stats_sn 0 add get stats_sn 0 1
+  convert_466_to_511
+  eval_and_report_cand
+end
+
+fn main to int
+  nb = read 0 io_buf 0 24
+  if lt nb long 16
+    ret 10
+  end
+  wid = rd_u64_buf 0
+  n_trials = rd_u64_buf 8
+  sym_flag = ulong 0
+  if ge nb long 24
+    sym_flag = rd_u64_buf 16
+  end
+  put rng_st 0 xor 0x2026120399999999 add mul wid 0x9e3779b97f4a7c15 1
+
+  if eq load_rays 3 0
+    ret 11
+  end
+  if ne load_T511 4 261121
+    ret 12
+  end
+  if eq load_seeds 5 0
+    ret 13
+  end
+  if eq load_sub 6 0
+    ret 14
+  end
+
+  put n_seen 0 0
+  put stats_tr 0 0
+  put stats_sn 0 0
+  put stats_nw 0 0
+  ostr s_start
+  odec wid
+  ostr s_nr
+  odec get n_rays 0
+  ostr s_nsd
+  odec get n_seeds 0
+  ostr s_nl
+  oflush
+
+  for tr ulong n_trials bound 5000
+    k_rand = add 10 rem rng_next 140
+    mode = rem tr 4
+    use_sym = ulong 0
+    if eq sym_flag 2
+      use_sym = 1
+    else
+      if eq sym_flag 0
+        if eq rem tr 3 0
+          use_sym = 1
+        end
+      end
+    end
+    run_one_descent k_rand mode use_sym
+  end
+
+  ostr s_stat
+  odec wid
+  ostr s_tr
+  odec get stats_tr 0
+  ostr s_sn
+  odec get stats_sn 0
+  ostr s_nw
+  odec get stats_nw 0
+  ostr s_nl
+  oflush
+  ret 0
+end

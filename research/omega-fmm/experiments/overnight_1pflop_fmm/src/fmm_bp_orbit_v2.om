@@ -1,0 +1,1742 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/overnight_1pflop_fmm/src/fmm_bp_orbit_collider.om
+note Pure Seeded OM-2 Direct Exact-BP-Coupled GL_m(Z)xGL_n(Z)xGL_p(Z) Shear + Ternary Flip-Graph World-Record Collider
+note Evaluates EVERY candidate unimodular shear (P, Q, S) and ternary flip DIRECTLY using an embedded
+note O(1)-ht1+ht2 Boyar-Peralta + Tellegen exact addition-count oracle with instant cutoff pruning!
+note Zero surrogate mismatch: every accepted move strictly lowers actual BP(U)+BP(V)+BP(W^T) or rank R!
+note Zero C, zero gcc, zero CUDA, zero Python, zero Wolfram, zero heap allocation.
+note Usage: fmm_bp_orbit_collider <m> <n> <p> <seed> <time_ms> < in.fmm > best.fmm
+
+const MAX_R     ulong 256
+const MAX_BASE  ulong 512
+const MAX_FRESH ulong 448
+const HT1_SZ    ulong 4096
+const HT1_MASK  ulong 4095
+const HT2_SZ    ulong 65536
+const HT2_MASK  ulong 65535
+const IBUF_SZ   ulong 262144
+const OBUF_SZ   ulong 131072
+
+note Active scheme (u64 pos/neg bit-planes)
+global up       ulong 256
+global un       ulong 256
+global vp       ulong 256
+global vn       ulong 256
+global wp       ulong 256
+global wn       ulong 256
+
+note Global best scheme
+global b_up     ulong 256
+global b_un     ulong 256
+global b_vp     ulong 256
+global b_vn     ulong 256
+global b_wp     ulong 256
+global b_wn     ulong 256
+
+note Original scheme
+global o_up     ulong 256
+global o_un     ulong 256
+global o_vp     ulong 256
+global o_vn     ulong 256
+global o_wp     ulong 256
+global o_wn     ulong 256
+
+note Embedded Boyar-Peralta working buffers
+global tp       ulong 256
+global tn       ulong 256
+global tw       ulong 256
+global bp       ulong 512
+global bn       ulong 512
+global b_csgn   ulong 512
+global dist     ulong 256
+global d1_a     ulong 256
+global d1_b     ulong 256
+global d1_s     ulong 256
+
+note O(1) gen-stamped hash tables ht1 (1-base) & ht2 (2-sum B[i] +/- B[j])
+global ht1_p    ulong 4096
+global ht1_n    ulong 4096
+global ht1_id   ulong 4096
+global ht1_g    ulong 4096
+global ht2_p    ulong 65536
+global ht2_n    ulong 65536
+global ht2_g    ulong 65536
+global g_gen    ulong 1
+
+note Scheme & BP state scalars
+global g_m      ulong 1
+global g_n      ulong 1
+global g_p      ulong 1
+global g_ring   ulong 1
+global g_nu_dim ulong 1
+global g_nv_dim ulong 1
+global g_nw_dim ulong 1
+global g_r      ulong 1
+global g_orig_r ulong 1
+global g_cur_u  ulong 1
+global g_cur_v  ulong 1
+global g_cur_w  ulong 1
+global g_best_r ulong 1
+global g_best_tot ulong 1
+global g_best_u ulong 1
+global g_best_v ulong 1
+global g_best_w ulong 1
+global g_best_nnz ulong 1
+
+note BP inner-loop globals (keep register pressure <= 11!)
+global g_bp_nc  ulong 1
+global g_bp_nu  ulong 1
+global g_bp_nb  ulong 1
+global g_bp_nf  ulong 1
+global g_bp_un  ulong 1
+global g_bp_cut ulong 1
+global g_ba     ulong 1
+global g_bb     ulong 1
+global g_bs     ulong 1
+global g_bsc    ulong 1
+
+note Masks & shear/flip scratch
+global m_row_u  ulong 1
+global m_row_v  ulong 1
+global m_row_w  ulong 1
+global m_col_u  ulong 1
+global m_col_v  ulong 1
+global m_col_w  ulong 1
+global r_p      ulong 1
+global r_n      ulong 1
+global r_s      ulong 1
+global c_p      ulong 1
+global c_n      ulong 1
+global g_sh0    ulong 1
+global g_sh1    ulong 1
+global g_sh2    ulong 1
+global g_sh3    ulong 1
+global g_old0   ulong 1
+global g_old1   ulong 1
+global g_old2   ulong 1
+global g_old3   ulong 1
+
+global g_rng    ulong 1
+global g_tmax   ulong 1
+global g_t0     long  1
+global g_evals  ulong 1
+global g_shears ulong 1
+global g_flips  ulong 1
+global g_reds   ulong 1
+
+global ibuf     uchar 262144
+global ilen     ulong 1
+global ipos     ulong 1
+global obuf     uchar 131072
+global olen     ulong 1
+global argbuf   uchar 64
+global digbuf   ulong 32
+
+text s_hdr  "# FMM_OM2_BP_ORBIT rank="
+text s_tot  " bp_tot="
+text s_u    " u="
+text s_v    " v="
+text s_w    " w="
+text s_nnz  " nnz="
+text s_ev   " bp_evals="
+text s_sh   " shears="
+text s_fl   " flips="
+text s_rd   " reds="
+text s_ms   " ms="
+text s_sp   " "
+text s_nl   "\n"
+text s_err  "# ERROR bad_bporbit_input\n"
+
+note --- I/O ---
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 128000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digbuf d
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  n = ulong nr
+  v = ulong 0
+  for i ulong n bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn read_all_stdin to void
+  tot = ulong 0
+  while lt tot 262140 bound 4096
+    remn = sub 262140 tot
+    if gt remn 4096
+      remn = ulong 4096
+    end
+    got = read 0 ibuf tot remn
+    if le got 0
+      break
+    end
+    tot = add tot ulong got
+  end
+  put ilen 0 tot
+  put ipos 0 0
+end
+
+fn next_u64 to ulong
+  n = get ilen 0
+  p = get ipos 0
+  while lt p n bound 262144
+    c = ulong get ibuf p
+    if eq c 35
+      while lt p n bound 4096
+        if eq ulong get ibuf p 10
+          break
+        end
+        p = add p 1
+      end
+    else
+      if ge c 48
+        if le c 57
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  v = ulong 0
+  while lt p n bound 32
+    c = ulong get ibuf p
+    if lt c 48
+      break
+    end
+    if gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  put ipos 0 p
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn popcnt64 x ulong to ulong
+  v = sub x and shr x 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  ret shr mul v 0x0101010101010101 56
+end
+
+fn elapsed_ms to ulong
+  dt = sub monons get g_t0 0
+  if le dt long 0
+    ret 0
+  end
+  ret ulong div dt long 1000000
+end
+
+note --- Ternary Bit-Plane Primitives + O(1) ht1 & ht2 ---
+
+fn tadd xp ulong xn ulong yp ulong yn ulong to ulong
+  if ne or and xp yp and xn yn 0
+    ret 0
+  end
+  can = or and xp yn and xn yp
+  put r_p 0 xor or xp yp can
+  put r_n 0 xor or xn yn can
+  ret 1
+end
+
+fn tadd_s xp ulong xn ulong yp ulong yn ulong s ulong to ulong
+  if eq s 0
+    ret tadd xp xn yp yn
+  end
+  ret tadd xp xn yn yp
+end
+
+fn vec_match ap ulong an ulong yp ulong yn ulong to ulong
+  if eq ap yp
+    if eq an yn
+      ret 1
+    end
+  end
+  if eq ap yn
+    if eq an yp
+      ret 2
+    end
+  end
+  ret 0
+end
+
+fn canon_pn p ulong n ulong to void
+  m = or p n
+  if eq m 0
+    put r_p 0 0
+    put r_n 0 0
+    put r_s 0 0
+    ret
+  end
+  if ne and n and m neg m 0
+    put r_p 0 n
+    put r_n 0 p
+    put r_s 0 1
+  else
+    put r_p 0 p
+    put r_n 0 n
+    put r_s 0 0
+  end
+end
+
+fn hash_raw cp ulong cn ulong to ulong
+  h = mul xor cp mul cn 0x9e3779b97f4a7c15 0xbf58476d1ce4e5b9
+  ret xor h shr h 23
+end
+
+fn ht1_insert cp ulong cn ulong k ulong to void
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT1_MASK
+  for step ulong 64
+    if ne get ht1_g slot gen
+      put ht1_p slot cp
+      put ht1_n slot cn
+      put ht1_id slot add k 1
+      put ht1_g slot gen
+      ret
+    end
+    if eq get ht1_p slot cp
+      if eq get ht1_n slot cn
+        ret
+      end
+    end
+    slot = and add slot 1 HT1_MASK
+  end
+end
+
+fn ht1_find p ulong n ulong to ulong
+  canon_pn p n
+  cp = get r_p 0
+  cn = get r_n 0
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT1_MASK
+  for step ulong 64
+    if ne get ht1_g slot gen
+      ret 0
+    end
+    if eq get ht1_p slot cp
+      if eq get ht1_n slot cn
+        ret get ht1_id slot
+      end
+    end
+    slot = and add slot 1 HT1_MASK
+  end
+  ret 0
+end
+
+fn ht2_insert p ulong n ulong to void
+  canon_pn p n
+  cp = get r_p 0
+  cn = get r_n 0
+  if eq or cp cn 0
+    ret
+  end
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT2_MASK
+  for step ulong 12
+    if ne get ht2_g slot gen
+      put ht2_p slot cp
+      put ht2_n slot cn
+      put ht2_g slot gen
+      ret
+    end
+    if eq get ht2_p slot cp
+      if eq get ht2_n slot cn
+        ret
+      end
+    end
+    slot = and add slot 1 HT2_MASK
+  end
+end
+
+fn ht2_has p ulong n ulong to ulong
+  canon_pn p n
+  cp = get r_p 0
+  cn = get r_n 0
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT2_MASK
+  for step ulong 12
+    if ne get ht2_g slot gen
+      ret 0
+    end
+    if eq get ht2_p slot cp
+      if eq get ht2_n slot cn
+        ret 1
+      end
+    end
+    slot = and add slot 1 HT2_MASK
+  end
+  ret 0
+end
+
+fn ht2_add_base k ulong to void
+  kp = get bp k
+  kn = get bn k
+  for j ulong k bound 512
+    if eq tadd kp kn get bp j get bn j 1
+      ht2_insert get r_p 0 get r_n 0
+    end
+    if eq tadd kp kn get bn j get bp j 1
+      ht2_insert get r_p 0 get r_n 0
+    end
+  end
+end
+
+note --- Embedded Fast Exact Boyar-Peralta Evaluator (with Cutoff Pruning!) ---
+
+fn bp_load_targets kind ulong to void
+  R = get g_r 0
+  nu = ulong 0
+  if eq kind 0
+    put g_bp_nc 0 get g_nu_dim 0
+  end
+  if eq kind 1
+    put g_bp_nc 0 get g_nv_dim 0
+  end
+  if eq kind 2
+    put g_bp_nc 0 get g_nw_dim 0
+  end
+  for r ulong R bound 256
+    p0 = ulong 0
+    n0 = ulong 0
+    if eq kind 0
+      p0 = get up r
+      n0 = get un r
+    end
+    if eq kind 1
+      p0 = get vp r
+      n0 = get vn r
+    end
+    if eq kind 2
+      p0 = get wp r
+      n0 = get wn r
+    end
+    wt = popcnt64 or p0 n0
+    if lt wt 2
+      continue
+    end
+    canon_pn p0 n0
+    cp = get r_p 0
+    cn = get r_n 0
+    found = ulong 0
+    for u ulong nu bound 256
+      if eq get tp u cp
+        if eq get tn u cn
+          found = ulong 1
+          break
+        end
+      end
+    end
+    if eq found 0
+      put tp nu cp
+      put tn nu cn
+      put tw nu wt
+      nu = add nu 1
+    end
+  end
+  put g_bp_nu 0 nu
+end
+
+fn bp_init_wt2 u ulong to void
+  m = or get tp u get tn u
+  un0 = get tn u
+  c0 = ulong 999
+  c1 = ulong 999
+  s1 = ulong 0
+  nc = get g_bp_nc 0
+  for c ulong nc bound 64
+    bit = shl ulong 1 c
+    if ne and m bit 0
+      if eq c0 999
+        c0 = c
+      else
+        c1 = c
+        if ne and un0 bit 0
+          s1 = ulong 1
+        end
+      end
+    end
+  end
+  put d1_a u c0
+  put d1_b u c1
+  put d1_s u s1
+end
+
+fn bp_eval_diff dp ulong dn ulong best ulong to ulong
+  if gt ht1_find dp dn 0
+    ret 1
+  end
+  if gt best 2
+    if eq ht2_has dp dn 1
+      ret 2
+    end
+  end
+  w = popcnt64 or dp dn
+  if lt w best
+    ret w
+  end
+  ret best
+end
+
+fn bp_eval_nd u ulong to ulong
+  cd = get dist u
+  if eq cd 0
+    ret 0
+  end
+  up0 = get tp u
+  un0 = get tn u
+  cp = get c_p 0
+  cn = get c_n 0
+  if eq up0 cp
+    if eq un0 cn
+      ret 0
+    end
+  end
+  best = cd
+  if eq tadd up0 un0 cn cp 1
+    best = bp_eval_diff get r_p 0 get r_n 0 best
+    if eq best 1
+      ret 1
+    end
+  end
+  if eq tadd up0 un0 cp cn 1
+    best = bp_eval_diff get r_p 0 get r_n 0 best
+  end
+  ret best
+end
+
+fn bp_score_cand to ulong
+  nu = get g_bp_nu 0
+  d_sum = ulong 0
+  e_loss = ulong 0
+  for u ulong nu bound 256
+    cd = get dist u
+    if eq cd 0
+      continue
+    end
+    nd = bp_eval_nd u
+    if lt nd cd
+      d_sum = add d_sum sub cd nd
+      e_loss = add e_loss sub mul cd cd mul nd nd
+    end
+  end
+  if eq d_sum 0
+    ret 0
+  end
+  nb = ulong 0
+  if lt e_loss 60000
+    nb = sub 60000 e_loss
+  end
+  ret add mul d_sum 65536 nb
+end
+
+fn bp_upd_minus u ulong k ulong to ulong
+  if eq tadd get tp u get tn u get bn k get bp k 0
+    ret 0
+  end
+  dp = get r_p 0
+  dn = get r_n 0
+  f0 = ht1_find dp dn
+  if gt f0 0
+    m0 = sub f0 1
+    if ne m0 k
+      put dist u 1
+      put d1_a u k
+      put d1_b u m0
+      put d1_s u xor get r_s 0 get b_csgn m0
+      ret 1
+    end
+  end
+  if gt get dist u 2
+    if eq ht2_has dp dn 1
+      put dist u 2
+      ret 0
+    end
+  end
+  w0 = popcnt64 or dp dn
+  if lt w0 get dist u
+    put dist u w0
+  end
+  ret 0
+end
+
+fn bp_upd_plus u ulong k ulong to ulong
+  if eq tadd get tp u get tn u get bp k get bn k 0
+    ret 0
+  end
+  dp = get r_p 0
+  dn = get r_n 0
+  f1 = ht1_find dp dn
+  if gt f1 0
+    m1 = sub f1 1
+    if ne m1 k
+      put dist u 1
+      put d1_a u k
+      put d1_b u m1
+      sg = xor get r_s 0 get b_csgn m1
+      put d1_s u xor sg 1
+      ret 1
+    end
+  end
+  if gt get dist u 2
+    if eq ht2_has dp dn 1
+      put dist u 2
+      ret 0
+    end
+  end
+  w1 = popcnt64 or dp dn
+  if lt w1 get dist u
+    put dist u w1
+  end
+  ret 0
+end
+
+fn bp_upd_one u ulong k ulong to void
+  if eq get dist u 0
+    ret
+  end
+  kp = get bp k
+  kn = get bn k
+  up0 = get tp u
+  un0 = get tn u
+  if eq up0 kp
+    if eq un0 kn
+      put dist u 0
+      put g_bp_un 0 sub get g_bp_un 0 1
+      ret
+    end
+  end
+  if eq up0 kn
+    if eq un0 kp
+      put dist u 0
+      put g_bp_un 0 sub get g_bp_un 0 1
+      ret
+    end
+  end
+  if eq bp_upd_minus u k 1
+    ret
+  end
+  ok = bp_upd_plus u k
+end
+
+fn bp_commit a ulong b ulong s ulong to ulong
+  nb = get g_bp_nb 0
+  if ge nb MAX_BASE
+    ret 0
+  end
+  if eq tadd_s get bp a get bn a get bp b get bn b s 0
+    ret 0
+  end
+  vp0 = get r_p 0
+  vn0 = get r_n 0
+  if eq or vp0 vn0 0
+    ret 0
+  end
+  put bp nb vp0
+  put bn nb vn0
+  canon_pn vp0 vn0
+  put b_csgn nb get r_s 0
+  ht1_insert get r_p 0 get r_n 0 nb
+  ht2_add_base nb
+  put g_bp_nf 0 add get g_bp_nf 0 1
+  put g_bp_nb 0 add nb 1
+  nu = get g_bp_nu 0
+  for u ulong nu bound 256
+    bp_upd_one u nb
+  end
+  ret 1
+end
+
+fn bp_try_d1 to ulong
+  nu = get g_bp_nu 0
+  for u ulong nu bound 256
+    if eq get dist u 1
+      ret bp_commit get d1_a u get d1_b u get d1_s u
+    end
+  end
+  ret 0
+end
+
+fn bp_try_cand a ulong b ulong s ulong to void
+  if eq tadd_s get bp a get bn a get bp b get bn b s 0
+    ret
+  end
+  vp0 = get r_p 0
+  vn0 = get r_n 0
+  if le popcnt64 or vp0 vn0 1
+    ret
+  end
+  if gt ht1_find vp0 vn0 0
+    ret
+  end
+  canon_pn vp0 vn0
+  put c_p 0 get r_p 0
+  put c_n 0 get r_n 0
+  sc = bp_score_cand
+  if gt sc get g_bsc 0
+    put g_bsc 0 sc
+    put g_ba 0 a
+    put g_bb 0 b
+    put g_bs 0 s
+  end
+end
+
+fn bp_try_pair to ulong
+  nb = get g_bp_nb 0
+  put g_bsc 0 0
+  if le nb 220
+    for a ulong nb bound 220
+      b = add a 1
+      while lt b nb bound 220
+        bp_try_cand a b 0
+        bp_try_cand a b 1
+        b = add b 1
+      end
+    end
+  else
+    for att ulong 4000
+      a = rem rng_next nb
+      b = rem rng_next nb
+      if ne a b
+        bp_try_cand a b and rng_next 1
+      end
+    end
+  end
+  if eq get g_bsc 0 0
+    ret 0
+  end
+  ret bp_commit get g_ba 0 get g_bb 0 get g_bs 0
+end
+
+fn bp_find_min_un to ulong
+  nu = get g_bp_nu 0
+  bu = ulong 999
+  bd = ulong 999
+  for u ulong nu bound 256
+    d = get dist u
+    if gt d 0
+      if lt d bd
+        bd = d
+        bu = u
+      end
+    end
+  end
+  ret bu
+end
+
+fn bp_peel_with up0 ulong un0 ulong bk ulong bs ulong to ulong
+  if eq bs 0
+    ok = tadd up0 un0 get bn bk get bp bk
+  else
+    ok = tadd up0 un0 get bp bk get bn bk
+  end
+  dn = get r_n 0
+  m = or get r_p 0 dn
+  nc = get g_bp_nc 0
+  for c ulong nc bound 64
+    bit = shl ulong 1 c
+    if ne and m bit 0
+      bn_f = ulong 0
+      if ne and dn bit 0
+        bn_f = ulong 1
+      end
+      ret bp_commit bk c xor bn_f bs
+    end
+  end
+  ret 0
+end
+
+fn bp_peel_step to ulong
+  bu = bp_find_min_un
+  if eq bu 999
+    ret 0
+  end
+  up0 = get tp bu
+  un0 = get tn bu
+  nb = get g_bp_nb 0
+  bk = ulong 0
+  bs = ulong 0
+  bw = ulong 999
+  for k ulong nb bound 512
+    if eq tadd up0 un0 get bn k get bp k 1
+      w0 = popcnt64 or get r_p 0 get r_n 0
+      if lt w0 bw
+        bw = w0
+        bk = k
+        bs = ulong 0
+      end
+    end
+    if eq tadd up0 un0 get bp k get bn k 1
+      w1 = popcnt64 or get r_p 0 get r_n 0
+      if lt w1 bw
+        bw = w1
+        bk = k
+        bs = ulong 1
+      end
+    end
+  end
+  ret bp_peel_with up0 un0 bk bs
+end
+
+note Run 1 exact deterministic Boyar-Peralta pass on factor kind (0=U, 1=V, 2=W^T) with early cutoff!
+fn bp_eval_factor kind ulong cutoff ulong to ulong
+  put g_evals 0 add get g_evals 0 1
+  bp_load_targets kind
+  nc = get g_bp_nc 0
+  nu = get g_bp_nu 0
+  extra = ulong 0
+  if eq kind 2
+    R = get g_r 0
+    if gt R nc
+      extra = sub R nc
+    end
+  end
+  if ge add nu extra cutoff
+    ret cutoff
+  end
+  put g_bp_nb 0 nc
+  put g_bp_nf 0 0
+  put g_gen 0 add get g_gen 0 1
+  for c ulong nc bound 64
+    b = shl ulong 1 c
+    put bp c b
+    put bn c 0
+    put b_csgn c 0
+    ht1_insert b 0 c
+    ht2_add_base c
+  end
+  put g_bp_un 0 nu
+  for u ulong nu bound 256
+    wt = get tw u
+    put dist u sub wt 1
+    if eq wt 2
+      bp_init_wt2 u
+    end
+  end
+  for step ulong MAX_FRESH bound 448
+    un_rem = get g_bp_un 0
+    if eq un_rem 0
+      ret add get g_bp_nf 0 extra
+    end
+    if ge add add get g_bp_nf 0 un_rem extra cutoff
+      ret cutoff
+    end
+    if eq bp_try_d1 1
+      continue
+    end
+    if eq bp_try_pair 1
+      continue
+    end
+    if eq bp_peel_step 0
+      ret cutoff
+    end
+  end
+  ret cutoff
+end
+
+note --- Scheme Utilities, Masks, Bit-Parallel GL(Z) Shears & Ternary Flips ---
+
+fn init_masks to void
+  m = get g_m 0
+  n = get g_n 0
+  p = get g_p 0
+  put m_row_u 0 sub shl ulong 1 n 1
+  put m_row_v 0 sub shl ulong 1 p 1
+  put m_row_w 0 sub shl ulong 1 p 1
+  cu = ulong 0
+  for a ulong m bound 16
+    cu = or cu shl ulong 1 mul a n
+  end
+  put m_col_u 0 cu
+  cv = ulong 0
+  for b ulong n bound 16
+    cv = or cv shl ulong 1 mul b p
+  end
+  put m_col_v 0 cv
+  cw = ulong 0
+  for a ulong m bound 16
+    cw = or cw shl ulong 1 mul a p
+  end
+  put m_col_w 0 cw
+end
+
+fn calc_nnz to ulong
+  R = get g_r 0
+  tot = ulong 0
+  for r ulong R bound 256
+    tot = add tot popcnt64 or get up r get un r
+    tot = add tot popcnt64 or get vp r get vn r
+    tot = add tot popcnt64 or get wp r get wn r
+  end
+  ret tot
+end
+
+fn save_best_if_better to void
+  R = get g_r 0
+  tot = add get g_cur_u 0 add get g_cur_v 0 get g_cur_w 0
+  nnz = calc_nnz
+  better = ulong 0
+  if lt R get g_best_r 0
+    better = ulong 1
+  else
+    if eq R get g_best_r 0
+      if lt tot get g_best_tot 0
+        better = ulong 1
+      else
+        if eq tot get g_best_tot 0
+          if lt nnz get g_best_nnz 0
+            better = ulong 1
+          end
+        end
+      end
+    end
+  end
+  if eq better 1
+    put g_best_r 0 R
+    put g_best_tot 0 tot
+    put g_best_u 0 get g_cur_u 0
+    put g_best_v 0 get g_cur_v 0
+    put g_best_w 0 get g_cur_w 0
+    put g_best_nnz 0 nnz
+    for r ulong R bound 256
+      put b_up r get up r
+      put b_un r get un r
+      put b_vp r get vp r
+      put b_vn r get vn r
+      put b_wp r get wp r
+      put b_wn r get wn r
+    end
+  end
+end
+
+fn load_best_to_cur to void
+  R = get g_best_r 0
+  put g_r 0 R
+  for r ulong R bound 256
+    put up r get b_up r
+    put un r get b_un r
+    put vp r get b_vp r
+    put vn r get b_vn r
+    put wp r get b_wp r
+    put wn r get b_wn r
+  end
+  put g_cur_u 0 get g_best_u 0
+  put g_cur_v 0 get g_best_v 0
+  put g_cur_w 0 get g_best_w 0
+end
+
+fn chk_slice_u r ulong sh_dst ulong sh_src ulong msk ulong s ulong to ulong
+  dp = and shr get up r sh_dst msk
+  dn = and shr get un r sh_dst msk
+  sp = and shr get up r sh_src msk
+  sn = and shr get un r sh_src msk
+  ret tadd_s dp dn sp sn s
+end
+fn chk_slice_v r ulong sh_dst ulong sh_src ulong msk ulong s ulong to ulong
+  dp = and shr get vp r sh_dst msk
+  dn = and shr get vn r sh_dst msk
+  sp = and shr get vp r sh_src msk
+  sn = and shr get vn r sh_src msk
+  ret tadd_s dp dn sp sn s
+end
+fn chk_slice_w r ulong sh_dst ulong sh_src ulong msk ulong s ulong to ulong
+  dp = and shr get wp r sh_dst msk
+  dn = and shr get wn r sh_dst msk
+  sp = and shr get wp r sh_src msk
+  sn = and shr get wn r sh_src msk
+  ret tadd_s dp dn sp sn s
+end
+
+fn app_slice_u r ulong sh_dst ulong sh_src ulong msk ulong s ulong to void
+  ok = chk_slice_u r sh_dst sh_src msk s
+  clr = xor shl msk sh_dst 0xffffffffffffffff
+  put up r or and get up r clr shl get r_p 0 sh_dst
+  put un r or and get un r clr shl get r_n 0 sh_dst
+end
+fn app_slice_v r ulong sh_dst ulong sh_src ulong msk ulong s ulong to void
+  ok = chk_slice_v r sh_dst sh_src msk s
+  clr = xor shl msk sh_dst 0xffffffffffffffff
+  put vp r or and get vp r clr shl get r_p 0 sh_dst
+  put vn r or and get vn r clr shl get r_n 0 sh_dst
+end
+fn app_slice_w r ulong sh_dst ulong sh_src ulong msk ulong s ulong to void
+  ok = chk_slice_w r sh_dst sh_src msk s
+  clr = xor shl msk sh_dst 0xffffffffffffffff
+  put wp r or and get wp r clr shl get r_p 0 sh_dst
+  put wn r or and get wn r clr shl get r_n 0 sh_dst
+end
+
+fn can_p_shear i ulong j ulong s ulong to ulong
+  put g_sh0 0 mul j get g_n 0
+  put g_sh1 0 mul i get g_n 0
+  put g_sh2 0 mul i get g_p 0
+  put g_sh3 0 mul j get g_p 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    if eq chk_slice_u r get g_sh0 0 get g_sh1 0 get m_row_u 0 s 0
+      ret 0
+    end
+    if eq chk_slice_w r get g_sh2 0 get g_sh3 0 get m_row_w 0 ns 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn do_p_shear i ulong j ulong s ulong to void
+  put g_sh0 0 mul j get g_n 0
+  put g_sh1 0 mul i get g_n 0
+  put g_sh2 0 mul i get g_p 0
+  put g_sh3 0 mul j get g_p 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    app_slice_u r get g_sh0 0 get g_sh1 0 get m_row_u 0 s
+    app_slice_w r get g_sh2 0 get g_sh3 0 get m_row_w 0 ns
+  end
+end
+
+fn can_q_shear i ulong j ulong s ulong to ulong
+  put g_sh2 0 mul j get g_p 0
+  put g_sh3 0 mul i get g_p 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    if eq chk_slice_u r i j get m_col_u 0 s 0
+      ret 0
+    end
+    if eq chk_slice_v r get g_sh2 0 get g_sh3 0 get m_row_v 0 ns 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn do_q_shear i ulong j ulong s ulong to void
+  put g_sh2 0 mul j get g_p 0
+  put g_sh3 0 mul i get g_p 0
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    app_slice_u r i j get m_col_u 0 s
+    app_slice_v r get g_sh2 0 get g_sh3 0 get m_row_v 0 ns
+  end
+end
+
+fn can_s_shear i ulong j ulong s ulong to ulong
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    if eq chk_slice_v r i j get m_col_v 0 s 0
+      ret 0
+    end
+    if eq chk_slice_w r j i get m_col_w 0 ns 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn do_s_shear i ulong j ulong s ulong to void
+  R = get g_r 0
+  ns = xor s 1
+  for r ulong R bound 256
+    app_slice_v r i j get m_col_v 0 s
+    app_slice_w r j i get m_col_w 0 ns
+  end
+end
+
+note Direct Exact-BP Evaluation of Single Shears (only re-evaluates the 2 changed matrices!)
+
+fn try_p_bp i ulong j ulong s ulong slack ulong to ulong
+  if eq can_p_shear i j s 0
+    ret 0
+  end
+  old_uw = add get g_cur_u 0 get g_cur_w 0
+  lim = add old_uw slack
+  do_p_shear i j s
+  nu = bp_eval_factor 0 lim
+  if ge nu lim
+    do_p_shear i j xor s 1
+    ret 0
+  end
+  nw = bp_eval_factor 2 sub lim nu
+  if lt add nu nw lim
+    put g_cur_u 0 nu
+    put g_cur_w 0 nw
+    put g_shears 0 add get g_shears 0 1
+    save_best_if_better
+    ret 1
+  end
+  do_p_shear i j xor s 1
+  ret 0
+end
+
+fn try_q_bp i ulong j ulong s ulong slack ulong to ulong
+  if eq can_q_shear i j s 0
+    ret 0
+  end
+  old_uv = add get g_cur_u 0 get g_cur_v 0
+  lim = add old_uv slack
+  do_q_shear i j s
+  nu = bp_eval_factor 0 lim
+  if ge nu lim
+    do_q_shear i j xor s 1
+    ret 0
+  end
+  nv = bp_eval_factor 1 sub lim nu
+  if lt add nu nv lim
+    put g_cur_u 0 nu
+    put g_cur_v 0 nv
+    put g_shears 0 add get g_shears 0 1
+    save_best_if_better
+    ret 1
+  end
+  do_q_shear i j xor s 1
+  ret 0
+end
+
+fn try_s_bp i ulong j ulong s ulong slack ulong to ulong
+  if eq can_s_shear i j s 0
+    ret 0
+  end
+  old_vw = add get g_cur_v 0 get g_cur_w 0
+  lim = add old_vw slack
+  do_s_shear i j s
+  nv = bp_eval_factor 1 lim
+  if ge nv lim
+    do_s_shear i j xor s 1
+    ret 0
+  end
+  nw = bp_eval_factor 2 sub lim nv
+  if lt add nv nw lim
+    put g_cur_v 0 nv
+    put g_cur_w 0 nw
+    put g_shears 0 add get g_shears 0 1
+    save_best_if_better
+    ret 1
+  end
+  do_s_shear i j xor s 1
+  ret 0
+end
+
+fn exact_bp_shear_sweep slack ulong to ulong
+  moved = ulong 0
+  m = get g_m 0
+  for i ulong m bound 16
+    for j ulong m bound 16
+      if ne i j
+        if ge elapsed_ms get g_tmax 0
+          ret moved
+        end
+        moved = add moved try_p_bp i j 0 slack
+        moved = add moved try_p_bp i j 1 slack
+      end
+    end
+  end
+  n = get g_n 0
+  for i ulong n bound 16
+    for j ulong n bound 16
+      if ne i j
+        if ge elapsed_ms get g_tmax 0
+          ret moved
+        end
+        moved = add moved try_q_bp i j 0 slack
+        moved = add moved try_q_bp i j 1 slack
+      end
+    end
+  end
+  p = get g_p 0
+  for i ulong p bound 16
+    for j ulong p bound 16
+      if ne i j
+        if ge elapsed_ms get g_tmax 0
+          ret moved
+        end
+        moved = add moved try_s_bp i j 0 slack
+        moved = add moved try_s_bp i j 1 slack
+      end
+    end
+  end
+  ret moved
+end
+
+note Direct Exact-BP Evaluation of Ternary Flips (pre-filtered by nnz delta <= 2!)
+
+fn try_wflip_bp a ulong b ulong e ulong to ulong
+  mw = vec_match get wp a get wn a get wp b get wn b
+  if eq mw 0
+    ret 0
+  end
+  if eq tadd_s get vp a get vn a get vp b get vn b xor sub mw 1 e 0
+    ret 0
+  end
+  put g_sh0 0 get r_p 0
+  put g_sh1 0 get r_n 0
+  if eq tadd_s get up b get un b get up a get un a xor 1 e 0
+    ret 0
+  end
+  put g_sh2 0 get r_p 0
+  put g_sh3 0 get r_n 0
+  ow = add popcnt64 or get vp a get vn a popcnt64 or get up b get un b
+  nw = add popcnt64 or get g_sh0 0 get g_sh1 0 popcnt64 or get g_sh2 0 get g_sh3 0
+  if gt nw add ow 4
+    ret 0
+  end
+  put g_old0 0 get vp a
+  put g_old1 0 get vn a
+  put g_old2 0 get up b
+  put g_old3 0 get un b
+  put vp a get g_sh0 0
+  put vn a get g_sh1 0
+  put up b get g_sh2 0
+  put un b get g_sh3 0
+  lim = add get g_cur_u 0 get g_cur_v 0
+  nu = bp_eval_factor 0 lim
+  if lt nu lim
+    nv = bp_eval_factor 1 sub lim nu
+    if lt add nu nv lim
+      put g_cur_u 0 nu
+      put g_cur_v 0 nv
+      put g_flips 0 add get g_flips 0 1
+      save_best_if_better
+      ret 1
+    end
+  end
+  put vp a get g_old0 0
+  put vn a get g_old1 0
+  put up b get g_old2 0
+  put un b get g_old3 0
+  ret 0
+end
+
+fn try_vflip_bp a ulong b ulong e ulong to ulong
+  mv = vec_match get vp a get vn a get vp b get vn b
+  if eq mv 0
+    ret 0
+  end
+  if eq tadd_s get up a get un a get up b get un b xor sub mv 1 e 0
+    ret 0
+  end
+  put g_sh0 0 get r_p 0
+  put g_sh1 0 get r_n 0
+  if eq tadd_s get wp b get wn b get wp a get wn a xor 1 e 0
+    ret 0
+  end
+  put g_sh2 0 get r_p 0
+  put g_sh3 0 get r_n 0
+  ow = add popcnt64 or get up a get un a popcnt64 or get wp b get wn b
+  nw = add popcnt64 or get g_sh0 0 get g_sh1 0 popcnt64 or get g_sh2 0 get g_sh3 0
+  if gt nw add ow 4
+    ret 0
+  end
+  put g_old0 0 get up a
+  put g_old1 0 get un a
+  put g_old2 0 get wp b
+  put g_old3 0 get wn b
+  put up a get g_sh0 0
+  put un a get g_sh1 0
+  put wp b get g_sh2 0
+  put wn b get g_sh3 0
+  lim = add get g_cur_u 0 get g_cur_w 0
+  nu = bp_eval_factor 0 lim
+  if lt nu lim
+    nw_c = bp_eval_factor 2 sub lim nu
+    if lt add nu nw_c lim
+      put g_cur_u 0 nu
+      put g_cur_w 0 nw_c
+      put g_flips 0 add get g_flips 0 1
+      save_best_if_better
+      ret 1
+    end
+  end
+  put up a get g_old0 0
+  put un a get g_old1 0
+  put wp b get g_old2 0
+  put wn b get g_old3 0
+  ret 0
+end
+
+fn try_uflip_bp a ulong b ulong e ulong to ulong
+  mu = vec_match get up a get un a get up b get un b
+  if eq mu 0
+    ret 0
+  end
+  if eq tadd_s get wp a get wn a get wp b get wn b xor sub mu 1 e 0
+    ret 0
+  end
+  put g_sh0 0 get r_p 0
+  put g_sh1 0 get r_n 0
+  if eq tadd_s get vp b get vn b get vp a get vn a xor 1 e 0
+    ret 0
+  end
+  put g_sh2 0 get r_p 0
+  put g_sh3 0 get r_n 0
+  ow = add popcnt64 or get wp a get wn a popcnt64 or get vp b get vn b
+  nw = add popcnt64 or get g_sh0 0 get g_sh1 0 popcnt64 or get g_sh2 0 get g_sh3 0
+  if gt nw add ow 4
+    ret 0
+  end
+  put g_old0 0 get wp a
+  put g_old1 0 get wn a
+  put g_old2 0 get vp b
+  put g_old3 0 get vn b
+  put wp a get g_sh0 0
+  put wn a get g_sh1 0
+  put vp b get g_sh2 0
+  put vn b get g_sh3 0
+  lim = add get g_cur_v 0 get g_cur_w 0
+  nv = bp_eval_factor 1 lim
+  if lt nv lim
+    nw_c = bp_eval_factor 2 sub lim nv
+    if lt add nv nw_c lim
+      put g_cur_v 0 nv
+      put g_cur_w 0 nw_c
+      put g_flips 0 add get g_flips 0 1
+      save_best_if_better
+      ret 1
+    end
+  end
+  put wp a get g_old0 0
+  put wn a get g_old1 0
+  put vp b get g_old2 0
+  put vn b get g_old3 0
+  ret 0
+end
+
+fn raw_flip_pair_e a ulong b ulong e ulong to ulong
+  mw = vec_match get wp a get wn a get wp b get wn b
+  if gt mw 0
+    if eq tadd_s get vp a get vn a get vp b get vn b xor sub mw 1 e 1
+      put g_sh0 0 get r_p 0
+      put g_sh1 0 get r_n 0
+      if eq tadd_s get up b get un b get up a get un a xor 1 e 1
+        put vp a get g_sh0 0
+        put vn a get g_sh1 0
+        put up b get r_p 0
+        put un b get r_n 0
+        ret 1
+      end
+    end
+  end
+  mv = vec_match get vp a get vn a get vp b get vn b
+  if gt mv 0
+    if eq tadd_s get up a get un a get up b get un b xor sub mv 1 e 1
+      put g_sh0 0 get r_p 0
+      put g_sh1 0 get r_n 0
+      if eq tadd_s get wp b get wn b get wp a get wn a xor 1 e 1
+        put up a get g_sh0 0
+        put un a get g_sh1 0
+        put wp b get r_p 0
+        put wn b get r_n 0
+        ret 1
+      end
+    end
+  end
+  mu = vec_match get up a get un a get up b get un b
+  if gt mu 0
+    if eq tadd_s get wp a get wn a get wp b get wn b xor sub mu 1 e 1
+      put g_sh0 0 get r_p 0
+      put g_sh1 0 get r_n 0
+      if eq tadd_s get vp b get vn b get vp a get vn a xor 1 e 1
+        put wp a get g_sh0 0
+        put wn a get g_sh1 0
+        put vp b get r_p 0
+        put vn b get r_n 0
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn raw_flip_pair a ulong b ulong to ulong
+  e0 = and rng_next 1
+  if eq raw_flip_pair_e a b e0 1
+    ret 1
+  end
+  ret raw_flip_pair_e a b xor e0 1
+end
+
+fn random_raw_flip_kick steps ulong to ulong
+  R = get g_r 0
+  done = ulong 0
+  for k ulong steps bound 16
+    for att ulong 128
+      a = rem rng_next R
+      b = rem rng_next R
+      if ne a b
+        if eq raw_flip_pair a b 1
+          done = add done 1
+          break
+        end
+      end
+    end
+  end
+  ret done
+end
+
+fn random_raw_shear_kick steps ulong to ulong
+  done = ulong 0
+  for k ulong steps bound 16
+    for att ulong 32
+      kind = rem rng_next 3
+      s = and rng_next 1
+      if eq kind 0
+        m = get g_m 0
+        i = rem rng_next m
+        j = rem rng_next m
+        if ne i j
+          if eq can_p_shear i j s 1
+            do_p_shear i j s
+            done = add done 1
+            break
+          end
+        end
+      end
+      if eq kind 1
+        n = get g_n 0
+        i = rem rng_next n
+        j = rem rng_next n
+        if ne i j
+          if eq can_q_shear i j s 1
+            do_q_shear i j s
+            done = add done 1
+            break
+          end
+        end
+      end
+      if eq kind 2
+        p = get g_p 0
+        i = rem rng_next p
+        j = rem rng_next p
+        if ne i j
+          if eq can_s_shear i j s 1
+            do_s_shear i j s
+            done = add done 1
+            break
+          end
+        end
+      end
+    end
+  end
+  ret done
+end
+
+fn exact_bp_flip_sweep to ulong
+  moved = ulong 0
+  R = get g_r 0
+  a0 = rem rng_next R
+  for ia ulong R bound 256
+    if ge elapsed_ms get g_tmax 0
+      ret moved
+    end
+    a = rem add a0 ia R
+    b0 = rem rng_next R
+    for ib ulong R bound 256
+      b = rem add b0 ib R
+      if ne a b
+        if eq try_wflip_bp a b 0 1
+          moved = add moved 1
+          continue
+        end
+        if eq try_wflip_bp a b 1 1
+          moved = add moved 1
+          continue
+        end
+        if eq try_vflip_bp a b 0 1
+          moved = add moved 1
+          continue
+        end
+        if eq try_vflip_bp a b 1 1
+          moved = add moved 1
+          continue
+        end
+        if eq try_uflip_bp a b 0 1
+          moved = add moved 1
+          continue
+        end
+        if eq try_uflip_bp a b 1 1
+          moved = add moved 1
+        end
+      end
+    end
+  end
+  ret moved
+end
+
+fn random_shear_kick_bp to ulong
+  kind = rem rng_next 3
+  s = and rng_next 1
+  if eq kind 0
+    m = get g_m 0
+    i = rem rng_next m
+    j = rem rng_next m
+    if ne i j
+      ret try_p_bp i j s 3
+    end
+    ret 0
+  end
+  if eq kind 1
+    n = get g_n 0
+    i = rem rng_next n
+    j = rem rng_next n
+    if ne i j
+      ret try_q_bp i j s 3
+    end
+    ret 0
+  end
+  p = get g_p 0
+  i = rem rng_next p
+  j = rem rng_next p
+  if ne i j
+    ret try_s_bp i j s 3
+  end
+  ret 0
+end
+
+note --- Input / Output ---
+
+fn load_fmm_stdin to ulong
+  read_all_stdin
+  if eq get ilen 0 0
+    ret 0
+  end
+  ring = next_u64
+  nu = next_u64
+  nv = next_u64
+  nw = next_u64
+  R = next_u64
+  if ne nu mul get g_m 0 get g_n 0
+    ret 0
+  end
+  if ne nv mul get g_n 0 get g_p 0
+    ret 0
+  end
+  if ne nw mul get g_m 0 get g_p 0
+    ret 0
+  end
+  if eq R 0
+    ret 0
+  end
+  if gt R MAX_R
+    ret 0
+  end
+  put g_ring 0 ring
+  put g_nu_dim 0 nu
+  put g_nv_dim 0 nv
+  put g_nw_dim 0 nw
+  put g_r 0 R
+  put g_orig_r 0 R
+  for r ulong R bound 256
+    p0 = next_u64
+    n0 = next_u64
+    p1 = next_u64
+    n1 = next_u64
+    p2 = next_u64
+    n2 = next_u64
+    put up r p0
+    put un r n0
+    put vp r p1
+    put vn r n1
+    put wp r p2
+    put wn r n2
+    put o_up r p0
+    put o_un r n0
+    put o_vp r p1
+    put o_vn r n1
+    put o_wp r p2
+    put o_wn r n2
+  end
+  ret 1
+end
+
+fn emit_best to void
+  ostr s_hdr
+  odec get g_best_r 0
+  ostr s_tot
+  odec get g_best_tot 0
+  ostr s_u
+  odec get g_best_u 0
+  ostr s_v
+  odec get g_best_v 0
+  ostr s_w
+  odec get g_best_w 0
+  ostr s_nnz
+  odec get g_best_nnz 0
+  ostr s_ev
+  odec get g_evals 0
+  ostr s_sh
+  odec get g_shears 0
+  ostr s_fl
+  odec get g_flips 0
+  ostr s_rd
+  odec get g_reds 0
+  ostr s_ms
+  odec elapsed_ms
+  ostr s_nl
+  odec get g_ring 0
+  ostr s_sp
+  odec get g_nu_dim 0
+  ostr s_sp
+  odec get g_nv_dim 0
+  ostr s_sp
+  odec get g_nw_dim 0
+  ostr s_sp
+  odec get g_best_r 0
+  ostr s_nl
+  R = get g_best_r 0
+  for r ulong R bound 256
+    odec get b_up r
+    ostr s_sp
+    odec get b_un r
+    ostr s_sp
+    odec get b_vp r
+    ostr s_sp
+    odec get b_vn r
+    ostr s_sp
+    odec get b_wp r
+    ostr s_sp
+    odec get b_wn r
+    ostr s_nl
+  end
+  oflush
+end
+
+fn main to int
+  put g_t0 0 monons
+  put g_m 0 parse_u64_arg 1 4
+  put g_n 0 parse_u64_arg 2 4
+  put g_p 0 parse_u64_arg 3 6
+  put g_rng 0 add parse_u64_arg 4 42 1
+  put g_tmax 0 parse_u64_arg 5 6000
+  if eq load_fmm_stdin 0
+    ostr s_err
+    oflush
+    ret 1
+  end
+  init_masks
+  put g_best_r 0 999999
+  put g_best_tot 0 999999
+  put g_best_nnz 0 999999999
+  put g_cur_u 0 bp_eval_factor 0 9999
+  put g_cur_v 0 bp_eval_factor 1 9999
+  put g_cur_w 0 bp_eval_factor 2 9999
+  save_best_if_better
+
+  note Phase 1: Exact-BP steepest descent on shears + flips
+  for it ulong 16
+    if ge elapsed_ms get g_tmax 0
+      break
+    end
+    m1 = exact_bp_shear_sweep 0
+    m2 = exact_bp_flip_sweep
+    if eq add m1 m2 0
+      break
+    end
+  end
+
+  note Phase 2: True Orbit-Flip Basin Hopping (unconstrained shear + flip kicks + exact-BP re-descent!)
+  for ep ulong 500
+    if ge elapsed_ms get g_tmax 0
+      break
+    end
+    load_best_to_cur
+    mode = rem ep 3
+    k1 = ulong 0
+    if eq mode 0
+      k1 = random_raw_shear_kick add 1 rem rng_next 4
+      k1 = add k1 random_raw_flip_kick add 1 rem rng_next 3
+    end
+    if eq mode 1
+      k1 = random_raw_flip_kick add 1 rem rng_next 5
+    end
+    if eq mode 2
+      k1 = random_raw_shear_kick add 2 rem rng_next 5
+    end
+    if gt k1 0
+      put g_cur_u 0 bp_eval_factor 0 9999
+      put g_cur_v 0 bp_eval_factor 1 9999
+      put g_cur_w 0 bp_eval_factor 2 9999
+      save_best_if_better
+      for it2 ulong 8
+        if ge elapsed_ms get g_tmax 0
+          break
+        end
+        m1 = exact_bp_shear_sweep 0
+        m2 = exact_bp_flip_sweep
+        if eq add m1 m2 0
+          break
+        end
+      end
+    end
+  end
+  emit_best
+  ret 0
+end

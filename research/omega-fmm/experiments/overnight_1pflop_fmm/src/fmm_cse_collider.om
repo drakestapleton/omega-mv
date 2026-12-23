@@ -1,0 +1,718 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/overnight_1pflop_fmm/src/fmm_cse_collider.om
+note Pure Seeded OM-2 Randomized Multi-Start Paar / Cancellation-Aware Linear-Circuit CSE Optimizer
+note Finds minimal straight-line addition DAGs for ternary matrices M in {-1, 0, +1}^{R x D}
+note (targeting live dronperminov/FastMatrixMultiplication docs/additions.md world records!).
+note Reads a ternary matrix from stdin:
+note   <nrows> <ncols>
+note   for each row r: <pos_lo> <pos_hi> <neg_lo> <neg_hi>   (supports up to 128 cols -> up to 256 cols after CSE!)
+note Actually supports up to 384 columns (6 x u64 words per pos/neg bitmask) so even R=180 + 200 fresh vars fits!
+note Zero C, zero gcc, zero CUDA, zero Python, zero Wolfram, zero heap allocation.
+note Usage: fmm_cse_collider <seed> <trials> <time_ms> < mat.cse > best_dag.cse
+
+const MAX_ROWS   ulong 192
+const MAX_COLS   ulong 384
+const MAX_FRESH  ulong 256
+const WDS        ulong 6
+const CELL_SZ    ulong 1152
+const IBUF_SZ    ulong 262144
+const OBUF_SZ    ulong 65536
+
+note Original matrix (read-only after load): nrows x WDS u64 words for pos and neg
+global orig_p    ulong 1152
+global orig_n    ulong 1152
+
+note Working matrix during one CSE trial
+global cur_p     ulong 1152
+global cur_n     ulong 1152
+
+note Current trial fresh DAG (fresh_a[k], fresh_b[k], fresh_s[k]: s=0 means +x_a+x_b, s=1 means +x_a-x_b)
+global tr_a      ulong 256
+global tr_b      ulong 256
+global tr_s      ulong 256
+global tr_nf     ulong 1
+
+note Best DAG found across all trials
+global best_a    ulong 256
+global best_b    ulong 256
+global best_s    ulong 256
+global best_nf   ulong 1
+global best_add  ulong 1
+global best_p    ulong 1152
+global best_n    ulong 1152
+
+note Top-K candidate pairs for randomized tie-breaking & temperature sampling
+global top_a     ulong 16
+global top_b     ulong 16
+global top_s     ulong 16
+global top_g     ulong 16
+global top_cnt   ulong 1
+
+note Column presence bitmasks across rows: col_p[c*3 + w], col_n[c*3 + w] (3 x u64 = 192 rows!)
+note THIS MAKES PAIRWISE OVERLAP POPCOUNT 6 CPU INSTRUCTIONS (3 u64 ANDs + POPCNT)!!
+global cp0       ulong 384
+global cp1       ulong 384
+global cp2       ulong 384
+global cn0       ulong 384
+global cn1       ulong 384
+global cn2       ulong 384
+global col_deg   ulong 384
+
+global g_nr      ulong 1
+global g_nc      ulong 1
+global g_cur_nc  ulong 1
+global g_rng     ulong 1
+global g_trials  ulong 1
+global g_tmax    ulong 1
+global g_done_tr ulong 1
+global g_t0      long  1
+global g_naive   ulong 1
+global g_best_g  ulong 1
+
+global ibuf      uchar 262144
+global ilen      ulong 1
+global ipos      ulong 1
+global obuf      uchar 65536
+global olen      ulong 1
+global argbuf    uchar 64
+global digbuf    ulong 32
+
+text s_hdr  "# FMM_OM2_CSE_COLLIDER nrows="
+text s_nc   " ncols="
+text s_nv   " naive="
+text s_red  " reduced="
+text s_fr   " fresh="
+text s_tr   " trials="
+text s_ms   " ms="
+text s_sp   " "
+text s_nl   "\n"
+text s_err  "# ERROR bad_cse_input\n"
+
+note --- I/O ---
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 64000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digbuf d
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  n = ulong nr
+  v = ulong 0
+  for i ulong n bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn read_all_stdin to void
+  tot = ulong 0
+  while lt tot 262140 bound 4096
+    remn = sub 262140 tot
+    if gt remn 4096
+      remn = ulong 4096
+    end
+    got = read 0 ibuf tot remn
+    if le got 0
+      break
+    end
+    tot = add tot ulong got
+  end
+  put ilen 0 tot
+  put ipos 0 0
+end
+
+fn next_u64 to ulong
+  n = get ilen 0
+  p = get ipos 0
+  while lt p n bound 262144
+    c = ulong get ibuf p
+    if eq c 35
+      while lt p n bound 4096
+        if eq ulong get ibuf p 10
+          break
+        end
+        p = add p 1
+      end
+    else
+      if ge c 48
+        if le c 57
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  v = ulong 0
+  while lt p n bound 32
+    c = ulong get ibuf p
+    if lt c 48
+      break
+    end
+    if gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  put ipos 0 p
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn popcnt64 x ulong to ulong
+  v = sub x and shr x 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  ret shr mul v 0x0101010101010101 56
+end
+
+fn elapsed_ms to ulong
+  dt = sub monons get g_t0 0
+  if le dt long 0
+    ret 0
+  end
+  ret ulong div dt long 1000000
+end
+
+note --- Bit-column representation helpers (192 rows = 3 x u64 per column) ---
+
+fn set_col_bit c ulong r ulong is_neg ulong to void
+  w = div r 64
+  b = shl ulong 1 rem r 64
+  if eq is_neg 0
+    if eq w 0
+      put cp0 c or get cp0 c b
+    else
+      if eq w 1
+        put cp1 c or get cp1 c b
+      else
+        put cp2 c or get cp2 c b
+      end
+    end
+  else
+    if eq w 0
+      put cn0 c or get cn0 c b
+    else
+      if eq w 1
+        put cn1 c or get cn1 c b
+      else
+        put cn2 c or get cn2 c b
+      end
+    end
+  end
+end
+
+fn set_row_bit r ulong c ulong is_neg ulong to void
+  o = add mul r WDS div c 64
+  b = shl ulong 1 rem c 64
+  if eq is_neg 0
+    put cur_p o or get cur_p o b
+  else
+    put cur_n o or get cur_n o b
+  end
+end
+
+fn clr_row_bit r ulong c ulong to void
+  o = add mul r WDS div c 64
+  nb = not shl ulong 1 rem c 64
+  put cur_p o and get cur_p o nb
+  put cur_n o and get cur_n o nb
+end
+
+fn update_col_deg c ulong to void
+  d = add popcnt64 or get cp0 c get cn0 c popcnt64 or get cp1 c get cn1 c
+  d = add d popcnt64 or get cp2 c get cn2 c
+  put col_deg c d
+end
+
+fn init_trial_from_orig to void
+  nr = get g_nr 0
+  nc = get g_nc 0
+  put g_cur_nc 0 nc
+  put tr_nf 0 0
+  for i ulong mul nr WDS bound 1152
+    put cur_p i get orig_p i
+    put cur_n i get orig_n i
+  end
+  for c ulong MAX_COLS bound 384
+    put cp0 c 0
+    put cp1 c 0
+    put cp2 c 0
+    put cn0 c 0
+    put cn1 c 0
+    put cn2 c 0
+    put col_deg c 0
+  end
+  for r ulong nr bound 192
+    for c ulong nc bound 384
+      o = add mul r WDS div c 64
+      b = shl ulong 1 rem c 64
+      if ne and get cur_p o b 0
+        set_col_bit c r 0
+      end
+      if ne and get cur_n o b 0
+        set_col_bit c r 1
+      end
+    end
+  end
+  for c ulong nc bound 384
+    update_col_deg c
+  end
+end
+
+fn count_cur_adds to ulong
+  nr = get g_nr 0
+  tot = get tr_nf 0
+  for r ulong nr bound 192
+    base = mul r WDS
+    nz = ulong 0
+    for w ulong WDS bound 6
+      nz = add nz popcnt64 or get cur_p add base w get cur_n add base w
+    end
+    if gt nz 1
+      tot = add tot sub nz 1
+    end
+  end
+  ret tot
+end
+
+fn save_best_trial adds ulong to void
+  put best_add 0 adds
+  nf = get tr_nf 0
+  put best_nf 0 nf
+  for k ulong nf bound 256
+    put best_a k get tr_a k
+    put best_b k get tr_b k
+    put best_s k get tr_s k
+  end
+  nr = get g_nr 0
+  for i ulong mul nr WDS bound 1152
+    put best_p i get cur_p i
+    put best_n i get cur_n i
+  end
+end
+
+note Exact count of rows matching (+a +b) or (-a -b) -> s=0, and (+a -b) or (-a +b) -> s=1
+fn pair_same_cnt a ulong b ulong to ulong
+  m0 = or and get cp0 a get cp0 b and get cn0 a get cn0 b
+  m1 = or and get cp1 a get cp1 b and get cn1 a get cn1 b
+  m2 = or and get cp2 a get cp2 b and get cn2 a get cn2 b
+  ret add add popcnt64 m0 popcnt64 m1 popcnt64 m2
+end
+
+fn pair_diff_cnt a ulong b ulong to ulong
+  m0 = or and get cp0 a get cn0 b and get cn0 a get cp0 b
+  m1 = or and get cp1 a get cn1 b and get cn1 a get cp1 b
+  m2 = or and get cp2 a get cn2 b and get cn2 a get cp2 b
+  ret add add popcnt64 m0 popcnt64 m1 popcnt64 m2
+end
+
+fn top_push a ulong b ulong s ulong g ulong to void
+  cnt = get top_cnt 0
+  if lt cnt 16
+    put top_a cnt a
+    put top_b cnt b
+    put top_s cnt s
+    put top_g cnt g
+    put top_cnt 0 add cnt 1
+    ret
+  end
+  min_i = ulong 0
+  min_g = get top_g 0
+  for k ulong 16
+    gk = get top_g k
+    if lt gk min_g
+      min_g = gk
+      min_i = k
+    end
+  end
+  if gt g min_g
+    put top_a min_i a
+    put top_b min_i b
+    put top_s min_i s
+    put top_g min_i g
+  else
+    if eq g min_g
+      if eq and rng_next 3 0
+        put top_a min_i a
+        put top_b min_i b
+        put top_s min_i s
+        put top_g min_i g
+      end
+    end
+  end
+end
+
+fn scan_best_pairs to ulong
+  nc = get g_cur_nc 0
+  put top_cnt 0 0
+  best_g = ulong 1
+  for a ulong nc bound 384
+    if lt get col_deg a 2
+      continue
+    end
+    b = add a 1
+    while lt b nc bound 384
+      if ge get col_deg b 2
+        g0 = pair_same_cnt a b
+        if ge g0 best_g
+          if gt g0 best_g
+            best_g = g0
+          end
+          if ge g0 2
+            top_push a b 0 g0
+          end
+        end
+        g1 = pair_diff_cnt a b
+        if ge g1 best_g
+          if gt g1 best_g
+            best_g = g1
+          end
+          if ge g1 2
+            top_push a b 1 g1
+          end
+        end
+      end
+      b = add b 1
+    end
+  end
+  put g_best_g 0 best_g
+  ret best_g
+end
+
+fn pick_from_top mode ulong to ulong
+  cnt = get top_cnt 0
+  if eq cnt 0
+    ret 0
+  end
+  bg = get g_best_g 0
+  floor_g = bg
+  if eq mode 1
+    if gt bg 2
+      floor_g = sub bg 1
+    end
+  end
+  if eq mode 2
+    if gt bg 3
+      floor_g = sub bg 2
+    else
+      floor_g = ulong 2
+    end
+  end
+  elig = ulong 0
+  for k ulong cnt bound 16
+    if ge get top_g k floor_g
+      elig = add elig 1
+    end
+  end
+  if eq elig 0
+    floor_g = ulong 2
+    elig = cnt
+  end
+  want = rem rng_next elig
+  seen = ulong 0
+  for k ulong cnt bound 16
+    if ge get top_g k floor_g
+      if eq seen want
+        ret k
+      end
+      seen = add seen 1
+    end
+  end
+  ret 0
+end
+
+fn get_col_sign c ulong r ulong to ulong
+  w = div r 64
+  bit = shl ulong 1 rem r 64
+  p = ulong 0
+  n = ulong 0
+  if eq w 0
+    p = and get cp0 c bit
+    n = and get cn0 c bit
+  else
+    if eq w 1
+      p = and get cp1 c bit
+      n = and get cn1 c bit
+    else
+      p = and get cp2 c bit
+      n = and get cn2 c bit
+    end
+  end
+  if ne p 0
+    ret 1
+  end
+  if ne n 0
+    ret 2
+  end
+  ret 0
+end
+
+fn clr_col_bit c ulong r ulong to void
+  w = div r 64
+  nb = not shl ulong 1 rem r 64
+  if eq w 0
+    put cp0 c and get cp0 c nb
+    put cn0 c and get cn0 c nb
+  else
+    if eq w 1
+      put cp1 c and get cp1 c nb
+      put cn1 c and get cn1 c nb
+    else
+      put cp2 c and get cp2 c nb
+      put cn2 c and get cn2 c nb
+    end
+  end
+end
+
+fn apply_cse_row r ulong a ulong b ulong s ulong nc ulong to void
+  sa = get_col_sign a r
+  if eq sa 0
+    ret
+  end
+  sb = get_col_sign b r
+  if eq sb 0
+    ret
+  end
+  out_neg = ulong 2
+  if eq s 0
+    if eq sa 1
+      if eq sb 1
+        out_neg = ulong 0
+      end
+    else
+      if eq sb 2
+        out_neg = ulong 1
+      end
+    end
+  else
+    if eq sa 1
+      if eq sb 2
+        out_neg = ulong 0
+      end
+    else
+      if eq sb 1
+        out_neg = ulong 1
+      end
+    end
+  end
+  if lt out_neg 2
+    clr_col_bit a r
+    clr_col_bit b r
+    clr_row_bit r a
+    clr_row_bit r b
+    set_col_bit nc r out_neg
+    set_row_bit r nc out_neg
+  end
+end
+
+note Apply CSE gate: new_col = x_a + x_b (s=0) or x_a - x_b (s=1)
+fn apply_cse_pair a ulong b ulong s ulong to void
+  nc = get g_cur_nc 0
+  nf = get tr_nf 0
+  put tr_a nf a
+  put tr_b nf b
+  put tr_s nf s
+  put tr_nf 0 add nf 1
+  put g_cur_nc 0 add nc 1
+  nr = get g_nr 0
+  for r ulong nr bound 192
+    apply_cse_row r a b s nc
+  end
+  update_col_deg a
+  update_col_deg b
+  update_col_deg nc
+end
+
+fn run_one_trial tr ulong to void
+  init_trial_from_orig
+  mode = rem tr 3
+  for step ulong MAX_FRESH bound 256
+    if ge get g_cur_nc 0 MAX_COLS
+      break
+    end
+    bg = scan_best_pairs
+    if lt bg 2
+      break
+    end
+    k = pick_from_top mode
+    apply_cse_pair get top_a k get top_b k get top_s k
+  end
+  adds = count_cur_adds
+  if lt adds get best_add 0
+    save_best_trial adds
+  end
+end
+
+fn load_matrix_stdin to ulong
+  read_all_stdin
+  if eq get ilen 0 0
+    ret 0
+  end
+  nr = next_u64
+  nc = next_u64
+  if eq nr 0
+    ret 0
+  end
+  if gt nr MAX_ROWS
+    ret 0
+  end
+  if gt nc MAX_COLS
+    ret 0
+  end
+  put g_nr 0 nr
+  put g_nc 0 nc
+  naive = ulong 0
+  for r ulong nr bound 192
+    base = mul r WDS
+    nz = ulong 0
+    for w ulong WDS bound 6
+      p = next_u64
+      n = next_u64
+      put orig_p add base w p
+      put orig_n add base w n
+      nz = add nz popcnt64 or p n
+    end
+    if gt nz 1
+      naive = add naive sub nz 1
+    end
+  end
+  put g_naive 0 naive
+  ret 1
+end
+
+fn emit_best_dag to void
+  ostr s_hdr
+  odec get g_nr 0
+  ostr s_nc
+  odec get g_nc 0
+  ostr s_nv
+  odec get g_naive 0
+  ostr s_red
+  odec get best_add 0
+  ostr s_fr
+  odec get best_nf 0
+  ostr s_tr
+  odec get g_done_tr 0
+  ostr s_ms
+  odec elapsed_ms
+  ostr s_nl
+  odec get g_nr 0
+  ostr s_sp
+  odec get g_nc 0
+  ostr s_sp
+  odec get best_nf 0
+  ostr s_sp
+  odec get best_add 0
+  ostr s_nl
+  nf = get best_nf 0
+  for k ulong nf bound 256
+    odec get best_a k
+    ostr s_sp
+    odec get best_b k
+    ostr s_sp
+    odec get best_s k
+    ostr s_nl
+  end
+  nr = get g_nr 0
+  for r ulong nr bound 192
+    base = mul r WDS
+    for w ulong WDS bound 6
+      if gt w 0
+        ostr s_sp
+      end
+      odec get best_p add base w
+      ostr s_sp
+      odec get best_n add base w
+    end
+    ostr s_nl
+  end
+  oflush
+end
+
+fn main to int
+  put g_t0 0 monons
+  put g_rng 0 add parse_u64_arg 1 42 1
+  put g_trials 0 parse_u64_arg 2 500
+  put g_tmax 0 parse_u64_arg 3 0
+  if eq load_matrix_stdin 0
+    ostr s_err
+    oflush
+    ret 1
+  end
+  put best_add 0 999999999
+  tr_max = get g_trials 0
+  tmax = get g_tmax 0
+  done = ulong 0
+  for tr ulong tr_max bound 100000
+    if gt tmax 0
+      if ge elapsed_ms tmax
+        break
+      end
+    end
+    run_one_trial tr
+    done = add done 1
+  end
+  put g_done_tr 0 done
+  emit_best_dag
+  ret 0
+end

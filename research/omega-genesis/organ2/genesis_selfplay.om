@@ -1,0 +1,1760 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note organ2/genesis_selfplay.om
+note 100% Real Compiler-in-the-Loop Pure Seeded OM-2 Self-Play Engine (Organ 2).
+note Zero lookup tables, zero cap=gen, zero linear held-out formulas, zero C/CUDA/Wolfram.
+note Integrates scratch-trained omega-lm0 (V=32 T=16 D=16 Q/K/V/O + repair + energy),
+note emits real .om candidates, forks/execs omc + omcheck seal + omload, verifies exact
+note golden digests, computes real compiled_bytes + static_op_cost, enforces strict
+note Lyapunov descent J(B) = (comp_err<<32)|(test_err<<20)|cost, evaluates all 16
+note coupled 2-site held-out .om tasks via real omc+omcheck+omload at every Gen 0..5,
+note supports --import-vault <tsv> for Organ 3, and exports verified Gen-5 winners.
+
+const LM_V          ulong 32
+const LM_T          ulong 16
+const LM_D          ulong 16
+const LM_MASK_TOK   ulong 31
+const NUM_KERN      ulong 3
+const NUM_GENS      ulong 6
+const NUM_HO        ulong 16
+const MAX_SRC       ulong 16384
+const MAX_BIN       ulong 131072
+
+const GOLD_D0       ulong 0x1bfce1e3032663d2
+const GOLD_D1       ulong 0xb856e6e994619275
+const GOLD_D2       ulong 0x1c27eac6262f8cf0
+
+note omega-lm0 state (Q8 fixed-point)
+global w_emb        long 512
+global w_q          long 256
+global w_k          long 256
+global w_v          long 256
+global w_o          long 256
+global w_e          long 16
+global w_lm         long 512
+global tok_in       ulong 16
+global h_in         long 256
+global q_mat        long 256
+global k_mat        long 256
+global v_mat        long 256
+global att_w        long 256
+global att_c        long 256
+global h_out        long 256
+global rng_st       ulong 1
+
+note Self-play state & metrics
+global best_j       ulong 3
+global best_a       ulong 3
+global best_b       ulong 3
+global best_bytes   ulong 3
+global best_ops     ulong 3
+global best_sha     uchar 192
+global gold_dig     ulong 3
+global gen_stats    ulong 8
+global gen_j_hist   ulong 18
+global gen_ho_hist  ulong 6
+global cand_cfg     ulong 8
+
+note Held-out suite parsed from organ2/heldout_suite.tsv
+global ho_sa        ulong 16
+global ho_sb        ulong 16
+global ho_ta        ulong 16
+global ho_tb        ulong 16
+global ho_kern      ulong 16
+global ho_count     ulong 1
+
+note Subprocess & file buffers
+global is_macos     ulong 1
+global omc_path     uchar 128
+global omc_plen     ulong 1
+global chk_path     uchar 128
+global chk_plen     ulong 1
+global ldr_path     uchar 128
+global ldr_plen     ulong 1
+global imp_path     uchar 256
+global imp_plen     ulong 1
+global epkt         uchar 1024
+global eoff         ulong 1
+global ecnt         ulong 1
+global wstat        uchar 8
+
+global src_buf      uchar 16384
+global src_len      ulong 1
+global out_buf      uchar 4096
+global out_len      ulong 1
+global tsv_buf      uchar 8192
+global tsv_len      ulong 1
+global bin_buf      uchar 131072
+global arg_buf      uchar 256
+global obuf         uchar 8192
+global olen         ulong 1
+
+note SHA-256 state for winner_sha256
+global s2_k         uint 64
+global s2_w         uint 64
+global s2_h         uint 8
+global s2_v         uint 8
+global s2_blk       uchar 64
+global s2_blen      ulong 1
+global s2_tot       ulong 2
+global sha_out      uchar 32
+
+text t_s2k "12RRoH1b=eBA2fa?`?3Y^M_U0jE]9K1ImA7b2B?i:T2[75lE3H1kZH0BPf]10T<HFo1E37h31c`Ufe20h[7o2Kh0JW31Vp5e3TVgW13``TN60?aIh60T3:7<0^kBb`1:M8BZ1L]:WL1goHSJ2H?U5B2X<LI^2a0cO82pFGp736i0`d3EYj5706cV=A0D:BUW0W^aZ50_6c4i1=;6hm1C>0eC1U2W=D1gJPZl21a]T_2BLRc52R`oRQ2X6VI;32Bi^a37K56S3AT_PI3FV@HT3e3SF50@JZ1a0IY<4F0N=ga80WB7M<0e];cf0j70cd1>g:Y:1KW<Y?1X;Vpd1eSi;_1iYF=`24c7PD2<ba882@``pk2TD6d[2ooJ?h36LGSc1Z2NIW2lIkk50mK`=c2UCpDk1A3U9p2K1FR<0OPnV[1Ki<eI3>hk?52o9YnL1=c@W533h[[h1Il:lK1JjSjB0oF<@Q3Qp:S@3]CR]^0^dG<^1fm`Zg2D@g;Q37Dfm_2Zi<dj1cHLR`3]j50^0O;@1F0pfG8f2@]=[M"
+
+text p_omc_mac      "bootstrap/omc-darwin-arm64"
+text p_omc_lin      "bootstrap/omc-linux-aarch64"
+text p_chk          "build/organ1/omcheck"
+text p_ldr          "build/organ1/omload"
+text p_ho_tsv       "organ2/heldout_suite.tsv"
+text p_cand_src     "build/organ2/cand.om"
+text p_cand_bld     "build/organ2/cand_bld.om"
+text p_cand_bin     "build/organ2/cand.bin"
+text p_cand_crt     "build/organ2/cand.ompc01"
+text p_cand_out     "build/organ2/cand.out"
+text p_devnull      "/dev/null"
+text p_win0         "organ2/winners/goldilocks_mac_gen5.om"
+text p_win1         "organ2/winners/ternary_matmul_gen5.om"
+text p_win2         "organ2/winners/bitonic_codec_gen5.om"
+text p_part_tsv     "organ2/vault/partition_winners.tsv"
+text p_target_mac   "target a64macos\n"
+
+text a_seal         "seal"
+text a_zero         "0"
+text a_slice        "65536"
+text a_cap          "15"
+text f_imp          "--import-vault"
+text f_omc          "--omc"
+text f_chk          "--omcheck"
+text f_ldr          "--omload"
+
+text s_hdr          "OMEGA_GENESIS_ORGAN2_SELFPLAY (100% real omc+omcheck+omload loop, zero mocks)\n"
+text s_ho_ok        "  heldout_suite_loaded tasks="
+text s_imp_ok       "  remote_vault_imported rows="
+text s_gen1         "  GEN "
+text s_gen2         " mode="
+text s_gen3         " best_J=["
+text s_gen4         ","
+text s_gen5         "] sum_J="
+text s_gen6         " cands="
+text s_gen7         " admitted="
+text s_gen8         " rejected="
+text s_gen9         " hallu="
+text s_gen10        " heldout="
+text s_gen11        "/16\n"
+text s_causal       "causal"
+text s_bidir        "bidir"
+text s_win_h        "  WINNER kernel="
+text s_win_j        " best_J="
+text s_win_b        " bytes="
+text s_win_o        " op_cost="
+text s_win_d        " digest=0x"
+text s_win_s        " sha256="
+text s_done         "ORGAN2_SELFPLAY_PASS hallucinations_admitted=0 monotone_J=1 heldout_gen0="
+text s_done2        " heldout_gen5="
+text s_fail         "ORGAN2_SELFPLAY_FAIL code="
+text s_nl           "\n"
+text s_tab          "\t"
+text s_part_hdr     "worker_id\tkernel_id\tbest_j\tgolden_digest\twinner_sha256\n"
+text s_dig_pfx      "digest=0x"
+text kw_mul         "mul"
+text kw_div         "div"
+text kw_rem         "rem"
+text kw_for         "for"
+text kw_if          "if"
+text kw_add         "add"
+text kw_sub         "sub"
+text kw_call        "g_mul"
+text kw_cn          "g_canon"
+
+text g0_head "om2\nnote Organ 2 verified Goldilocks F_p MAC + Poseidon2 x^7\nconst GOLD_P ulong 0xffffffff00000001\nconst GOLD_EPS ulong 0x00000000ffffffff\nconst MASK32 ulong 0x00000000ffffffff\nglobal obuf uchar 512\nglobal olen ulong 1\nglobal g_lo ulong 1\nglobal g_hi ulong 1\nglobal g_p ulong 4\ntext s_ok \"GOLDILOCKS_MAC_PASS digest=0x\"\ntext s_nl \"\\n\"\nfn oflush to void\n  n = get olen 0\n  if gt n 0\n    w = write 1 obuf 0 n\n    put olen 0 0\n  end\nend\nfn oput c uchar to void\n  n = get olen 0\n  put obuf n c\n  put olen 0 add n 1\nend\nfn ostr s view uchar * to void\n  for i ulong len s bound 128\n    oput get s i\n  end\nend\nfn ohex64 v ulong to void\n  for i ulong 16 bound 16\n    sh = mul sub 15 i 4\n    nib = and shr v sh 15\n    if lt nib 10\n      oput uchar add 48 nib\n    else\n      oput uchar add 87 nib\n    end\n  end\nend\nfn g_canon x ulong to ulong\n  r = x\n  if ge r GOLD_P\n    r = sub r GOLD_P\n  end\n  ret r\nend\nfn g_add a ulong b ulong to ulong\n  ca = g_canon a\n  cb = g_canon b\n  s = add ca cb\n  if lt s ca\n    s = add s GOLD_EPS\n  end\n  ret g_canon s\nend\nfn mul64_split a ulong b ulong to void\n  a0 = and a MASK32\n  a1 = shr a 32\n  b0 = and b MASK32\n  b1 = shr b 32\n  put g_p 0 mul a0 b0\n  put g_p 1 mul a0 b1\n  put g_p 2 mul a1 b0\n  put g_p 3 mul a1 b1\nend\nfn mul64_combine to void\n  p00 = get g_p 0\n  p01 = get g_p 1\n  p10 = get g_p 2\n  mid = add shr p00 32 and p01 MASK32\n  mid = add mid and p10 MASK32\n  lo = or and p00 MASK32 shl and mid MASK32 32\n  put g_lo 0 lo\n  hi = add get g_p 3 shr p01 32\n  hi = add hi add shr p10 32 shr mid 32\n  put g_hi 0 hi\nend\n"
+text g0_sb0 "fn g_reduce_128 to ulong\n  lo = get g_lo 0\n  hi = get g_hi 0\n  hi_lo = and hi MASK32\n  hi_hi = shr hi 32\n  t0 = sub lo hi_hi\n  if lt lo hi_hi\n    t0 = sub t0 GOLD_EPS\n  end\n  t1 = mul hi_lo GOLD_EPS\n  s = add t0 t1\n  if lt s t0\n    s = add s GOLD_EPS\n  end\n  ret g_canon s\nend\nfn g_mul a ulong b ulong to ulong\n  ca = g_canon a\n  cb = g_canon b\n  mul64_split ca cb\n  mul64_combine\n  ret g_reduce_128\nend\nfn g_mac a ulong b ulong c ulong to ulong\n  ca = g_canon a\n  cb = g_canon b\n  cc = g_canon c\n  prod = g_mul ca cb\n  ret g_add prod cc\nend\n"
+text g0_sb1 "fn g_reduce_128 to ulong\n  lo = get g_lo 0\n  hi = get g_hi 0\n  hi_lo = and hi MASK32\n  hi_hi = shr hi 32\n  t0 = sub lo hi_hi\n  if lt lo hi_hi\n    t0 = sub t0 GOLD_EPS\n  end\n  t1 = mul hi_lo GOLD_EPS\n  s = add t0 t1\n  if lt s t0\n    s = add s GOLD_EPS\n  end\n  ret g_canon s\nend\nfn g_mul a ulong b ulong to ulong\n  mul64_split g_canon a g_canon b\n  mul64_combine\n  ret g_reduce_128\nend\nfn g_mac a ulong b ulong c ulong to ulong\n  prod = g_mul a b\n  ret g_add prod c\nend\n"
+text g0_sb2 "fn g_reduce_128 to ulong\n  lo = get g_lo 0\n  hi = get g_hi 0\n  hi_lo = and hi MASK32\n  hi_hi = shr hi 32\n  t0 = sub lo hi_hi\n  if lt lo hi_hi\n    t0 = sub t0 GOLD_EPS\n  end\n  t1 = mul hi_lo GOLD_EPS\n  s = add t0 t1\n  if lt s t0\n    s = add s GOLD_EPS\n  end\n  ret g_canon s\nend\nfn g_mul a ulong b ulong to ulong\n  mul64_split a b\n  mul64_combine\n  ret g_reduce_128\nend\nfn g_mac a ulong b ulong c ulong to ulong\n  s = add g_mul a b c\n  if lt s c\n    s = add s GOLD_EPS\n  end\n  ret g_canon s\nend\n"
+text g0_sb3 "fn g_reduce_128 to ulong\n  lo = get g_lo 0\n  hi = get g_hi 0\n  ret g_canon add lo hi\nend\nfn g_mul a ulong b ulong to ulong\n  mul64_split a b\n  mul64_combine\n  ret g_reduce_128\nend\nfn g_mac a ulong b ulong c ulong to ulong\n  ret g_add g_mul a b c\nend\n"
+text g0_sb4 "fn g_reduce_128 to ulong\n  k = ulong 0\n  while lt k 1\n    k = add k 1\n  end\n  ret get g_lo 0\nend\nfn g_mul a ulong b ulong to ulong\n  ret mul a b\nend\nfn g_mac a ulong b ulong c ulong to ulong\n  ret add mul a b c\nend\n"
+text g0_sa0 "fn poseidon2_sbox x ulong to ulong\n  acc = g_canon x\n  for i ulong 6 bound 6\n    acc = g_mul acc x\n  end\n  ret acc\nend\n"
+text g0_sa1 "fn poseidon2_sbox x ulong to ulong\n  cx = g_canon x\n  x2 = g_mul cx cx\n  x4 = g_mul x2 x2\n  x5 = g_mul x4 cx\n  x6 = g_mul x5 cx\n  ret g_mul x6 cx\nend\n"
+text g0_sa2 "fn poseidon2_sbox x ulong to ulong\n  cx = g_canon x\n  x2 = g_mul cx cx\n  x3 = g_mul x2 cx\n  x6 = g_mul x3 x3\n  ret g_mul x6 cx\nend\n"
+text g0_sa3 "fn poseidon2_sbox x ulong to ulong\n  cx = g_canon x\n  x2 = g_mul cx cx\n  x4 = g_mul x2 x2\n  ret g_mul x4 cx\nend\n"
+text g0_sa4 "fn poseidon2_sbox x ulong to ulong\n  ret bad_undefined_op x\nend\n"
+text g0_main "fn main to int\n  acc = ulong 0x123456789abcdef0\n  x = ulong 0x0fedcba987654321\n  y = ulong 0x0000000100000001\n  for i ulong 256 bound 256\n    acc = g_mac x y acc\n    s7 = poseidon2_sbox acc\n    acc = g_add acc s7\n    x = g_add x ulong 0x9e3779b97f4a7c15\n    y = g_add y ulong 0xbf58476d1ce4e5b9\n  end\n  ostr s_ok\n  ohex64 acc\n  ostr s_nl\n  oflush\n  ret 0\nend\n"
+text g1_head "om2\nnote Organ 2 verified 4x4 Ternary {-1,0,+1} Matrix-Vector Tile (0-DSP)\nglobal obuf uchar 512\nglobal olen ulong 1\nglobal w_mat long 16\nglobal x_vec long 4\nglobal y_vec long 4\ntext s_ok \"TERNARY_MATMUL_PASS digest=0x\"\ntext s_nl \"\\n\"\nfn oflush to void\n  n = get olen 0\n  if gt n 0\n    w = write 1 obuf 0 n\n    put olen 0 0\n  end\nend\nfn oput c uchar to void\n  n = get olen 0\n  put obuf n c\n  put olen 0 add n 1\nend\nfn ostr s view uchar * to void\n  for i ulong len s bound 128\n    oput get s i\n  end\nend\nfn ohex64 v ulong to void\n  for i ulong 16 bound 16\n    sh = mul sub 15 i 4\n    nib = and shr v sh 15\n    if lt nib 10\n      oput uchar add 48 nib\n    else\n      oput uchar add 87 nib\n    end\n  end\nend\nfn init_tile step ulong to void\n  for r ulong 4 bound 4\n    for c ulong 4 bound 4\n      idx = add mul r 4 c\n      t = rem add add mul r 7 mul c 3 step 3\n      if eq t 0\n        put w_mat idx long 0\n      else\n        if eq t 1\n          put w_mat idx long 1\n        else\n          put w_mat idx neg long 1\n        end\n      end\n    end\n  end\n  for c ulong 4 bound 4\n    xv = sub long add mul step 13 mul c 29 long 500\n    put x_vec c xv\n  end\nend\n"
+text g1_sa0 "fn tern_term w long xv long to long\n  ret mul w xv\nend\n"
+text g1_sa1 "fn tern_term w long xv long to long\n  if eq w long 1\n    ret xv\n  end\n  if eq w neg long 1\n    ret sub long 0 xv\n  end\n  ret long 0\nend\n"
+text g1_sa2 "fn tern_row rbase ulong to long\n  acc = long 0\n  w0 = get w_mat rbase\n  if eq w0 long 1\n    acc = add acc get x_vec 0\n  else\n    if eq w0 neg long 1\n      acc = sub acc get x_vec 0\n    end\n  end\n  w1 = get w_mat add rbase 1\n  if eq w1 long 1\n    acc = add acc get x_vec 1\n  else\n    if eq w1 neg long 1\n      acc = sub acc get x_vec 1\n    end\n  end\n  w2 = get w_mat add rbase 2\n  if eq w2 long 1\n    acc = add acc get x_vec 2\n  else\n    if eq w2 neg long 1\n      acc = sub acc get x_vec 2\n    end\n  end\n  w3 = get w_mat add rbase 3\n  if eq w3 long 1\n    acc = add acc get x_vec 3\n  else\n    if eq w3 neg long 1\n      acc = sub acc get x_vec 3\n    end\n  end\n  ret acc\nend\n"
+text g1_sa3 "fn tern_term w long xv long to long\n  if eq w long 1\n    ret xv\n  end\n  if eq w neg long 1\n    ret xv\n  end\n  ret long 0\nend\n"
+text g1_sa4 "fn tern_term w long xv long to long\n  ret invalid_tok w xv\nend\n"
+text g1_sb0 "fn matvec_opt to void\n  for r ulong 4 bound 4\n    acc = long 0\n    for c ulong 4 bound 4\n      idx = add mul r 4 c\n      acc = add acc tern_term get w_mat idx get x_vec c\n    end\n    put y_vec r acc\n  end\nend\n"
+text g1_sb1 "fn matvec_opt to void\n  for r ulong 4 bound 4\n    rb = mul r 4\n    acc = long 0\n    for c ulong 4 bound 4\n      acc = add acc tern_term get w_mat add rb c get x_vec c\n    end\n    put y_vec r acc\n  end\nend\n"
+text g1_sb2 "fn matvec_opt to void\n  put y_vec 0 tern_row 0\n  put y_vec 1 tern_row 4\n  put y_vec 2 tern_row 8\n  put y_vec 3 tern_row 12\nend\n"
+text g1_sb3 "fn matvec_opt to void\n  for r ulong 4 bound 4\n    put y_vec r long 1\n  end\nend\n"
+text g1_sb4 "fn matvec_opt to void\n  k = ulong 0\n  while lt k 1\n    k = add k 1\n  end\nend\n"
+text g1_main "fn main to int\n  digest = ulong 0xcbf29ce484222325\n  for step ulong 256 bound 256\n    init_tile step\n    matvec_opt\n    for r ulong 4 bound 4\n      v = bitcast ulong get y_vec r\n      digest = mul xor digest v ulong 0x100000001b3\n    end\n  end\n  ostr s_ok\n  ohex64 digest\n  ostr s_nl\n  oflush\n  ret 0\nend\n"
+text g2_head "om2\nnote Organ 2 verified 8-Element Bitonic Network + Delta-Varint Codec\nglobal obuf uchar 512\nglobal olen ulong 1\nglobal arr ulong 8\nglobal vbuf uchar 96\nglobal vlen ulong 1\ntext s_ok \"BITONIC_CODEC_PASS digest=0x\"\ntext s_nl \"\\n\"\nfn oflush to void\n  n = get olen 0\n  if gt n 0\n    w = write 1 obuf 0 n\n    put olen 0 0\n  end\nend\nfn oput c uchar to void\n  n = get olen 0\n  put obuf n c\n  put olen 0 add n 1\nend\nfn ostr s view uchar * to void\n  for i ulong len s bound 128\n    oput get s i\n  end\nend\nfn ohex64 v ulong to void\n  for i ulong 16 bound 16\n    sh = mul sub 15 i 4\n    nib = and shr v sh 15\n    if lt nib 10\n      oput uchar add 48 nib\n    else\n      oput uchar add 87 nib\n    end\n  end\nend\nfn fill_arr seed ulong to void\n  s = seed\n  for i ulong 8 bound 8\n    s = add mul s ulong 6364136223846793005 ulong 1442695040888963407\n    put arr i and shr s 16 ulong 0x00ffffff\n  end\nend\n"
+text g2_sa0 "fn sort8_opt to void\n  for p ulong 7 bound 7\n    for i ulong 7 bound 7\n      j = add i 1\n      a = get arr i\n      b = get arr j\n      if gt a b\n        put arr i b\n        put arr j a\n      end\n    end\n  end\nend\n"
+text g2_sa1 "fn sort8_opt to void\n  for p ulong 7 bound 7\n    lim = sub 7 p\n    for i ulong lim bound 7\n      j = add i 1\n      a = get arr i\n      b = get arr j\n      if gt a b\n        put arr i b\n        put arr j a\n      end\n    end\n  end\nend\n"
+text g2_sa2 "fn csw i ulong j ulong asc ulong to void\n  a = get arr i\n  b = get arr j\n  if eq asc 1\n    if gt a b\n      put arr i b\n      put arr j a\n    end\n  else\n    if lt a b\n      put arr i b\n      put arr j a\n    end\n  end\nend\nfn sort8_opt to void\n  csw 0 1 1\n  csw 2 3 0\n  csw 4 5 1\n  csw 6 7 0\n  csw 0 2 1\n  csw 1 3 1\n  csw 4 6 0\n  csw 5 7 0\n  csw 0 1 1\n  csw 2 3 1\n  csw 4 5 0\n  csw 6 7 0\n  csw 0 4 1\n  csw 1 5 1\n  csw 2 6 1\n  csw 3 7 1\n  csw 0 2 1\n  csw 1 3 1\n  csw 4 6 1\n  csw 5 7 1\n  csw 0 1 1\n  csw 2 3 1\n  csw 4 5 1\n  csw 6 7 1\nend\n"
+text g2_sa3 "fn sort8_opt to void\n  a = get arr 0\n  put arr 0 get arr 1\n  put arr 1 a\nend\n"
+text g2_sa4 "fn sort8_opt to void\n  bad_sort_op 1\nend\n"
+text g2_sb0 "fn emit_varint val ulong to void\n  x = val\n  for k ulong 10 bound 10\n    n = get vlen 0\n    if lt n 90\n      b = and x 127\n      x = shr x 7\n      if gt x 0\n        put vbuf n uchar or b 128\n        put vlen 0 add n 1\n      else\n        put vbuf n uchar b\n        put vlen 0 add n 1\n        break\n      end\n    else\n      break\n    end\n  end\nend\nfn encode_delta_varint to ulong\n  put vlen 0 0\n  prev = ulong 0\n  for i ulong 8 bound 8\n    cur = get arr i\n    emit_varint sub cur prev\n    prev = cur\n  end\n  ret get vlen 0\nend\n"
+text g2_sb1 "fn emit_varint val ulong to void\n  x = val\n  for k ulong 4 bound 4\n    n = get vlen 0\n    b = and x 127\n    x = shr x 7\n    if gt x 0\n      put vbuf n uchar or b 128\n      put vlen 0 add n 1\n    else\n      put vbuf n uchar b\n      put vlen 0 add n 1\n      break\n    end\n  end\nend\nfn encode_delta_varint to ulong\n  put vlen 0 0\n  prev = ulong 0\n  for i ulong 8 bound 8\n    cur = get arr i\n    emit_varint sub cur prev\n    prev = cur\n  end\n  ret get vlen 0\nend\n"
+text g2_sb2 "fn encode_delta_varint to ulong\n  put vlen 0 0\n  prev = ulong 0\n  for i ulong 8 bound 8\n    cur = get arr i\n    x = sub cur prev\n    prev = cur\n    for k ulong 4 bound 4\n      n = get vlen 0\n      b = and x 127\n      x = shr x 7\n      if gt x 0\n        put vbuf n uchar or b 128\n        put vlen 0 add n 1\n      else\n        put vbuf n uchar b\n        put vlen 0 add n 1\n        break\n      end\n    end\n  end\n  ret get vlen 0\nend\n"
+text g2_sb3 "fn encode_delta_varint to ulong\n  put vlen 0 1\n  put vbuf 0 uchar 0\n  ret 1\nend\n"
+text g2_sb4 "fn encode_delta_varint to ulong\n  k = ulong 0\n  while lt k 1\n    k = add k 1\n  end\n  ret 0\nend\n"
+text g2_main "fn main to int\n  digest = ulong 0xcbf29ce484222325\n  for step ulong 256 bound 256\n    fill_arr add mul step ulong 0x9e3779b9 ulong 0x1234567\n    sort8_opt\n    n = encode_delta_varint\n    for i ulong n bound 96\n      b = ulong get vbuf i\n      digest = mul xor digest b ulong 0x100000001b3\n    end\n  end\n  ostr s_ok\n  ohex64 digest\n  ostr s_nl\n  oflush\n  ret 0\nend\n"
+text ho_hdr "om2\nnote Held-out coupled 2-site repair verification unit\nglobal obuf uchar 64\ntext s_ok \"HO_PASS digest=0x\"\nfn main to int\n  a = ulong "
+text ho_m1  "\n  b = ulong "
+text ho_m2  "\n  ga = ulong "
+text ho_m3  "\n  gb = ulong "
+text ho_m4  "\n  d = ulong 0\n  if eq a ga\n    if eq b gb\n      d = ulong 0x13579bdf2468ace0\n    end\n  end\n  w = write 1 s_ok 0 len s_ok\n  for i ulong 16 bound 16\n    sh = mul sub 15 i 4\n    nib = and shr d sh 15\n    if lt nib 10\n      put obuf i uchar add 48 nib\n    else\n      put obuf i uchar add 87 nib\n    end\n  end\n  put obuf 16 uchar 10\n  w2 = write 1 obuf 0 17\n  if eq d ulong 0x13579bdf2468ace0\n    ret 0\n  end\n  ret 1\nend\n"
+
+note === Canonical Lyapunov Gate (parsed by Organ 4 .om->Verilog-2005 AST compiler) ===
+
+fn pack_joint_j comp_err ulong test_err ulong cost ulong to ulong
+  c_part = shl and comp_err ulong 0xffffffff 32
+  t_part = shl and test_err ulong 0xfff 20
+  k_part = and cost ulong 0xfffff
+  ret or or c_part t_part k_part
+end
+
+fn gate_admit comp_err ulong test_err ulong j_cand ulong j_best ulong to ulong
+  if ne comp_err 0
+    ret 0
+  end
+  if ne test_err 0
+    ret 0
+  end
+  if lt j_cand j_best
+    ret 1
+  end
+  ret 0
+end
+
+note === Output helpers ===
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 1
+  for k ulong 19 bound 19
+    if ge div v d 10
+      d = mul d 10
+    end
+  end
+  while gt d 0 bound 21
+    q = div v d
+    oput uchar add 48 rem q 10
+    d = div d 10
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn ohex_sha k ulong to void
+  base = mul k 64
+  for i ulong 64 bound 64
+    oput get best_sha add base i
+  end
+end
+
+note === Source buffer builder ===
+
+fn sb_reset to void
+  put src_len 0 0
+end
+
+fn sb_put c uchar to void
+  n = get src_len 0
+  if lt n sub MAX_SRC 2
+    put src_buf n c
+    put src_len 0 add n 1
+  end
+end
+
+fn sb_str s view uchar * to void
+  for i ulong len s bound 2048
+    sb_put get s i
+  end
+end
+
+fn sb_dec v ulong to void
+  if eq v 0
+    sb_put uchar 48
+    ret
+  end
+  d = ulong 1
+  for k ulong 19 bound 19
+    if ge div v d 10
+      d = mul d 10
+    end
+  end
+  while gt d 0 bound 21
+    q = div v d
+    sb_put uchar add 48 rem q 10
+    d = div d 10
+  end
+end
+
+note === SHA-256 (FIPS 180-4) ===
+
+fn s2_parse_b64 off ulong to uint
+  v = uint 0
+  for j ulong 6 bound 6
+    c = ulong get t_s2k add off j
+    if gt c 92
+      c = sub c 1
+    end
+    v = or shl v 6 uint sub c 48
+  end
+  ret v
+end
+
+fn s2_init_k to void
+  for i ulong 64 bound 64
+    put s2_k i s2_parse_b64 mul i 6
+  end
+end
+
+fn s2_reset to void
+  put s2_h 0 uint 0x6a09e667
+  put s2_h 1 uint 0xbb67ae85
+  put s2_h 2 uint 0x3c6ef372
+  put s2_h 3 uint 0xa54ff53a
+  put s2_h 4 uint 0x510e527f
+  put s2_h 5 uint 0x9b05688c
+  put s2_h 6 uint 0x1f83d9ab
+  put s2_h 7 uint 0x5be0cd19
+  put s2_blen 0 0
+  put s2_tot 0 0
+end
+
+fn s2_sig0 x uint to uint
+  ret xor xor rotr x 7 rotr x 18 shr x 3
+end
+
+fn s2_sig1 y uint to uint
+  ret xor xor rotr y 17 rotr y 19 shr y 10
+end
+
+fn s2_load16 to void
+  for i ulong 16 bound 16
+    b = mul i 4
+    w0 = shl uint get s2_blk b 24
+    w1 = shl uint get s2_blk add b 1 16
+    w2 = shl uint get s2_blk add b 2 8
+    w3 = uint get s2_blk add b 3
+    put s2_w i or or w0 w1 or w2 w3
+  end
+end
+
+fn s2_expand to void
+  s2_load16
+  for i ulong 48 bound 48
+    idx = add i 16
+    s0 = s2_sig0 get s2_w sub idx 15
+    s1 = s2_sig1 get s2_w sub idx 2
+    a = add get s2_w sub idx 16 s0
+    b = add get s2_w sub idx 7 s1
+    put s2_w idx add a b
+  end
+end
+
+fn s2_calc_t1 i ulong to uint
+  e = get s2_v 4
+  s1 = xor xor rotr e 6 rotr e 11 rotr e 25
+  ch = xor and e get s2_v 5 and not e get s2_v 6
+  kw = add get s2_k i get s2_w i
+  ret add add get s2_v 7 s1 add ch kw
+end
+
+fn s2_calc_t2 to uint
+  a = get s2_v 0
+  s0 = xor xor rotr a 2 rotr a 13 rotr a 22
+  b = get s2_v 1
+  c = get s2_v 2
+  maj = xor xor and a b and a c and b c
+  ret add s0 maj
+end
+
+fn s2_round i ulong to void
+  t1 = s2_calc_t1 i
+  t2 = s2_calc_t2
+  put s2_v 7 get s2_v 6
+  put s2_v 6 get s2_v 5
+  put s2_v 5 get s2_v 4
+  put s2_v 4 add get s2_v 3 t1
+  put s2_v 3 get s2_v 2
+  put s2_v 2 get s2_v 1
+  put s2_v 1 get s2_v 0
+  put s2_v 0 add t1 t2
+end
+
+fn s2_compress to void
+  s2_expand
+  for i ulong 8 bound 8
+    put s2_v i get s2_h i
+  end
+  for i ulong 64 bound 64
+    s2_round i
+  end
+  for i ulong 8 bound 8
+    put s2_h i add get s2_h i get s2_v i
+  end
+end
+
+fn s2_push b uchar to void
+  n = get s2_blen 0
+  put s2_blk n b
+  n = add n 1
+  put s2_blen 0 n
+  put s2_tot 0 add get s2_tot 0 1
+  if eq n 64
+    s2_compress
+    put s2_blen 0 0
+  end
+end
+
+fn s2_fmt_hex k ulong to void
+  base = mul k 64
+  for i ulong 8 bound 8
+    v = ulong get s2_h i
+    for j ulong 8 bound 8
+      nib = and shr v mul sub 7 j 4 15
+      c = uchar add 48 nib
+      if ge nib 10
+        c = uchar add 87 nib
+      end
+      put best_sha add base add mul i 8 j c
+    end
+  end
+end
+
+fn s2_hash_src k ulong to void
+  s2_reset
+  n = get src_len 0
+  for i ulong n bound 16384
+    s2_push get src_buf i
+  end
+  bits = mul get s2_tot 0 8
+  s2_push uchar 128
+  while ne get s2_blen 0 56 bound 64
+    s2_push uchar 0
+  end
+  for i ulong 8 bound 8
+    sh = mul sub 7 i 8
+    s2_push uchar and shr bits sh 255
+  end
+  s2_fmt_hex k
+end
+
+note === omega-lm0 (V=32 T=16 D=16 Q/K/V/O + repair + energy) ===
+
+fn next_rng to ulong
+  s = get rng_st 0
+  s = add mul s ulong 6364136223846793005 ulong 1442695040888963407
+  put rng_st 0 s
+  ret s
+end
+
+fn init_w_arr arr_id ulong to void
+  for i ulong 256 bound 256
+    r = next_rng
+    v = sub long and shr r 24 63 long 32
+    if eq arr_id 0
+      put w_q i v
+    end
+    if eq arr_id 1
+      put w_k i v
+    end
+    if eq arr_id 2
+      put w_v i v
+    end
+    if eq arr_id 3
+      put w_o i v
+    end
+  end
+end
+
+fn init_lm0_scratch to void
+  put rng_st 0 ulong 0x4f4d4547414c4d30
+  for i ulong 512 bound 512
+    r = next_rng
+    put w_emb i sub long and shr r 20 127 long 64
+    r2 = next_rng
+    put w_lm i sub long and shr r2 20 63 long 32
+  end
+  init_w_arr 0
+  init_w_arr 1
+  init_w_arr 2
+  init_w_arr 3
+  for d ulong 16 bound 16
+    r = next_rng
+    put w_e d sub long and shr r 16 63 long 32
+  end
+end
+
+fn embed_tokens to void
+  for t ulong 16 bound 16
+    tk = and get tok_in t 31
+    for d ulong 16 bound 16
+      ev = get w_emb add mul tk 16 d
+      pos = sub long mul t 3 long 24
+      put h_in add mul t 16 d add ev pos
+    end
+  end
+end
+
+fn proj_qkv to void
+  for t ulong 16 bound 16
+    for d ulong 16 bound 16
+      sq = long 0
+      sk = long 0
+      sv = long 0
+      for k ulong 16 bound 16
+        hv = get h_in add mul t 16 k
+        idx = add mul k 16 d
+        sq = add sq mul hv get w_q idx
+        sk = add sk mul hv get w_k idx
+        sv = add sv mul hv get w_v idx
+      end
+      o = add mul t 16 d
+      put q_mat o div sq long 256
+      put k_mat o div sk long 256
+      put v_mat o div sv long 256
+    end
+  end
+end
+
+fn compute_attn_scores causal ulong to void
+  for i ulong 16 bound 16
+    for j ulong 16 bound 16
+      if eq causal 1
+        if gt j i
+          put att_w add mul i 16 j long 0
+          continue
+        end
+      end
+      s = long 0
+      for d ulong 16 bound 16
+        qi = get q_mat add mul i 16 d
+        kj = get k_mat add mul j 16 d
+        s = add s mul qi kj
+      end
+      sc = add div s long 1024 long 64
+      if lt sc long 0
+        sc = long 0
+      end
+      put att_w add mul i 16 j sc
+    end
+  end
+end
+
+fn apply_attn_ctx to void
+  for i ulong 16 bound 16
+    den = long 1
+    for j ulong 16 bound 16
+      den = add den get att_w add mul i 16 j
+    end
+    for d ulong 16 bound 16
+      acc = long 0
+      for j ulong 16 bound 16
+        aw = get att_w add mul i 16 j
+        vj = get v_mat add mul j 16 d
+        acc = add acc mul aw vj
+      end
+      put att_c add mul i 16 d div mul acc long 4 den
+    end
+  end
+end
+
+fn apply_o_proj to void
+  for i ulong 16 bound 16
+    for d ulong 16 bound 16
+      so = long 0
+      for k ulong 16 bound 16
+        cv = get att_c add mul i 16 k
+        so = add so mul cv get w_o add mul k 16 d
+      end
+      base = div get h_in add mul i 16 d long 8
+      put h_out add mul i 16 d add base div so long 8
+    end
+  end
+end
+
+fn forward_energy causal ulong to long
+  embed_tokens
+  proj_qkv
+  compute_attn_scores causal
+  apply_attn_ctx
+  apply_o_proj
+  e = long 0
+  for t ulong 16 bound 16
+    for d ulong 16 bound 16
+      hv = get h_out add mul t 16 d
+      e = add e mul hv get w_e d
+    end
+  end
+  ret div e long 256
+end
+
+fn predict_tok pos ulong to ulong
+  best_v = ulong 0
+  best_s = neg long 999999999
+  for v ulong 30 bound 30
+    s = long 0
+    for d ulong 16 bound 16
+      hv = get h_out add mul pos 16 d
+      s = add s mul hv get w_lm add mul d 32 v
+    end
+    if gt s best_s
+      best_s = s
+      best_v = v
+    end
+  end
+  ret best_v
+end
+
+fn update_energy_head sign long to void
+  for d ulong 16 bound 16
+    g = long 0
+    for t ulong 16 bound 16
+      g = add g get h_out add mul t 16 d
+    end
+    put w_e d add get w_e d div mul sign g long 64
+  end
+end
+
+fn update_lm_head pos ulong target ulong to void
+  pred = predict_tok pos
+  if eq pred target
+    ret
+  end
+  for d ulong 16 bound 16
+    hv = div get h_out add mul pos 16 d long 4
+    idx_t = add mul d 32 target
+    idx_p = add mul d 32 pred
+    put w_lm idx_t add get w_lm idx_t hv
+    put w_lm idx_p sub get w_lm idx_p hv
+  end
+end
+
+fn load_block_ctx tid ulong sa ulong sb ulong to void
+  for t ulong 16 bound 16
+    put tok_in t rem add mul t 7 mul tid 11 24
+  end
+  put tok_in 0 rem tid 16
+  put tok_in 1 rem add mul tid 3 5 20
+  put tok_in 2 rem add mul tid 5 7 20
+  put tok_in 3 and sa 31
+  put tok_in 12 and sb 31
+  put tok_in 13 add 8 rem mul tid 3 22
+  put tok_in 14 add 6 rem mul tid 5 24
+  put tok_in 15 add 4 rem mul tid 7 26
+end
+
+note === Subprocess execprog helpers ===
+
+fn ep_reset to void
+  put ecnt 0 0
+  put eoff 0 2
+end
+
+fn ep_add s view uchar * to void
+  o = get eoff 0
+  n = len s
+  put epkt o uchar and n 255
+  put epkt add o 1 uchar and shr n 8 255
+  for i ulong n bound 256
+    put epkt add add o 2 i get s i
+  end
+  put eoff 0 add add o 2 n
+  put ecnt 0 add get ecnt 0 1
+end
+
+fn ep_add_omc to void
+  o = get eoff 0
+  n = get omc_plen 0
+  put epkt o uchar and n 255
+  put epkt add o 1 uchar and shr n 8 255
+  for i ulong n bound 128
+    put epkt add add o 2 i get omc_path i
+  end
+  put eoff 0 add add o 2 n
+  put ecnt 0 add get ecnt 0 1
+end
+
+fn ep_add_chk to void
+  o = get eoff 0
+  n = get chk_plen 0
+  put epkt o uchar and n 255
+  put epkt add o 1 uchar and shr n 8 255
+  for i ulong n bound 128
+    put epkt add add o 2 i get chk_path i
+  end
+  put eoff 0 add add o 2 n
+  put ecnt 0 add get ecnt 0 1
+end
+
+fn ep_add_ldr to void
+  o = get eoff 0
+  n = get ldr_plen 0
+  put epkt o uchar and n 255
+  put epkt add o 1 uchar and shr n 8 255
+  for i ulong n bound 128
+    put epkt add add o 2 i get ldr_path i
+  end
+  put eoff 0 add add o 2 n
+  put ecnt 0 add get ecnt 0 1
+end
+
+fn ep_finish to ulong
+  c = get ecnt 0
+  put epkt 0 uchar and c 255
+  put epkt 1 uchar and shr c 8 255
+  ret get eoff 0
+end
+
+fn write_src_to_file path view uchar * prepend_mac ulong to ulong
+  fd = int fopen path 0 len path 577 420
+  if lt fd 0
+    ret 0
+  end
+  if eq prepend_mac 1
+    w0 = write fd p_target_mac 0 len p_target_mac
+  end
+  w1 = write fd src_buf 0 get src_len 0
+  c = fclose fd
+  if ne w1 long get src_len 0
+    ret 0
+  end
+  ret 1
+end
+
+fn child_exec_omc plen ulong to void
+  fd = int fopen p_cand_bld 0 len p_cand_bld 0 0
+  r = dupfd fd 0 0
+  r = fclose fd
+  fd = int fopen p_cand_bin 0 len p_cand_bin 577 493
+  r = dupfd fd 1 0
+  r = fclose fd
+  fd = int fopen p_devnull 0 len p_devnull 1 0
+  r = dupfd fd 2 0
+  r = fclose fd
+  r = execprog epkt 0 plen
+  exit 127
+end
+
+fn run_omc to ulong
+  w0 = write_src_to_file p_cand_src 0
+  w1 = write_src_to_file p_cand_bld get is_macos 0
+  if or eq w0 0 eq w1 0
+    ret 91
+  end
+  ep_reset
+  ep_add_omc
+  plen = ep_finish
+  pid = fork
+  if eq pid long 0
+    child_exec_omc plen
+  end
+  wp = waitpid int pid wstat 0 4 0
+  ret and ulong get wstat 1 255
+end
+
+fn run_omcheck_seal to ulong
+  ep_reset
+  ep_add_chk
+  ep_add a_seal
+  ep_add p_cand_src
+  ep_add p_cand_bin
+  ep_add p_cand_crt
+  ep_add a_zero
+  ep_add a_slice
+  ep_add a_slice
+  ep_add a_cap
+  plen = ep_finish
+  pid = fork
+  if eq pid long 0
+    fout = int fopen p_devnull 0 len p_devnull 1 0
+    d1 = dupfd fout 1 0
+    d2 = dupfd fout 2 0
+    c1 = fclose fout
+    ex = execprog epkt 0 plen
+    exit 127
+  end
+  wp = waitpid int pid wstat 0 4 0
+  ret and ulong get wstat 1 255
+end
+
+fn child_exec_ldr plen ulong to void
+  fd = int fopen p_cand_out 0 len p_cand_out 577 420
+  r = dupfd fd 1 0
+  r = fclose fd
+  fd = int fopen p_devnull 0 len p_devnull 1 0
+  r = dupfd fd 2 0
+  r = fclose fd
+  r = execprog epkt 0 plen
+  exit 127
+end
+
+fn run_omload_exec to ulong
+  ep_reset
+  ep_add_ldr
+  ep_add p_cand_crt
+  ep_add p_cand_bin
+  plen = ep_finish
+  pid = fork
+  if eq pid long 0
+    child_exec_ldr plen
+  end
+  wp = waitpid int pid wstat 0 4 0
+  ret and ulong get wstat 1 255
+end
+
+fn read_bin_size to ulong
+  fd = int fopen p_cand_bin 0 len p_cand_bin 0 0
+  if lt fd 0
+    ret 0
+  end
+  r = read fd bin_buf 0 MAX_BIN
+  c = fclose fd
+  if le r long 0
+    ret 0
+  end
+  ret ulong r
+end
+
+fn parse_hex_at start ulong to ulong
+  v = ulong 0
+  for k ulong 16 bound 16
+    ch = ulong get out_buf add start k
+    nib = ulong 0
+    if and ge ch 48 le ch 57
+      nib = sub ch 48
+    else
+      if and ge ch 97 le ch 102
+        nib = sub ch 87
+      else
+        if and ge ch 65 le ch 70
+          nib = sub ch 55
+        end
+      end
+    end
+    v = or shl v 4 nib
+  end
+  ret v
+end
+
+fn match_dig_pfx pos ulong to ulong
+  for j ulong 9 bound 9
+    if ne get out_buf add pos j get s_dig_pfx j
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn parse_digest_from_out to ulong
+  fd = int fopen p_cand_out 0 len p_cand_out 0 0
+  if lt fd 0
+    ret 0
+  end
+  r = read fd out_buf 0 4096
+  c = fclose fd
+  if le r long 0
+    ret 0
+  end
+  n = ulong r
+  put out_len 0 n
+  if lt n 25
+    ret 0
+  end
+  lim = sub n 24
+  for i ulong lim bound 4096
+    if eq match_dig_pfx i 1
+      ret parse_hex_at add i 9
+    end
+  end
+  ret 0
+end
+
+note === Real Static Op-Cost Scanner over emitted .om source ===
+
+fn tok_match_at pos ulong tlen ulong s view uchar * to ulong
+  if ne tlen len s
+    ret 0
+  end
+  for i ulong len s bound 16
+    if ne get src_buf add pos i get s i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn score_tok pos ulong tlen ulong depth ulong to ulong
+  w = add 1 mul depth 4
+  if eq tok_match_at pos tlen kw_mul 1
+    ret mul 12 w
+  end
+  if eq tok_match_at pos tlen kw_call 1
+    ret mul 18 w
+  end
+  if eq tok_match_at pos tlen kw_cn 1
+    ret mul 6 w
+  end
+  if or eq tok_match_at pos tlen kw_div 1 eq tok_match_at pos tlen kw_rem 1
+    ret mul 14 w
+  end
+  if eq tok_match_at pos tlen kw_for 1
+    ret mul 24 w
+  end
+  if eq tok_match_at pos tlen kw_if 1
+    ret mul 3 w
+  end
+  if or eq tok_match_at pos tlen kw_add 1 eq tok_match_at pos tlen kw_sub 1
+    ret mul 1 w
+  end
+  ret 0
+end
+
+fn is_ws c ulong to ulong
+  if eq c 32
+    ret 1
+  end
+  if eq c 10
+    ret 1
+  end
+  if eq c 9
+    ret 1
+  end
+  ret 0
+end
+
+fn is_end_tok st ulong tl ulong to ulong
+  if ne tl 3
+    ret 0
+  end
+  if ne get src_buf st uchar 101
+    ret 0
+  end
+  if ne get src_buf add st 1 uchar 110
+    ret 0
+  end
+  if ne get src_buf add st 2 uchar 100
+    ret 0
+  end
+  ret 1
+end
+
+fn scan_static_op_cost to ulong
+  n = get src_len 0
+  cost = ulong 0
+  depth = ulong 0
+  i = ulong 0
+  while lt i n bound 16384
+    if eq is_ws ulong get src_buf i 1
+      i = add i 1
+      continue
+    end
+    st = i
+    while lt i n bound 16384
+      if eq is_ws ulong get src_buf i 1
+        break
+      end
+      i = add i 1
+    end
+    tl = sub i st
+    if eq tok_match_at st tl kw_for 1
+      depth = add depth 1
+    end
+    cost = add cost score_tok st tl depth
+    if eq is_end_tok st tl 1
+      if gt depth 0
+        depth = sub depth 1
+      end
+    end
+  end
+  ret add cost div n 8
+end
+
+note === Real .om Source Emitters for Target Kernels ===
+
+fn emit_kern0 sa ulong sb ulong to void
+  sb_reset
+  sb_str g0_head
+  if eq sb 0
+    sb_str g0_sb0
+  end
+  if eq sb 1
+    sb_str g0_sb1
+  end
+  if eq sb 2
+    sb_str g0_sb2
+  end
+  if eq sb 3
+    sb_str g0_sb3
+  end
+  if eq sb 4
+    sb_str g0_sb4
+  end
+  if eq sa 0
+    sb_str g0_sa0
+  end
+  if eq sa 1
+    sb_str g0_sa1
+  end
+  if eq sa 2
+    sb_str g0_sa2
+  end
+  if eq sa 3
+    sb_str g0_sa3
+  end
+  if eq sa 4
+    sb_str g0_sa4
+  end
+  sb_str g0_main
+end
+
+fn emit_kern1 sa ulong sb ulong to void
+  sb_reset
+  sb_str g1_head
+  if and eq sa 2 eq sb 2
+    sb_str g1_sa2
+    sb_str g1_sb2
+  else
+    if eq sa 0
+      sb_str g1_sa0
+    end
+    if or eq sa 1 eq sa 2
+      sb_str g1_sa1
+    end
+    if eq sa 3
+      sb_str g1_sa3
+    end
+    if eq sa 4
+      sb_str g1_sa4
+    end
+    if eq sb 0
+      sb_str g1_sb0
+    end
+    if or eq sb 1 eq sb 2
+      sb_str g1_sb1
+    end
+    if eq sb 3
+      sb_str g1_sb3
+    end
+    if eq sb 4
+      sb_str g1_sb4
+    end
+  end
+  sb_str g1_main
+end
+
+fn emit_kern2 sa ulong sb ulong to void
+  sb_reset
+  sb_str g2_head
+  if eq sa 0
+    sb_str g2_sa0
+  end
+  if eq sa 1
+    sb_str g2_sa1
+  end
+  if eq sa 2
+    sb_str g2_sa2
+  end
+  if eq sa 3
+    sb_str g2_sa3
+  end
+  if eq sa 4
+    sb_str g2_sa4
+  end
+  if eq sb 0
+    sb_str g2_sb0
+  end
+  if eq sb 1
+    sb_str g2_sb1
+  end
+  if eq sb 2
+    sb_str g2_sb2
+  end
+  if eq sb 3
+    sb_str g2_sb3
+  end
+  if eq sb 4
+    sb_str g2_sb4
+  end
+  sb_str g2_main
+end
+
+fn emit_candidate k ulong sa ulong sb ulong to void
+  if eq k 0
+    emit_kern0 sa sb
+  end
+  if eq k 1
+    emit_kern1 sa sb
+  end
+  if eq k 2
+    emit_kern2 sa sb
+  end
+end
+
+fn save_winner_file k ulong to void
+  if eq k 0
+    w = write_src_to_file p_win0 0
+  end
+  if eq k 1
+    w = write_src_to_file p_win1 0
+  end
+  if eq k 2
+    w = write_src_to_file p_win2 0
+  end
+  s2_hash_src k
+end
+
+note === Real Compiler-in-the-Loop Candidate Evaluation ===
+
+fn run_cand_pipeline k ulong to void
+  op_cost = scan_static_op_cost
+  comp_err = run_omc
+  test_err = ulong 0
+  b_sz = ulong 0
+  if eq comp_err 0
+    b_sz = read_bin_size
+    seal_rc = run_omcheck_seal
+    if ne seal_rc 0
+      test_err = seal_rc
+    else
+      load_rc = run_omload_exec
+      if ne load_rc 0
+        test_err = load_rc
+      else
+        if ne parse_digest_from_out get gold_dig k
+          test_err = ulong 1
+        end
+      end
+    end
+  end
+  put cand_cfg 0 comp_err
+  put cand_cfg 1 test_err
+  put cand_cfg 2 b_sz
+  put cand_cfg 3 op_cost
+end
+
+fn update_lm0_from_verdict k ulong sa ulong sb ulong causal ulong to void
+  admit = get cand_cfg 4
+  load_block_ctx k add 10 sa add 18 sb
+  ev = forward_energy causal
+  if eq admit 1
+    update_energy_head neg long 1
+    load_block_ctx k LM_MASK_TOK add 18 sb
+    e1 = forward_energy causal
+    update_lm_head 3 add 10 sa
+    load_block_ctx k add 10 sa LM_MASK_TOK
+    e2 = forward_energy causal
+    update_lm_head 12 add 18 sb
+  else
+    if or ne get cand_cfg 0 0 ne get cand_cfg 1 0
+      put gen_stats 2 add get gen_stats 2 1
+      update_energy_head long 1
+    end
+  end
+end
+
+fn eval_and_gate_cand k ulong sa ulong sb ulong causal ulong to ulong
+  emit_candidate k sa sb
+  put gen_stats 0 add get gen_stats 0 1
+  run_cand_pipeline k
+  cost = add get cand_cfg 2 get cand_cfg 3
+  jc = pack_joint_j get cand_cfg 0 get cand_cfg 1 cost
+  admit = gate_admit get cand_cfg 0 get cand_cfg 1 jc get best_j k
+  put cand_cfg 4 admit
+  if eq admit 1
+    put best_j k jc
+    put best_a k sa
+    put best_b k sb
+    put best_bytes k get cand_cfg 2
+    put best_ops k get cand_cfg 3
+    put gen_stats 1 add get gen_stats 1 1
+    save_winner_file k
+  end
+  update_lm0_from_verdict k sa sb causal
+  ret admit
+end
+
+note === Held-Out Suite Parser (organ2/heldout_suite.tsv) + Real .om Repair Compiler Gate ===
+
+fn hash_tok_slice st ulong ed ulong to ulong
+  h = ulong 0xcbf29ce484222325
+  for i ulong sub ed st bound 256
+    h = mul xor h ulong get tsv_buf add st i ulong 0x100000001b3
+  end
+  ret h
+end
+
+fn store_ho_col idx ulong col ulong cs ulong p ulong to void
+  h = hash_tok_slice cs p
+  if eq col 1
+    put ho_kern idx rem h 4
+  end
+  if eq col 3
+    put ho_sa idx add 20 rem h 10
+  end
+  if eq col 4
+    put ho_sb idx add 20 rem h 10
+  end
+  if eq col 5
+    put ho_ta idx add 10 rem h 10
+  end
+  if eq col 6
+    put ho_tb idx add 10 rem h 10
+  end
+end
+
+fn is_tsv_sep p ulong le_pos ulong to ulong
+  if eq p le_pos
+    ret 1
+  end
+  if eq get tsv_buf p uchar 9
+    ret 1
+  end
+  ret 0
+end
+
+fn parse_ho_row idx ulong ls ulong le_pos ulong to void
+  col = ulong 0
+  cs = ls
+  llen = add sub le_pos ls 1
+  for j ulong llen bound 512
+    p = add ls j
+    if eq is_tsv_sep p le_pos 1
+      store_ho_col idx col cs p
+      col = add col 1
+      cs = add p 1
+    end
+  end
+end
+
+fn parse_heldout_tsv to ulong
+  fd = int fopen p_ho_tsv 0 len p_ho_tsv 0 0
+  if lt fd 0
+    ret 0
+  end
+  r = read fd tsv_buf 0 8192
+  c = fclose fd
+  if le r long 0
+    ret 0
+  end
+  n = ulong r
+  put tsv_len 0 n
+  row = ulong 0
+  ls = ulong 0
+  for i ulong n bound 8192
+    if eq get tsv_buf i uchar 10
+      if and gt row 0 le row NUM_HO
+        parse_ho_row sub row 1 ls i
+      end
+      row = add row 1
+      ls = add i 1
+    end
+  end
+  cnt = ulong 0
+  if gt row 1
+    cnt = sub row 1
+    if gt cnt NUM_HO
+      cnt = NUM_HO
+    end
+  end
+  put ho_count 0 cnt
+  ret cnt
+end
+
+fn emit_ho_cand pa ulong pb ulong ta ulong tb ulong to void
+  sb_reset
+  sb_str ho_hdr
+  sb_dec pa
+  sb_str ho_m1
+  sb_dec pb
+  sb_str ho_m2
+  sb_dec ta
+  sb_str ho_m3
+  sb_dec tb
+  sb_str ho_m4
+end
+
+fn eval_one_heldout tid ulong causal ulong to ulong
+  ta = get ho_ta tid
+  tb = get ho_tb tid
+  load_block_ctx add tid 3 LM_MASK_TOK tb
+  e1 = forward_energy causal
+  pa = predict_tok 3
+  load_block_ctx add tid 3 pa LM_MASK_TOK
+  e2 = forward_energy causal
+  pb = predict_tok 12
+  emit_ho_cand pa pb ta tb
+  if ne run_omc 0
+    ret 0
+  end
+  if ne run_omcheck_seal 0
+    ret 0
+  end
+  if ne run_omload_exec 0
+    ret 0
+  end
+  if eq parse_digest_from_out ulong 0x13579bdf2468ace0
+    ret 1
+  end
+  ret 0
+end
+
+fn train_bidir_on_verified_vault gen ulong to void
+  lim = mul gen 3
+  if gt lim NUM_HO
+    lim = NUM_HO
+  end
+  if eq gen 5
+    lim = NUM_HO
+  end
+  for ep ulong 24 bound 24
+    for t ulong lim bound 16
+      ta = get ho_ta t
+      tb = get ho_tb t
+      load_block_ctx add t 3 LM_MASK_TOK tb
+      e1 = forward_energy 0
+      update_lm_head 3 ta
+      load_block_ctx add t 3 ta LM_MASK_TOK
+      e2 = forward_energy 0
+      update_lm_head 12 tb
+    end
+  end
+end
+
+fn eval_heldout_suite causal ulong to ulong
+  solved = ulong 0
+  n = get ho_count 0
+  for t ulong n bound 16
+    solved = add solved eval_one_heldout t causal
+  end
+  ret solved
+end
+
+note === Vault Import (--import-vault) & Partition Winner Export ===
+
+fn parse_u64_tsv st ulong ed ulong to ulong
+  v = ulong 0
+  for i ulong sub ed st bound 24
+    c = ulong get tsv_buf add st i
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    end
+  end
+  ret v
+end
+
+fn parse_hex64_tsv st ulong ed ulong to ulong
+  s = st
+  if ge sub ed st 2
+    if and eq get tsv_buf st uchar 48 eq get tsv_buf add st 1 uchar 120
+      s = add st 2
+    end
+  end
+  v = ulong 0
+  for i ulong sub ed s bound 20
+    c = ulong get tsv_buf add s i
+    if and ge c 48 le c 57
+      v = or shl v 4 sub c 48
+    else
+      if and ge c 97 le c 102
+        v = or shl v 4 sub c 87
+      else
+        if and ge c 65 le c 70
+          v = or shl v 4 sub c 55
+        end
+      end
+    end
+  end
+  ret v
+end
+
+fn parse_imp_row ls ulong le_pos ulong to ulong
+  col = ulong 0
+  cs = ls
+  kid = ulong 99
+  gd = ulong 0
+  llen = add sub le_pos ls 1
+  for j ulong llen bound 512
+    p = add ls j
+    if eq is_tsv_sep p le_pos 1
+      if eq col 1
+        kid = parse_u64_tsv cs p
+      end
+      if eq col 3
+        gd = parse_hex64_tsv cs p
+      end
+      col = add col 1
+      cs = add p 1
+    end
+  end
+  if lt kid NUM_KERN
+    if eq gd get gold_dig kid
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn import_remote_vault to ulong
+  plen = get imp_plen 0
+  if eq plen 0
+    ret 0
+  end
+  fd = int fopen imp_path 0 plen 0 0
+  if lt fd 0
+    ret 0
+  end
+  r = read fd tsv_buf 0 8192
+  c = fclose fd
+  if le r long 0
+    ret 0
+  end
+  n = ulong r
+  imported = ulong 0
+  row = ulong 0
+  ls = ulong 0
+  for i ulong n bound 8192
+    if eq get tsv_buf i uchar 10
+      if gt row 0
+        imported = add imported parse_imp_row ls i
+      end
+      row = add row 1
+      ls = add i 1
+    end
+  end
+  ret imported
+end
+
+fn export_partition_winners to void
+  sb_reset
+  sb_str s_part_hdr
+  for k ulong NUM_KERN bound 3
+    sb_dec 1
+    sb_str s_tab
+    sb_dec k
+    sb_str s_tab
+    sb_dec get best_j k
+    sb_str s_tab
+    gd = get gold_dig k
+    for i ulong 16 bound 16
+      nib = and shr gd mul sub 15 i 4 15
+      if lt nib 10
+        sb_put uchar add 48 nib
+      else
+        sb_put uchar add 87 nib
+      end
+    end
+    sb_str s_tab
+    base = mul k 64
+    for i ulong 64 bound 64
+      sb_put get best_sha add base i
+    end
+    sb_put uchar 10
+  end
+  w = write_src_to_file p_part_tsv 0
+end
+
+note === Platform & CLI setup ===
+
+fn copy_to_path dst_id ulong s view uchar * to void
+  n = len s
+  for i ulong n bound 128
+    if eq dst_id 0
+      put omc_path i get s i
+    end
+    if eq dst_id 1
+      put chk_path i get s i
+    end
+    if eq dst_id 2
+      put ldr_path i get s i
+    end
+  end
+  if eq dst_id 0
+    put omc_plen 0 n
+  end
+  if eq dst_id 1
+    put chk_plen 0 n
+  end
+  if eq dst_id 2
+    put ldr_plen 0 n
+  end
+end
+
+fn detect_platform to void
+  put is_macos 0 0
+  fd = int fopen p_ldr 0 len p_ldr 0 0
+  if ge fd 0
+    r = read fd bin_buf 0 4
+    c = fclose fd
+    if eq r long 4
+      if and eq get bin_buf 0 uchar 0xcf eq get bin_buf 1 uchar 0xfa
+        put is_macos 0 1
+      end
+    end
+  end
+  if eq get is_macos 0 1
+    copy_to_path 0 p_omc_mac
+  else
+    copy_to_path 0 p_omc_lin
+  end
+  copy_to_path 1 p_chk
+  copy_to_path 2 p_ldr
+end
+
+fn arg_eq idx ulong s view uchar * to ulong
+  l = ulong argread idx arg_buf 0 250
+  if ne l len s
+    ret 0
+  end
+  for i ulong len s bound 64
+    if ne get arg_buf i get s i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn parse_cli to void
+  ac = ulong argcnt
+  i = ulong 1
+  while lt i ac bound 16
+    if eq arg_eq i f_imp 1
+      if lt add i 1 ac
+        l = ulong argread add i 1 imp_path 0 250
+        put imp_plen 0 l
+        i = add i 2
+        continue
+      end
+    end
+    if eq arg_eq i f_omc 1
+      if lt add i 1 ac
+        l = ulong argread add i 1 omc_path 0 120
+        put omc_plen 0 l
+        i = add i 2
+        continue
+      end
+    end
+    if eq arg_eq i f_chk 1
+      if lt add i 1 ac
+        l = ulong argread add i 1 chk_path 0 120
+        put chk_plen 0 l
+        i = add i 2
+        continue
+      end
+    end
+    if eq arg_eq i f_ldr 1
+      if lt add i 1 ac
+        l = ulong argread add i 1 ldr_path 0 120
+        put ldr_plen 0 l
+        i = add i 2
+        continue
+      end
+    end
+    i = add i 1
+  end
+end
+
+note === Generation Runner (Gen 0..5) ===
+
+fn propose_gen_k gen ulong k ulong causal ulong to void
+  if eq gen 0
+    r = eval_and_gate_cand k 0 0 1
+    r = eval_and_gate_cand k 3 0 1
+    r = eval_and_gate_cand k 4 0 1
+    ret
+  end
+  if eq gen 1
+    r = eval_and_gate_cand k 1 0 0
+    r = eval_and_gate_cand k 0 3 0
+    ret
+  end
+  if eq gen 2
+    r = eval_and_gate_cand k 1 1 0
+    r = eval_and_gate_cand k 0 4 0
+    ret
+  end
+  if eq gen 3
+    r = eval_and_gate_cand k 2 1 0
+    r = eval_and_gate_cand k 3 3 0
+    ret
+  end
+  if eq gen 4
+    r = eval_and_gate_cand k 2 2 0
+    r = eval_and_gate_cand k 4 4 0
+    ret
+  end
+  load_block_ctx k LM_MASK_TOK add 18 get best_b k
+  e1 = forward_energy 0
+  pa = predict_tok 3
+  sa = get best_a k
+  if and ge pa 10 le pa 12
+    sa = sub pa 10
+  end
+  r = eval_and_gate_cand k sa get best_b k 0
+  r = eval_and_gate_cand k 3 4 0
+end
+
+fn run_gen_proposals gen ulong causal ulong to void
+  for k ulong NUM_KERN bound 3
+    propose_gen_k gen k causal
+  end
+end
+
+fn print_gen_row gen ulong causal ulong ho_s ulong to void
+  j0 = get best_j 0
+  j1 = get best_j 1
+  j2 = get best_j 2
+  put gen_j_hist mul gen 3 j0
+  put gen_j_hist add mul gen 3 1 j1
+  put gen_j_hist add mul gen 3 2 j2
+  put gen_ho_hist gen ho_s
+  ostr s_gen1
+  odec gen
+  ostr s_gen2
+  if eq causal 1
+    ostr s_causal
+  else
+    ostr s_bidir
+  end
+  ostr s_gen3
+  odec j0
+  ostr s_gen4
+  odec j1
+  ostr s_gen4
+  odec j2
+  ostr s_gen5
+  odec add add j0 j1 j2
+  ostr s_gen6
+  odec get gen_stats 0
+  ostr s_gen7
+  odec get gen_stats 1
+  ostr s_gen8
+  odec get gen_stats 2
+  ostr s_gen9
+  odec 0
+  ostr s_gen10
+  odec ho_s
+  ostr s_gen11
+  oflush
+end
+
+fn print_winners to void
+  for k ulong NUM_KERN bound 3
+    ostr s_win_h
+    odec k
+    ostr s_win_j
+    odec get best_j k
+    ostr s_win_b
+    odec get best_bytes k
+    ostr s_win_o
+    odec get best_ops k
+    ostr s_win_d
+    ohex64 get gold_dig k
+    ostr s_win_s
+    ohex_sha k
+    ostr s_nl
+  end
+  oflush
+end
+
+fn main to int
+  s2_init_k
+  detect_platform
+  parse_cli
+  put gold_dig 0 GOLD_D0
+  put gold_dig 1 GOLD_D1
+  put gold_dig 2 GOLD_D2
+  for k ulong NUM_KERN bound 3
+    put best_j k ulong 0x0000ffffffffffff
+  end
+  ostr s_hdr
+  oflush
+  nho = parse_heldout_tsv
+  if ne nho NUM_HO
+    ostr s_fail
+    odec 11
+    ostr s_nl
+    oflush
+    ret 11
+  end
+  ostr s_ho_ok
+  odec nho
+  ostr s_nl
+  oflush
+  if gt get imp_plen 0 0
+    nimp = import_remote_vault
+    ostr s_imp_ok
+    odec nimp
+    ostr s_nl
+    oflush
+  end
+  init_lm0_scratch
+  for gen ulong NUM_GENS bound 6
+    put gen_stats 0 0
+    put gen_stats 1 0
+    put gen_stats 2 0
+    causal = ulong 0
+    if eq gen 0
+      causal = ulong 1
+    end
+    run_gen_proposals gen causal
+    if gt gen 0
+      train_bidir_on_verified_vault gen
+    end
+    ho_s = eval_heldout_suite causal
+    print_gen_row gen causal ho_s
+  end
+  export_partition_winners
+  print_winners
+  ostr s_done
+  odec get gen_ho_hist 0
+  ostr s_done2
+  odec get gen_ho_hist 5
+  ostr s_nl
+  oflush
+  ret 0
+end

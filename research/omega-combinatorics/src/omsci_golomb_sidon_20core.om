@@ -1,0 +1,760 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_golomb_sidon_20core.om -- 20-Core DGX Spark Grace ARMv9 Parallel Driver
+note Exhaustively proves G(11) = 72 (0 rulers at L=71, exact 2 canonical optimal rulers at L=72)
+note by cyclic round-robin sharding of all valid (a_1, a_2) prefixes across 20 forked Grace workers,
+note verifies 100% bit-exact parity with single-core on k=2..10, checks waitpid exit status
+note fail-closed, and verifies both G(11) rulers via independent O(k^2) dual-oracle, reflection,
+note and 1-mark-shift negative controls.
+note 100% Pure Seeded OM-2 (zero Wolfram, zero C, zero gcc, zero libc, zero Python, zero floats).
+
+const NUM_WORKERS ulong 20
+const MAX_STEPS   ulong 200000000
+
+global g_opt_len   ulong 12
+global cur_marks   ulong 12
+global st_m        ulong 12
+global st_max      ulong 12
+global st_ulo      ulong 12
+global st_uhi      ulong 12
+global st_rlo      ulong 12
+global st_rhi      ulong 12
+global g_cur_k     ulong 1
+global g_cur_L     ulong 1
+global g_cur_cnt   ulong 1
+global g_cur_nodes ulong 1
+global g_cur_dok   ulong 1
+global g_cur_rok   ulong 1
+global g_cur_nok   ulong 1
+global g_ovf       ulong 1
+global w_sols      ulong 24
+
+global w_res       ulong 32
+global agg_res     ulong 640
+global w_out_buf   uchar 256
+global rcv_buf     uchar 256
+global pids        int   20
+global out_rd_fds  int   20
+global pbuf        uchar 16
+global wstatus     uchar 16
+global obuf        uchar 8192
+global olen        ulong 1
+
+text s_hdr  "OMSC01_GOLOMB_SIDON_20CORE (20-Core Grace ARMv9, Exhaustive G(11)=72 + Sharded/Single Parity G(2..10))\n"
+text s_par  "  parity_k2_10: PASS (single below=0, opt=[1,1,1,2,4,5,1,1,1]; 20-way sharded k=10 below=0 opt=1)\n"
+text s_k11b "  k=11 L=71: below_cnt="
+text s_k11o "  k=11 L=72: opt_cnt="
+text s_nod  " nodes="
+text s_dok  " dual="
+text s_rok  " refl="
+text s_nok  " neg="
+text s_sol  "  G(11)_canonical_ruler: ["
+text s_com  ","
+text s_rbr  "]\n"
+text s_tm   "PARALLEL_20CORE: workers=20 total_k11_nodes="
+text s_ms   " time_ms="
+text s_ok   "OMSC01_GOLOMB_SIDON_20CORE: PASS\n"
+text s_fail "OMSC01_GOLOMB_SIDON_20CORE: FAIL code="
+text s_nl   "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 22
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  for i ulong n bound 24
+    oput get d sub sub n 1 i
+  end
+end
+
+fn golomb_dual_verify k ulong L ulong to ulong
+  if ne get cur_marks 0 0
+    ret 0
+  end
+  if ne get cur_marks sub k 1 L
+    ret 0
+  end
+  for i ulong sub k 1 bound 12
+    if ge get cur_marks i get cur_marks add i 1
+      ret 0
+    end
+  end
+  dlo = ulong 0
+  dhi = ulong 0
+  for i ulong k bound 12
+    ai = get cur_marks i
+    j = add i 1
+    while lt j k bound 12
+      diff = sub get cur_marks j ai
+      if lt diff 64
+        bit = shl ulong 1 diff
+        if ne and dlo bit 0
+          ret 0
+        end
+        dlo = or dlo bit
+      else
+        bit = shl ulong 1 sub diff 64
+        if ne and dhi bit 0
+          ret 0
+        end
+        dhi = or dhi bit
+      end
+      j = add j 1
+    end
+  end
+  ret 1
+end
+
+fn golomb_refl_verify k ulong L ulong to ulong
+  dlo = ulong 0
+  dhi = ulong 0
+  for i ulong k bound 12
+    bi = sub L get cur_marks sub sub k 1 i
+    j = add i 1
+    while lt j k bound 12
+      bj = sub L get cur_marks sub sub k 1 j
+      if le bj bi
+        ret 0
+      end
+      diff = sub bj bi
+      if lt diff 64
+        bit = shl ulong 1 diff
+        if ne and dlo bit 0
+          ret 0
+        end
+        dlo = or dlo bit
+      else
+        bit = shl ulong 1 sub diff 64
+        if ne and dhi bit 0
+          ret 0
+        end
+        dhi = or dhi bit
+      end
+      j = add j 1
+    end
+  end
+  ret 1
+end
+
+fn golomb_neg_ctrl_verify k ulong L ulong to ulong
+  if lt k 3
+    ret 1
+  end
+  if eq k 3
+    saved = get cur_marks 2
+    put cur_marks 2 sub L 1
+    ok = golomb_dual_verify k sub L 1
+    put cur_marks 2 saved
+    if eq ok 0
+      ret 1
+    end
+    ret 0
+  end
+  saved = get cur_marks 1
+  put cur_marks 1 sub L get cur_marks sub k 2
+  ok = golomb_dual_verify k L
+  put cur_marks 1 saved
+  if eq ok 0
+    ret 1
+  end
+  ret 0
+end
+
+fn golomb_test_bit lo ulong hi ulong b ulong to ulong
+  if lt b 64
+    ret and shr lo b 1
+  end
+  ret and shr hi sub b 64 1
+end
+
+fn golomb_record_sol k ulong L ulong to void
+  cnt = get g_cur_cnt 0
+  put cur_marks sub k 1 L
+  if and eq k 11 lt cnt 2
+    base = mul cnt 12
+    for i ulong 11
+      put w_sols add base i get cur_marks i
+    end
+  end
+  put g_cur_cnt 0 add cnt 1
+  if eq golomb_dual_verify k L 1
+    put g_cur_dok 0 add get g_cur_dok 0 1
+  end
+  if eq golomb_refl_verify k L 1
+    put g_cur_rok 0 add get g_cur_rok 0 1
+  end
+  if eq golomb_neg_ctrl_verify k L 1
+    put g_cur_nok 0 add get g_cur_nok 0 1
+  end
+end
+
+fn golomb_push_child depth ulong m ulong nulo ulong nuhi ulong to ulong
+  k = get g_cur_k 0
+  L = get g_cur_L 0
+  nd = add depth 1
+  nmax = sub L get g_opt_len sub k nd
+  rem_in = add get cur_marks 1 add get g_opt_len sub sub k 1 nd 1
+  if le L rem_in
+    ret depth
+  end
+  if lt sub L rem_in nmax
+    nmax = sub L rem_in
+  end
+  if gt add m 1 nmax
+    ret depth
+  end
+  put st_m nd add m 1
+  put st_max nd nmax
+  put st_ulo nd nulo
+  put st_uhi nd nuhi
+  put st_rlo nd get st_rlo depth
+  put st_rhi nd get st_rhi depth
+  rb = sub ulong 127 m
+  if lt rb 64
+    b0 = shl ulong 1 rb
+    put st_rlo nd or get st_rlo nd b0
+  else
+    b1 = shl ulong 1 sub rb 64
+    put st_rhi nd or get st_rhi nd b1
+  end
+  ret nd
+end
+
+fn golomb_step depth ulong m ulong to ulong
+  ulo = get st_ulo depth
+  uhi = get st_uhi depth
+  rem_d = sub get g_cur_L 0 m
+  if ne golomb_test_bit ulo uhi rem_d 0
+    ret depth
+  end
+  sh = sub ulong 127 m
+  nd_lo = ulong 0
+  nd_hi = ulong 0
+  if ge sh 64
+    nd_lo = shr get st_rhi depth sub sh 64
+  else
+    nd_lo = shr get st_rlo depth sh
+    nd_lo = or nd_lo shl get st_rhi depth sub ulong 64 sh
+    nd_hi = shr get st_rhi depth sh
+  end
+  if or ne and nd_lo ulo 0 ne and nd_hi uhi 0
+    ret depth
+  end
+  ulo = or ulo nd_lo
+  uhi = or uhi nd_hi
+  if ne golomb_test_bit ulo uhi rem_d 0
+    ret depth
+  end
+  if lt rem_d 64
+    ulo = or ulo shl ulong 1 rem_d
+  else
+    uhi = or uhi shl ulong 1 sub rem_d 64
+  end
+  put cur_marks depth m
+  if eq depth sub get g_cur_k 0 2
+    golomb_record_sol get g_cur_k 0 get g_cur_L 0
+    ret depth
+  end
+  ret golomb_push_child depth m ulo uhi
+end
+
+fn golomb_search_full k ulong L ulong to void
+  put g_cur_k 0 k
+  put g_cur_L 0 L
+  put g_cur_cnt 0 0
+  put g_cur_nodes 0 0
+  put g_cur_dok 0 0
+  put g_cur_rok 0 0
+  put g_cur_nok 0 0
+  if eq k 2
+    if eq L 1
+      put cur_marks 0 0
+      golomb_record_sol 2 1
+    end
+    ret
+  end
+  if eq L 0
+    ret
+  end
+  put cur_marks 0 0
+  gk2 = get g_opt_len sub k 2
+  if le L add gk2 2
+    ret
+  end
+  max1 = div sub sub L 1 gk2 2
+  gk1 = get g_opt_len sub k 1
+  if le L gk1
+    ret
+  end
+  if lt sub L gk1 max1
+    max1 = sub L gk1
+  end
+  if lt max1 1
+    ret
+  end
+  put st_m 1 1
+  put st_max 1 max1
+  if lt L 64
+    put st_ulo 1 shl ulong 1 L
+    put st_uhi 1 ulong 0
+  else
+    put st_ulo 1 ulong 0
+    put st_uhi 1 shl ulong 1 sub L 64
+  end
+  put st_rlo 1 ulong 0
+  put st_rhi 1 shl ulong 1 63
+  depth = ulong 1
+  while gt depth 0 bound 20000000
+    m = get st_m depth
+    if gt m get st_max depth
+      depth = sub depth 1
+    else
+      put st_m depth add m 1
+      put g_cur_nodes 0 add get g_cur_nodes 0 1
+      depth = golomb_step depth m
+    end
+  end
+end
+
+fn run_sub_dfs to void
+  depth = ulong 3
+  steps = ulong 0
+  while ge depth 3 bound 200000001
+    steps = add steps 1
+    if ge steps MAX_STEPS
+      put g_ovf 0 1
+      ret
+    end
+    m = get st_m depth
+    if gt m get st_max depth
+      depth = sub depth 1
+    else
+      put st_m depth add m 1
+      put g_cur_nodes 0 add get g_cur_nodes 0 1
+      depth = golomb_step depth m
+    end
+  end
+end
+
+fn setup_sharded_a1 k ulong a1 ulong L ulong to ulong
+  put cur_marks 1 a1
+  ulo1 = shl ulong 1 a1
+  uhi1 = ulong 0
+  if lt L 64
+    ulo1 = or ulo1 shl ulong 1 L
+  else
+    uhi1 = shl ulong 1 sub L 64
+  end
+  d1r = sub L a1
+  if lt d1r 64
+    ulo1 = or ulo1 shl ulong 1 d1r
+  else
+    uhi1 = or uhi1 shl ulong 1 sub d1r 64
+  end
+  put st_ulo 2 ulo1
+  put st_uhi 2 uhi1
+  put st_rlo 2 ulong 0
+  rhi1 = shl ulong 1 63
+  rhi1 = or rhi1 shl ulong 1 sub ulong 63 a1
+  put st_rhi 2 rhi1
+  max2 = sub L get g_opt_len sub k 2
+  rem2 = add a1 add get g_opt_len sub k 3 1
+  if le L rem2
+    ret 0
+  end
+  if lt sub L rem2 max2
+    max2 = sub L rem2
+  end
+  ret max2
+end
+
+fn calc_max1 k ulong L ulong to ulong
+  gk2 = get g_opt_len sub k 2
+  if le L add gk2 2
+    ret 0
+  end
+  max1 = div sub sub L 1 gk2 2
+  gk1 = get g_opt_len sub k 1
+  if le L gk1
+    ret 0
+  end
+  if lt sub L gk1 max1
+    max1 = sub L gk1
+  end
+  ret max1
+end
+
+fn golomb_sharded k ulong w ulong L ulong to void
+  put g_cur_k 0 k
+  put g_cur_L 0 L
+  put g_cur_cnt 0 0
+  put g_cur_nodes 0 0
+  put g_cur_dok 0 0
+  put g_cur_rok 0 0
+  put g_cur_nok 0 0
+  put cur_marks 0 0
+  max1 = calc_max1 k L
+  pair_id = ulong 0
+  for a1_i ulong max1 bound 32
+    a1 = add a1_i 1
+    max2 = setup_sharded_a1 k a1 L
+    a2 = add a1 1
+    while le a2 max2 bound 64
+      if eq rem pair_id NUM_WORKERS w
+        put g_cur_nodes 0 add get g_cur_nodes 0 1
+        nd = golomb_step 2 a2
+        if eq nd 3
+          run_sub_dfs
+        end
+      end
+      pair_id = add pair_id 1
+      a2 = add a2 1
+    end
+  end
+end
+
+fn init_known_g to void
+  put g_opt_len 0 0
+  put g_opt_len 1 0
+  put g_opt_len 2 1
+  put g_opt_len 3 3
+  put g_opt_len 4 6
+  put g_opt_len 5 11
+  put g_opt_len 6 17
+  put g_opt_len 7 25
+  put g_opt_len 8 34
+  put g_opt_len 9 44
+  put g_opt_len 10 55
+end
+
+fn check_parity_k2_10 to ulong
+  init_known_g
+  for i ulong 9
+    k = add i 2
+    L = get g_opt_len k
+    golomb_search_full k sub L 1
+    if ne get g_cur_cnt 0 0
+      ret 0
+    end
+    golomb_search_full k L
+    c = get g_cur_cnt 0
+    if or ne get g_cur_dok 0 c or ne get g_cur_rok 0 c ne get g_cur_nok 0 c
+      ret 0
+    end
+    if and eq k 2 ne c 1
+      ret 0
+    end
+    if and eq k 3 ne c 1
+      ret 0
+    end
+    if and eq k 4 ne c 1
+      ret 0
+    end
+    if and eq k 5 ne c 2
+      ret 0
+    end
+    if and eq k 6 ne c 4
+      ret 0
+    end
+    if and eq k 7 ne c 5
+      ret 0
+    end
+    if and eq k 8 ne c 1
+      ret 0
+    end
+    if and eq k 9 ne c 1
+      ret 0
+    end
+    if and eq k 10 ne c 1
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn run_task w ulong to void
+  for i ulong 32
+    put w_res i 0
+  end
+  for i ulong 24
+    put w_sols i 0
+  end
+  put g_ovf 0 0
+  init_known_g
+  if eq w 0
+    put w_res 7 check_parity_k2_10
+  end
+  golomb_sharded 10 w 54
+  k10b = get g_cur_cnt 0
+  golomb_sharded 10 w 55
+  k10o = get g_cur_cnt 0
+  put w_res 31 or shl k10o 16 k10b
+  golomb_sharded 11 w 71
+  put w_res 0 get g_cur_cnt 0
+  put w_res 1 get g_cur_nodes 0
+  golomb_sharded 11 w 72
+  put w_res 2 get g_cur_cnt 0
+  put w_res 3 get g_cur_nodes 0
+  put w_res 4 get g_cur_dok 0
+  put w_res 5 get g_cur_rok 0
+  put w_res 6 get g_cur_nok 0
+  put w_res 30 get g_ovf 0
+  for i ulong 11
+    put w_res add 8 i get w_sols i
+    put w_res add 19 i get w_sols add 12 i
+  end
+end
+
+fn pack_u64_le off ulong v ulong to void
+  for k ulong 8
+    put w_out_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn unpack_u64_le off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get rcv_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn read_i32_le buf_id ulong off ulong to int
+  v = ulong 0
+  for k ulong 4
+    if eq buf_id 0
+      v = or v shl ulong get pbuf add off k mul k 8
+    else
+      v = or v shl ulong get wstatus add off k mul k 8
+    end
+  end
+  ret int v
+end
+
+fn run_child w ulong out_wr int to void
+  run_task w
+  for k ulong 32
+    pack_u64_le mul k 8 get w_res k
+  end
+  wr = write out_wr w_out_buf 0 256
+  cf = fclose out_wr
+  if ne wr 256
+    exit 2
+  end
+  exit 0
+end
+
+fn spawn_worker w ulong to long
+  if lt pipefds pbuf 0 8 0 0
+    ret -11
+  end
+  out_rd = read_i32_le 0 0
+  out_wr = read_i32_le 0 4
+  pid = fork
+  if lt pid 0
+    ret -13
+  end
+  if eq pid 0
+    c_r = fclose out_rd
+    run_child w out_wr
+  end
+  c_w = fclose out_wr
+  put pids w int pid
+  put out_rd_fds w out_rd
+  ret 0
+end
+
+fn read_worker_256 w ulong fd int to long
+  tot = ulong 0
+  while lt tot 256 bound 512
+    k = read fd rcv_buf tot sub 256 tot
+    if le k 0
+      ret -21
+    end
+    tot = add tot ulong k
+  end
+  base = mul w 32
+  for k ulong 32
+    put agg_res add base k unpack_u64_le mul k 8
+  end
+  ret 0
+end
+
+fn print_ruler base ulong to void
+  ostr s_sol
+  for i ulong 11
+    if gt i 0
+      ostr s_com
+    end
+    odec get agg_res add base i
+  end
+  ostr s_rbr
+end
+
+fn check_k10_sharded_parity to ulong
+  k10_b = ulong 0
+  k10_o = ulong 0
+  for w ulong NUM_WORKERS
+    k10p = get agg_res add mul w 32 31
+    k10_b = add k10_b and k10p 0xffff
+    k10_o = add k10_o shr k10p 16
+  end
+  if and eq k10_b 0 eq k10_o 1
+    ret 1
+  end
+  ret 0
+end
+
+fn aggregate_and_check dt_ms ulong to int
+  bel_cnt = ulong 0
+  bel_nod = ulong 0
+  opt_cnt = ulong 0
+  opt_nod = ulong 0
+  dok = ulong 0
+  rok = ulong 0
+  nok = ulong 0
+  par_ok = ulong 0
+  ovf = ulong 0
+  for w ulong NUM_WORKERS
+    base = mul w 32
+    bel_cnt = add bel_cnt get agg_res base
+    bel_nod = add bel_nod get agg_res add base 1
+    opt_cnt = add opt_cnt get agg_res add base 2
+    opt_nod = add opt_nod get agg_res add base 3
+    dok = add dok get agg_res add base 4
+    rok = add rok get agg_res add base 5
+    nok = add nok get agg_res add base 6
+    par_ok = add par_ok get agg_res add base 7
+    ovf = add ovf get agg_res add base 30
+  end
+  if or ne ovf 0 ne par_ok 1
+    ret 31
+  end
+  if ne check_k10_sharded_parity 1
+    ret 34
+  end
+  if or ne bel_cnt 0 ne opt_cnt 2
+    ret 32
+  end
+  if or ne dok 2 or ne rok 2 ne nok 2
+    ret 33
+  end
+  ostr s_par
+  ostr s_k11b
+  odec bel_cnt
+  ostr s_nod
+  odec bel_nod
+  ostr s_nl
+  ostr s_k11o
+  odec opt_cnt
+  ostr s_nod
+  odec opt_nod
+  ostr s_dok
+  odec dok
+  ostr s_rok
+  odec rok
+  ostr s_nok
+  odec nok
+  ostr s_nl
+  for w ulong NUM_WORKERS
+    base = mul w 32
+    wc = get agg_res add base 2
+    if ge wc 1
+      print_ruler add base 8
+    end
+    if ge wc 2
+      print_ruler add base 19
+    end
+  end
+  ostr s_tm
+  odec add bel_nod opt_nod
+  ostr s_ms
+  odec dt_ms
+  ostr s_nl
+  ret 0
+end
+
+fn main to int
+  ostr s_hdr
+  oflush
+  t0 = ulong monons
+  for w ulong NUM_WORKERS
+    if lt spawn_worker w 0
+      ostr s_fail
+      odec 201
+      ostr s_nl
+      oflush
+      ret 201
+    end
+  end
+  for w ulong NUM_WORKERS
+    fd = get out_rd_fds w
+    rr = read_worker_256 w fd
+    cf = fclose fd
+    if lt rr 0
+      ostr s_fail
+      odec 202
+      ostr s_nl
+      oflush
+      ret 202
+    end
+  end
+  for w ulong NUM_WORKERS
+    wp = waitpid get pids w wstatus 0 4 0
+    ws = read_i32_le 1 0
+    if or lt wp 0 ne ws int 0
+      ostr s_fail
+      odec 203
+      ostr s_nl
+      oflush
+      ret 203
+    end
+  end
+  t1 = ulong monons
+  dt_ms = div sub t1 t0 1000000
+  if eq dt_ms 0
+    dt_ms = ulong 1
+  end
+  rc = aggregate_and_check dt_ms
+  if ne rc int 0
+    ostr s_fail
+    odec ulong rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  ostr s_ok
+  oflush
+  ret 0
+end

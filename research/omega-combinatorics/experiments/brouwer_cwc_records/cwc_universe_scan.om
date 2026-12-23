@@ -1,0 +1,504 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/brouwer_cwc_records/cwc_universe_scan.om
+note Pure Seeded OM-2 Full-Hypercube C(n, w) Exhaustive Low-Conflict Candidate Harvester.
+note Uses 64 KB pop16 LUT + hi16/lo16 bucket-sorted early-exit pruning across 20 Grace cores.
+note Zero C, zero gcc, zero libc, zero Python.
+note Usage: cwc_universe_scan <n> <w> <d> <code_file> <max_deg> <wid> <nworkers> <out_bin_file> [max_out]
+
+const MAX_M   ulong 2048
+
+global g_n       ulong 1
+global g_w       ulong 1
+global g_d       ulong 1
+global g_max_ov  ulong 1
+global g_max_deg ulong 1
+global g_wid     ulong 1
+global g_nw      ulong 1
+global g_max_out ulong 1
+global g_nonaff  ulong 1
+global g_m       ulong 1
+global g_anc     ulong 1
+global g_bdim    ulong 1
+global g_t0      long  1
+
+global code_hi   ushort 2048
+global code_lo   ushort 2048
+global code_lwt  uchar  2048
+global aff_b     uint   32
+
+global pop16     uchar  65536
+global lo_off    uint   18
+global lo_cur    uint   18
+global lo_masks  ushort 65536
+
+global bkt_cnt   uint   18
+global bkt_lo    ushort 36864
+global act_lo    ushort 2048
+global act_need  uchar  2048
+global g_na      ulong  1
+global g_bconf   ulong  1
+
+global hit_cnt   ulong  8
+global out_cnt   ulong  1
+global out_fd    int    1
+global out_pos   ulong  1
+global out_buf   uchar  65536
+
+global num_dig   ulong  32
+global argbuf    uchar  256
+global inpath    uchar  256
+global inplen    ulong  1
+global outpath   uchar  256
+global outplen   ulong  1
+global fbuf      uchar  131072
+global obuf      uchar  4096
+global opos      ulong  1
+
+text s_done "SCAN_DONE wid="
+text s_n    " n="
+text s_w    " w="
+text s_m    " M="
+text s_d0   " d0="
+text s_d1   " d1="
+text s_d2   " d2="
+text s_d3   " d3="
+text s_out  " saved="
+text s_ms   " ms="
+text s_nl   "\n"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 3900
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 64
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put num_dig d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get num_dig d
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  if le ulong argcnt idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 240
+  if le nr 0
+    ret defv
+  end
+  v = ulong 0
+  for i ulong ulong nr bound 256
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn read_inpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx inpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn read_outpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx outpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn init_pop16 to void
+  put pop16 0 uchar 0
+  for x ulong 65536 bound 65537
+    if gt x 0
+      p = add ulong get pop16 shr x 1 and x 1
+      put pop16 x uchar and p 255
+    end
+  end
+end
+
+fn init_lo_tbl to void
+  for k ulong 18 bound 19
+    put lo_off k uint 0
+    put lo_cur k uint 0
+  end
+  for x ulong 65536 bound 65537
+    wt = ulong get pop16 x
+    put lo_cur wt uint and add ulong get lo_cur wt 1 0xffffffff
+  end
+  acc = ulong 0
+  for k ulong 17 bound 18
+    put lo_off k uint and acc 0xffffffff
+    acc = add acc ulong get lo_cur k
+    put lo_cur k get lo_off k
+  end
+  put lo_off 17 uint and acc 0xffffffff
+  for x ulong 65536 bound 65537
+    wt = ulong get pop16 x
+    pos = ulong get lo_cur wt
+    put lo_masks pos ushort and x 65535
+    put lo_cur wt uint and add pos 1 0xffffffff
+  end
+end
+
+fn push_word cur ulong to void
+  lo = and cur 65535
+  hi = and shr cur 16 65535
+  wt = add ulong get pop16 hi ulong get pop16 lo
+  if eq wt get g_w 0
+    m = get g_m 0
+    if lt m MAX_M
+      put code_hi m ushort hi
+      put code_lo m ushort lo
+      put code_lwt m get pop16 lo
+      put g_m 0 add m 1
+    end
+  end
+end
+
+fn load_code to int
+  pl = get inplen 0
+  if eq pl 0
+    ret 1
+  end
+  fd = int fopen inpath 0 pl 0 0
+  if lt fd 0
+    ret 2
+  end
+  nr = read fd fbuf 0 131000
+  sc = fclose fd
+  if le nr 0
+    ret 3
+  end
+  cur = ulong 0
+  bc = ulong 0
+  for pos ulong ulong nr bound 131073
+    ch = ulong get fbuf pos
+    if eq ch 48
+      cur = shl cur 1
+      bc = add bc 1
+    else
+      if eq ch 49
+        cur = or shl cur 1 1
+        bc = add bc 1
+      else
+        if eq bc get g_n 0
+          push_word cur
+        end
+        cur = ulong 0
+        bc = ulong 0
+      end
+    end
+  end
+  if eq bc get g_n 0
+    push_word cur
+  end
+  if eq get g_m 0 0
+    ret 4
+  end
+  ret 0
+end
+
+fn flush_bin to void
+  p = get out_pos 0
+  if gt p 0
+    fd = get out_fd 0
+    if ge fd 0
+      w = write fd out_buf 0 p
+    end
+    put out_pos 0 0
+  end
+end
+
+fn emit_word val ulong to void
+  oc = get out_cnt 0
+  if ge oc get g_max_out 0
+    ret
+  end
+  put out_cnt 0 add oc 1
+  p = get out_pos 0
+  put out_buf p uchar and val 255
+  put out_buf add p 1 uchar and shr val 8 255
+  put out_buf add p 2 uchar and shr val 16 255
+  put out_buf add p 3 uchar and shr val 24 255
+  p = add p 4
+  put out_pos 0 p
+  if ge p 65000
+    flush_bin
+  end
+end
+
+fn flatten_buckets to void
+  na = ulong 0
+  for nd ulong 17 bound 18
+    if gt nd 0
+      cnt = ulong get bkt_cnt nd
+      base = mul nd MAX_M
+      for j ulong cnt bound 2049
+        put act_lo na get bkt_lo add base j
+        put act_need na uchar and nd 255
+        na = add na 1
+      end
+    end
+  end
+  put g_na 0 na
+end
+
+fn push_bkt need ulong lo ushort to void
+  cnt = ulong get bkt_cnt need
+  if lt cnt MAX_M
+    put bkt_lo add mul need MAX_M cnt lo
+    put bkt_cnt need uint and add cnt 1 0xffffffff
+  end
+end
+
+fn prep_hi hi ulong w_lo ulong to ulong
+  for b ulong 18 bound 19
+    put bkt_cnt b uint 0
+  end
+  bconf = ulong 0
+  mov = get g_max_ov 0
+  for i ulong get g_m 0 bound 2049
+    hov = ulong get pop16 and hi ulong get code_hi i
+    if gt hov mov
+      bconf = add bconf 1
+      if gt bconf get g_max_deg 0
+        ret 0
+      end
+    else
+      need = sub add mov 1 hov
+      if le need w_lo
+        if le need ulong get code_lwt i
+          push_bkt need get code_lo i
+        end
+      end
+    end
+  end
+  put g_bconf 0 bconf
+  flatten_buckets
+  ret 1
+end
+
+fn check_lo lo ulong to ulong
+  conf = get g_bconf 0
+  mdeg = get g_max_deg 0
+  for j ulong get g_na 0 bound 2049
+    ov = ulong get pop16 and lo ulong get act_lo j
+    if ge ov ulong get act_need j
+      conf = add conf 1
+      if gt conf mdeg
+        ret conf
+      end
+    end
+  end
+  ret conf
+end
+
+fn sort_aff_desc bdim ulong to void
+  k = sub bdim 1
+  while gt k 0 bound 33
+    km = sub k 1
+    vk = get aff_b k
+    vkm = get aff_b km
+    if gt vk vkm
+      put aff_b k vkm
+      put aff_b km vk
+    end
+    k = km
+  end
+end
+
+fn build_aff_basis to void
+  m = get g_m 0
+  if eq m 0
+    ret
+  end
+  anc = or shl ulong get code_hi 0 16 ulong get code_lo 0
+  put g_anc 0 anc
+  bdim = ulong 0
+  for i ulong m bound 2049
+    w = or shl ulong get code_hi i 16 ulong get code_lo i
+    x = xor w anc
+    for j ulong bdim bound 33
+      t = xor x ulong get aff_b j
+      if lt t x
+        x = t
+      end
+    end
+    if gt x 0
+      if lt bdim 32
+        put aff_b bdim uint and x 0xffffffff
+        bdim = add bdim 1
+        sort_aff_desc bdim
+      end
+    end
+  end
+  put g_bdim 0 bdim
+end
+
+fn is_nonaff val ulong to ulong
+  x = xor val get g_anc 0
+  bdim = get g_bdim 0
+  for j ulong bdim bound 33
+    t = xor x ulong get aff_b j
+    if lt t x
+      x = t
+    end
+  end
+  if gt x 0
+    ret 1
+  end
+  ret 0
+end
+
+fn handle_hit conf ulong val ulong to void
+  if ne get g_nonaff 0 0
+    if eq is_nonaff val 0
+      ret
+    end
+  end
+  if lt conf 8
+    put hit_cnt conf add get hit_cnt conf 1
+  end
+  emit_word val
+end
+
+fn scan_hi hi ulong w_lo ulong to void
+  idx = ulong get lo_off w_lo
+  en = ulong get lo_off add w_lo 1
+  hi_sh = shl hi 16
+  mdeg = get g_max_deg 0
+  while lt idx en bound 65537
+    lo = ulong get lo_masks idx
+    conf = check_lo lo
+    if le conf mdeg
+      handle_hit conf or hi_sh lo
+    end
+    idx = add idx 1
+  end
+end
+
+fn run_scan to void
+  hi_lim = shl ulong 1 sub get g_n 0 16
+  hi = get g_wid 0
+  w = get g_w 0
+  while lt hi hi_lim bound 65537
+    w_hi = ulong get pop16 hi
+    if le w_hi w
+      w_lo = sub w w_hi
+      if le w_lo 16
+        if eq prep_hi hi w_lo 1
+          scan_hi hi w_lo
+        end
+      end
+    end
+    hi = add hi get g_nw 0
+  end
+end
+
+fn print_summary to void
+  ostr s_done
+  odec get g_wid 0
+  ostr s_n
+  odec get g_n 0
+  ostr s_w
+  odec get g_w 0
+  ostr s_m
+  odec get g_m 0
+  ostr s_d0
+  odec get hit_cnt 0
+  ostr s_d1
+  odec get hit_cnt 1
+  ostr s_d2
+  odec get hit_cnt 2
+  ostr s_d3
+  odec get hit_cnt 3
+  ostr s_out
+  odec get out_cnt 0
+  ostr s_ms
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+end
+
+fn main to int
+  put g_t0 0 monons
+  init_pop16
+  init_lo_tbl
+  put g_n 0 parse_u64_arg 1 32
+  put g_w 0 parse_u64_arg 2 15
+  put g_d 0 parse_u64_arg 3 12
+  put inplen 0 read_inpath 4
+  put g_max_deg 0 parse_u64_arg 5 2
+  put g_wid 0 parse_u64_arg 6 0
+  put g_nw 0 parse_u64_arg 7 1
+  put outplen 0 read_outpath 8
+  put g_max_out 0 parse_u64_arg 9 500000
+  put g_nonaff 0 parse_u64_arg 10 0
+  put g_max_ov 0 sub get g_w 0 div add get g_d 0 1 2
+  rc = load_code
+  if ne rc 0
+    ret rc
+  end
+  if ne get g_nonaff 0 0
+    build_aff_basis
+  end
+  fd = int fopen outpath 0 get outplen 0 577 420
+  put out_fd 0 fd
+  if lt fd 0
+    ret 5
+  end
+  run_scan
+  flush_bin
+  sc = fclose fd
+  print_summary
+  ret 0
+end

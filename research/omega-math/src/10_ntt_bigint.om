@@ -1,0 +1,601 @@
+note SPDX-License-Identifier: Apache-2.0
+note 10_ntt_bigint.om: Pure-Omega O(N log N) 3-Prime 32-bit Montgomery DIF/DIT NTT
+note + Exact 64-bit Garner CRT + Zero-Allocation Multi-Bank Base-10^9 Big-Int Engine.
+note
+note Zero GMP, zero libc, zero heap, zero 128-bit arithmetic, zero inner-loop divisions.
+note Primes (< 2^31, all divisible by 2^26, pInv = -p^-1 mod 2^32 = p - 2):
+note   P0 = 2013265921 (15 * 2^27 + 1, g = 31)
+note   P1 = 1811939329 (27 * 2^26 + 1, g = 13)
+note   P2 =  469762049 ( 7 * 2^26 + 1, g =  3)
+note Product P0*P1*P2 = 1.71365e27 > 102x * 2^24 * (10^9)^2.
+
+const BASE ulong 1000000000
+const BANK_CAP ulong 16777216
+const NTT_MAX ulong 16777216
+
+const P0 ulong 2013265921
+const P0_G ulong 31
+const P0_INV ulong 2013265919
+const P0_R1 ulong 268435454
+const P0_R2 ulong 1172168163
+
+const P1 ulong 1811939329
+const P1_G ulong 13
+const P1_INV ulong 1811939327
+const P1_R1 ulong 671088638
+const P1_R2 ulong 959408210
+
+const P2 ulong 469762049
+const P2_G ulong 3
+const P2_INV ulong 469762047
+const P2_R1 ulong 67108855
+const P2_R2 ulong 460175152
+
+const CRT_INV_01 ulong 1811939320
+const CRT_INV_012 ulong 60252089
+const P0P1_Q2 ulong 3
+const P0P1_Q1 ulong 647915701
+const P0P1_R0 ulong 995307009
+
+note Fixed static BSS buffers (608 MiB total, demand-paged, 0 bytes in ELF file):
+global nttA uint 16777216
+global nttB uint 16777216
+global crt0 uint 16777216
+global crt1 uint 16777216
+global nttTw uint 8388608
+
+global big0 uint 16777216
+global big1 uint 16777216
+global big2 uint 16777216
+global big3 uint 16777216
+global big4 uint 16777216
+global big5 uint 16777216
+
+note Active NTT prime state: 0=p, 1=g, 2=pInv, 3=R1, 4=R2
+global nttP ulong 6
+note Multiplication descriptor: 0=aBank, 1=aOff, 2=aLen, 3=bBank, 4=bOff, 5=bLen, 6=dBank, 7=dOff
+global mulArg ulong 8
+note Garner CRT carry pair: 0=cLo, 1=cHi
+global crtCarry ulong 2
+
+note =========================================================================
+note Multi-bank big-int storage helpers (banks 0..4 = big0..big4)
+note =========================================================================
+
+fn bGet bank ulong idx ulong to ulong
+if eq bank 0
+ret ulong get big0 idx
+end
+if eq bank 1
+ret ulong get big1 idx
+end
+if eq bank 2
+ret ulong get big2 idx
+end
+if eq bank 3
+ret ulong get big3 idx
+end
+if eq bank 4
+ret ulong get big4 idx
+end
+ret ulong get big5 idx
+end
+
+fn bPut bank ulong idx ulong v ulong to void
+if eq bank 0
+put big0 idx uint v
+ret
+end
+if eq bank 1
+put big1 idx uint v
+ret
+end
+if eq bank 2
+put big2 idx uint v
+ret
+end
+if eq bank 3
+put big3 idx uint v
+ret
+end
+if eq bank 4
+put big4 idx uint v
+ret
+end
+put big5 idx uint v
+end
+
+note Dual-bank accessor spanning (big4, big5) for F(10^9) 23,220,849-limb result
+fn bGetDual idx ulong to ulong
+if lt idx BANK_CAP
+ret ulong get big4 idx
+end
+ret ulong get big5 sub idx BANK_CAP
+end
+
+fn bPutDual idx ulong v ulong to void
+if lt idx BANK_CAP
+put big4 idx uint v
+ret
+end
+put big5 sub idx BANK_CAP uint v
+end
+
+fn bZero bank ulong off ulong n ulong to void
+for i ulong n bound 16777216
+bPut bank add off i 0
+end
+end
+
+fn bCopy dBank ulong dOff ulong sBank ulong sOff ulong n ulong to void
+for i ulong n bound 16777216
+bPut dBank add dOff i bGet sBank add sOff i
+end
+end
+
+fn bTrim bank ulong off ulong n ulong to ulong
+k = n
+while gt k 1 bound 16777216
+if ne bGet bank add off sub k 1 0
+ret k
+end
+k = sub k 1
+end
+ret ulong 1
+end
+
+note Compare A vs B (returns 1 if A>B, 0 if A==B, -1 if A<B)
+fn bCmp aBank ulong aOff ulong aLen ulong bBank ulong bOff ulong bLen ulong to long
+if gt aLen bLen
+ret long 1
+end
+if lt aLen bLen
+ret neg long 1
+end
+i = aLen
+while gt i 0 bound 16777216
+i = sub i 1
+av = bGet aBank add aOff i
+bv = bGet bBank add bOff i
+if gt av bv
+ret long 1
+end
+if lt av bv
+ret neg long 1
+end
+end
+ret long 0
+end
+
+note =========================================================================
+note Montgomery modular arithmetic & O(N log N) DIF/DIT Number Theoretic Transform
+note =========================================================================
+
+fn montMul a ulong b ulong p ulong pinv ulong to ulong
+t = mul a b
+m = and mul t pinv 0xffffffff
+u = shr add t mul m p 32
+if ge u p
+u = sub u p
+end
+ret u
+end
+
+fn modPow a ulong e ulong p ulong to ulong
+res = ulong 1
+base = rem a p
+exp = e
+while gt exp 0 bound 64
+if ne and exp 1 0
+res = rem mul res base p
+end
+base = rem mul base base p
+exp = shr exp 1
+end
+ret res
+end
+
+fn setP5 p ulong g ulong pi ulong r1 ulong r2 ulong to void
+put nttP 0 p
+put nttP 1 g
+put nttP 2 pi
+put nttP 3 r1
+put nttP 4 r2
+end
+
+fn nttSetPrime pid ulong to void
+if eq pid 0
+setP5 P0 P0_G P0_INV P0_R1 P0_R2
+ret
+end
+if eq pid 1
+setP5 P1 P1_G P1_INV P1_R1 P1_R2
+ret
+end
+setP5 P2 P2_G P2_INV P2_R1 P2_R2
+end
+
+fn nttBuildTw step ulong isInv ulong to void
+p = get nttP 0
+g = get nttP 1
+pinv = get nttP 2
+r1 = get nttP 3
+r2 = get nttP 4
+root = g
+if ne isInv 0
+root = modPow g sub p 2 p
+end
+wStep = modPow root div sub p 1 shl step 1 p
+wStepM = montMul wStep r2 p pinv
+w = r1
+for j ulong step bound 8388608
+put nttTw j uint w
+w = montMul w wStepM p pinv
+end
+end
+
+note Inlined Montgomery Gentleman-Sande DIF butterfly block on nttA (10 live regs)
+fn nttDifBlockA base ulong step ulong p ulong pinv ulong to void
+for j ulong step bound 8388608
+u = ulong get nttA add base j
+v = ulong get nttA add add base j step
+s = add u v
+if ge s p
+s = sub s p
+end
+put nttA add base j uint s
+if lt u v
+u = add u p
+end
+u = sub u v
+v = ulong get nttTw j
+u = mul u v
+s = and mul u pinv 0xffffffff
+u = shr add u mul s p 32
+if ge u p
+u = sub u p
+end
+put nttA add add base j step uint u
+end
+end
+
+note Inlined Montgomery Cooley-Tukey DIT inverse butterfly block on nttA (10 live regs)
+fn nttDitBlockA base ulong step ulong p ulong pinv ulong to void
+for j ulong step bound 8388608
+u = ulong get nttA add add base j step
+v = ulong get nttTw j
+u = mul u v
+s = and mul u pinv 0xffffffff
+v = shr add u mul s p 32
+if ge v p
+v = sub v p
+end
+u = ulong get nttA add base j
+s = add u v
+if ge s p
+s = sub s p
+end
+put nttA add base j uint s
+if lt u v
+u = add u p
+end
+u = sub u v
+put nttA add add base j step uint u
+end
+end
+
+fn nttRunStages n ulong isInv ulong to void
+p = get nttP 0
+pinv = get nttP 2
+step = shr n 1
+if ne isInv 0
+step = ulong 1
+end
+while and gt step 0 lt step n bound 26
+nttBuildTw step isInv
+block = shl step 1
+base = ulong 0
+while lt base n bound 16777216
+if eq isInv 0
+nttDifBlockA base step p pinv
+else
+nttDitBlockA base step p pinv
+end
+base = add base block
+end
+if eq isInv 0
+step = shr step 1
+else
+step = shl step 1
+end
+end
+if eq isInv 0
+ret
+end
+invN = modPow n sub p 2 p
+scale = rem mul invN get nttP 4 p
+for i ulong n bound 16777216
+u = ulong get nttA i
+u = mul u scale
+s = and mul u pinv 0xffffffff
+u = shr add u mul s p 32
+if ge u p
+u = sub u p
+end
+put nttA i uint u
+end
+end
+
+fn nttPointwiseMul n ulong isSqr ulong to void
+p = get nttP 0
+pinv = get nttP 2
+for i ulong n bound 16777216
+u = ulong get nttA i
+v = u
+if eq isSqr 0
+v = ulong get nttB i
+end
+u = mul u v
+s = and mul u pinv 0xffffffff
+u = shr add u mul s p 32
+if ge u p
+u = sub u p
+end
+put nttA i uint u
+end
+end
+
+fn nttLoadBankA bank ulong off ulong aLen ulong n ulong p ulong to void
+for i ulong n bound 16777216
+v = ulong 0
+if lt i aLen
+v = bGet bank add off i
+if ge v p
+v = rem v p
+end
+end
+put nttA i uint v
+end
+end
+
+fn nttRunOnePrime pid ulong n ulong isSqr ulong to void
+nttSetPrime pid
+p = get nttP 0
+if eq isSqr 0
+nttLoadBankA get mulArg 3 get mulArg 4 get mulArg 5 n p
+nttRunStages n 0
+for j ulong n bound 16777216
+put nttB j get nttA j
+end
+end
+nttLoadBankA get mulArg 0 get mulArg 1 get mulArg 2 n p
+nttRunStages n 0
+nttPointwiseMul n isSqr
+nttRunStages n 1
+if lt pid 2
+for i ulong n bound 16777216
+if eq pid 0
+put crt0 i get nttA i
+else
+put crt1 i get nttA i
+end
+end
+end
+end
+
+note Exact 64-bit Garner CRT step for index i -> stores normalized base-10^9 limb into (dBank, dOff+i)
+fn nttCrtStep i ulong dBank ulong dOff ulong to void
+k0 = ulong get crt0 i
+r1 = ulong get crt1 i
+t = rem k0 P1
+if lt r1 t
+r1 = add r1 P1
+end
+r1 = rem mul sub r1 t CRT_INV_01 P1
+r1 = mul r1 P0
+r2 = ulong get nttA i
+t = rem add k0 r1 P2
+if lt r2 t
+r2 = add r2 P2
+end
+r2 = rem mul sub r2 t CRT_INV_012 P2
+t = add k0 rem r1 BASE
+t = add t mul r2 P0P1_R0
+t = add t get crtCarry 0
+bPut dBank add dOff i rem t BASE
+t = add div t BASE div r1 BASE
+t = add t mul r2 P0P1_Q1
+t = add t get crtCarry 1
+put crtCarry 0 rem t BASE
+put crtCarry 1 add div t BASE mul r2 P0P1_Q2
+end
+
+note Fast 1-limb multiplication or O(N log N) 3-Prime Montgomery NTT
+fn setMulA bank ulong off ulong n ulong to void
+put mulArg 0 bank
+put mulArg 1 off
+put mulArg 2 n
+end
+
+fn setMulB bank ulong off ulong n ulong to void
+put mulArg 3 bank
+put mulArg 4 off
+put mulArg 5 n
+end
+
+fn setMulD bank ulong off ulong to void
+put mulArg 6 bank
+put mulArg 7 off
+end
+
+note Compact offset-0 helpers to save call-site code size across Fibonacci / Newton / BS
+fn mulZ aB ulong aL ulong bB ulong bL ulong dB ulong isSqr ulong to ulong
+setMulA aB 0 aL
+setMulB bB 0 bL
+setMulD dB 0
+ret execMul isSqr
+end
+
+fn addZ aB ulong aL ulong bB ulong bL ulong dB ulong to ulong
+setMulA aB 0 aL
+setMulB bB 0 bL
+setMulD dB 0
+ret execBigAdd
+end
+
+fn subZ aB ulong aL ulong bB ulong bL ulong dB ulong to ulong
+setMulA aB 0 aL
+setMulB bB 0 bL
+setMulD dB 0
+ret execBigSub
+end
+
+fn execMul isSqr ulong to ulong
+aLen = get mulArg 2
+bLen = get mulArg 5
+dBank = get mulArg 6
+dOff = get mulArg 7
+if eq bLen 1
+bCopy dBank dOff get mulArg 0 get mulArg 1 aLen
+ret bMulSmall dBank dOff aLen bGet get mulArg 3 get mulArg 4
+end
+if eq aLen 1
+bCopy dBank dOff get mulArg 3 get mulArg 4 bLen
+ret bMulSmall dBank dOff bLen bGet get mulArg 0 get mulArg 1
+end
+outLen = add aLen bLen
+if gt outLen NTT_MAX
+trap 3
+end
+n = ulong 4
+while lt n outLen bound 26
+n = shl n 1
+end
+nttRunOnePrime 0 n isSqr
+nttRunOnePrime 1 n isSqr
+nttRunOnePrime 2 n isSqr
+put crtCarry 0 0
+put crtCarry 1 0
+for i ulong outLen bound 16777216
+nttCrtStep i dBank dOff
+end
+if or ne get crtCarry 0 0 ne get crtCarry 1 0
+trap 1
+end
+ret bTrim dBank dOff outLen
+end
+
+note =========================================================================
+note Basic multi-bank big-int add, sub, small-mul, and div2
+note =========================================================================
+
+note dst = A + B (using mulArg: A=(0,1,2), B=(3,4,5), D=(6,7)), returns trimmed len.
+fn execBigAdd to ulong
+aLen = get mulArg 2
+bLen = get mulArg 5
+n = aLen
+if gt bLen n
+n = bLen
+end
+dB = get mulArg 6
+dO = get mulArg 7
+carry = ulong 0
+for i ulong n bound 16777216
+s = carry
+if lt i aLen
+s = add s bGet get mulArg 0 add get mulArg 1 i
+end
+if lt i bLen
+s = add s bGet get mulArg 3 add get mulArg 4 i
+end
+if ge s BASE
+s = sub s BASE
+carry = 1
+else
+carry = 0
+end
+bPut dB add dO i s
+end
+if gt carry 0
+bPut dB add dO n carry
+ret add n 1
+end
+ret bTrim dB dO n
+end
+
+note dst = A - B (precondition A >= B, using mulArg), returns trimmed len.
+fn execBigSub to ulong
+aLen = get mulArg 2
+bLen = get mulArg 5
+dB = get mulArg 6
+dO = get mulArg 7
+borrow = ulong 0
+for i ulong aLen bound 16777216
+av = bGet get mulArg 0 add get mulArg 1 i
+bv = borrow
+if lt i bLen
+bv = add bv bGet get mulArg 3 add get mulArg 4 i
+end
+if lt av bv
+av = sub add av BASE bv
+borrow = 1
+else
+av = sub av bv
+borrow = 0
+end
+bPut dB add dO i av
+end
+if ne borrow 0
+trap 1
+end
+ret bTrim dB dO aLen
+end
+
+note big2 = 2*big1(fbLen) - big0(faLen), returns trimmed len.
+fn fibTwoBMinusA faLen ulong fbLen ulong to ulong
+carry = ulong 0
+for i ulong fbLen bound 16777216
+s = add mul 2 ulong get big1 i carry
+if ge s BASE
+s = sub s BASE
+carry = 1
+else
+carry = 0
+end
+put big2 i uint s
+end
+len2b = fbLen
+if gt carry 0
+put big2 fbLen uint carry
+len2b = add fbLen 1
+end
+ret subZ 2 len2b 0 faLen 2
+end
+
+note In-place multiply bank[off..off+n-1] by small ulong k (k <= 10^9), returns new len.
+fn bMulSmall bank ulong off ulong n ulong k ulong to ulong
+carry = ulong 0
+for i ulong n bound 16777216
+cur = add mul bGet bank add off i k carry
+bPut bank add off i rem cur BASE
+carry = div cur BASE
+end
+if gt carry 0
+bPut bank add off n carry
+ret add n 1
+end
+ret bTrim bank off n
+end
+
+note In-place divide bank[off..off+n-1] by 2, returns trimmed len.
+fn bDiv2 bank ulong off ulong n ulong to ulong
+r = ulong 0
+i = n
+while gt i 0 bound 16777216
+i = sub i 1
+cur = add mul r BASE bGet bank add off i
+bPut bank add off i shr cur 1
+r = and cur 1
+end
+ret bTrim bank off n
+end

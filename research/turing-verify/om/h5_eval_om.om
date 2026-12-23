@@ -1,0 +1,315 @@
+om2
+
+const N_EV ulong 2048
+const K_SYM ulong 256
+const MODE_RW int 420
+const DIR_MODE int 493
+const OPEN_RD int 0
+const OPEN_WR int 577
+
+text CMD_GEN "gen"
+text CMD_EVAL "eval"
+text USAGE_H5 "usage: h5-eval-om <gen <dir>|eval <data.bin> <out.tvs> <iters>>\n"
+text MAGIC_TVD1 "TVD1"
+text MAGIC_TVS1 "TVS1"
+text SUF_DATA "/sealed_data.bin"
+text SUF_BASE "/baseline.tvs"
+
+global arg_buf uchar 1024
+global arg_len ulong 4
+global dir_buf uchar 512
+global path_buf uchar 512
+global hdr_buf uchar 32
+global syms ushort 2048
+global row_buf uchar 1024
+global file_buf uchar 2097172
+
+fn copy_arg idx ulong dst_off ulong to ulong
+  n = argread idx arg_buf dst_off 255
+  if lt n 0
+    ret 0
+  end
+  put arg_buf add dst_off ulong n 0
+  ret ulong n
+end
+
+fn str_eq off ulong n ulong pat view uchar * plen ulong to int
+  if ne n plen
+    ret 0
+  end
+  for i ulong n bound 64
+    if ne get arg_buf add off i get pat i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn parse_ulong off ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 32
+    ch = ulong get arg_buf add off i
+    if or lt ch 48 gt ch 57
+      ret 0
+    end
+    v = add mul v 10 sub ch 48
+  end
+  ret v
+end
+
+fn sm64_step st ulong to ulong
+  ret add st 0x9e3779b97f4a7c15
+end
+
+fn sm64_mix st ulong to ulong
+  z = mul xor st shr st 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn put_u16_buf buf_idx ulong val ulong to void
+  put file_buf buf_idx uchar and val 255
+  put file_buf add buf_idx 1 uchar and shr val 8 255
+end
+
+fn put_u32_hdr off ulong val ulong to void
+  put file_buf off uchar and val 255
+  put file_buf add off 1 uchar and shr val 8 255
+  put file_buf add off 2 uchar and shr val 16 255
+  put file_buf add off 3 uchar and shr val 24 255
+end
+
+fn put_i32_row off ulong val long to void
+  u = bitcast ulong val
+  put file_buf off uchar and u 255
+  put file_buf add off 1 uchar and shr u 8 255
+  put file_buf add off 2 uchar and shr u 16 255
+  put file_buf add off 3 uchar and shr u 24 255
+end
+
+fn build_subpath dlen ulong suf view uchar * slen ulong to ulong
+  p = ulong 0
+  for i ulong dlen bound 512
+    put path_buf p get arg_buf add 256 i
+    p = add p 1
+  end
+  for i ulong slen bound 64
+    put path_buf p get suf i
+    p = add p 1
+  end
+  put path_buf p 0
+  ret p
+end
+
+fn cmd_gen dlen ulong to int
+  r0 = makedir arg_buf 256 dlen DIR_MODE
+  st = ulong 0x4835454e45524759
+  c_prev = ulong 0
+  for t ulong N_EV
+    st = sm64_step st
+    r0v = sm64_mix st
+    st = sm64_step st
+    r1v = sm64_mix st
+    p = rem r0v 100
+    step_c = ulong 1
+    if ge p 82
+      if lt p 94
+        step_c = 2
+      else
+        step_c = 3
+      end
+    end
+    c_next = and add c_prev step_c 7
+    sub_r = rem r1v 100
+    low = ulong 0
+    if lt sub_r 90
+      low = rem shr r1v 8 16
+    else
+      low = add 16 rem shr r1v 8 16
+    end
+    sym = add shl c_next 5 low
+    put syms t ushort sym
+    c_prev = c_next
+  end
+
+  note Write sealed_data.bin (16 + 4096 = 4112 bytes)
+  p1 = build_subpath dlen SUF_DATA len SUF_DATA
+  fd1 = fopen path_buf 0 p1 OPEN_WR MODE_RW
+  if lt fd1 0
+    ret 1
+  end
+  for i ulong 4
+    put file_buf i get MAGIC_TVD1 i
+  end
+  put_u32_hdr 4 1
+  put_u32_hdr 8 K_SYM
+  put_u32_hdr 12 N_EV
+  for t ulong N_EV
+    put_u16_buf add 16 mul t 2 ulong get syms t
+  end
+  pw1 = pwrite int fd1 file_buf 0 4112 long 0
+  rc1 = fclose int fd1
+
+  note Write uniform baseline.tvs (20 bytes)
+  p2 = build_subpath dlen SUF_BASE len SUF_BASE
+  fd2 = fopen path_buf 0 p2 OPEN_WR MODE_RW
+  if lt fd2 0
+    ret 1
+  end
+  for i ulong 4
+    put file_buf i get MAGIC_TVS1 i
+  end
+  put_u32_hdr 4 1
+  put_u32_hdr 8 1
+  put_u32_hdr 12 K_SYM
+  put_u32_hdr 16 N_EV
+  pw2 = pwrite int fd2 file_buf 0 20 long 0
+  rc2 = fclose int fd2
+  ret 0
+end
+
+fn run_one_pass write_out ulong it_idx ulong to ulong
+  acc = ulong 0
+  prev_cls = ulong 0
+  prev_sym = ulong 0
+  for t ulong N_EV
+    pred_c = and add prev_cls 1 7
+    row_base = add 20 mul t 1024
+    for k ulong K_SYM
+      c = shr k 5
+      sub_k = and k 31
+      dist = and sub c pred_c 7
+      base_s = long -1200
+      if eq dist 0
+        base_s = 1400
+      else
+        if eq dist 1
+          base_s = 300
+        else
+          if eq dist 2
+            base_s = -200
+          end
+        end
+      end
+      if lt sub_k 16
+        base_s = add base_s 600
+      else
+        base_s = sub base_s 400
+      end
+      mix_t = sub long and xor k prev_sym 15 7
+      sc = add base_s mul mix_t 8
+      if gt sc 2500
+        sc = 2500
+      end
+      if lt sc -2500
+        sc = -2500
+      end
+      acc = add acc bitcast ulong sc
+      if eq write_out 1
+        put_i32_row add row_base mul k 4 sc
+      end
+    end
+    sym = ulong get syms t
+    prev_sym = and add sym it_idx 255
+    prev_cls = shr sym 5
+  end
+  ret acc
+end
+
+fn cmd_eval dlen ulong olen ulong iters ulong to int
+  for i ulong dlen bound 512
+    put path_buf i get arg_buf add 256 i
+  end
+  put path_buf dlen 0
+  fd = fopen path_buf 0 dlen OPEN_RD 0
+  if lt fd 0
+    ret 1
+  end
+  pr = pread int fd file_buf 0 4112 long 0
+  rcc = fclose int fd
+  if lt pr 4112
+    ret 1
+  end
+  for t ulong N_EV
+    off = add 16 mul t 2
+    b0 = ulong get file_buf off
+    b1 = ulong get file_buf add off 1
+    put syms t ushort or b0 shl b1 8
+  end
+
+  if eq iters 0
+    ret 1
+  end
+  for i ulong 4
+    put file_buf i get MAGIC_TVS1 i
+  end
+  put_u32_hdr 4 1
+  put_u32_hdr 8 2
+  put_u32_hdr 12 K_SYM
+  put_u32_hdr 16 N_EV
+
+  chk = ulong 0
+  rem_it = sub iters 1
+  for it ulong rem_it bound 1000000
+    chk = xor chk run_one_pass 0 0
+  end
+  chk = xor chk run_one_pass 1 0
+
+  for i ulong olen bound 512
+    put path_buf i get arg_buf add 512 i
+  end
+  put path_buf olen 0
+  fd_out = fopen path_buf 0 olen OPEN_WR MODE_RW
+  if lt fd_out 0
+    ret 1
+  end
+  fpos = ulong 0
+  left = ulong 2097172
+  while gt left 0 bound 256
+    chunk = left
+    if gt chunk 65536
+      chunk = 65536
+    end
+    pw = pwrite int fd_out file_buf fpos chunk long fpos
+    if le pw 0
+      rc_e = fclose int fd_out
+      ret 1
+    end
+    fpos = add fpos ulong pw
+    left = sub left ulong pw
+  end
+  rc_o = fclose int fd_out
+  put row_buf 0 uchar add 48 rem chk 10
+  put row_buf 1 10
+  w_ign = write int 1 row_buf 0 2
+  ret 0
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 3
+    w = write int 1 USAGE_H5 0 len USAGE_H5
+    ret 1
+  end
+  n1 = copy_arg 1 0
+  if eq str_eq 0 n1 CMD_GEN len CMD_GEN 1
+    n2 = copy_arg 2 256
+    if eq n2 0
+      ret 1
+    end
+    ret cmd_gen n2
+  end
+  if eq str_eq 0 n1 CMD_EVAL len CMD_EVAL 1
+    if lt argc 5
+      w = write int 1 USAGE_H5 0 len USAGE_H5
+      ret 1
+    end
+    n2 = copy_arg 2 256
+    n3 = copy_arg 3 512
+    n4 = copy_arg 4 768
+    iters = parse_ulong 768 n4
+    ret cmd_eval n2 n3 iters
+  end
+  w = write int 1 USAGE_H5 0 len USAGE_H5
+  ret 1
+end

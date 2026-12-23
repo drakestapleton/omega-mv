@@ -1,0 +1,1323 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/server_r1.om: Rung 1 Pure OM-2 Million Users Challenge HTTP/1.1 server
+note Dual-port (PORT + EXTRA_PORT), SO_REUSEPORT multi-worker fork, HTTP/1.1 keep-alive,
+note HS256 JWT per-request verification, pure-OM Postgres v3 wire client, all 5 SPEC.md endpoints.
+
+const R1_MAX_CONNS ulong 250
+const R1_RBUF_SZ ulong 20480
+const R1_WBUF_SZ ulong 16384
+const R1_IDLE_NS long 90000000000
+const R1_BACKLOG int 4096
+
+global g_env uchar 2048
+global g_host_ip uchar 4
+global g_port1 ulong 1
+global g_port2 ulong 1
+global g_workers ulong 1
+global g_start_ns long 1
+global g_lfd1 int 1
+global g_lfd2 int 1
+global g_saddr uchar 16
+global g_one uchar 4
+
+note Connection table (R1_MAX_CONNS slots)
+global g_pfd uchar 2048
+global g_slot_map ulong 256
+global g_cfd int 256
+global g_crlen ulong 256
+global g_cwpos ulong 256
+global g_cwlen ulong 256
+global g_ckeep ulong 256
+global g_clast long 256
+global g_nconns ulong 1
+global g_rbuf uchar 5242880
+global g_wbuf uchar 4194304
+
+note Parsed HTTP request metadata
+global g_rmeth ulong 1
+global g_rpath uchar 512
+global g_rplen ulong 1
+global g_rclen ulong 1
+global g_rhdr_end ulong 1
+global g_rkeep ulong 1
+global g_rstat ulong 1
+
+text t_env_db "DATABASE_URL="
+text t_env_jwt "JWT_SECRET="
+text t_env_host "HOST="
+text t_env_p1 "PORT="
+text t_env_p2 "EXTRA_PORT="
+text t_env_wk "WORKERS="
+text t_def_jwt "million-users-challenge"
+text t_def_user "postgres"
+text t_def_db "feed"
+text t_localhost "localhost"
+
+text t_h_200 "HTTP/1.1 200 OK"
+text t_h_201 "HTTP/1.1 201 Created"
+text t_h_400 "HTTP/1.1 400 Bad Request"
+text t_h_401 "HTTP/1.1 401 Unauthorized"
+text t_h_404 "HTTP/1.1 404 Not Found"
+text t_h_500 "HTTP/1.1 500 Internal Server Error"
+text t_h_503 "HTTP/1.1 503 Service Unavailable"
+text t_h_ct "Content-Type: application/json"
+text t_h_cl "Content-Length: "
+text t_h_ka "Connection: keep-alive"
+text t_h_close "Connection: close"
+
+text t_e_nf "{\"error\":\"not found\"}"
+text t_e_badid "{\"error\":\"invalid post id\"}"
+text t_e_pnf "{\"error\":\"post not found\"}"
+text t_e_noauth "{\"error\":\"missing bearer token\"}"
+text t_e_badtok "{\"error\":\"invalid or expired token\"}"
+text t_e_badpay "{\"error\":\"invalid token payload\"}"
+text t_e_badjs "{\"error\":\"malformed JSON body\"}"
+text t_e_breq "{\"error\":\"body is required\"}"
+text t_e_blong "{\"error\":\"body must be at most 500 characters\"}"
+text t_e_int "{\"error\":\"internal server error\"}"
+text t_e_deg "{\"status\":\"degraded\",\"db\":\"unreachable\",\"error\":\"database unreachable\"}"
+
+text t_ok_hl0 "{\"status\":\"ok\",\"db\":\"ok\",\"uptime_s\":"
+text t_ok_feed0 "{\"posts\":["
+text t_ok_feed1 "]}"
+text t_ok_post0 "{\"post\":"
+text t_ok_like1 "{\"liked\":true,\"already_liked\":false,\"post_id\":"
+text t_ok_like0 "{\"liked\":true,\"already_liked\":true,\"post_id\":"
+text t_ok_lk0 ",\"like_count\":0}}"
+
+text t_p_health "/health"
+text t_p_feed "/feed"
+text t_p_posts "/posts"
+text t_p_posts_sl "/posts/"
+text t_p_like "/like"
+text t_hn_cl "content-length"
+text t_hn_auth "authorization"
+text t_hn_conn "connection"
+text t_hv_close "close"
+text t_hv_ka "keep-alive"
+text t_m_get "GET"
+text t_m_post "POST"
+text t_v_10 "HTTP/1.0"
+text t_msg_up "omega-million-r1: ready\n"
+text t_msg_berr "omega-million-r1: bind failed\n"
+
+note ---- env & DATABASE_URL parsing ----
+fn env_starts pat view uchar * n ulong to bool
+  pl = len pat
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_env i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64_env off ulong n ulong to ulong
+  v = ulong 0
+  if eq n 0
+    ret 0
+  end
+  for i ulong n bound 20
+    c = get g_env add off i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn parse_ipv4_env off ulong n ulong dst ulong to bool
+  note dst 0 -> g_host_ip, dst 1 -> g_pg_ip
+  if eq n len t_localhost
+    ok = ulong 1
+    for i ulong len t_localhost
+      if ne get g_env add off i get t_localhost i
+        ok = 0
+      end
+    end
+    if eq ok 1
+      if eq dst 0
+        put g_host_ip 0 uchar 127
+        put g_host_ip 1 uchar 0
+        put g_host_ip 2 uchar 0
+        put g_host_ip 3 uchar 1
+      else
+        put g_pg_ip 0 uchar 127
+        put g_pg_ip 1 uchar 0
+        put g_pg_ip 2 uchar 0
+        put g_pg_ip 3 uchar 1
+      end
+      ret true
+    end
+  end
+  oct = new uchar 4 0
+  idx = ulong 0
+  cur = ulong 0
+  digs = ulong 0
+  for i ulong n bound 32
+    c = get g_env add off i
+    if eq c 46
+      if or eq digs 0 gt cur 255
+        ret false
+      end
+      if ge idx 3
+        ret false
+      end
+      put oct idx uchar cur
+      idx = add idx 1
+      cur = 0
+      digs = 0
+    else
+      if or lt c 48 gt c 57
+        ret false
+      end
+      cur = add mul cur 10 ulong sub c 48
+      digs = add digs 1
+    end
+  end
+  if or ne idx 3 or eq digs 0 gt cur 255
+    ret false
+  end
+  put oct 3 uchar cur
+  for j ulong 4
+    if eq dst 0
+      put g_host_ip j get oct j
+    else
+      put g_pg_ip j get oct j
+    end
+  end
+  ret true
+end
+
+fn parse_db_userinfo p ulong atp ulong to void
+  col = atp
+  k = p
+  while lt k atp bound 256
+    if eq get g_env k 58
+      col = k
+      break
+    end
+    k = add k 1
+  end
+  ul = sub col p
+  if gt ul 127
+    ul = 127
+  end
+  for i ulong ul bound 128
+    put g_pg_user i get g_env add p i
+  end
+  put g_pg_ulen 0 ul
+  if lt col atp
+    ps = add col 1
+    pl = sub atp ps
+    if gt pl 127
+      pl = 127
+    end
+    for i ulong pl bound 128
+      put g_pg_pass i get g_env add ps i
+    end
+    put g_pg_plen 0 pl
+  else
+    put g_pg_plen 0 0
+  end
+end
+
+fn parse_db_hostport p ulong slp ulong to void
+  hcol = slp
+  k = p
+  while lt k slp bound 256
+    if eq get g_env k 58
+      hcol = k
+      break
+    end
+    k = add k 1
+  end
+  ok_ip = parse_ipv4_env p sub hcol p 1
+  if not ok_ip
+    put g_pg_ip 0 uchar 127
+    put g_pg_ip 1 uchar 0
+    put g_pg_ip 2 uchar 0
+    put g_pg_ip 3 uchar 1
+  end
+  if lt hcol slp
+    pr = parse_u64_env add hcol 1 sub sub slp hcol 1
+    if gt pr 0
+      put g_pg_port 0 pr
+    end
+  end
+end
+
+fn parse_db_name slp ulong e ulong to void
+  if ge add slp 1 e
+    ret
+  end
+  ds = add slp 1
+  de = ds
+  while lt de e bound 128
+    if eq get g_env de 63
+      break
+    end
+    de = add de 1
+  end
+  dl = sub de ds
+  if gt dl 127
+    dl = 127
+  end
+  for i ulong dl bound 128
+    put g_pg_db i get g_env add ds i
+  end
+  put g_pg_dlen 0 dl
+end
+
+fn parse_db_url off ulong n ulong to void
+  p = off
+  e = add off n
+  while lt p e bound 32
+    if eq get g_env p 58
+      if lt add p 2 e
+        if and eq get g_env add p 1 47 eq get g_env add p 2 47
+          p = add p 3
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  atp = e
+  slp = e
+  q = p
+  while lt q e bound 1024
+    c = get g_env q
+    if and eq c 64 eq atp e
+      atp = q
+    end
+    if and eq c 47 eq slp e
+      slp = q
+      break
+    end
+    q = add q 1
+  end
+  if lt atp slp
+    parse_db_userinfo p atp
+    p = add atp 1
+  end
+  parse_db_hostport p slp
+  parse_db_name slp e
+end
+
+fn init_defaults to void
+  put g_pg_fd 0 int -1
+  put g_pg_ready 0 0
+  put g_pg_ip 0 uchar 127
+  put g_pg_ip 1 uchar 0
+  put g_pg_ip 2 uchar 0
+  put g_pg_ip 3 uchar 1
+  put g_pg_port 0 5432
+  for i ulong len t_def_user
+    put g_pg_user i get t_def_user i
+  end
+  put g_pg_ulen 0 len t_def_user
+  put g_pg_plen 0 0
+  for i ulong len t_def_db
+    put g_pg_db i get t_def_db i
+  end
+  put g_pg_dlen 0 len t_def_db
+  for i ulong len t_def_jwt
+    put g_jwt_sec i get t_def_jwt i
+  end
+  put g_jwt_slen 0 len t_def_jwt
+  for i ulong 4
+    put g_host_ip i uchar 0
+  end
+  put g_port1 0 3000
+  put g_port2 0 3001
+  put g_workers 0 4
+  put g_lfd1 0 int -1
+  put g_lfd2 0 int -1
+  put g_one 0 uchar 1
+  for i ulong 256
+    put g_cfd i int -1
+  end
+end
+
+fn load_env to void
+  init_defaults
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_env 0 2048
+    if gt n 0
+      un = ulong n
+      if env_starts t_env_db un
+        parse_db_url len t_env_db sub un len t_env_db
+      end
+      if env_starts t_env_jwt un
+        pl = len t_env_jwt
+        vl = sub un pl
+        if gt vl 255
+          vl = 255
+        end
+        for k ulong vl bound 256
+          put g_jwt_sec k get g_env add pl k
+        end
+        put g_jwt_slen 0 vl
+      end
+      if env_starts t_env_host un
+        pl = len t_env_host
+        ok = parse_ipv4_env pl sub un pl 0
+      end
+      if env_starts t_env_p1 un
+        pl = len t_env_p1
+        v = parse_u64_env pl sub un pl
+        if gt v 0
+          put g_port1 0 v
+        end
+      end
+      if env_starts t_env_p2 un
+        pl = len t_env_p2
+        v = parse_u64_env pl sub un pl
+        put g_port2 0 v
+      end
+      if env_starts t_env_wk un
+        pl = len t_env_wk
+        v = parse_u64_env pl sub un pl
+        if and ge v 1 le v 64
+          put g_workers 0 v
+        end
+      end
+    end
+  end
+end
+
+note ---- response builder into g_wbuf[slot * R1_WBUF_SZ ..] ----
+fn wb_ch slot ulong c uchar to void
+  pos = get g_cwlen slot
+  if lt pos R1_WBUF_SZ
+    base = mul slot R1_WBUF_SZ
+    put g_wbuf add base pos c
+    put g_cwlen slot add pos 1
+  end
+end
+
+fn wb_txt slot ulong s view uchar * to void
+  n = len s
+  base = mul slot R1_WBUF_SZ
+  pos = get g_cwlen slot
+  for i ulong n bound 256
+    if lt pos R1_WBUF_SZ
+      put g_wbuf add base pos get s i
+      pos = add pos 1
+    end
+  end
+  put g_cwlen slot pos
+end
+
+fn wb_crlf slot ulong to void
+  wb_ch slot uchar 13
+  wb_ch slot uchar 10
+end
+
+fn wb_u64 slot ulong v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    wb_ch slot uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    wb_ch slot get tmp k
+  end
+end
+
+fn build_http_resp slot ulong status ulong to void
+  put g_cwpos slot 0
+  put g_cwlen slot 0
+  if eq status 200
+    wb_txt slot t_h_200
+  end
+  if eq status 201
+    wb_txt slot t_h_201
+  end
+  if eq status 400
+    wb_txt slot t_h_400
+  end
+  if eq status 401
+    wb_txt slot t_h_401
+  end
+  if eq status 404
+    wb_txt slot t_h_404
+  end
+  if eq status 500
+    wb_txt slot t_h_500
+  end
+  if eq status 503
+    wb_txt slot t_h_503
+  end
+  wb_crlf slot
+  wb_txt slot t_h_ct
+  wb_crlf slot
+  wb_txt slot t_h_cl
+  blen = get g_jolen 0
+  wb_u64 slot blen
+  wb_crlf slot
+  if eq get g_ckeep slot 1
+    wb_txt slot t_h_ka
+  else
+    wb_txt slot t_h_close
+  end
+  wb_crlf slot
+  wb_crlf slot
+  base = mul slot R1_WBUF_SZ
+  pos = get g_cwlen slot
+  for i ulong blen bound 16384
+    if lt pos R1_WBUF_SZ
+      put g_wbuf add base pos get g_jout i
+      pos = add pos 1
+    end
+  end
+  put g_cwlen slot pos
+end
+
+fn set_err_json msg view uchar * to void
+  jo_reset
+  jo_txt msg
+end
+
+note ---- HTTP request parsing helpers ----
+fn to_lower c uchar to uchar
+  if and ge c 65 le c 90
+    ret add c 32
+  end
+  ret c
+end
+
+fn hdr_name_eq base ulong off ulong n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 64
+    if ne to_lower get g_rbuf add base add off i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn path_eq pat view uchar * to bool
+  pl = get g_rplen 0
+  if ne pl len pat
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_rpath i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn path_starts pat view uchar * to bool
+  pl = get g_rplen 0
+  tl = len pat
+  if lt pl tl
+    ret false
+  end
+  for i ulong tl bound 64
+    if ne get g_rpath i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_pos_id off ulong n ulong to ulong
+  if or eq n 0 gt n 16
+    ret 0
+  end
+  c0 = get g_rpath off
+  if or lt c0 49 gt c0 57
+    ret 0
+  end
+  v = ulong 0
+  for i ulong n bound 16
+    c = get g_rpath add off i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+note Check if headers end (\r\n\r\n) in g_rbuf[base..base+rlen); returns offset after \r\n\r\n, or 0 if incomplete
+fn find_hdr_end base ulong rlen ulong to ulong
+  if lt rlen 4
+    ret 0
+  end
+  lim = sub rlen 3
+  for i ulong lim bound 8192
+    if eq get g_rbuf add base i 13
+      if eq get g_rbuf add base add i 1 10
+        if eq get g_rbuf add base add i 2 13
+          if eq get g_rbuf add base add i 3 10
+            ret add i 4
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn parse_method base ulong sp1 ulong to void
+  put g_rmeth 0 0
+  if eq sp1 3
+    if eq get g_rbuf base 71
+      if eq get g_rbuf add base 1 69
+        if eq get g_rbuf add base 2 84
+          put g_rmeth 0 1
+        end
+      end
+    end
+  end
+  if eq sp1 4
+    if eq get g_rbuf base 80
+      if eq get g_rbuf add base 1 79
+        if eq get g_rbuf add base 2 83
+          if eq get g_rbuf add base 3 84
+            put g_rmeth 0 2
+          end
+        end
+      end
+    end
+  end
+end
+
+fn parse_req_line base ulong le0 ulong to bool
+  sp1 = ulong 0
+  while lt sp1 le0 bound 32
+    if eq get g_rbuf add base sp1 32
+      break
+    end
+    sp1 = add sp1 1
+  end
+  if ge sp1 le0
+    ret false
+  end
+  parse_method base sp1
+  ps = add sp1 1
+  sp2 = ps
+  while lt sp2 le0 bound 1024
+    if eq get g_rbuf add base sp2 32
+      break
+    end
+    sp2 = add sp2 1
+  end
+  if ge sp2 le0
+    ret false
+  end
+  pe = sp2
+  k = ps
+  while lt k sp2 bound 512
+    if eq get g_rbuf add base k 63
+      pe = k
+      break
+    end
+    k = add k 1
+  end
+  pl = sub pe ps
+  if gt pl 512
+    ret false
+  end
+  for i ulong pl bound 512
+    put g_rpath i get g_rbuf add base add ps i
+  end
+  put g_rplen 0 pl
+  vs = add sp2 1
+  if ge sub le0 vs 8
+    if eq get g_rbuf add base add vs 7 48
+      put g_rkeep 0 0
+    end
+  end
+  ret true
+end
+
+note Parse request line and headers for slot. Returns: 0=need more, 1=ready, 2=bad request
+fn parse_http_req slot ulong to ulong
+  rlen = get g_crlen slot
+  base = mul slot R1_RBUF_SZ
+  hend = find_hdr_end base rlen
+  if eq hend 0
+    if ge rlen 8192
+      ret 2
+    end
+    ret 0
+  end
+  put g_rhdr_end 0 hend
+  put g_rclen 0 0
+  put g_auth_len 0 0
+  put g_rkeep 0 1
+  le0 = ulong 0
+  while lt le0 hend bound 2048
+    if eq get g_rbuf add base le0 13
+      break
+    end
+    le0 = add le0 1
+  end
+  if not parse_req_line base le0
+    ret 2
+  end
+  if not parse_headers base add le0 2 sub hend 2
+    ret 2
+  end
+  cl = get g_rclen 0
+  if gt cl 16384
+    ret 2
+  end
+  if lt rlen add hend cl
+    ret 0
+  end
+  ret 1
+end
+
+fn hdr_parse_cl base ulong vs ulong vl ulong to bool
+  clv = ulong 0
+  for i ulong vl bound 16
+    dc = get g_rbuf add base add vs i
+    if or lt dc 48 gt dc 57
+      ret false
+    end
+    clv = add mul clv 10 ulong sub dc 48
+  end
+  put g_rclen 0 clv
+  ret true
+end
+
+fn hdr_copy_auth base ulong vs ulong vl ulong to void
+  if le vl 4096
+    for i ulong vl bound 4096
+      put g_auth_hdr i get g_rbuf add base add vs i
+    end
+    put g_auth_len 0 vl
+  end
+end
+
+fn parse_one_hdr base ulong p ulong le1 ulong to bool
+  col = p
+  while lt col le1 bound 256
+    if eq get g_rbuf add base col 58
+      break
+    end
+    col = add col 1
+  end
+  if ge col le1
+    ret true
+  end
+  nlen = sub col p
+  vs = add col 1
+  while lt vs le1 bound 64
+    c = get g_rbuf add base vs
+    if and ne c 32 ne c 9
+      break
+    end
+    vs = add vs 1
+  end
+  ve = le1
+  while gt ve vs bound 64
+    c = get g_rbuf add base sub ve 1
+    if and ne c 32 ne c 9
+      break
+    end
+    ve = sub ve 1
+  end
+  vl = sub ve vs
+  if hdr_name_eq base p nlen t_hn_cl
+    if not hdr_parse_cl base vs vl
+      ret false
+    end
+  end
+  if hdr_name_eq base p nlen t_hn_auth
+    hdr_copy_auth base vs vl
+  end
+  if hdr_name_eq base p nlen t_hn_conn
+    if hdr_name_eq base vs vl t_hv_close
+      put g_rkeep 0 0
+    end
+    if hdr_name_eq base vs vl t_hv_ka
+      put g_rkeep 0 1
+    end
+  end
+  ret true
+end
+
+fn parse_headers base ulong off0 ulong hend2 ulong to bool
+  p = off0
+  while lt p hend2 bound 128
+    le1 = p
+    while lt le1 hend2 bound 4096
+      if eq get g_rbuf add base le1 13
+        break
+      end
+      le1 = add le1 1
+    end
+    if not parse_one_hdr base p le1
+      ret false
+    end
+    p = add le1 2
+  end
+  ret true
+end
+
+note ---- Route handlers ----
+fn handle_health to ulong
+  ok = pg_exec0 t_s1_n 1
+  if and ok eq get g_pg_err 0 0
+    now = monons
+    diff = sub now get g_start_ns 0
+    if lt diff 0
+      diff = 0
+    end
+    up = div ulong diff 1000000000
+    jo_reset
+    jo_txt t_ok_hl0
+    jo_u64 up
+    jo_ch uchar 125
+    ret 200
+  end
+  set_err_json t_e_deg
+  ret 503
+end
+
+fn handle_feed to ulong
+  jo_reset
+  jo_txt t_ok_feed0
+  ok = pg_exec0 t_s2_n 2
+  if and ok eq get g_pg_err 0 0
+    jo_txt t_ok_feed1
+    ret 200
+  end
+  set_err_json t_e_int
+  ret 500
+end
+
+fn handle_get_post to ulong
+  pl = get g_rplen 0
+  pid = parse_pos_id 7 sub pl 7
+  if eq pid 0
+    set_err_json t_e_badid
+    ret 400
+  end
+  jo_reset
+  jo_txt t_ok_post0
+  ok = pg_exec_post pid
+  if or not ok ne get g_pg_err 0 0
+    set_err_json t_e_int
+    ret 500
+  end
+  if eq get g_pg_rows 0 0
+    set_err_json t_e_pnf
+    ret 404
+  end
+  jo_ch uchar 125
+  ret 200
+end
+
+fn handle_create_post slot ulong to ulong
+  ar = verify_jwt
+  if eq ar 1
+    set_err_json t_e_noauth
+    ret 401
+  end
+  if eq ar 2
+    set_err_json t_e_badtok
+    ret 401
+  end
+  if eq ar 3
+    set_err_json t_e_badpay
+    ret 401
+  end
+  base = mul slot R1_RBUF_SZ
+  boff = get g_rhdr_end 0
+  blen = get g_rclen 0
+  for i ulong blen bound 16384
+    put g_js_buf i get g_rbuf add base add boff i
+  end
+  put g_js_len 0 blen
+  br = parse_post_body
+  if eq br 1
+    set_err_json t_e_badjs
+    ret 400
+  end
+  if eq br 2
+    set_err_json t_e_breq
+    ret 400
+  end
+  if eq br 3
+    set_err_json t_e_blong
+    ret 400
+  end
+  ok = pg_exec_ins_post get g_jwt_uid 0
+  if or not ok or ne get g_pg_err 0 0 eq get g_pg_rows 0 0
+    set_err_json t_e_int
+    ret 500
+  end
+  jo_reset
+  jo_txt t_ok_post0
+  jo_txt t_jo_id
+  idl = get g_ins_idlen 0
+  for i ulong idl bound 32
+    jo_ch get g_ins_id i
+  end
+  jo_txt t_jo_body
+  jo_ch uchar 34
+  pbl = get g_post_blen 0
+  for i ulong pbl bound 4096
+    jo_jch get g_post_body i
+  end
+  jo_ch uchar 34
+  jo_txt t_jo_ts
+  tsl = get g_ins_tslen 0
+  for i ulong tsl bound 32
+    jo_ch get g_ins_ts i
+  end
+  jo_txt t_jo_au
+  jo_ch uchar 34
+  ul = get g_jwt_ulen 0
+  for i ulong ul bound 256
+    jo_jch get g_jwt_user i
+  end
+  jo_ch uchar 34
+  jo_txt t_ok_lk0
+  ret 201
+end
+
+fn handle_like_post to ulong
+  ar = verify_jwt
+  if eq ar 1
+    set_err_json t_e_noauth
+    ret 401
+  end
+  if eq ar 2
+    set_err_json t_e_badtok
+    ret 401
+  end
+  if eq ar 3
+    set_err_json t_e_badpay
+    ret 401
+  end
+  pl = get g_rplen 0
+  idlen = sub pl 12
+  pid = parse_pos_id 7 idlen
+  if eq pid 0
+    set_err_json t_e_badid
+    ret 400
+  end
+  ok = pg_exec_ins_like get g_jwt_uid 0 pid
+  if not ok
+    set_err_json t_e_int
+    ret 500
+  end
+  if ne get g_pg_err 0 0
+    if pg_sqlstate_23503
+      set_err_json t_e_pnf
+      ret 404
+    end
+    set_err_json t_e_int
+    ret 500
+  end
+  inserted = ulong 0
+  if ge get g_pg_tlen 0 10
+    if eq get g_pg_tag 9 49
+      inserted = 1
+    end
+  end
+  jo_reset
+  if eq inserted 1
+    jo_txt t_ok_like1
+    jo_u64 pid
+    jo_ch uchar 125
+    ret 201
+  end
+  jo_txt t_ok_like0
+  jo_u64 pid
+  jo_ch uchar 125
+  ret 200
+end
+
+fn path_ends_like to bool
+  pl = get g_rplen 0
+  if lt pl 13
+    ret false
+  end
+  off = sub pl 5
+  for i ulong 5
+    if ne get g_rpath add off i get t_p_like i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn dispatch_req slot ulong to ulong
+  m = get g_rmeth 0
+  if eq m 1
+    if path_eq t_p_health
+      ret handle_health
+    end
+    if path_eq t_p_feed
+      ret handle_feed
+    end
+    if path_starts t_p_posts_sl
+      note Ensure no extra slash in /posts/:id
+      pl = get g_rplen 0
+      has_sl = ulong 0
+      for i ulong sub pl 7 bound 512
+        if eq get g_rpath add 7 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        ret handle_get_post
+      end
+    end
+  end
+  if eq m 2
+    if path_eq t_p_posts
+      ret handle_create_post slot
+    end
+    if and path_starts t_p_posts_sl path_ends_like
+      note Ensure no slash inside :id portion
+      pl = get g_rplen 0
+      idlen = sub pl 12
+      has_sl = ulong 0
+      for i ulong idlen bound 512
+        if eq get g_rpath add 7 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        ret handle_like_post
+      end
+    end
+  end
+  set_err_json t_e_nf
+  ret 404
+end
+
+note ---- Connection lifecycle & pollfds loop ----
+fn conn_close slot ulong to void
+  fd = get g_cfd slot
+  if ge fd 0
+    x = fclose fd
+    put g_cfd slot int -1
+    put g_crlen slot 0
+    put g_cwpos slot 0
+    put g_cwlen slot 0
+    nc = get g_nconns 0
+    if gt nc 0
+      put g_nconns 0 sub nc 1
+    end
+  end
+end
+
+fn conn_try_send slot ulong to void
+  fd = get g_cfd slot
+  if lt fd 0
+    ret
+  end
+  wp = get g_cwpos slot
+  wl = get g_cwlen slot
+  if ge wp wl
+    ret
+  end
+  base = mul slot R1_WBUF_SZ
+  w = send fd g_wbuf add base wp sub wl wp 16384
+  if lt w 0
+    if ne w long -11
+      conn_close slot
+    end
+    ret
+  end
+  wp = add wp ulong w
+  put g_cwpos slot wp
+  if ge wp wl
+    put g_cwpos slot 0
+    put g_cwlen slot 0
+    if eq get g_ckeep slot 0
+      conn_close slot
+    end
+  end
+end
+
+fn conn_consume_req slot ulong consumed ulong to void
+  rlen = get g_crlen slot
+  remn = sub rlen consumed
+  base = mul slot R1_RBUF_SZ
+  if gt remn 0
+    for i ulong remn bound 20480
+      put g_rbuf add base i get g_rbuf add base add consumed i
+    end
+  end
+  put g_crlen slot remn
+end
+
+fn conn_on_read slot ulong now long to void
+  fd = get g_cfd slot
+  if lt fd 0
+    ret
+  end
+  rlen = get g_crlen slot
+  if ge rlen R1_RBUF_SZ
+    conn_close slot
+    ret
+  end
+  base = mul slot R1_RBUF_SZ
+  k = recv fd g_rbuf add base rlen sub R1_RBUF_SZ rlen 0
+  if lt k 0
+    if ne k long -11
+      conn_close slot
+    end
+    ret
+  end
+  if eq k 0
+    conn_close slot
+    ret
+  end
+  put g_crlen slot add rlen ulong k
+  put g_clast slot now
+  note Process request if not already sending a response
+  if eq get g_cwlen slot 0
+    st = parse_http_req slot
+    if eq st 2
+      put g_ckeep slot 0
+      set_err_json t_e_badjs
+      build_http_resp slot 400
+      conn_try_send slot
+      ret
+    end
+    if eq st 1
+      put g_ckeep slot get g_rkeep 0
+      code = dispatch_req slot
+      consumed = add get g_rhdr_end 0 get g_rclen 0
+      conn_consume_req slot consumed
+      build_http_resp slot code
+      conn_try_send slot
+    end
+  end
+end
+
+fn accept_drain lfd int now long to void
+  if lt lfd 0
+    ret
+  end
+  for iter ulong 64
+    cfd = accept lfd 526336
+    if lt cfd 0
+      ret
+    end
+    x = sockopt int cfd 6 1 g_one 0 4
+    placed = ulong 0
+    for s ulong R1_MAX_CONNS
+      if lt get g_cfd s 0
+        put g_cfd s int cfd
+        put g_crlen s 0
+        put g_cwpos s 0
+        put g_cwlen s 0
+        put g_ckeep s 1
+        put g_clast s now
+        put g_nconns 0 add get g_nconns 0 1
+        placed = 1
+        break
+      end
+    end
+    if eq placed 0
+      x2 = fclose int cfd
+    end
+  end
+end
+
+fn put_pfd idx ulong fd int ev ushort to void
+  off = mul idx 8
+  u = uint fd
+  put g_pfd off uchar and u 255
+  put g_pfd add off 1 uchar and shr u 8 255
+  put g_pfd add off 2 uchar and shr u 16 255
+  put g_pfd add off 3 uchar and shr u 24 255
+  put g_pfd add off 4 uchar and uint ev 255
+  put g_pfd add off 5 uchar and shr uint ev 8 255
+  put g_pfd add off 6 uchar 0
+  put g_pfd add off 7 uchar 0
+end
+
+fn get_revents idx ulong to ushort
+  off = mul idx 8
+  lo = uint get g_pfd add off 6
+  hi = uint get g_pfd add off 7
+  ret ushort or lo shl hi 8
+end
+
+fn bind_port port ulong to int
+  fd = socknew 2 526337 0
+  if lt fd 0
+    ret int -1
+  end
+  x1 = sockopt int fd 1 2 g_one 0 4
+  x2 = sockopt int fd 1 15 g_one 0 4
+  x3 = sockopt int fd 6 1 g_one 0 4
+  for i ulong 16
+    put g_saddr i uchar 0
+  end
+  put g_saddr 0 uchar 2
+  put g_saddr 2 uchar and shr port 8 255
+  put g_saddr 3 uchar and port 255
+  put g_saddr 4 get g_host_ip 0
+  put g_saddr 5 get g_host_ip 1
+  put g_saddr 6 get g_host_ip 2
+  put g_saddr 7 get g_host_ip 3
+  r = bind int fd g_saddr 0 16
+  if lt r 0
+    xc = fclose int fd
+    ret int -1
+  end
+  r2 = listen int fd R1_BACKLOG
+  if lt r2 0
+    xc = fclose int fd
+    ret int -1
+  end
+  ret int fd
+end
+
+fn worker_build_pfd to ulong
+  np = ulong 0
+  put_pfd np get g_lfd1 0 ushort 1
+  np = add np 1
+  if ge get g_lfd2 0 0
+    put_pfd np get g_lfd2 0 ushort 1
+    np = add np 1
+  end
+  for s ulong R1_MAX_CONNS bound 256
+    fd = get g_cfd s
+    if ge fd 0
+      ev = ushort 1
+      if gt get g_cwlen s 0
+        ev = ushort 4
+      end
+      put_pfd np fd ev
+      put g_slot_map np s
+      np = add np 1
+    end
+  end
+  ret np
+end
+
+fn worker_dispatch_ev np ulong now long to void
+  if ne and uint get_revents 0 1 0
+    accept_drain get g_lfd1 0 now
+  end
+  cbase = ulong 1
+  if ge get g_lfd2 0 0
+    if ne and uint get_revents 1 1 0
+      accept_drain get g_lfd2 0 now
+    end
+    cbase = 2
+  end
+  idx = cbase
+  while lt idx np bound 256
+    rev = uint get_revents idx
+    if ne rev 0
+      sl = get g_slot_map idx
+      if ne and rev 24 0
+        conn_close sl
+      else
+        if ne and rev 4 0
+          conn_try_send sl
+        end
+        if ne and rev 1 0
+          conn_on_read sl now
+        end
+      end
+    end
+    idx = add idx 1
+  end
+end
+
+fn worker_sweep_idle now long to void
+  for s ulong R1_MAX_CONNS bound 256
+    if ge get g_cfd s 0
+      if gt sub now get g_clast s R1_IDLE_NS
+        conn_close s
+      end
+    end
+  end
+end
+
+fn worker_loop to int
+  l1 = bind_port get g_port1 0
+  if lt l1 0
+    w = write 2 t_msg_berr 0 len t_msg_berr
+    ret 1
+  end
+  put g_lfd1 0 l1
+  p2 = get g_port2 0
+  if and gt p2 0 ne p2 get g_port1 0
+    l2 = bind_port p2
+    if lt l2 0
+      w = write 2 t_msg_berr 0 len t_msg_berr
+      ret 1
+    end
+    put g_lfd2 0 l2
+  end
+  ok_pg = pg_connect
+  last_sw = monons
+  while true bound 9223372036854775807
+    np = worker_build_pfd
+    nr = pollfds g_pfd 0 mul np 8 100000000
+    now = monons
+    if gt nr 0
+      worker_dispatch_ev np now
+    end
+    if gt sub now last_sw 5000000000
+      last_sw = now
+      worker_sweep_idle now
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  put g_start_ns 0 monons
+  load_env
+  nw = get g_workers 0
+  if le nw 1
+    w = write 2 t_msg_up 0 len t_msg_up
+    ret worker_loop
+  end
+  for i ulong nw bound 64
+    pid = fork
+    if eq pid 0
+      ret worker_loop
+    end
+  end
+  w = write 2 t_msg_up 0 len t_msg_up
+  st = new uchar 8 0
+  while true bound 9223372036854775807
+    r = waitpid int -1 st 0 4 0
+    if le r 0
+      break
+    end
+  end
+  ret 0
+end

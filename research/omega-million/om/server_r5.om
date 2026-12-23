@@ -1,0 +1,2531 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/server_r5.om: Rung 5 Pure OM-2 Native Linux io_uring + Silicon gzpack + Dual-Mode OMFD01 Server.
+note   - 100% Native Linux io_uring (urinit/urpush/urwait): async ACCEPT, POLL_ADD, RECV, SEND, CLOSE, PG RECV/SEND, TIMEOUT
+note   - Single io_uring_enter syscall per event-loop batch (zero per-request recv/send/accept/close/epoll_ctl syscalls!)
+note   - Zero-copy TX staging: silicon gzpack writes directly into g_txpool[tidx*8192 + 160..], HTTP headers prepended in-place
+note   - LIFO buffer pools (2048x4KiB RX + 2048x8KiB TX) for L1/L2 cache locality and tiny VmHWM RSS
+note   - 1,048,576 sockets/process + Zero-500 deferred-read backpressure queue
+note   - Dual-Mode Wire: exact 42/42 JSON on /health, /feed, /posts, /posts/:id, /posts/:id/like
+note     AND zero-JSON Pure-Omega OMFD01 binary wire sublanguage on /om/*
+
+const R5_MAX_CONNS ulong 1048576
+const R5_RX_POOL ulong 2048
+const R5_RX_SZ ulong 4096
+const R5_TX_POOL ulong 2048
+const R5_TX_SZ ulong 8192
+const R5_LTX_POOL ulong 32
+const R5_LTX_SZ ulong 65536
+const R5_PAR_POOL ulong 512
+const R5_PAR_SZ ulong 20480
+const R5_DEF_CAP ulong 65536
+const R5_DEF_MASK ulong 65535
+const R5_IDLE_S uint 90
+const R5_BACKLOG int 65535
+const R5_HDR_PAD ulong 160
+const R5_ACC_DEPTH ulong 128
+const UTAG_M1_TICK ulong 12
+
+global g_m1_ts uchar 16
+
+global g_env uchar 2048
+global g_host_ip uchar 4
+global g_port1 ulong 1
+global g_port2 ulong 1
+global g_workers ulong 1
+global g_gzip_on ulong 1
+global g_nopin ulong 1
+global g_lfd1 int 1
+global g_lfd2 int 1
+global g_saddr uchar 16
+global g_one uchar 4
+
+note Compact per-connection state (1,048,576 sockets in 1 process!)
+global g_cfd int 1048576
+global g_cst uchar 1048576
+global g_cflg uchar 1048576
+global g_cbuf ushort 1048576
+global g_cgen uint 1048576
+global g_clast uint 1048576
+global g_cfree uint 1048576
+global g_cftop ulong 1
+global g_nconns ulong 1
+global g_sweep_cur ulong 1
+
+note LIFO Async RX Pool (2,048 x 4 KiB = 8 MiB virtual)
+global g_rxfree ushort 2048
+global g_rxftop ulong 1
+global g_rxpool uchar 8388608
+
+note LIFO Zero-Copy Async TX Pool (2,048 x 8 KiB = 16 MiB virtual)
+global g_txfree ushort 2048
+global g_txftop ulong 1
+global g_tx_off ulong 2048
+global g_tx_rem ulong 2048
+global g_txpool uchar 16777216
+
+note LIFO Async Large-TX Pool (32 x 64 KiB = 2 MiB virtual BSS, 0 RSS unless >8 KiB uncompressed reply)
+global g_ltxfree ushort 32
+global g_ltxftop ulong 1
+global g_ltx_off ulong 32
+global g_ltx_rem ulong 32
+global g_ltxpool uchar 2097152
+
+note Partial/Pipelined RX Buffer Pool (512 x 20 KiB)
+global g_pfree ushort 512
+global g_pftop ulong 1
+global g_prlen ulong 512
+global g_prbuf uchar 10485760
+
+note Backpressure deferred-read ring
+global g_def_q uint 65536
+global g_def_head ulong 1
+global g_def_tail ulong 1
+
+note Scratch buffers for parsing / rare >8KiB fallback (g_tx_tmp declared in gzip_fast.om)
+global g_rx_tmp uchar 20480
+global g_hdr_tmp uchar 160
+global g_hdr_len ulong 1
+
+note Parsed HTTP request metadata
+global g_rmeth ulong 1
+global g_rpath uchar 512
+global g_rplen ulong 1
+global g_rclen ulong 1
+global g_rhdr_end ulong 1
+global g_rkeep ulong 1
+global g_rgzip ulong 1
+
+text t_env_db "DATABASE_URL="
+text t_env_jwt "JWT_SECRET="
+text t_env_host "HOST="
+text t_env_p1 "PORT="
+text t_env_p2 "EXTRA_PORT="
+text t_env_wk "WORKERS="
+text t_env_gz "OMEGA_GZIP="
+text t_env_np "OMEGA_NOPIN="
+text t_def_jwt "million-users-challenge"
+text t_def_user "postgres"
+text t_def_db "feed"
+text t_localhost "localhost"
+
+text t_h_200 "HTTP/1.1 200 OK"
+text t_h_201 "HTTP/1.1 201 Created"
+text t_h_400 "HTTP/1.1 400 Bad Request"
+text t_h_401 "HTTP/1.1 401 Unauthorized"
+text t_h_404 "HTTP/1.1 404 Not Found"
+text t_h_500 "HTTP/1.1 500 Internal Server Error"
+text t_h_503 "HTTP/1.1 503 Service Unavailable"
+text t_h_ct "Content-Type: application/json"
+text t_h_ctom "Content-Type: application/x-omega-omfd01"
+text t_h_cegz "Content-Encoding: gzip"
+text t_h_cl "Content-Length: "
+text t_h_ka "Connection: keep-alive"
+text t_h_close "Connection: close"
+
+text t_p_health "/health"
+text t_p_feed "/feed"
+text t_p_feed_ranked "/feed/ranked"
+text t_p_posts "/posts"
+text t_p_posts_sl "/posts/"
+text t_p_like "/like"
+text t_p_om_sl "/om/"
+text t_p_om_health "/om/health"
+text t_p_om_feed "/om/feed"
+text t_p_om_rank "/om/rank"
+text t_p_om_posts "/om/posts"
+text t_p_om_posts_sl "/om/posts/"
+text t_hn_cl "content-length"
+text t_hn_auth "authorization"
+text t_hn_conn "connection"
+text t_hn_ae "accept-encoding"
+text t_hv_close "close"
+text t_hv_ka "keep-alive"
+text t_msg_up "omega-million-r5: io_uring+gzpack+8lane-pg+omfd01 ready\n"
+text t_msg_berr "omega-million-r5: bind/io_uring failed\n"
+
+note ---- env & DATABASE_URL parsing ----
+fn env_starts pat view uchar * n ulong to bool
+  pl = len pat
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_env i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64_env off ulong n ulong to ulong
+  v = ulong 0
+  if eq n 0
+    ret 0
+  end
+  for i ulong n bound 20
+    c = get g_env add off i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn parse_ipv4_env off ulong n ulong dst ulong to bool
+  if eq n len t_localhost
+    ok = ulong 1
+    for i ulong len t_localhost
+      if ne get g_env add off i get t_localhost i
+        ok = 0
+      end
+    end
+    if eq ok 1
+      if eq dst 0
+        put g_host_ip 0 uchar 127
+        put g_host_ip 1 uchar 0
+        put g_host_ip 2 uchar 0
+        put g_host_ip 3 uchar 1
+      else
+        put g_pg_ip 0 uchar 127
+        put g_pg_ip 1 uchar 0
+        put g_pg_ip 2 uchar 0
+        put g_pg_ip 3 uchar 1
+      end
+      ret true
+    end
+  end
+  oct = new uchar 4 0
+  idx = ulong 0
+  cur = ulong 0
+  digs = ulong 0
+  for i ulong n bound 32
+    c = get g_env add off i
+    if eq c 46
+      if or eq digs 0 gt cur 255
+        ret false
+      end
+      if ge idx 3
+        ret false
+      end
+      put oct idx uchar cur
+      idx = add idx 1
+      cur = 0
+      digs = 0
+    else
+      if or lt c 48 gt c 57
+        ret false
+      end
+      cur = add mul cur 10 ulong sub c 48
+      digs = add digs 1
+    end
+  end
+  if or ne idx 3 or eq digs 0 gt cur 255
+    ret false
+  end
+  put oct 3 uchar cur
+  for j ulong 4
+    if eq dst 0
+      put g_host_ip j get oct j
+    else
+      put g_pg_ip j get oct j
+    end
+  end
+  ret true
+end
+
+fn parse_db_userinfo p ulong atp ulong to void
+  col = atp
+  k = p
+  while lt k atp bound 256
+    if eq get g_env k 58
+      col = k
+      break
+    end
+    k = add k 1
+  end
+  ul = sub col p
+  if gt ul 127
+    ul = 127
+  end
+  for i ulong ul bound 128
+    put g_pg_user i get g_env add p i
+  end
+  put g_pg_ulen 0 ul
+  if lt col atp
+    ps = add col 1
+    pl = sub atp ps
+    if gt pl 127
+      pl = 127
+    end
+    for i ulong pl bound 128
+      put g_pg_pass i get g_env add ps i
+    end
+    put g_pg_plen 0 pl
+  else
+    put g_pg_plen 0 0
+  end
+end
+
+fn parse_db_hostport p ulong slp ulong to void
+  hcol = slp
+  k = p
+  while lt k slp bound 256
+    if eq get g_env k 58
+      hcol = k
+      break
+    end
+    k = add k 1
+  end
+  ok_ip = parse_ipv4_env p sub hcol p 1
+  if not ok_ip
+    put g_pg_ip 0 uchar 127
+    put g_pg_ip 1 uchar 0
+    put g_pg_ip 2 uchar 0
+    put g_pg_ip 3 uchar 1
+  end
+  if lt hcol slp
+    pr = parse_u64_env add hcol 1 sub sub slp hcol 1
+    if gt pr 0
+      put g_pg_port 0 pr
+    end
+  end
+end
+
+fn parse_db_name slp ulong e ulong to void
+  if ge add slp 1 e
+    ret
+  end
+  ds = add slp 1
+  de = ds
+  while lt de e bound 128
+    if eq get g_env de 63
+      break
+    end
+    de = add de 1
+  end
+  dl = sub de ds
+  if gt dl 127
+    dl = 127
+  end
+  for i ulong dl bound 128
+    put g_pg_db i get g_env add ds i
+  end
+  put g_pg_dlen 0 dl
+end
+
+fn parse_db_url off ulong n ulong to void
+  p = off
+  e = add off n
+  while lt p e bound 32
+    if eq get g_env p 58
+      if lt add p 2 e
+        if eq get g_env add p 1 47
+          if eq get g_env add p 2 47
+            p = add p 3
+            break
+          end
+        end
+      end
+    end
+    p = add p 1
+  end
+  atp = e
+  slp = e
+  q = p
+  while lt q e bound 1024
+    c = get g_env q
+    if and eq c 64 eq atp e
+      atp = q
+    end
+    if and eq c 47 eq slp e
+      slp = q
+      break
+    end
+    q = add q 1
+  end
+  if lt atp slp
+    parse_db_userinfo p atp
+    p = add atp 1
+  end
+  parse_db_hostport p slp
+  parse_db_name slp e
+end
+
+fn init_defaults to void
+  put g_pg_fd 0 int -1
+  put g_pg_ready 0 0
+  put g_pg_ip 0 uchar 127
+  put g_pg_ip 1 uchar 0
+  put g_pg_ip 2 uchar 0
+  put g_pg_ip 3 uchar 1
+  put g_pg_port 0 5432
+  for i ulong len t_def_user
+    put g_pg_user i get t_def_user i
+  end
+  put g_pg_ulen 0 len t_def_user
+  put g_pg_plen 0 0
+  for i ulong len t_def_db
+    put g_pg_db i get t_def_db i
+  end
+  put g_pg_dlen 0 len t_def_db
+  for i ulong len t_def_jwt
+    put g_jwt_sec i get t_def_jwt i
+  end
+  put g_jwt_slen 0 len t_def_jwt
+  for i ulong 4
+    put g_host_ip i uchar 0
+  end
+  put g_port1 0 3000
+  put g_port2 0 3001
+  put g_workers 0 1
+  put g_gzip_on 0 1
+  put g_nopin 0 0
+  put g_gb10r_on 0 0
+  put g_lfd1 0 int -1
+  put g_lfd2 0 int -1
+  put g_one 0 uchar 1
+  for i ulong 16
+    put g_m1_ts i uchar 0
+  end
+  note 1ms = 1,000,000 ns = 0x000F4240 LE at g_m1_ts[8..11]
+  put g_m1_ts 8 uchar 64
+  put g_m1_ts 9 uchar 66
+  put g_m1_ts 10 uchar 15
+  put g_m1_ts 11 uchar 0
+  pgu_init_lanes
+end
+
+fn init_worker_tables to void
+  for i ulong R5_MAX_CONNS bound 1048576
+    put g_cfd i int -1
+    put g_cst i uchar 0
+    put g_cflg i uchar 0
+    put g_cbuf i ushort 65535
+    put g_cgen i uint 1
+    put g_cfree i uint sub sub R5_MAX_CONNS 1 i
+  end
+  put g_cftop 0 R5_MAX_CONNS
+  put g_nconns 0 0
+  put g_sweep_cur 0 0
+  for i ulong R5_RX_POOL bound 2048
+    put g_rxfree i ushort sub sub R5_RX_POOL 1 i
+  end
+  put g_rxftop 0 R5_RX_POOL
+  for i ulong R5_TX_POOL bound 2048
+    put g_txfree i ushort sub sub R5_TX_POOL 1 i
+    put g_tx_off i 0
+    put g_tx_rem i 0
+  end
+  put g_txftop 0 R5_TX_POOL
+  for i ulong R5_LTX_POOL bound 32
+    put g_ltxfree i ushort sub sub R5_LTX_POOL 1 i
+    put g_ltx_off i 0
+    put g_ltx_rem i 0
+  end
+  put g_ltxftop 0 R5_LTX_POOL
+  for i ulong R5_PAR_POOL bound 512
+    put g_pfree i ushort sub sub R5_PAR_POOL 1 i
+    put g_prlen i 0
+  end
+  put g_pftop 0 R5_PAR_POOL
+  put g_def_head 0 0
+  put g_def_tail 0 0
+end
+
+fn load_env to void
+  init_defaults
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_env 0 2048
+    if gt n 0
+      un = ulong n
+      if env_starts t_env_db un
+        parse_db_url len t_env_db sub un len t_env_db
+      end
+      if env_starts t_env_jwt un
+        pl = len t_env_jwt
+        vl = sub un pl
+        if gt vl 255
+          vl = 255
+        end
+        for k ulong vl bound 256
+          put g_jwt_sec k get g_env add pl k
+        end
+        put g_jwt_slen 0 vl
+      end
+      if env_starts t_env_host un
+        pl = len t_env_host
+        ok = parse_ipv4_env pl sub un pl 0
+      end
+      if env_starts t_env_p1 un
+        pl = len t_env_p1
+        v = parse_u64_env pl sub un pl
+        if gt v 0
+          put g_port1 0 v
+        end
+      end
+      if env_starts t_env_p2 un
+        pl = len t_env_p2
+        v = parse_u64_env pl sub un pl
+        put g_port2 0 v
+      end
+      if env_starts t_env_wk un
+        pl = len t_env_wk
+        v = parse_u64_env pl sub un pl
+        if and ge v 1 le v 64
+          put g_workers 0 v
+        end
+      end
+      if env_starts t_env_gz un
+        pl = len t_env_gz
+        v = parse_u64_env pl sub un pl
+        put g_gzip_on 0 v
+      end
+      if env_starts t_env_np un
+        pl = len t_env_np
+        v = parse_u64_env pl sub un pl
+        put g_nopin 0 v
+      end
+      if env_starts t_env_gb10r un
+        pl = len t_env_gb10r
+        v = parse_u64_env pl sub un pl
+        put g_gb10r_on 0 v
+      end
+      if env_starts t_env_memo un
+        pl = len t_env_memo
+        v = parse_u64_env pl sub un pl
+        put g_memo_mode 0 v
+      end
+      if env_starts t_env_wal un
+        pl = len t_env_wal
+        vl = sub un pl
+        if gt vl 255
+          vl = 255
+        end
+        for k ulong vl bound 256
+          put g_memo_wal_p k get g_env add pl k
+        end
+        put g_memo_wal_n 0 vl
+      end
+    end
+  end
+end
+
+note ---- LIFO O(1) allocators ----
+fn slot_alloc to ulong
+  top = get g_cftop 0
+  if eq top 0
+    ret R5_MAX_CONNS
+  end
+  top = sub top 1
+  put g_cftop 0 top
+  ret ulong get g_cfree top
+end
+
+fn rx_alloc to ulong
+  top = get g_rxftop 0
+  if eq top 0
+    ret 65535
+  end
+  top = sub top 1
+  put g_rxftop 0 top
+  ret ulong get g_rxfree top
+end
+
+fn rx_free ridx ulong to void
+  if ge ridx R5_RX_POOL
+    ret
+  end
+  top = get g_rxftop 0
+  if lt top R5_RX_POOL
+    put g_rxfree top ushort ridx
+    put g_rxftop 0 add top 1
+  end
+end
+
+fn tx_alloc to ulong
+  top = get g_txftop 0
+  if eq top 0
+    ret 65535
+  end
+  top = sub top 1
+  put g_txftop 0 top
+  ret ulong get g_txfree top
+end
+
+fn tx_free tidx ulong to void
+  if ge tidx R5_TX_POOL
+    ret
+  end
+  top = get g_txftop 0
+  if lt top R5_TX_POOL
+    put g_txfree top ushort tidx
+    put g_txftop 0 add top 1
+  end
+end
+
+fn ltx_alloc to ulong
+  top = get g_ltxftop 0
+  if eq top 0
+    ret 65535
+  end
+  top = sub top 1
+  put g_ltxftop 0 top
+  ret ulong get g_ltxfree top
+end
+
+fn ltx_free lidx ulong to void
+  if ge lidx R5_LTX_POOL
+    ret
+  end
+  top = get g_ltxftop 0
+  if lt top R5_LTX_POOL
+    put g_ltxfree top ushort lidx
+    put g_ltxftop 0 add top 1
+  end
+end
+
+fn par_alloc to ulong
+  top = get g_pftop 0
+  if eq top 0
+    ret 65535
+  end
+  top = sub top 1
+  put g_pftop 0 top
+  b = ulong get g_pfree top
+  put g_prlen b 0
+  ret b
+end
+
+fn par_free b ulong to void
+  if ge b R5_PAR_POOL
+    ret
+  end
+  top = get g_pftop 0
+  if lt top R5_PAR_POOL
+    put g_pfree top ushort b
+    put g_pftop 0 add top 1
+  end
+end
+
+note ---- Client io_uring push helpers ----
+fn ur_push_cli_poll slot ulong gen ulong fd int to void
+  ud = ur_pack_cli UTAG_CLI_POLL 0 gen slot
+  ur_push_dum UR_OP_POLL_ADD fd uint 1 ud
+end
+
+fn ur_push_cli_recv slot ulong gen ulong fd int ridx ulong to void
+  ud = ur_pack_cli UTAG_CLI_RECV ridx gen slot
+  ur_ensure_sq
+  rc = urpush g_ur_ring 0 128 UR_OP_RECV fd g_rxpool mul ridx R5_RX_SZ R5_RX_SZ uint 64 ud
+  if lt rc 0
+    x = ur_reap_to_sw uint 0
+    rc = urpush g_ur_ring 0 128 UR_OP_RECV fd g_rxpool mul ridx R5_RX_SZ R5_RX_SZ uint 64 ud
+  end
+  put g_ur_sqp 0 add get g_ur_sqp 0 1
+end
+
+fn ur_push_cli_send slot ulong gen ulong fd int tidx ulong off ulong remn ulong to void
+  ud = ur_pack_cli UTAG_CLI_SEND tidx gen slot
+  ur_ensure_sq
+  rc = urpush g_ur_ring 0 128 UR_OP_SEND fd g_txpool off remn uint 16384 ud
+  if lt rc 0
+    x = ur_reap_to_sw uint 0
+    rc = urpush g_ur_ring 0 128 UR_OP_SEND fd g_txpool off remn uint 16384 ud
+  end
+  put g_ur_sqp 0 add get g_ur_sqp 0 1
+end
+
+fn ur_push_cli_lsend slot ulong gen ulong fd int lidx ulong off ulong remn ulong to void
+  ud = ur_pack_cli UTAG_CLI_SEND add R5_TX_POOL lidx gen slot
+  ur_ensure_sq
+  rc = urpush g_ur_ring 0 128 UR_OP_SEND fd g_ltxpool off remn uint 16384 ud
+  if lt rc 0
+    x = ur_reap_to_sw uint 0
+    rc = urpush g_ur_ring 0 128 UR_OP_SEND fd g_ltxpool off remn uint 16384 ud
+  end
+  put g_ur_sqp 0 add get g_ur_sqp 0 1
+end
+
+fn ur_push_accept which ulong to void
+  fd = get g_lfd1 0
+  tag = UTAG_ACCEPT1
+  if eq which 2
+    fd = get g_lfd2 0
+    tag = UTAG_ACCEPT2
+  end
+  if lt fd 0
+    ret
+  end
+  ur_push_dum UR_OP_ACCEPT fd uint 526336 shl tag 60
+end
+
+fn r5_conn_close slot ulong to void
+  fd = get g_cfd slot
+  if ge fd 0
+    put g_cfd slot int -1
+    b = ulong get g_cbuf slot
+    if lt b R5_PAR_POOL
+      par_free b
+      put g_cbuf slot ushort 65535
+    end
+    put g_cst slot uchar 0
+    cg = ulong get g_cgen slot
+    ng = and add cg 1 268435455
+    if eq ng 0
+      ng = 1
+    end
+    put g_cgen slot uint ng
+    top = get g_cftop 0
+    if lt top R5_MAX_CONNS
+      put g_cfree top uint slot
+      put g_cftop 0 add top 1
+    end
+    nc = get g_nconns 0
+    if gt nc 0
+      put g_nconns 0 sub nc 1
+    end
+    ur_push_dum UR_OP_CLOSE fd uint 0 shl UTAG_CLI_CLOSE 60
+  end
+end
+
+note ---- HTTP header builder ----
+fn hdr_ch c uchar to void
+  p = get g_hdr_len 0
+  if lt p 160
+    put g_hdr_tmp p c
+    put g_hdr_len 0 add p 1
+  end
+end
+
+fn hdr_txt s view uchar * to void
+  n = len s
+  p = get g_hdr_len 0
+  for i ulong n bound 64
+    if lt p 160
+      put g_hdr_tmp p get s i
+      p = add p 1
+    end
+  end
+  put g_hdr_len 0 p
+end
+
+fn hdr_crlf to void
+  hdr_ch uchar 13
+  hdr_ch uchar 10
+end
+
+fn hdr_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    hdr_ch uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    hdr_ch get tmp k
+  end
+end
+
+fn set_err_json msg view uchar * to void
+  jo_reset
+  jo_txt_fast msg
+end
+
+fn r5_build_hdr status ulong use_gz ulong blen ulong keep ulong is_om ulong to ulong
+  put g_hdr_len 0 0
+  if eq status 200
+    hdr_txt t_h_200
+  end
+  if eq status 201
+    hdr_txt t_h_201
+  end
+  if eq status 400
+    hdr_txt t_h_400
+  end
+  if eq status 401
+    hdr_txt t_h_401
+  end
+  if eq status 404
+    hdr_txt t_h_404
+  end
+  if eq status 500
+    hdr_txt t_h_500
+  end
+  if eq status 503
+    hdr_txt t_h_503
+  end
+  hdr_crlf
+  if eq is_om 1
+    hdr_txt t_h_ctom
+  else
+    hdr_txt t_h_ct
+  end
+  hdr_crlf
+  if eq use_gz 1
+    hdr_txt t_h_cegz
+    hdr_crlf
+  end
+  hdr_txt t_h_cl
+  hdr_u64 blen
+  hdr_crlf
+  if eq keep 1
+    hdr_txt t_h_ka
+  else
+    hdr_txt t_h_close
+  end
+  hdr_crlf
+  hdr_crlf
+  ret get g_hdr_len 0
+end
+
+fn r5_send_sync_buf slot ulong gen ulong soff ulong tot ulong to void
+  fd = get g_cfd slot
+  pos = ulong 0
+  for iter ulong 256
+    if ge pos tot
+      break
+    end
+    w = send fd g_tx_tmp add soff pos sub tot pos 16384
+    if gt w 0
+      pos = add pos ulong w
+    else
+      if ne w long -11
+        r5_conn_close slot
+        ret
+      end
+    end
+  end
+  if lt pos tot
+    r5_conn_close slot
+    ret
+  end
+  cf = ulong get g_cflg slot
+  if eq and cf 1 0
+    r5_conn_close slot
+    ret
+  end
+  put g_cst slot uchar 1
+  ur_push_cli_poll slot gen fd
+end
+
+fn r5_emit_lpool_gz slot ulong gen ulong lidx ulong blen ulong to void
+  hlen = get g_hdr_len 0
+  soff = add mul lidx R5_LTX_SZ sub R5_HDR_PAD hlen
+  for i ulong hlen bound 160
+    put g_ltxpool add soff i get g_hdr_tmp i
+  end
+  tot = add hlen blen
+  put g_ltx_off lidx soff
+  put g_ltx_rem lidx tot
+  put g_cst slot uchar 4
+  ur_push_cli_lsend slot gen get g_cfd slot lidx soff tot
+end
+
+fn r5_emit_lpool_raw slot ulong gen ulong lidx ulong blen ulong to void
+  hlen = get g_hdr_len 0
+  lbase = mul lidx R5_LTX_SZ
+  for i ulong hlen bound 160
+    put g_ltxpool add lbase i get g_hdr_tmp i
+  end
+  bbase = add lbase hlen
+  for i ulong blen bound 65536
+    put g_ltxpool add bbase i get g_jout i
+  end
+  tot = add hlen blen
+  put g_ltx_off lidx lbase
+  put g_ltx_rem lidx tot
+  put g_cst slot uchar 4
+  ur_push_cli_lsend slot gen get g_cfd slot lidx lbase tot
+end
+
+fn r5_gz_fallback_lpool lbase ulong blen ulong to ulong
+  gl2 = gz_compress_to_tx blen R5_HDR_PAD
+  if and gt gl2 0 lt gl2 blen
+    for gi ulong gl2 bound 65536
+      put g_ltxpool add lbase gi get g_tx_tmp add R5_HDR_PAD gi
+    end
+    ret gl2
+  end
+  ret 0
+end
+
+fn r5_gz_fallback_pool tbase ulong blen ulong to ulong
+  gl2 = gz_compress_to_tx blen R5_HDR_PAD
+  if and gt gl2 0 lt gl2 blen
+    for gi ulong gl2 bound 8192
+      put g_txpool add tbase gi get g_tx_tmp add R5_HDR_PAD gi
+    end
+    ret gl2
+  end
+  ret 0
+end
+
+note Async 64 KiB Large-TX Pool reply (zero blocking send(), full pipelining via r5_on_send_done!)
+fn r5_reply_large_async slot ulong gen ulong status ulong to bool
+  lidx = ltx_alloc
+  if ge lidx R5_LTX_POOL
+    ret false
+  end
+  flg = ulong get g_cflg slot
+  blen = get g_jolen 0
+  use_gz = ulong 0
+  if eq get g_gzip_on 0 1
+    if ne and flg 2 0
+      if and ge blen 128 le blen 52200
+        lbase = add mul lidx R5_LTX_SZ R5_HDR_PAD
+        gl = gzpack g_jout 0 blen g_ltxpool lbase sub R5_LTX_SZ R5_HDR_PAD
+        if and gt gl 0 lt ulong gl blen
+          use_gz = 1
+          blen = ulong gl
+        else
+          gl2 = r5_gz_fallback_lpool lbase blen
+          if gt gl2 0
+            use_gz = 1
+            blen = gl2
+          end
+        end
+      end
+    end
+  end
+  if eq use_gz 0
+    if gt blen sub R5_LTX_SZ R5_HDR_PAD
+      blen = sub R5_LTX_SZ R5_HDR_PAD
+    end
+  end
+  hlen = r5_build_hdr status use_gz blen and flg 1 shr and flg 4 2
+  if eq use_gz 1
+    r5_emit_lpool_gz slot gen lidx blen
+  else
+    r5_emit_lpool_raw slot gen lidx blen
+  end
+  ret true
+end
+
+note Ultra-rare fallback (only if both 2048x8KiB and 32x64KiB async pools are simultaneously full)
+fn r5_reply_sync_fallback slot ulong gen ulong status ulong to void
+  if r5_reply_large_async slot gen status
+    ret
+  end
+  flg = ulong get g_cflg slot
+  blen = get g_jolen 0
+  use_gz = ulong 0
+  if eq get g_gzip_on 0 1
+    if ne and flg 2 0
+      if and ge blen 128 le blen 52200
+        gl = gzpack g_jout 0 blen g_tx_tmp R5_HDR_PAD sub 65536 R5_HDR_PAD
+        if and gt gl 0 lt ulong gl blen
+          use_gz = 1
+          blen = ulong gl
+        else
+          gl2 = gz_compress_to_tx blen R5_HDR_PAD
+          if and gt gl2 0 lt gl2 blen
+            use_gz = 1
+            blen = gl2
+          end
+        end
+      end
+    end
+  end
+  if eq use_gz 0
+    maxb = sub 65536 R5_HDR_PAD
+    if gt blen maxb
+      blen = maxb
+    end
+  end
+  hlen = r5_build_hdr status use_gz blen and flg 1 shr and flg 4 2
+  soff = ulong 0
+  if eq use_gz 1
+    soff = sub R5_HDR_PAD hlen
+    for i ulong hlen bound 160
+      put g_tx_tmp add soff i get g_hdr_tmp i
+    end
+  else
+    for i ulong hlen bound 160
+      put g_tx_tmp i get g_hdr_tmp i
+    end
+    for i ulong blen bound 65536
+      put g_tx_tmp add hlen i get g_jout i
+    end
+  end
+  r5_send_sync_buf slot gen soff add hlen blen
+end
+
+fn r5_emit_pool_gz slot ulong gen ulong tidx ulong blen ulong to void
+  hlen = get g_hdr_len 0
+  soff = add mul tidx R5_TX_SZ sub R5_HDR_PAD hlen
+  for i ulong hlen bound 160
+    put g_txpool add soff i get g_hdr_tmp i
+  end
+  tot = add hlen blen
+  put g_tx_off tidx soff
+  put g_tx_rem tidx tot
+  put g_cst slot uchar 4
+  ur_push_cli_send slot gen get g_cfd slot tidx soff tot
+end
+
+fn r5_emit_pool_raw slot ulong gen ulong tidx ulong blen ulong to void
+  hlen = get g_hdr_len 0
+  tbase = mul tidx R5_TX_SZ
+  for i ulong hlen bound 160
+    put g_txpool add tbase i get g_hdr_tmp i
+  end
+  for i ulong blen bound 8192
+    put g_txpool add add tbase hlen i get g_jout i
+  end
+  tot = add hlen blen
+  put g_tx_off tidx tbase
+  put g_tx_rem tidx tot
+  put g_cst slot uchar 4
+  ur_push_cli_send slot gen get g_cfd slot tidx tbase tot
+end
+
+note Zero-copy silicon gzpack directly into LIFO g_txpool[tidx*8192 + 160..], prepend header, push async IORING_OP_SEND!
+fn r5_reply_client slot ulong gen ulong status ulong to void
+  if ge slot R5_MAX_CONNS
+    ret
+  end
+  if ne ulong get g_cgen slot gen
+    ret
+  end
+  if lt get g_cfd slot 0
+    ret
+  end
+  flg = ulong get g_cflg slot
+  blen = get g_jolen 0
+  note gzpack requires dcap >= slen + (slen >> 2) + 32 -> 8032B pool fits slen <= 6400B; route larger replies to 64KiB async pool!
+  if gt blen 6350
+    r5_reply_sync_fallback slot gen status
+    ret
+  end
+  tidx = tx_alloc
+  if ge tidx R5_TX_POOL
+    r5_reply_sync_fallback slot gen status
+    ret
+  end
+  use_gz = ulong 0
+  if eq get g_gzip_on 0 1
+    if ne and flg 2 0
+      if ge blen 128
+        tbase = add mul tidx R5_TX_SZ R5_HDR_PAD
+        gl = gzpack g_jout 0 blen g_txpool tbase sub R5_TX_SZ R5_HDR_PAD
+        if and gt gl 0 lt ulong gl blen
+          use_gz = 1
+          blen = ulong gl
+        else
+          gl2 = r5_gz_fallback_pool tbase blen
+          if gt gl2 0
+            use_gz = 1
+            blen = gl2
+          end
+        end
+      end
+    end
+  end
+  hlen = r5_build_hdr status use_gz blen and flg 1 shr and flg 4 2
+  if eq use_gz 1
+    r5_emit_pool_gz slot gen tidx blen
+    ret
+  end
+  if gt add hlen blen R5_TX_SZ
+    tx_free tidx
+    r5_reply_sync_fallback slot gen status
+    ret
+  end
+  r5_emit_pool_raw slot gen tidx blen
+end
+
+note Zero-recompression pre-gzipped OMEGA-MEMO slab reply (0 gzpack calls per request!)
+fn r5_reply_pregz slot ulong gen ulong status ulong to void
+  if ge slot R5_MAX_CONNS
+    ret
+  end
+  if ne ulong get g_cgen slot gen
+    ret
+  end
+  if lt get g_cfd slot 0
+    ret
+  end
+  flg = ulong get g_cflg slot
+  blen = get g_jolen 0
+  tidx = tx_alloc
+  if or ge tidx R5_TX_POOL gt add R5_HDR_PAD blen R5_TX_SZ
+    if lt tidx R5_TX_POOL
+      tx_free tidx
+    end
+    r5_reply_sync_fallback slot gen status
+    ret
+  end
+  tbase = add mul tidx R5_TX_SZ R5_HDR_PAD
+  for i ulong blen bound 8032
+    put g_txpool add tbase i get g_jout i
+  end
+  hlen = r5_build_hdr status 1 blen and flg 1 shr and flg 4 2
+  r5_emit_pool_gz slot gen tidx blen
+end
+
+note ---- HTTP parsing directly on g_rx_tmp[0..rlen) ----
+fn to_lower c uchar to uchar
+  if and ge c 65 le c 90
+    ret add c 32
+  end
+  ret c
+end
+
+fn rx_name_eq off ulong n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 64
+    if ne to_lower get g_rx_tmp add off i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rx_has_gzip off ulong n ulong to bool
+  if lt n 4
+    ret false
+  end
+  lim = sub n 3
+  for i ulong lim bound 256
+    if eq to_lower get g_rx_tmp add off i 103
+      if eq to_lower get g_rx_tmp add off add i 1 122
+        if eq to_lower get g_rx_tmp add off add i 2 105
+          if eq to_lower get g_rx_tmp add off add i 3 112
+            ret true
+          end
+        end
+      end
+    end
+  end
+  ret false
+end
+
+fn path_eq pat view uchar * to bool
+  pl = get g_rplen 0
+  if ne pl len pat
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_rpath i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn path_starts pat view uchar * to bool
+  pl = get g_rplen 0
+  tl = len pat
+  if lt pl tl
+    ret false
+  end
+  for i ulong tl bound 64
+    if ne get g_rpath i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn path_ends_like minlen ulong to bool
+  pl = get g_rplen 0
+  if lt pl minlen
+    ret false
+  end
+  off = sub pl 5
+  for i ulong 5
+    if ne get g_rpath add off i get t_p_like i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_pos_id off ulong n ulong to ulong
+  if or eq n 0 gt n 16
+    ret 0
+  end
+  c0 = get g_rpath off
+  if or lt c0 49 gt c0 57
+    ret 0
+  end
+  v = ulong 0
+  for i ulong n bound 16
+    c = get g_rpath add off i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn rx_find_hend rlen ulong to ulong
+  if lt rlen 4
+    ret 0
+  end
+  lim = sub rlen 3
+  for i ulong lim bound 8192
+    if eq get g_rx_tmp i 13
+      if eq get g_rx_tmp add i 1 10
+        if eq get g_rx_tmp add i 2 13
+          if eq get g_rx_tmp add i 3 10
+            ret add i 4
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn rx_parse_method sp1 ulong to void
+  put g_rmeth 0 0
+  if eq sp1 3
+    if eq get g_rx_tmp 0 71
+      if eq get g_rx_tmp 1 69
+        if eq get g_rx_tmp 2 84
+          put g_rmeth 0 1
+        end
+      end
+    end
+  end
+  if eq sp1 4
+    if eq get g_rx_tmp 0 80
+      if eq get g_rx_tmp 1 79
+        if eq get g_rx_tmp 2 83
+          if eq get g_rx_tmp 3 84
+            put g_rmeth 0 2
+          end
+        end
+      end
+    end
+  end
+end
+
+fn rx_parse_req_line le0 ulong to bool
+  sp1 = ulong 0
+  while lt sp1 le0 bound 32
+    if eq get g_rx_tmp sp1 32
+      break
+    end
+    sp1 = add sp1 1
+  end
+  if ge sp1 le0
+    ret false
+  end
+  rx_parse_method sp1
+  ps = add sp1 1
+  sp2 = ps
+  while lt sp2 le0 bound 1024
+    if eq get g_rx_tmp sp2 32
+      break
+    end
+    sp2 = add sp2 1
+  end
+  if ge sp2 le0
+    ret false
+  end
+  pe = sp2
+  k = ps
+  while lt k sp2 bound 512
+    if eq get g_rx_tmp k 63
+      pe = k
+      break
+    end
+    k = add k 1
+  end
+  pl = sub pe ps
+  if gt pl 512
+    ret false
+  end
+  for i ulong pl bound 512
+    put g_rpath i get g_rx_tmp add ps i
+  end
+  put g_rplen 0 pl
+  vs = add sp2 1
+  if ge sub le0 vs 8
+    if eq get g_rx_tmp add vs 7 48
+      put g_rkeep 0 0
+    end
+  end
+  ret true
+end
+
+fn rx_hdr_cl vs ulong vl ulong to bool
+  if or eq vl 0 gt vl 10
+    ret false
+  end
+  clv = ulong 0
+  for i ulong vl bound 16
+    dc = get g_rx_tmp add vs i
+    if or lt dc 48 gt dc 57
+      ret false
+    end
+    clv = add mul clv 10 ulong sub dc 48
+  end
+  put g_rclen 0 clv
+  ret true
+end
+
+fn rx_hdr_auth vs ulong vl ulong to void
+  if le vl 4096
+    for i ulong vl bound 4096
+      put g_auth_hdr i get g_rx_tmp add vs i
+    end
+    put g_auth_len 0 vl
+  end
+end
+
+fn rx_parse_one_hdr p ulong le1 ulong to bool
+  col = p
+  while lt col le1 bound 256
+    if eq get g_rx_tmp col 58
+      break
+    end
+    col = add col 1
+  end
+  if ge col le1
+    ret true
+  end
+  nlen = sub col p
+  vs = add col 1
+  while lt vs le1 bound 64
+    c = get g_rx_tmp vs
+    if and ne c 32 ne c 9
+      break
+    end
+    vs = add vs 1
+  end
+  ve = le1
+  while gt ve vs bound 64
+    c = get g_rx_tmp sub ve 1
+    if and ne c 32 ne c 9
+      break
+    end
+    ve = sub ve 1
+  end
+  vl = sub ve vs
+  if rx_name_eq p nlen t_hn_cl
+    if not rx_hdr_cl vs vl
+      ret false
+    end
+  end
+  if rx_name_eq p nlen t_hn_auth
+    rx_hdr_auth vs vl
+  end
+  if rx_name_eq p nlen t_hn_conn
+    if rx_name_eq vs vl t_hv_close
+      put g_rkeep 0 0
+    end
+    if rx_name_eq vs vl t_hv_ka
+      put g_rkeep 0 1
+    end
+  end
+  if rx_name_eq p nlen t_hn_ae
+    if rx_has_gzip vs vl
+      put g_rgzip 0 1
+    end
+  end
+  ret true
+end
+
+fn rx_parse_headers off0 ulong hend2 ulong to bool
+  p = off0
+  while lt p hend2 bound 128
+    le1 = p
+    while lt le1 hend2 bound 4096
+      if eq get g_rx_tmp le1 13
+        break
+      end
+      le1 = add le1 1
+    end
+    if not rx_parse_one_hdr p le1
+      ret false
+    end
+    p = add le1 2
+  end
+  ret true
+end
+
+fn rx_parse_http rlen ulong to ulong
+  hend = rx_find_hend rlen
+  if eq hend 0
+    if ge rlen 8192
+      ret 2
+    end
+    ret 0
+  end
+  put g_rhdr_end 0 hend
+  put g_rclen 0 0
+  put g_auth_len 0 0
+  put g_rkeep 0 1
+  put g_rgzip 0 0
+  le0 = ulong 0
+  while lt le0 hend bound 2048
+    if eq get g_rx_tmp le0 13
+      break
+    end
+    le0 = add le0 1
+  end
+  if not rx_parse_req_line le0
+    ret 2
+  end
+  if not rx_parse_headers add le0 2 sub hend 2
+    ret 2
+  end
+  cl = get g_rclen 0
+  if or gt cl 16384 gt add hend cl R5_PAR_SZ
+    ret 2
+  end
+  if lt rlen add hend cl
+    ret 0
+  end
+  ret 1
+end
+
+note ---- Zero-JSON Pure-Omega OMFD01 POST /om/posts body parser: [u16 LE len][utf8 body] ----
+fn parse_omf_post_body boff ulong blen ulong to ulong
+  if lt blen 2
+    ret 1
+  end
+  b0 = ulong get g_rx_tmp boff
+  b1 = ulong get g_rx_tmp add boff 1
+  payl = or b0 shl b1 8
+  if ne add payl 2 blen
+    ret 1
+  end
+  if gt payl 4096
+    ret 3
+  end
+  s = add boff 2
+  e = add s payl
+  while lt s e bound 4096
+    c = get g_rx_tmp s
+    if and ne c 32 and ne c 9 and ne c 10 ne c 13
+      break
+    end
+    s = add s 1
+  end
+  while gt e s bound 4096
+    c = get g_rx_tmp sub e 1
+    if and ne c 32 and ne c 9 and ne c 10 ne c 13
+      break
+    end
+    e = sub e 1
+  end
+  n = sub e s
+  if eq n 0
+    ret 2
+  end
+  if gt n 2000
+    ret 3
+  end
+  cp = ulong 0
+  for i ulong n bound 2048
+    c = get g_rx_tmp add s i
+    if ne and c 192 128
+      cp = add cp 1
+    end
+    put g_post_body i c
+  end
+  if gt cp 500
+    ret 3
+  end
+  put g_post_blen 0 n
+  ret 0
+end
+
+fn r5_memo_reply_feed slot ulong gen ulong is_om ulong to void
+  flg = ulong get g_cflg slot
+  wgz = ulong 0
+  if eq get g_gzip_on 0 1
+    if ne and flg 2 0
+      wgz = 1
+    end
+  end
+  rc = memo_read_feed is_om wgz
+  if eq rc 2
+    r5_reply_pregz slot gen 200
+  else
+    r5_reply_client slot gen 200
+  end
+end
+
+fn r5_memo_reply_post slot ulong gen ulong pid ulong is_om ulong to void
+  if memo_read_post pid is_om
+    r5_reply_client slot gen 200
+  else
+    if eq is_om 1
+      omf_reset 255 44 0
+    else
+      set_err_json t_e_pnf
+    end
+    r5_reply_client slot gen 404
+  end
+end
+
+fn r5_memo_reply_health slot ulong gen ulong is_om ulong to void
+  if lt get g_memo_wfd 0 0
+    if eq is_om 1
+      omf_reset 255 53 0
+    else
+      set_err_json t_e_deg
+    end
+    r5_reply_client slot gen 503
+    ret
+  end
+  up = div ulong sub monons get g_start_ns 0 1000000000
+  if eq is_om 1
+    omf_reset 1 0 0
+    omf_u64 up
+    r5_reply_client slot gen 200
+    ret
+  end
+  jo_reset
+  jo_txt_fast t_memo_okh
+  jo_u64_fast up
+  jo_ch uchar 125
+  r5_reply_client slot gen 200
+end
+
+fn ur_push_m1_tick to void
+  if ne get g_memo_tarm 0 0
+    ret
+  end
+  put g_memo_tarm 0 1
+  ur_ensure_sq
+  rc = urpush g_ur_ring 0 128 UR_OP_TIMEOUT int -1 g_m1_ts 0 1 uint 0 shl UTAG_M1_TICK 60
+  if lt rc 0
+    x = ur_reap_to_sw uint 0
+    rc = urpush g_ur_ring 0 128 UR_OP_TIMEOUT int -1 g_m1_ts 0 1 uint 0 shl UTAG_M1_TICK 60
+  end
+  put g_ur_sqp 0 add get g_ur_sqp 0 1
+end
+
+fn r5_m1_reply_slot seq ulong to void
+  idx = and seq MEMO_RING_MASK
+  soff = memo_ring_slot get g_memo_wid 0 seq
+  h = get g_memo_h 0
+  pid = mapget h add soff 16 8
+  res = mapget h add soff 40 8
+  slot = get g_m1_slot idx
+  gen = get g_m1_gen idx
+  is_om = ulong get g_m1_isom idx
+  kd = ulong get g_m1_kind idx
+  if eq res 3
+    if eq is_om 1
+      omf_reset 255 50 0
+    else
+      set_err_json t_e_int
+    end
+    r5_reply_client slot gen 500
+    ret
+  end
+  if eq kd 1
+    if eq is_om 1
+      omf_reset 4 0 1
+      ok = memo_emit_post_omf pid
+      r5_reply_client slot gen 201
+      ret
+    end
+    jo_reset
+    jo_txt_fast t_ok_post0
+    ok2 = memo_emit_post_json pid
+    jo_ch uchar 125
+    r5_reply_client slot gen 201
+    ret
+  end
+  if eq res 0
+    if eq is_om 1
+      omf_reset 255 44 0
+    else
+      set_err_json t_e_pnf
+    end
+    r5_reply_client slot gen 404
+    ret
+  end
+  if eq is_om 1
+    if eq res 1
+      omf_reset 5 0 0
+      omf_u64 pid
+      r5_reply_client slot gen 201
+    else
+      omf_reset 5 1 0
+      omf_u64 pid
+      r5_reply_client slot gen 200
+    end
+    ret
+  end
+  jo_reset
+  if eq res 1
+    jo_txt_fast t_ok_like1
+    jo_u64_fast pid
+    jo_ch uchar 125
+    r5_reply_client slot gen 201
+  else
+    jo_txt_fast t_ok_like0
+    jo_u64_fast pid
+    jo_ch uchar 125
+    r5_reply_client slot gen 200
+  end
+end
+
+fn r5_m1_reap_done to void
+  dh = memo_ring_done_head
+  cpufence
+  rp = get g_memo_reaped 0
+  while lt rp dh bound 64
+    r5_m1_reply_slot rp
+    rp = add rp 1
+  end
+  put g_memo_reaped 0 rp
+end
+
+fn r5_m1_wait_room to void
+  if lt sub get g_memo_ptail 0 get g_memo_reaped 0 MEMO_RING_SLOTS
+    ret
+  end
+  for tries ulong 20000
+    r5_m1_reap_done
+    if lt sub get g_memo_ptail 0 get g_memo_reaped 0 MEMO_RING_SLOTS
+      ret
+    end
+    if lt tries 256
+      cpurelax
+    else
+      sl = sleepns 10000
+    end
+  end
+end
+
+fn r5_m1_enq_create slot ulong gen ulong is_om ulong to void
+  r5_m1_wait_room
+  bl = get g_post_blen 0
+  if gt bl 2048
+    bl = 2048
+  end
+  seq = memo_m1_push 1 get g_jwt_uid 0 0 bl
+  idx = and seq MEMO_RING_MASK
+  put g_m1_kind idx uchar 1
+  put g_m1_isom idx uchar is_om
+  put g_m1_slot idx slot
+  put g_m1_gen idx gen
+  put g_cst slot uchar 3
+  ur_push_m1_tick
+end
+
+fn r5_m1_enq_like slot ulong gen ulong pid ulong is_om ulong to void
+  r5_m1_wait_room
+  seq = memo_m1_push 2 get g_jwt_uid 0 pid 0
+  idx = and seq MEMO_RING_MASK
+  put g_m1_kind idx uchar 2
+  put g_m1_isom idx uchar is_om
+  put g_m1_slot idx slot
+  put g_m1_gen idx gen
+  put g_cst slot uchar 3
+  ur_push_m1_tick
+end
+
+note ---- Dual-mode route dispatcher (JSON + Pure-Omega /om/* OMFD01) ----
+fn r5_dispatch_post_create slot ulong gen ulong is_om ulong to void
+  ar = verify_jwt
+  if ne ar 0
+    if eq is_om 1
+      omf_reset 255 41 0
+    else
+      if eq ar 1
+        set_err_json t_e_noauth
+      end
+      if eq ar 2
+        set_err_json t_e_badtok
+      end
+      if eq ar 3
+        set_err_json t_e_badpay
+      end
+    end
+    r5_reply_client slot gen 401
+    ret
+  end
+  boff = get g_rhdr_end 0
+  blen = get g_rclen 0
+  br = ulong 0
+  if eq is_om 1
+    br = parse_omf_post_body boff blen
+  else
+    for i ulong blen bound 16384
+      put g_js_buf i get g_rx_tmp add boff i
+    end
+    put g_js_len 0 blen
+    br = parse_post_body
+  end
+  if ne br 0
+    if eq is_om 1
+      omf_reset 255 40 0
+    else
+      if eq br 1
+        set_err_json t_e_badjs
+      end
+      if eq br 2
+        set_err_json t_e_breq
+      end
+      if eq br 3
+        set_err_json t_e_blong
+      end
+    end
+    r5_reply_client slot gen 400
+    ret
+  end
+  if eq get g_memo_mode 0 1
+    r5_m1_enq_create slot gen is_om
+    ret
+  end
+  put g_cst slot uchar 3
+  if not pgu_enq_create slot gen get g_jwt_uid 0 is_om
+    if eq is_om 1
+      omf_reset 255 50 0
+    else
+      set_err_json t_e_int
+    end
+    r5_reply_client slot gen 500
+  end
+end
+
+fn r5_dispatch_like slot ulong gen ulong idoff ulong is_om ulong to void
+  ar = verify_jwt
+  if ne ar 0
+    if eq is_om 1
+      omf_reset 255 41 0
+    else
+      if eq ar 1
+        set_err_json t_e_noauth
+      end
+      if eq ar 2
+        set_err_json t_e_badtok
+      end
+      if eq ar 3
+        set_err_json t_e_badpay
+      end
+    end
+    r5_reply_client slot gen 401
+    ret
+  end
+  pl = get g_rplen 0
+  pid = parse_pos_id idoff sub sub pl idoff 5
+  if eq pid 0
+    if eq is_om 1
+      omf_reset 255 40 0
+    else
+      set_err_json t_e_badid
+    end
+    r5_reply_client slot gen 400
+    ret
+  end
+  if eq get g_memo_mode 0 1
+    r5_m1_enq_like slot gen pid is_om
+    ret
+  end
+  put g_cst slot uchar 3
+  if not pgu_enq_like slot gen get g_jwt_uid 0 pid is_om
+    if eq is_om 1
+      omf_reset 255 50 0
+    else
+      set_err_json t_e_int
+    end
+    r5_reply_client slot gen 500
+  end
+end
+
+fn r5_rank_uid to ulong
+  if gt get g_auth_len 0 0
+    if eq verify_jwt 0
+      ret get g_jwt_uid 0
+    end
+  end
+  ret 0
+end
+
+fn r5_dispatch_om slot ulong gen ulong to void
+  cf = ulong get g_cflg slot
+  put g_cflg slot uchar or cf 4
+  m = get g_rmeth 0
+  if eq m 1
+    if path_eq t_p_om_rank
+      if eq get g_gb10r_on 0 1
+        if gb10_rank_feed_omf r5_rank_uid
+          r5_reply_client slot gen 200
+          ret
+        end
+      end
+      omf_reset 255 53 0
+      r5_reply_client slot gen 503
+      ret
+    end
+    if path_eq t_p_om_health
+      if eq get g_memo_mode 0 1
+        r5_memo_reply_health slot gen 1
+        ret
+      end
+      put g_cst slot uchar 3
+      if not pgu_enq_read slot gen 1 0 1
+        omf_reset 255 53 0
+        r5_reply_client slot gen 503
+      end
+      ret
+    end
+    if path_eq t_p_om_feed
+      if ne get g_memo_mode 0 0
+        r5_memo_reply_feed slot gen 1
+        ret
+      end
+      put g_cst slot uchar 3
+      if not pgu_enq_read slot gen 2 0 1
+        omf_reset 255 50 0
+        r5_reply_client slot gen 500
+      end
+      ret
+    end
+    if path_starts t_p_om_posts_sl
+      pl = get g_rplen 0
+      has_sl = ulong 0
+      for i ulong sub pl 10 bound 512
+        if eq get g_rpath add 10 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        pid = parse_pos_id 10 sub pl 10
+        if eq pid 0
+          omf_reset 255 40 0
+          r5_reply_client slot gen 400
+          ret
+        end
+        if ne get g_memo_mode 0 0
+          r5_memo_reply_post slot gen pid 1
+          ret
+        end
+        put g_cst slot uchar 3
+        if not pgu_enq_read slot gen 3 pid 1
+          omf_reset 255 50 0
+          r5_reply_client slot gen 500
+        end
+        ret
+      end
+    end
+  end
+  if eq m 2
+    if path_eq t_p_om_posts
+      r5_dispatch_post_create slot gen 1
+      ret
+    end
+    if and path_starts t_p_om_posts_sl path_ends_like 16
+      pl = get g_rplen 0
+      idlen = sub pl 15
+      has_sl = ulong 0
+      for i ulong idlen bound 512
+        if eq get g_rpath add 10 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        r5_dispatch_like slot gen 10 1
+        ret
+      end
+    end
+  end
+  omf_reset 255 44 0
+  r5_reply_client slot gen 404
+end
+
+fn r5_dispatch_req slot ulong gen ulong to void
+  if path_starts t_p_om_sl
+    r5_dispatch_om slot gen
+    ret
+  end
+  m = get g_rmeth 0
+  if eq m 1
+    if path_eq t_p_health
+      if eq get g_memo_mode 0 1
+        r5_memo_reply_health slot gen 0
+        ret
+      end
+      put g_cst slot uchar 3
+      if not pgu_enq_read slot gen 1 0 0
+        set_err_json t_e_deg
+        r5_reply_client slot gen 503
+      end
+      ret
+    end
+    if path_eq t_p_feed_ranked
+      if eq get g_gb10r_on 0 1
+        if gb10_rank_feed_json r5_rank_uid
+          r5_reply_client slot gen 200
+          ret
+        end
+      end
+      set_err_json t_e_deg
+      r5_reply_client slot gen 503
+      ret
+    end
+    if path_eq t_p_feed
+      if ne get g_memo_mode 0 0
+        r5_memo_reply_feed slot gen 0
+        ret
+      end
+      put g_cst slot uchar 3
+      if not pgu_enq_read slot gen 2 0 0
+        set_err_json t_e_int
+        r5_reply_client slot gen 500
+      end
+      ret
+    end
+    if path_starts t_p_posts_sl
+      pl = get g_rplen 0
+      has_sl = ulong 0
+      for i ulong sub pl 7 bound 512
+        if eq get g_rpath add 7 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        pid = parse_pos_id 7 sub pl 7
+        if eq pid 0
+          set_err_json t_e_badid
+          r5_reply_client slot gen 400
+          ret
+        end
+        if ne get g_memo_mode 0 0
+          r5_memo_reply_post slot gen pid 0
+          ret
+        end
+        put g_cst slot uchar 3
+        if not pgu_enq_read slot gen 3 pid 0
+          set_err_json t_e_int
+          r5_reply_client slot gen 500
+        end
+        ret
+      end
+    end
+  end
+  if eq m 2
+    if path_eq t_p_posts
+      r5_dispatch_post_create slot gen 0
+      ret
+    end
+    if and path_starts t_p_posts_sl path_ends_like 13
+      pl = get g_rplen 0
+      idlen = sub pl 12
+      has_sl = ulong 0
+      for i ulong idlen bound 512
+        if eq get g_rpath add 7 i 47
+          has_sl = 1
+        end
+      end
+      if eq has_sl 0
+        r5_dispatch_like slot gen 7 0
+        ret
+      end
+    end
+  end
+  set_err_json t_e_nf
+  r5_reply_client slot gen 404
+end
+
+note ---- Partial RX buffer management + request processing ----
+fn r5_save_partial slot ulong off ulong remn ulong to void
+  if eq remn 0
+    b = ulong get g_cbuf slot
+    if lt b R5_PAR_POOL
+      put g_prlen b 0
+      par_free b
+      put g_cbuf slot ushort 65535
+    end
+    ret
+  end
+  b = ulong get g_cbuf slot
+  if ge b R5_PAR_POOL
+    b = par_alloc
+    if ge b R5_PAR_POOL
+      r5_conn_close slot
+      ret
+    end
+    put g_cbuf slot ushort b
+  end
+  rbase = mul b R5_PAR_SZ
+  for i ulong remn bound 20480
+    put g_prbuf add rbase i get g_rx_tmp add off i
+  end
+  put g_prlen b remn
+end
+
+fn r5_process_rx_tmp slot ulong gen ulong fd int rlen ulong now_s uint to void
+  put g_clast slot now_s
+  pst = rx_parse_http rlen
+  if eq pst 0
+    r5_save_partial slot 0 rlen
+    put g_cst slot uchar 2
+    ur_push_cli_poll slot gen fd
+    ret
+  end
+  if eq pst 2
+    put g_cflg slot uchar 0
+    set_err_json t_e_badjs
+    r5_reply_client slot gen 400
+    ret
+  end
+  flg = get g_rkeep 0
+  if eq get g_rgzip 0 1
+    flg = or flg 2
+  end
+  put g_cflg slot uchar flg
+  consumed = add get g_rhdr_end 0 get g_rclen 0
+  r5_save_partial slot consumed sub rlen consumed
+  r5_dispatch_req slot gen
+end
+
+fn r5_issue_cli_recv slot ulong gen ulong fd int now_s uint to void
+  ridx = rx_alloc
+  if lt ridx R5_RX_POOL
+    put g_cst slot uchar 3
+    ur_push_cli_recv slot gen fd ridx
+    ret
+  end
+  note Rare RX pool exhaustion fallback: sync recv into g_rx_tmp
+  b = ulong get g_cbuf slot
+  rlen = ulong 0
+  if lt b R5_PAR_POOL
+    rlen = get g_prlen b
+    rbase = mul b R5_PAR_SZ
+    for i ulong rlen bound 20480
+      put g_rx_tmp i get g_prbuf add rbase i
+    end
+  end
+  if ge rlen R5_PAR_SZ
+    r5_conn_close slot
+    ret
+  end
+  k = recv fd g_rx_tmp rlen sub R5_PAR_SZ rlen 64
+  if lt k 0
+    if eq k long -11
+      ur_push_cli_poll slot gen fd
+      ret
+    end
+    r5_conn_close slot
+    ret
+  end
+  if eq k 0
+    r5_conn_close slot
+    ret
+  end
+  r5_process_rx_tmp slot gen fd add rlen ulong k now_s
+end
+
+note ---- CQE handlers ----
+fn r5_on_accept which ulong res int now_s uint to void
+  ur_push_accept which
+  if lt res 0
+    ret
+  end
+  sl = slot_alloc
+  if ge sl R5_MAX_CONNS
+    ur_push_dum UR_OP_CLOSE res uint 0 shl UTAG_CLI_CLOSE 60
+    ret
+  end
+  put g_cfd sl res
+  put g_cst sl uchar 1
+  put g_cflg sl uchar 1
+  put g_cbuf sl ushort 65535
+  put g_clast sl now_s
+  put g_nconns 0 add get g_nconns 0 1
+  ur_push_cli_poll sl ulong get g_cgen sl res
+end
+
+fn r5_on_cli_poll slot ulong gen ulong res int now_s uint can_rd ulong to void
+  if ge slot R5_MAX_CONNS
+    ret
+  end
+  if ne ulong get g_cgen slot gen
+    ret
+  end
+  fd = get g_cfd slot
+  if lt fd 0
+    ret
+  end
+  st = ulong get g_cst slot
+  if and ne st 1 ne st 2
+    ret
+  end
+  if lt res 0
+    r5_conn_close slot
+    ret
+  end
+  ev = uint res
+  if and ne and ev 24 0 eq and ev 1 0
+    r5_conn_close slot
+    ret
+  end
+  if eq and ev 1 0
+    ur_push_cli_poll slot gen fd
+    ret
+  end
+  if eq can_rd 0
+    tl = get g_def_tail 0
+    if lt sub tl get g_def_head 0 R5_DEF_CAP
+      put g_def_q and tl R5_DEF_MASK uint slot
+      put g_def_tail 0 add tl 1
+      put g_cst slot uchar 5
+      ret
+    end
+  end
+  r5_issue_cli_recv slot gen fd now_s
+end
+
+fn r5_load_partial slot ulong to ulong
+  b = ulong get g_cbuf slot
+  if ge b R5_PAR_POOL
+    ret 0
+  end
+  rlen = get g_prlen b
+  rbase = mul b R5_PAR_SZ
+  for i ulong rlen bound 20480
+    put g_rx_tmp i get g_prbuf add rbase i
+  end
+  ret rlen
+end
+
+fn r5_copy_rxpool ridx ulong rlen ulong got ulong to void
+  pbase = mul ridx R5_RX_SZ
+  for i ulong got bound 4096
+    put g_rx_tmp add rlen i get g_rxpool add pbase i
+  end
+end
+
+fn r5_on_cli_recv slot ulong gen ulong ridx ulong res int now_s uint to void
+  if ge slot R5_MAX_CONNS
+    rx_free ridx
+    ret
+  end
+  if ne ulong get g_cgen slot gen
+    rx_free ridx
+    ret
+  end
+  fd = get g_cfd slot
+  if lt fd 0
+    rx_free ridx
+    ret
+  end
+  if lt res 0
+    rx_free ridx
+    if eq res int -11
+      put g_cst slot uchar 1
+      if lt ulong get g_cbuf slot R5_PAR_POOL
+        put g_cst slot uchar 2
+      end
+      ur_push_cli_poll slot gen fd
+      ret
+    end
+    r5_conn_close slot
+    ret
+  end
+  if eq res 0
+    rx_free ridx
+    r5_conn_close slot
+    ret
+  end
+  rlen = r5_load_partial slot
+  got = ulong res
+  if gt add rlen got R5_PAR_SZ
+    rx_free ridx
+    r5_conn_close slot
+    ret
+  end
+  r5_copy_rxpool ridx rlen got
+  rx_free ridx
+  r5_process_rx_tmp slot gen fd add rlen got now_s
+end
+
+fn r5_on_send_done slot ulong gen ulong fd int now_s uint to void
+  cf = ulong get g_cflg slot
+  keep = and cf 1
+  if eq keep 0
+    r5_conn_close slot
+    ret
+  end
+  b = ulong get g_cbuf slot
+  if lt b R5_PAR_POOL
+    plen = r5_load_partial slot
+    if gt plen 0
+      r5_process_rx_tmp slot gen fd plen now_s
+      ret
+    end
+    par_free b
+    put g_cbuf slot ushort 65535
+  end
+  put g_cst slot uchar 1
+  ur_push_cli_poll slot gen fd
+end
+
+fn r5_on_cli_lsend slot ulong gen ulong lidx ulong res int now_s uint to void
+  if ge slot R5_MAX_CONNS
+    ltx_free lidx
+    ret
+  end
+  if ne ulong get g_cgen slot gen
+    ltx_free lidx
+    ret
+  end
+  fd = get g_cfd slot
+  if lt fd 0
+    ltx_free lidx
+    ret
+  end
+  if lt res 0
+    if eq res int -11
+      ur_push_cli_lsend slot gen fd lidx get g_ltx_off lidx get g_ltx_rem lidx
+      ret
+    end
+    ltx_free lidx
+    r5_conn_close slot
+    ret
+  end
+  remn = get g_ltx_rem lidx
+  sent = ulong res
+  if lt sent remn
+    noff = add get g_ltx_off lidx sent
+    nrem = sub remn sent
+    put g_ltx_off lidx noff
+    put g_ltx_rem lidx nrem
+    ur_push_cli_lsend slot gen fd lidx noff nrem
+    ret
+  end
+  ltx_free lidx
+  r5_on_send_done slot gen fd now_s
+end
+
+fn r5_on_cli_send slot ulong gen ulong tidx ulong res int now_s uint to void
+  if ge tidx R5_TX_POOL
+    r5_on_cli_lsend slot gen sub tidx R5_TX_POOL res now_s
+    ret
+  end
+  if ge slot R5_MAX_CONNS
+    tx_free tidx
+    ret
+  end
+  if ne ulong get g_cgen slot gen
+    tx_free tidx
+    ret
+  end
+  fd = get g_cfd slot
+  if lt fd 0
+    tx_free tidx
+    ret
+  end
+  if lt res 0
+    if eq res int -11
+      ur_push_cli_send slot gen fd tidx get g_tx_off tidx get g_tx_rem tidx
+      ret
+    end
+    tx_free tidx
+    r5_conn_close slot
+    ret
+  end
+  remn = get g_tx_rem tidx
+  sent = ulong res
+  if lt sent remn
+    noff = add get g_tx_off tidx sent
+    nrem = sub remn sent
+    put g_tx_off tidx noff
+    put g_tx_rem tidx nrem
+    ur_push_cli_send slot gen fd tidx noff nrem
+    ret
+  end
+  tx_free tidx
+  r5_on_send_done slot gen fd now_s
+end
+
+fn r5_drain_deferred now_s uint to void
+  for iter ulong 512
+    hd = get g_def_head 0
+    if ge hd get g_def_tail 0
+      ret
+    end
+    if not pgu_read_has_room
+      ret
+    end
+    didx = and hd R5_DEF_MASK
+    slot = ulong get g_def_q didx
+    put g_def_head 0 add hd 1
+    if lt slot R5_MAX_CONNS
+      if eq get g_cst slot 5
+        fd = get g_cfd slot
+        if ge fd 0
+          r5_issue_cli_recv slot ulong get g_cgen slot fd now_s
+        end
+      end
+    end
+  end
+end
+
+fn r5_sweep_slice now_s uint to void
+  cur = get g_sweep_cur 0
+  for k ulong 4096
+    if ge get g_cfd cur 0
+      st = ulong get g_cst cur
+      if or eq st 1 eq st 2
+        ls = get g_clast cur
+        if gt now_s ls
+          if gt sub now_s ls R5_IDLE_S
+            r5_conn_close cur
+          end
+        end
+      end
+    end
+    cur = add cur 1
+    if ge cur R5_MAX_CONNS
+      cur = 0
+    end
+  end
+  put g_sweep_cur 0 cur
+end
+
+fn r5_handle_cqe ud ulong res int now_s uint can_rd ulong to void
+  tag = shr ud 60
+  if eq tag UTAG_CLI_POLL
+    slot = and ud 1048575
+    gen = and shr ud 20 268435455
+    r5_on_cli_poll slot gen res now_s can_rd
+    ret
+  end
+  if eq tag UTAG_CLI_RECV
+    slot = and ud 1048575
+    gen = and shr ud 20 268435455
+    ridx = and shr ud 48 4095
+    r5_on_cli_recv slot gen ridx res now_s
+    ret
+  end
+  if eq tag UTAG_CLI_SEND
+    slot = and ud 1048575
+    gen = and shr ud 20 268435455
+    tidx = and shr ud 48 4095
+    r5_on_cli_send slot gen tidx res now_s
+    ret
+  end
+  if eq tag UTAG_PGR_RECV
+    ln = and ud 15
+    gen = and shr ud 20 268435455
+    pgu_on_rl_recv_cqe ln gen res
+    ret
+  end
+  if eq tag UTAG_PGR_SEND
+    ln = and ud 15
+    gen = and shr ud 20 268435455
+    pgu_on_rl_send_cqe ln gen res
+    ret
+  end
+  if eq tag UTAG_PGW_RECV
+    ln = and ud 15
+    gen = and shr ud 20 268435455
+    pgu_on_wl_recv_cqe ln gen res
+    ret
+  end
+  if eq tag UTAG_PGW_SEND
+    ln = and ud 15
+    gen = and shr ud 20 268435455
+    pgu_on_wl_send_cqe ln gen res
+    ret
+  end
+  if eq tag UTAG_ACCEPT1
+    r5_on_accept 1 res now_s
+    ret
+  end
+  if eq tag UTAG_ACCEPT2
+    r5_on_accept 2 res now_s
+    ret
+  end
+  if eq tag UTAG_TIMER
+    r5_sweep_slice now_s
+    pgu_heal_lanes
+    ur_push_timer
+    ret
+  end
+  if eq tag UTAG_M1_TICK
+    put g_memo_tarm 0 0
+    ret
+  end
+end
+
+fn r5_bind_port port ulong to int
+  fd = socknew 2 526337 0
+  if lt fd 0
+    ret int -1
+  end
+  x1 = sockopt int fd 1 2 g_one 0 4
+  x2 = sockopt int fd 1 15 g_one 0 4
+  x3 = sockopt int fd 6 1 g_one 0 4
+  for i ulong 16
+    put g_saddr i uchar 0
+  end
+  put g_saddr 0 uchar 2
+  put g_saddr 2 uchar and shr port 8 255
+  put g_saddr 3 uchar and port 255
+  put g_saddr 4 get g_host_ip 0
+  put g_saddr 5 get g_host_ip 1
+  put g_saddr 6 get g_host_ip 2
+  put g_saddr 7 get g_host_ip 3
+  r = bind int fd g_saddr 0 16
+  if lt r 0
+    xc = fclose int fd
+    ret int -1
+  end
+  r2 = listen int fd R5_BACKLOG
+  if lt r2 0
+    xc = fclose int fd
+    ret int -1
+  end
+  ret int fd
+end
+
+fn r5_pin_cpu wid ulong to void
+  if ne get g_nopin 0 0
+    ret
+  end
+  mask = new uchar 16 0
+  cpu = rem wid 64
+  by = div cpu 8
+  bi = rem cpu 8
+  put mask by uchar shl uint 1 uint bi
+  x = cpuset 0 mask 0 16
+end
+
+fn worker_setup wid ulong to bool
+  r5_pin_cpu wid
+  if ne get g_memo_mode 0 0
+    memo_worker_init wid
+  end
+  init_worker_tables
+  rfd = urinit g_ur_ring 0 128 UR_ENTRIES UR_FLAGS
+  if lt rfd 0
+    ret false
+  end
+  l1 = r5_bind_port get g_port1 0
+  if lt l1 0
+    ret false
+  end
+  put g_lfd1 0 l1
+  for i ulong R5_ACC_DEPTH
+    ur_push_accept 1
+  end
+  p2 = get g_port2 0
+  p1 = get g_port1 0
+  if and gt p2 0 ne p2 p1
+    l2 = r5_bind_port p2
+    if lt l2 0
+      ret false
+    end
+    put g_lfd2 0 l2
+    for i ulong R5_ACC_DEPTH
+      ur_push_accept 2
+    end
+  end
+  pgu_open_all
+  ur_push_timer
+  ret true
+end
+
+fn worker_loop wid ulong to int
+  if not worker_setup wid
+    w = write 2 t_msg_berr 0 len t_msg_berr
+    ret 1
+  end
+  while true bound 9223372036854775807
+    pending = sub get g_cq_tail 0 get g_cq_head 0
+    if lt pending 49152
+      min_c = uint 1
+      if gt pending 0
+        min_c = uint 0
+      end
+      nr = ur_reap_to_sw min_c
+    end
+    now = monons
+    ns_s = div ulong now 1000000000
+    now_s = uint and ns_s 4294967295
+    can_rd = ulong 0
+    if pgu_read_has_room
+      can_rd = 1
+    end
+    for iter ulong 4096
+      hd = get g_cq_head 0
+      if ge hd get g_cq_tail 0
+        break
+      end
+      idx = and hd CQ_RING_MASK
+      ud = get g_cq_udata idx
+      res = get g_cq_res idx
+      put g_cq_head 0 add hd 1
+      r5_handle_cqe ud res now_s can_rd
+    end
+    if lt get g_def_head 0 get g_def_tail 0
+      r5_drain_deferred now_s
+    end
+    if eq get g_memo_mode 0 1
+      r5_m1_reap_done
+      if lt get g_memo_reaped 0 get g_memo_ptail 0
+        ur_push_m1_tick
+      end
+    end
+    pgu_flush_all
+  end
+  ret 0
+end
+
+fn main to int
+  put g_start_ns 0 monons
+  load_env
+  sh_init
+  wxok = wxsh_init_blk
+  if not memo_init_boot
+    w = write 2 t_msg_berr 0 len t_msg_berr
+    ret 1
+  end
+  gbok = gb10_rank_init
+  nw = get g_workers 0
+  if ne get g_memo_mode 0 0
+    cpid = fork
+    if eq cpid 0
+      ret memo_committer_loop nw
+    end
+  end
+  if le nw 1
+    w = write 2 t_msg_up 0 len t_msg_up
+    ret worker_loop 0
+  end
+  for i ulong nw bound 64
+    pid = fork
+    if eq pid 0
+      ret worker_loop i
+    end
+  end
+  w = write 2 t_msg_up 0 len t_msg_up
+  st = new uchar 8 0
+  while true bound 9223372036854775807
+    r = waitpid int -1 st 0 4 0
+    if le r 0
+      break
+    end
+  end
+  ret 0
+end

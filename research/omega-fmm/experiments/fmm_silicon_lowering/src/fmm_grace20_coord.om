@@ -1,0 +1,502 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note experiments/fmm_silicon_lowering/src/fmm_grace20_coord.om
+note Pure Seeded OM-2 20-Core Grace Heterogeneous Coordinator (10x X925 + 10x A725)
+note Orchestrates 20 pinned static @ng a64 NEON (vec f32 4, fmla4s) fmm_neon_worker
+note processes with med9 timing (1 warmup + 9 timed) across B in {32, 64, 128, 256}:
+note   - Wave 28 Pure-Z_T <3, 4, 6 : 54> vs Naive 20-core NEON <3, 4, 6 : 72>
+note   - Strassen Pure-Z_T <2, 2, 2 : 7> vs Naive 20-core NEON <2, 2, 2 : 8>
+note Verifies 0-ULP bit-exact parity + 1-bit tamper failure across all workers.
+note Usage: fmm_grace20_coord <B> [worker_path]
+
+const NW ulong 20
+
+global cpu_map  ulong 20
+global row_lo   ulong 20
+global row_hi   ulong 20
+global p_in_w   int   20
+global p_out_r  int   20
+global pids     int   20
+global ptmp     uchar 8
+global cpumask  uchar 8
+global msgbuf   uchar 64
+global argbuf   uchar 256
+global wpath    uchar 256
+global wplen    ulong 1
+global tarr     ulong 16
+global obuf     uchar 8192
+global olen     ulong 1
+global digbuf   ulong 32
+global g_b      ulong 1
+global g_act    ulong 1
+
+text def_wpath "./fmm_neon_worker"
+text s_hdr     "GRACE20_NEON_BENCH B="
+text s_act     " active_cores="
+text s_s346    "  scheme=<3,4,6:54> mat=(3B x 4B)@(4B x 6B) naive_med9_us="
+text s_fmm     " fmm_med9_us="
+text s_spd     " speedup_x1000="
+text s_ngf     " naive_gflops_x10="
+text s_fgf     " fmm_gflops_x10="
+text s_par     " diffs="
+text s_tmp     " tamper_diffs="
+text s_s222    "  scheme=<2,2,2:7>  mat=(2B x 2B)@(2B x 2B) naive_med9_us="
+text s_pass    "GRACE20_NEON_BENCH: PASS B="
+text s_fail    "GRACE20_NEON_BENCH: FAIL code="
+text s_nl      "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digbuf d
+  end
+end
+
+fn put_u64_le off ulong v ulong to void
+  for i ulong 8 bound 9
+    put msgbuf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn get_u64_le off ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 9
+    b = ulong get msgbuf add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn read_exact fd int n ulong to int
+  got = ulong 0
+  while lt got n bound 128
+    r = read fd msgbuf got sub n got
+    if le r 0
+      ret 1
+    end
+    got = add got ulong r
+  end
+  ret 0
+end
+
+fn write_exact fd int n ulong to int
+  sent = ulong 0
+  while lt sent n bound 128
+    w = write fd msgbuf sent sub n sent
+    if le w 0
+      ret 1
+    end
+    sent = add sent ulong w
+  end
+  ret 0
+end
+
+fn init_grace_topology to void
+  note 10x Cortex-X925 @ 3.9 GHz: CPUs 5..9, 15..19
+  put cpu_map 0 5
+  put cpu_map 1 6
+  put cpu_map 2 7
+  put cpu_map 3 8
+  put cpu_map 4 9
+  put cpu_map 5 15
+  put cpu_map 6 16
+  put cpu_map 7 17
+  put cpu_map 8 18
+  put cpu_map 9 19
+  note 10x Cortex-A725 @ 2.8 GHz: CPUs 0..4, 10..14
+  put cpu_map 10 0
+  put cpu_map 11 1
+  put cpu_map 12 2
+  put cpu_map 13 3
+  put cpu_map 14 4
+  put cpu_map 15 10
+  put cpu_map 16 11
+  put cpu_map 17 12
+  put cpu_map 18 13
+  put cpu_map 19 14
+end
+
+fn partition_rows b ulong to void
+  strips = div b 4
+  cur = ulong 0
+  act = ulong 0
+  for w ulong NW bound 21
+    s = ulong 0
+    if le strips 10
+      if lt w strips
+        s = ulong 1
+      end
+    else
+      if eq strips 16
+        if lt w 16
+          s = ulong 1
+        end
+      else
+        if eq strips 32
+          if lt w 12
+            s = ulong 2
+          else
+            s = ulong 1
+          end
+        else
+          if lt w 10
+            s = ulong 4
+          else
+            if lt w 14
+              s = ulong 3
+            else
+              s = ulong 2
+            end
+          end
+        end
+      end
+    end
+    lo = mul cur 4
+    cur = add cur s
+    hi = mul cur 4
+    if gt hi b
+      hi = b
+    end
+    put row_lo w lo
+    put row_hi w hi
+    if gt hi lo
+      act = add act 1
+    end
+  end
+  put g_act 0 act
+end
+
+fn pin_cpu cpu ulong to void
+  for i ulong 8 bound 9
+    put cpumask i uchar 0
+  end
+  bi = div cpu 8
+  bit = rem cpu 8
+  put cpumask bi uchar shl ulong 1 bit
+  rc = cpuset 0 cpumask 0 8
+end
+
+fn get_i32_ptmp off ulong to int
+  b0 = ulong get ptmp off
+  b1 = ulong get ptmp add off 1
+  b2 = ulong get ptmp add off 2
+  b3 = ulong get ptmp add off 3
+  v = or b0 or shl b1 8 or shl b2 16 shl b3 24
+  ret int v
+end
+
+fn spawn_one w ulong to int
+  if ne pipefds ptmp 0 8 0 0
+    ret 1
+  end
+  in_r = get_i32_ptmp 0
+  in_w = get_i32_ptmp 4
+  if ne pipefds ptmp 0 8 0 0
+    ret 2
+  end
+  out_r = get_i32_ptmp 0
+  out_w = get_i32_ptmp 4
+  pid = fork
+  if lt pid 0
+    ret 3
+  end
+  if eq pid 0
+    d1 = dupfd in_r 0 0
+    d2 = dupfd out_w 1 0
+    pin_cpu get cpu_map w
+    ex = execprog wpath 0 get wplen 0
+    ret 4
+  end
+  c1 = fclose in_r
+  c2 = fclose out_w
+  put p_in_w w in_w
+  put p_out_r w out_r
+  put pids w int pid
+  ret 0
+end
+
+fn init_all_workers b ulong to int
+  for w ulong NW bound 21
+    put_u64_le 0 get row_lo w
+    put_u64_le 8 get row_hi w
+    put_u64_le 16 b
+    put_u64_le 24 11400714819323198485
+    if ne write_exact get p_in_w w 32 0
+      ret 1
+    end
+  end
+  for w ulong NW bound 21
+    if ne read_exact get p_out_r w 8 0
+      ret 2
+    end
+  end
+  ret 0
+end
+
+fn run_cmd_all cmd ulong to ulong
+  t0 = monons
+  put_u64_le 0 cmd
+  for w ulong NW bound 21
+    if gt get row_hi w get row_lo w
+      ew = write_exact get p_in_w w 8
+    end
+  end
+  for w ulong NW bound 21
+    if gt get row_hi w get row_lo w
+      er = read_exact get p_out_r w 8
+    end
+  end
+  t1 = monons
+  ret div ulong sub t1 t0 1000
+end
+
+fn sort9 to void
+  for i ulong 9 bound 10
+    for j ulong 8 bound 9
+      a = get tarr j
+      b = get tarr add j 1
+      if gt a b
+        put tarr j b
+        put tarr add j 1 a
+      end
+    end
+  end
+end
+
+fn bench_med9 cmd ulong to ulong
+  warm = run_cmd_all cmd
+  for k ulong 9 bound 10
+    put tarr k run_cmd_all cmd
+  end
+  sort9
+  ret get tarr 4
+end
+
+fn verify_cmd_all cmd ulong out_idx ulong to ulong
+  put_u64_le 0 cmd
+  for w ulong NW bound 21
+    if gt get row_hi w get row_lo w
+      ew = write_exact get p_in_w w 8
+    end
+  end
+  tot_d = ulong 0
+  tot_t = ulong 0
+  for w ulong NW bound 21
+    if gt get row_hi w get row_lo w
+      er = read_exact get p_out_r w 16
+      tot_d = add tot_d get_u64_le 0
+      tot_t = add tot_t get_u64_le 8
+    end
+  end
+  put tarr out_idx tot_t
+  ret tot_d
+end
+
+fn stop_all_workers to void
+  put_u64_le 0 0
+  for w ulong NW bound 21
+    ew = write_exact get p_in_w w 8
+    c1 = fclose get p_in_w w
+    c2 = fclose get p_out_r w
+  end
+  for w ulong NW bound 21
+    st = waitpid get pids w ptmp 0 4 0
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  v = ulong 0
+  for i ulong ulong nr bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn pack_wpath n ulong to void
+  put wpath 0 uchar 1
+  put wpath 1 uchar 0
+  put wpath 2 uchar and n 255
+  put wpath 3 uchar shr n 8
+  put wplen 0 add n 4
+end
+
+fn load_wpath to void
+  ac = ulong argcnt
+  if ge ac 3
+    nr = argread 2 wpath 4 248
+    if gt nr 0
+      pack_wpath ulong nr
+      ret
+    end
+  end
+  for i ulong len def_wpath bound 64
+    put wpath add 4 i get def_wpath i
+  end
+  pack_wpath len def_wpath
+end
+
+fn gflops_x10 flops ulong us ulong to ulong
+  if eq us 0
+    ret 0
+  end
+  ret div div flops 100 us
+end
+
+fn print_scheme_line is_strassen ulong n_us ulong f_us ulong flops ulong diffs ulong tdiffs ulong to void
+  if eq is_strassen 0
+    ostr s_s346
+  else
+    ostr s_s222
+  end
+  odec n_us
+  ostr s_fmm
+  odec f_us
+  ostr s_spd
+  if gt f_us 0
+    odec div mul n_us 1000 f_us
+  else
+    odec 0
+  end
+  ostr s_ngf
+  odec gflops_x10 flops n_us
+  ostr s_fgf
+  odec gflops_x10 flops f_us
+  ostr s_par
+  odec diffs
+  ostr s_tmp
+  odec tdiffs
+  ostr s_nl
+end
+
+fn main to int
+  b = parse_u64_arg 1 128
+  put g_b 0 b
+  load_wpath
+  init_grace_topology
+  partition_rows b
+  for w ulong NW bound 21
+    rc = spawn_one w
+    if ne rc 0
+      ostr s_fail
+      odec ulong rc
+      ostr s_nl
+      oflush
+      ret rc
+    end
+  end
+  if ne init_all_workers b 0
+    ostr s_fail
+    odec 10
+    ostr s_nl
+    oflush
+    ret 10
+  end
+  ostr s_hdr
+  odec b
+  ostr s_act
+  odec get g_act 0
+  ostr s_nl
+  oflush
+
+  d346 = verify_cmd_all 5 10
+  t346 = get tarr 10
+  n346 = bench_med9 1
+  f346 = bench_med9 2
+  fl346 = mul 144 mul b mul b b
+  print_scheme_line 0 n346 f346 fl346 d346 t346
+  oflush
+
+  d222 = verify_cmd_all 6 11
+  t222 = get tarr 11
+  n222 = bench_med9 3
+  f222 = bench_med9 4
+  fl222 = mul 16 mul b mul b b
+  print_scheme_line 1 n222 f222 fl222 d222 t222
+  oflush
+
+  stop_all_workers
+
+  if ne d346 0
+    ostr s_fail
+    odec 20
+    ostr s_nl
+    oflush
+    ret 20
+  end
+  if eq t346 0
+    ostr s_fail
+    odec 21
+    ostr s_nl
+    oflush
+    ret 21
+  end
+  if ne d222 0
+    ostr s_fail
+    odec 22
+    ostr s_nl
+    oflush
+    ret 22
+  end
+  if eq t222 0
+    ostr s_fail
+    odec 23
+    ostr s_nl
+    oflush
+    ret 23
+  end
+
+  ostr s_pass
+  odec b
+  ostr s_nl
+  oflush
+  ret 0
+end

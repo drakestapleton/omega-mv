@@ -1,0 +1,639 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/cwc_z31_independent/bch32_konig_bipartite.om
+note Pure Seeded OM-2 Exact Konig Maximum-Independent-Set Bipartite Coset-Pair Constructor
+note for A(32, 12, 15). Zero prior codeword lists, patches, or external seeds.
+note Builds extended [32, 11, 12] cyclic BCH code C from first principles by factoring x^31 - 1
+note over GF(2), takes two odd-weight cosets S1 = wt15(u1 + C) and S2 = wt15(u2 + C), notes that
+note the d < 12 conflict graph on S1 U S2 is 100% BIPARTITE (internal d >= 12 in both S1 and S2),
+note solves exact maximum bipartite matching via Kuhn augmenting paths + Konig vertex-cover
+note extraction to obtain the EXACT global maximum d >= 12 subcode in S1 U S2 in milliseconds!
+note Searches across thousands of coset pairs (u1, u2) via random + 2-bit-flip hill-climbing on u2.
+note Usage: bch32_konig_bipartite <seed> <outer_u1_trials> <u2_trials_per_u1> <out_witness_path>
+
+const N_CW    ulong 2048
+const MAX_S   ulong 640
+
+global g_seed0  ulong 1
+global g_rng    ulong 1
+global g_nu1    ulong 1
+global g_nu2    ulong 1
+global g_t0     long  1
+
+global pop16    uchar 65536
+global debruijn ulong 64
+global num_dig  ulong 32
+global argbuf   uchar 64
+
+global irr5     ulong 8
+global basis    uint  16
+global cw       uint  2048
+
+global s1       uint  640
+global s2       uint  640
+global n1       ulong 1
+global n2       ulong 1
+
+note Bipartite conflict adjacency list: for each i in 0..n1-1, list of j in 0..n2-1 with d(s1[i],s2[j]) < 12
+global adj_deg  ulong 640
+global adj_list ushort 163840
+global match_l  int   640
+global match_r  int   640
+global vis_r    uchar 640
+global vis_l    uchar 640
+global q_buf    ushort 640
+
+global best_m   ulong 1
+global best_u1  ulong 1
+global best_u2  ulong 1
+global best_cw  uint  1024
+
+global outpath  uchar 256
+global outplen  ulong 1
+global wbuf     uchar 131072
+global wpos     ulong 1
+global obuf     uchar 8192
+global opos     ulong 1
+
+text s_hit  "KONIG_NEW_BEST M="
+text s_s1   " |S1|="
+text s_s2   " |S2|="
+text s_mat  " match="
+text s_u1   " u1=0x"
+text s_u2   " u2=0x"
+text s_fin  "FINAL_KONIG_BIPARTITE best_M="
+text s_ms   " ms="
+text s_nl   "\n"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 8000
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put num_dig d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get num_dig d
+  end
+end
+
+fn ohex32 v ulong to void
+  for i ulong 8 bound 9
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn wput c uchar to void
+  p = get wpos 0
+  if lt p 131000
+    put wbuf p c
+    put wpos 0 add p 1
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  if le ulong argcnt idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  acc = ulong 0
+  for i ulong ulong nr bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        acc = add mul acc 10 sub c 48
+      end
+    end
+  end
+  ret acc
+end
+
+fn read_outpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx outpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn rng_next to ulong
+  x = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 x
+  z = x
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn init_pop16 to void
+  put pop16 0 uchar 0
+  for i ulong 65536 bound 65537
+    if gt i 0
+      p = ulong get pop16 shr i 1
+      put pop16 i uchar add p and i 1
+    end
+  end
+end
+
+fn init_debruijn to void
+  m = ulong 0x03f79d71b4cb0a89
+  for i ulong 64 bound 65
+    put debruijn shr mul shl ulong 1 i m 58 i
+  end
+end
+
+fn ctz64 x ulong to ulong
+  lsb = and x sub ulong 0 x
+  ret get debruijn shr mul lsb 0x03f79d71b4cb0a89 58
+end
+
+fn popcnt32 x ulong to ulong
+  lo = and x 65535
+  hi = and shr x 16 65535
+  ret add ulong get pop16 lo ulong get pop16 hi
+end
+
+fn poly_mul a ulong b ulong to ulong
+  res = ulong 0
+  for i ulong 32 bound 33
+    if ne and shr b i 1 0
+      res = xor res shl a i
+    end
+  end
+  ret res
+end
+
+fn poly_deg p ulong to ulong
+  if eq p 0
+    ret 0
+  end
+  d = ulong 0
+  for i ulong 32 bound 33
+    if ne and shr p i 1 0
+      d = i
+    end
+  end
+  ret d
+end
+
+fn poly_mod a ulong b ulong to ulong
+  db = poly_deg b
+  remv = a
+  for step ulong 33 bound 34
+    if eq remv 0
+      ret 0
+    end
+    da = poly_deg remv
+    if lt da db
+      ret remv
+    end
+    remv = xor remv shl b sub da db
+  end
+  ret remv
+end
+
+fn is_irr5 p ulong to ulong
+  if eq poly_mod p 3 0
+    ret 0
+  end
+  if eq poly_mod p 7 0
+    ret 0
+  end
+  ret 1
+end
+
+fn build_bch32_11_12 to void
+  n = ulong 0
+  for lo ulong 16 bound 17
+    p = or 33 shl lo 1
+    if eq is_irr5 p 1
+      put irr5 n p
+      n = add n 1
+    end
+  end
+  note Pick first [32,11,12] extended cyclic code (exclude irr5[0] and irr5[2] -> id=2)
+  g = poly_mul poly_mul get irr5 1 get irr5 3 poly_mul get irr5 4 get irr5 5
+  for i ulong 11 bound 12
+    r = shl g i
+    p = and popcnt32 r 1
+    w = or r shl p 31
+    put basis i uint and w 0xffffffff
+  end
+  put cw 0 uint 0
+  c = ulong 0
+  for step ulong 2047 bound 2049
+    s1_i = add step 1
+    bit = ctz64 s1_i
+    c = xor c ulong get basis bit
+    put cw s1_i uint and c 0xffffffff
+  end
+end
+
+fn fill_coset_s1 u ulong to ulong
+  cnt = ulong 0
+  for i ulong N_CW bound 2049
+    w = xor u ulong get cw i
+    if eq popcnt32 w 15
+      if lt cnt MAX_S
+        put s1 cnt uint and w 0xffffffff
+        cnt = add cnt 1
+      end
+    end
+  end
+  put n1 0 cnt
+  ret cnt
+end
+
+fn fill_coset_s2 u ulong to ulong
+  cnt = ulong 0
+  for i ulong N_CW bound 2049
+    w = xor u ulong get cw i
+    if eq popcnt32 w 15
+      if lt cnt MAX_S
+        put s2 cnt uint and w 0xffffffff
+        cnt = add cnt 1
+      end
+    end
+  end
+  put n2 0 cnt
+  ret cnt
+end
+
+fn build_bipartite_edges to void
+  ln1 = get n1 0
+  ln2 = get n2 0
+  for i ulong ln1 bound 641
+    wi = ulong get s1 i
+    base = mul i 256
+    deg = ulong 0
+    for j ulong ln2 bound 641
+      if lt popcnt32 xor wi ulong get s2 j 12
+        if lt deg 256
+          put adj_list add base deg ushort and j 65535
+          deg = add deg 1
+        end
+      end
+    end
+    put adj_deg i deg
+  end
+end
+
+note Iterative DFS/BFS Kuhn augmenting path matching on (S1, S2)
+global dfs_u    ushort 640
+global dfs_ei   ushort 640
+global dfs_r    ushort 640
+global dfs_dep  ulong 1
+
+fn flip_aug_path dep ulong to void
+  d = dep
+  for k ulong add dep 1 bound 642
+    uu = ulong get dfs_u d
+    rr = ulong get dfs_r d
+    put match_l uu int and rr 0x7fffffff
+    put match_r rr int and uu 0x7fffffff
+    if eq d 0
+      ret
+    end
+    d = sub d 1
+  end
+end
+
+fn try_augment start_u ulong to ulong
+  ln2 = get n2 0
+  for j ulong ln2 bound 641
+    put vis_r j uchar 0
+  end
+  put dfs_u 0 ushort and start_u 65535
+  put dfs_ei 0 ushort 0
+  put dfs_dep 0 0
+  for step ulong 200000 bound 200001
+    dep = get dfs_dep 0
+    u = ulong get dfs_u dep
+    ei = ulong get dfs_ei dep
+    if ge ei get adj_deg u
+      if eq dep 0
+        ret 0
+      end
+      put dfs_dep 0 sub dep 1
+    else
+      put dfs_ei dep ushort and add ei 1 65535
+      r = ulong get adj_list add mul u 256 ei
+      if eq ulong get vis_r r 0
+        put vis_r r uchar 1
+        put dfs_r dep ushort and r 65535
+        mr = get match_r r
+        if lt mr 0
+          flip_aug_path dep
+          ret 1
+        else
+          nd = add dep 1
+          if lt nd 639
+            put dfs_u nd ushort and ulong mr 65535
+            put dfs_ei nd ushort 0
+            put dfs_dep 0 nd
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn solve_bipartite_matching to ulong
+  ln1 = get n1 0
+  ln2 = get n2 0
+  for i ulong ln1 bound 641
+    put match_l i int -1
+  end
+  for j ulong ln2 bound 641
+    put match_r j int -1
+  end
+  note Greedy initial matching first (eliminates 80%+ of augmenting paths!)
+  mat = ulong 0
+  for i ulong ln1 bound 641
+    deg = get adj_deg i
+    base = mul i 256
+    for e ulong deg bound 257
+      r = ulong get adj_list add base e
+      if lt get match_r r 0
+        put match_l i int and r 0x7fffffff
+        put match_r r int and i 0x7fffffff
+        mat = add mat 1
+        break
+      end
+    end
+  end
+  for i ulong ln1 bound 641
+    if lt get match_l i 0
+      if eq try_augment i 1
+        mat = add mat 1
+      end
+    end
+  end
+  ret mat
+end
+
+fn extract_konig_mis to ulong
+  note Konig alternating BFS from all unmatched vertices in S1:
+  note MIS = (S1 intersect Z) U (S2 \ Z), where Z = vertices reachable by alternating paths!
+  ln1 = get n1 0
+  ln2 = get n2 0
+  for i ulong ln1 bound 641
+    put vis_l i uchar 0
+  end
+  for j ulong ln2 bound 641
+    put vis_r j uchar 0
+  end
+  qh = ulong 0
+  qt = ulong 0
+  for i ulong ln1 bound 641
+    if lt get match_l i 0
+      put vis_l i uchar 1
+      put q_buf qt ushort and i 65535
+      qt = add qt 1
+    end
+  end
+  while lt qh qt bound 641
+    u = ulong get q_buf qh
+    qh = add qh 1
+    deg = get adj_deg u
+    base = mul u 256
+    for e ulong deg bound 257
+      r = ulong get adj_list add base e
+      if eq ulong get vis_r r 0
+        put vis_r r uchar 1
+        mr = get match_r r
+        if ge mr 0
+          nu = ulong mr
+          if eq ulong get vis_l nu 0
+            put vis_l nu uchar 1
+            put q_buf qt ushort and nu 65535
+            qt = add qt 1
+          end
+        end
+      end
+    end
+  end
+  m = ulong 0
+  for i ulong ln1 bound 641
+    if eq ulong get vis_l i 1
+      put best_cw m get s1 i
+      m = add m 1
+    end
+  end
+  for j ulong ln2 bound 641
+    if eq ulong get vis_r j 0
+      put best_cw m get s2 j
+      m = add m 1
+    end
+  end
+  ret m
+end
+
+fn write_word_32 w ulong to void
+  for b ulong 32 bound 33
+    bit = and shr w sub 31 b 1
+    wput uchar add 48 bit
+  end
+  wput uchar 10
+end
+
+fn write_best_witness bm ulong to void
+  pl = get outplen 0
+  if eq pl 0
+    ret
+  end
+  put wpos 0 0
+  for i ulong bm bound 1025
+    write_word_32 ulong get best_cw i
+  end
+  fd = int fopen outpath 0 pl 577 420
+  if ge fd 0
+    nw = write fd wbuf 0 get wpos 0
+    sc = fclose fd
+  end
+end
+
+fn rand_odd_u to ulong
+  u = and rng_next 0xffffffff
+  if eq and popcnt32 u 1 0
+    u = xor u 1
+  end
+  ret u
+end
+
+fn count_wt15_u u ulong to ulong
+  c = ulong 0
+  for i ulong N_CW bound 2049
+    if eq popcnt32 xor u ulong get cw i 15
+      c = add c 1
+    end
+  end
+  ret c
+end
+
+fn hill_climb_wt15 u0 ulong to ulong
+  u = u0
+  cur = count_wt15_u u
+  for rd ulong 12 bound 13
+    imp = ulong 0
+    for a ulong 32 bound 33
+      b = add a 1
+      while lt b 32 bound 33
+        u2 = xor xor u shl ulong 1 a shl ulong 1 b
+        c2 = count_wt15_u u2
+        if gt c2 cur
+          cur = c2
+          u = u2
+          imp = ulong 1
+        end
+        b = add b 1
+      end
+    end
+    if eq imp 0
+      break
+    end
+  end
+  ret u
+end
+
+fn test_coset_pair u1 ulong u2 ulong to ulong
+  c2 = fill_coset_s2 u2
+  if lt c2 450
+    ret 0
+  end
+  build_bipartite_edges
+  mat = solve_bipartite_matching
+  mis = sub add get n1 0 c2 mat
+  if gt mis get best_m 0
+    ex = extract_konig_mis
+    put best_m 0 ex
+    put best_u1 0 u1
+    put best_u2 0 u2
+    write_best_witness ex
+    dt = sub monons get g_t0 0
+    if lt dt 0
+      dt = long 0
+    end
+    ostr s_hit
+    odec ex
+    ostr s_s1
+    odec get n1 0
+    ostr s_s2
+    odec c2
+    ostr s_mat
+    odec mat
+    ostr s_u1
+    ohex32 u1
+    ostr s_u2
+    ohex32 u2
+    ostr s_ms
+    odec div ulong dt 1000000
+    ostr s_nl
+    oflush
+  end
+  ret mis
+end
+
+fn main to int
+  init_pop16
+  init_debruijn
+  put g_t0 0 monons
+  put g_seed0 0 parse_u64_arg 1 20269700
+  put g_rng 0 get g_seed0 0
+  put g_nu1 0 parse_u64_arg 2 10
+  put g_nu2 0 parse_u64_arg 3 800
+  put outplen 0 read_outpath 4
+
+  build_bch32_11_12
+
+  nu1 = get g_nu1 0
+  nu2 = get g_nu2 0
+  for o ulong nu1 bound 101
+    u1 = hill_climb_wt15 rand_odd_u
+    c1 = fill_coset_s1 u1
+    note First try random high-density u2 cosets AND 2-bit-flip neighbors of best u2!
+    loc_u2 = ulong 0
+    loc_m = ulong 0
+    for t ulong nu2 bound 50001
+      u2 = rand_odd_u
+      if eq and t 3 0
+        u2 = hill_climb_wt15 u2
+      end
+      mis = test_coset_pair u1 u2
+      if gt mis loc_m
+        loc_m = mis
+        loc_u2 = u2
+      end
+    end
+    note Local 2-bit-flip refinement on loc_u2!
+    if gt loc_m 0
+      for a ulong 32 bound 33
+        b = add a 1
+        while lt b 32 bound 33
+          u2 = xor xor loc_u2 shl ulong 1 a shl ulong 1 b
+          mis = test_coset_pair u1 u2
+          if gt mis loc_m
+            loc_m = mis
+            loc_u2 = u2
+          end
+          b = add b 1
+        end
+      end
+    end
+  end
+
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ostr s_fin
+  odec get best_m 0
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+  ret 0
+end

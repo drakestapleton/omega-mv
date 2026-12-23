@@ -1,0 +1,508 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/frontier_8h_quantum/om/bh2c_coset_collider.om
+note Pure Seeded OM-2 Cyclotomic-Coset 2-Circulant Butson Hadamard BH(2p, q) Collider
+note Searches 2-circulant BH(2p, q) constant on index-k cosets of Z_p* (plus index 0).
+note Exact Z[zeta_6] (q=6) and Z[i] (q=4) integer arithmetic, zero floats, zero C, zero Python.
+note Usage: bh2c_coset_collider <p> <q> <k> <g> <seed> <restarts> <steps>
+
+const MAX_P  ulong 128
+const MAX_K  ulong 32
+
+global g_p       ulong 1
+global g_q       ulong 1
+global g_k       ulong 1
+global g_g       ulong 1
+global g_nvars   ulong 1
+global g_rng     ulong 1
+global g_cur_e   ulong 1
+global g_best_e  ulong 1
+global g_step    ulong 1
+
+global lut_u     long 8
+global lut_v     long 8
+
+note coset_of[x] in [0..k] where k means x==0, and 0..k-1 are cosets g^r * G_0
+global coset_of  ulong 128
+note rep_s[r] = g^r mod p for r=0..k-1
+global rep_s     ulong 32
+
+note Coset values ca[0..k], cb[0..k] (index k is position 0)
+global ca        ulong 32
+global cb        ulong 32
+global best_ca   ulong 32
+global best_cb   ulong 32
+
+note Full expanded sequences for verification (length p)
+global full_a    ulong 128
+global full_b    ulong 128
+
+note Current PAF at each coset shift r=0..k-1
+global paf_u     long 32
+global paf_v     long 32
+
+note Tabu table: tabu[var * 6 + val]
+global tabu      ulong 512
+
+note Scratch for low register pressure
+global bm_var    ulong 1
+global bm_val    ulong 1
+global bm_de     long 1
+global bm_found  ulong 1
+global sc_tie    ulong 1
+global sc_st     ulong 1
+global sc_cur_e  ulong 1
+global sc_best_e ulong 1
+global sc_r      ulong 1
+
+global argbuf    uchar 64
+global decbuf    ulong 32
+global obuf      uchar 8192
+global olen      ulong 1
+
+text s_hdr   "BH2C_COSET p="
+text s_q     " q="
+text s_k     " k="
+text s_g     " g="
+text s_seed  " seed="
+text s_win   "BH2C_COSET_WORLD_RECORD_FOUND n="
+text s_ca    "CA_EXPS:"
+text s_cb    "CB_EXPS:"
+text s_aexp  "A_EXPS:"
+text s_bexp  "B_EXPS:"
+text s_vok   "FULL_PAF_VERIFY=PASS\n"
+text s_vfl   "FULL_PAF_VERIFY=FAIL\n"
+text s_done  "BH2C_COSET_DONE best_E="
+text s_nl    "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put decbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get decbuf d
+  end
+end
+
+fn parse_u64 idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  ln = ulong nr
+  v = ulong 0
+  for i ulong ln bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn init_lut q ulong to void
+  if eq q 6
+    put lut_u 0 long 1
+    put lut_v 0 long 0
+    put lut_u 1 long 0
+    put lut_v 1 long 1
+    put lut_u 2 neg long 1
+    put lut_v 2 long 1
+    put lut_u 3 neg long 1
+    put lut_v 3 long 0
+    put lut_u 4 long 0
+    put lut_v 4 neg long 1
+    put lut_u 5 long 1
+    put lut_v 5 neg long 1
+  else
+    put lut_u 0 long 1
+    put lut_v 0 long 0
+    put lut_u 1 long 0
+    put lut_v 1 long 1
+    put lut_u 2 neg long 1
+    put lut_v 2 long 0
+    put lut_u 3 long 0
+    put lut_v 3 neg long 1
+  end
+end
+
+fn sub_mod a ulong b ulong q ulong to ulong
+  ret rem sub add a q b q
+end
+
+fn norm_uv u long v long to ulong
+  q = get g_q 0
+  n2 = add mul u u mul v v
+  if eq q 6
+    n2 = add n2 mul u v
+  end
+  ret ulong n2
+end
+
+fn init_cosets to void
+  p = get g_p 0
+  k = get g_k 0
+  g = get g_g 0
+  for i ulong p bound 128
+    put coset_of i k
+  end
+  x = ulong 1
+  pm1 = sub p 1
+  for e ulong pm1 bound 128
+    r = rem e k
+    put coset_of x r
+    if lt e k
+      put rep_s e x
+    end
+    x = rem mul x g p
+  end
+end
+
+fn eval_paf_shift sh ulong to ulong
+  p = get g_p 0
+  q = get g_q 0
+  su = long 0
+  sv = long 0
+  for j ulong p bound 128
+    c1 = get coset_of j
+    c2 = get coset_of rem add j sh p
+    da = sub_mod get ca c1 get ca c2 q
+    db = sub_mod get cb c1 get cb c2 q
+    su = add su add get lut_u da get lut_u db
+    sv = add sv add get lut_v da get lut_v db
+  end
+  ret norm_uv su sv
+end
+
+fn eval_total_energy to ulong
+  k = get g_k 0
+  tot = ulong 0
+  for r ulong k bound 32
+    tot = add tot eval_paf_shift get rep_s r
+  end
+  ret tot
+end
+
+fn get_var v ulong to ulong
+  kp1 = add get g_k 0 1
+  if lt v kp1
+    ret get ca v
+  end
+  ret get cb sub v kp1
+end
+
+fn set_var v ulong val ulong to void
+  kp1 = add get g_k 0 1
+  if lt v kp1
+    put ca v val
+  else
+    put cb sub v kp1 val
+  end
+end
+
+fn save_best to void
+  kp1 = add get g_k 0 1
+  put g_best_e 0 get g_cur_e 0
+  for i ulong kp1 bound 32
+    put best_ca i get ca i
+    put best_cb i get cb i
+  end
+end
+
+fn random_init to void
+  nv = get g_nvars 0
+  q = get g_q 0
+  for v ulong nv bound 64
+    set_var v rem rng_next q
+  end
+  for t ulong 512 bound 512
+    put tabu t 0
+  end
+  e = eval_total_energy
+  put g_cur_e 0 e
+  if lt e get g_best_e 0
+    save_best
+  end
+end
+
+fn consider_move v ulong val ulong to void
+  oldv = get_var v
+  set_var v val
+  newe = eval_total_energy
+  set_var v oldv
+  de = sub long newe long get sc_cur_e 0
+  tidx = add mul v 6 val
+  if lt get sc_st 0 get tabu tidx
+    if ge newe get sc_best_e 0
+      ret
+    end
+  end
+  if eq get bm_found 0 0
+    put bm_found 0 1
+    put bm_var 0 v
+    put bm_val 0 val
+    put bm_de 0 de
+    put sc_tie 0 1
+    ret
+  end
+  bde = get bm_de 0
+  if lt de bde
+    put bm_var 0 v
+    put bm_val 0 val
+    put bm_de 0 de
+    put sc_tie 0 1
+    ret
+  end
+  if eq de bde
+    t = add get sc_tie 0 1
+    put sc_tie 0 t
+    if eq rem rng_next t 0
+      put bm_var 0 v
+      put bm_val 0 val
+    end
+  end
+end
+
+fn apply_best to void
+  if eq get bm_found 0 0
+    ret
+  end
+  bv = get bm_var 0
+  bval = get bm_val 0
+  oldv = get_var bv
+  ten = add 5 rem rng_next 7
+  put tabu add mul bv 6 oldv add get sc_st 0 ten
+  set_var bv bval
+  put g_cur_e 0 ulong add long get sc_cur_e 0 get bm_de 0
+  if lt get g_cur_e 0 get sc_best_e 0
+    save_best
+  end
+end
+
+fn tabu_step to void
+  nv = get g_nvars 0
+  q = get g_q 0
+  put sc_cur_e 0 get g_cur_e 0
+  put sc_best_e 0 get g_best_e 0
+  st = add get g_step 0 1
+  put g_step 0 st
+  put sc_st 0 st
+  put bm_found 0 0
+  put bm_de 0 long 999999999
+  put sc_tie 0 0
+  for v ulong nv bound 64
+    oldv = get_var v
+    for val ulong q bound 6
+      if ne val oldv
+        consider_move v val
+      end
+    end
+  end
+  apply_best
+end
+
+fn kick_state cnt ulong to void
+  nv = get g_nvars 0
+  q = get g_q 0
+  for i ulong cnt bound 16
+    v = rem rng_next nv
+    set_var v rem rng_next q
+  end
+  put g_cur_e 0 eval_total_energy
+end
+
+fn verify_one_shift sh ulong to ulong
+  p = get g_p 0
+  q = get g_q 0
+  su = long 0
+  sv = long 0
+  for j ulong p bound 128
+    j2 = rem add j sh p
+    da = sub_mod get full_a j get full_a j2 q
+    db = sub_mod get full_b j get full_b j2 q
+    su = add su add get lut_u da get lut_u db
+    sv = add sv add get lut_v da get lut_v db
+  end
+  if ne su long 0
+    ret 1
+  end
+  if ne sv long 0
+    ret 1
+  end
+  ret 0
+end
+
+fn verify_all_shifts to ulong
+  p = get g_p 0
+  for j ulong p bound 128
+    c = get coset_of j
+    put full_a j get best_ca c
+    put full_b j get best_cb c
+  end
+  errs = ulong 0
+  pm1 = sub p 1
+  for s ulong pm1 bound 128
+    errs = add errs verify_one_shift add s 1
+  end
+  ret errs
+end
+
+fn print_winner to void
+  p = get g_p 0
+  k = get g_k 0
+  kp1 = add k 1
+  ostr s_win
+  odec mul p 2
+  ostr s_q
+  odec get g_q 0
+  ostr s_k
+  odec k
+  ostr s_g
+  odec get g_g 0
+  ostr s_nl
+  ostr s_ca
+  for i ulong kp1 bound 32
+    oput uchar 32
+    odec get best_ca i
+  end
+  ostr s_nl
+  ostr s_cb
+  for i ulong kp1 bound 32
+    oput uchar 32
+    odec get best_cb i
+  end
+  ostr s_nl
+  errs = verify_all_shifts
+  ostr s_aexp
+  for i ulong p bound 128
+    oput uchar 32
+    odec get full_a i
+  end
+  ostr s_nl
+  ostr s_bexp
+  for i ulong p bound 128
+    oput uchar 32
+    odec get full_b i
+  end
+  ostr s_nl
+  if eq errs 0
+    ostr s_vok
+  else
+    ostr s_vfl
+  end
+  oflush
+end
+
+fn main to int
+  p = parse_u64 1 37
+  q = parse_u64 2 6
+  k = parse_u64 3 12
+  g = parse_u64 4 2
+  seed = parse_u64 5 12345
+  rsts = parse_u64 6 20
+  steps = parse_u64 7 10000
+  put g_p 0 p
+  put g_q 0 q
+  put g_k 0 k
+  put g_g 0 g
+  put g_nvars 0 mul 2 add k 1
+  put g_rng 0 seed
+  put g_best_e 0 999999999
+  init_lut q
+  init_cosets
+
+  ostr s_hdr
+  odec p
+  ostr s_q
+  odec q
+  ostr s_k
+  odec k
+  ostr s_g
+  odec g
+  ostr s_seed
+  odec seed
+  ostr s_nl
+  oflush
+
+  for r ulong rsts bound 10000
+    random_init
+    if eq get g_best_e 0 0
+      print_winner
+      ret 0
+    end
+    stag = ulong 0
+    lb = get g_cur_e 0
+    for s ulong steps bound 2000000
+      tabu_step
+      ce = get g_cur_e 0
+      if eq ce 0
+        print_winner
+        ret 0
+      end
+      if lt ce lb
+        lb = ce
+        stag = ulong 0
+      else
+        stag = add stag 1
+        if ge stag 600
+          kick_state 3
+          stag = ulong 0
+        end
+      end
+    end
+  end
+
+  ostr s_done
+  odec get g_best_e 0
+  ostr s_nl
+  oflush
+  ret 0
+end

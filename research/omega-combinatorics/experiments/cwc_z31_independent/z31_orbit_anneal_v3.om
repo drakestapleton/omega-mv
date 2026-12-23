@@ -1,0 +1,647 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/cwc_z31_independent/z31_orbit_anneal_v3.om
+note Pure Seeded OM-2 unconstrained Z_31 + fixed-bit 1-proposal Metropolis SA orbit solver
+note for A(32, 12, 15). Can start from scratch ("-") or from a full-orbit witness produced by
+note this same independent experiment (e.g., K=18 M=558 from z31_frob5_full) and relax ALL K
+note generators freely without Z_5 lock to target K=19 (589), K=20 (620), K=21 (651).
+note Uses exact Hamming-swap energy pen(d) = (13 - d)/2, pure 1-proposal Metropolis (zero greedy
+note Best-of-R trap), cyclical sawtooth reheating, and automatic A <-> B class-switch moves.
+note Usage: z31_orbit_anneal_v3 <in_witness|-> <seed> <target_K> <cycles> <steps_per_cycle> <out_witness>
+
+const MAX_K     ulong 32
+const RING_MASK ulong 0x7fffffff
+const FIX_BIT   ulong 0x80000000
+
+global g_seed0   ulong 1
+global g_rng     ulong 1
+global g_targk   ulong 1
+global g_cycles  ulong 1
+global g_spc     ulong 1
+global g_k       ulong 1
+global g_t0      long  1
+global g_steps   ulong 1
+global hit_zero  ulong 1
+
+global pop16     uchar 65536
+global exp_lut   ulong 256
+global shuf_arr  ulong 32
+global num_dig   ulong 32
+global argbuf    uchar 64
+
+global gen       uint  32
+global init_gen  uint  32
+global init_k    ulong 1
+global rot_tab   uint  1024
+global self_e    ulong 32
+global pair_e    ulong 1024
+global node_e    ulong 32
+global tmp_pe    ulong 32
+global conf_idx  ulong 32
+global total_e   ulong 1
+global min_e     ulong 1
+
+global ones_buf  ulong 32
+global zeros_buf ulong 32
+
+global inpath    uchar 256
+global inplen    ulong 1
+global outpath   uchar 256
+global outplen   ulong 1
+global fbuf      uchar 131072
+global wbuf      uchar 131072
+global wpos      ulong 1
+global obuf      uchar 8192
+global opos      ulong 1
+
+text s_hit   "ANNEAL3_ZERO_ENERGY K="
+text s_prog  "ANNEAL3_PROG K="
+text s_fin   "FINAL_ANNEAL3 hit="
+text s_k     " K="
+text s_m     " M="
+text s_ca    " clsA="
+text s_cb    " clsB="
+text s_mine  " min_E="
+text s_cyc   " cyc="
+text s_stp   " steps="
+text s_seed  " seed="
+text s_ms    " ms="
+text s_nl    "\n"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 8000
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put num_dig d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get num_dig d
+  end
+end
+
+fn wput c uchar to void
+  p = get wpos 0
+  if lt p 131000
+    put wbuf p c
+    put wpos 0 add p 1
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  if le ulong argcnt idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  acc = ulong 0
+  for i ulong ulong nr bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        acc = add mul acc 10 sub c 48
+      end
+    end
+  end
+  ret acc
+end
+
+fn read_inpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx inpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn read_outpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx outpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn rng_next to ulong
+  x = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 x
+  z = x
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn init_pop16 to void
+  put pop16 0 uchar 0
+  for i ulong 65536 bound 65537
+    if gt i 0
+      p = ulong get pop16 shr i 1
+      put pop16 i uchar add p and i 1
+    end
+  end
+end
+
+fn init_exp_lut to void
+  val = shl ulong 1 32
+  for x ulong 256 bound 257
+    put exp_lut x shr val 16
+    val = shr mul val 61565 16
+  end
+end
+
+fn popcnt32 x ulong to ulong
+  lo = and x 65535
+  hi = and shr x 16 65535
+  ret add ulong get pop16 lo ulong get pop16 hi
+end
+
+fn rot31 r ulong s ulong to ulong
+  if eq s 0
+    ret and r RING_MASK
+  end
+  a = and shl r s RING_MASK
+  b = shr r sub 31 s
+  ret or a b
+end
+
+fn rand_gen cls_b ulong to ulong
+  for i ulong 31 bound 32
+    put shuf_arr i i
+  end
+  k = ulong 15
+  if ne cls_b 0
+    k = ulong 14
+  end
+  for i ulong k bound 16
+    j = add i rem rng_next sub 31 i
+    ti = get shuf_arr i
+    put shuf_arr i get shuf_arr j
+    put shuf_arr j ti
+  end
+  w = ulong 0
+  for i ulong k bound 16
+    w = or w shl ulong 1 get shuf_arr i
+  end
+  if ne cls_b 0
+    w = or w FIX_BIT
+  end
+  ret w
+end
+
+fn add_init_line cur ulong line_i ulong to void
+  if eq rem line_i 31 0
+    ik = get init_k 0
+    if lt ik MAX_K
+      put init_gen ik uint and cur 0xffffffff
+      put init_k 0 add ik 1
+    end
+  end
+end
+
+fn load_init_orbits to void
+  put init_k 0 0
+  pl = get inplen 0
+  if eq pl 0
+    ret
+  end
+  if eq pl 1
+    if eq ulong get inpath 0 45
+      ret
+    end
+  end
+  fd = int fopen inpath 0 pl 0 0
+  if lt fd 0
+    ret
+  end
+  nr = read fd fbuf 0 131000
+  sc = fclose fd
+  if le nr 0
+    ret
+  end
+  cur = ulong 0
+  bc = ulong 0
+  line_i = ulong 0
+  for pos ulong ulong nr bound 131073
+    ch = ulong get fbuf pos
+    if eq ch 10
+      if eq bc 32
+        add_init_line cur line_i
+        line_i = add line_i 1
+      end
+      cur = ulong 0
+      bc = ulong 0
+    else
+      if eq ch 48
+        cur = shl cur 1
+        bc = add bc 1
+      else
+        if eq ch 49
+          cur = or shl cur 1 1
+          bc = add bc 1
+        end
+      end
+    end
+  end
+end
+
+fn update_rot_row i ulong w ulong to void
+  ring = and w RING_MASK
+  fix = and w FIX_BIT
+  base = mul i 31
+  for s ulong 31 bound 32
+    rw = or rot31 ring s fix
+    put rot_tab add base s uint and rw 0xffffffff
+  end
+end
+
+fn calc_self_pen w ulong to ulong
+  ring = and w RING_MASK
+  pen = ulong 0
+  for s ulong 15 bound 16
+    r = rot31 ring add s 1
+    d = popcnt32 xor ring r
+    if lt d 12
+      pen = add pen mul 2 shr sub 13 d 1
+    end
+  end
+  ret pen
+end
+
+fn calc_pair_pen w ulong j ulong to ulong
+  base = mul j 31
+  pen = ulong 0
+  for s ulong 31 bound 32
+    rj = ulong get rot_tab add base s
+    d = popcnt32 xor w rj
+    if lt d 12
+      pen = add pen shr sub 13 d 1
+    end
+  end
+  ret pen
+end
+
+fn recompute_all_energy to void
+  k = get g_k 0
+  for i ulong k bound 33
+    update_rot_row i ulong get gen i
+  end
+  tot = ulong 0
+  for i ulong k bound 33
+    se = calc_self_pen ulong get gen i
+    put self_e i se
+    put node_e i se
+    tot = add tot se
+  end
+  for i ulong k bound 33
+    wi = ulong get gen i
+    put pair_e add mul i 32 i 0
+    j = add i 1
+    while lt j k bound 33
+      pe = calc_pair_pen wi j
+      put pair_e add mul i 32 j pe
+      put pair_e add mul j 32 i pe
+      put node_e i add get node_e i pe
+      put node_e j add get node_e j pe
+      tot = add tot pe
+      j = add j 1
+    end
+  end
+  put total_e 0 tot
+end
+
+fn init_state_for_k to void
+  k = get g_k 0
+  ik = get init_k 0
+  for i ulong k bound 33
+    if lt i ik
+      put gen i get init_gen i
+    else
+      note Bias added generators toward Class B (since 13A+5B has more A than B!)
+      cb = ulong 1
+      if lt rem rng_next 100 30
+        cb = ulong 0
+      end
+      put gen i uint and rand_gen cb 0xffffffff
+    end
+  end
+  recompute_all_energy
+end
+
+fn count_cls_a to ulong
+  k = get g_k 0
+  ca = ulong 0
+  for i ulong k bound 33
+    if eq and ulong get gen i FIX_BIT 0
+      ca = add ca 1
+    end
+  end
+  ret ca
+end
+
+fn write_word_32 w ulong to void
+  for b ulong 32 bound 33
+    bit = and shr w sub 31 b 1
+    wput uchar add 48 bit
+  end
+  wput uchar 10
+end
+
+fn write_witness_file to void
+  pl = get outplen 0
+  if eq pl 0
+    ret
+  end
+  put wpos 0 0
+  k = get g_k 0
+  for i ulong k bound 33
+    base = mul i 31
+    for s ulong 31 bound 32
+      write_word_32 ulong get rot_tab add base s
+    end
+  end
+  fd = int fopen outpath 0 pl 577 420
+  if ge fd 0
+    nw = write fd wbuf 0 get wpos 0
+    sc = fclose fd
+  end
+end
+
+fn pick_target_gen to ulong
+  k = get g_k 0
+  nc = ulong 0
+  for i ulong k bound 33
+    if gt get node_e i 0
+      put conf_idx nc i
+      nc = add nc 1
+    end
+  end
+  if gt nc 0
+    if lt rem rng_next 100 75
+      ret get conf_idx rem rng_next nc
+    end
+  end
+  ret rem rng_next k
+end
+
+fn fill_bit_lists w ulong to ulong
+  ring = and w RING_MASK
+  no = ulong 0
+  nz = ulong 0
+  for b ulong 31 bound 32
+    if ne and shr ring b 1 0
+      put ones_buf no b
+      no = add no 1
+    else
+      put zeros_buf nz b
+      nz = add nz 1
+    end
+  end
+  ret no
+end
+
+fn sample_one_neighbor w ulong no ulong to ulong
+  ring = and w RING_MASK
+  fix = and w FIX_BIT
+  nz = sub 31 no
+  if lt rem rng_next 100 15
+    if eq fix 0
+      u = get ones_buf rem rng_next no
+      ret or xor ring shl ulong 1 u FIX_BIT
+    else
+      v = get zeros_buf rem rng_next nz
+      ret xor ring shl ulong 1 v
+    end
+  end
+  u = get ones_buf rem rng_next no
+  v = get zeros_buf rem rng_next nz
+  nr = xor xor ring shl ulong 1 u shl ulong 1 v
+  ret or nr fix
+end
+
+fn accept_move delta long temp_q8 ulong to ulong
+  if le delta 0
+    ret 1
+  end
+  if eq temp_q8 0
+    ret 0
+  end
+  idx = div mul ulong delta 4096 temp_q8
+  if ge idx 256
+    ret 0
+  end
+  if lt and rng_next 65535 get exp_lut idx
+    ret 1
+  end
+  ret 0
+end
+
+fn update_pair_row idx ulong to ulong
+  k = get g_k 0
+  sum_p = ulong 0
+  tot = get total_e 0
+  for j ulong k bound 33
+    if ne j idx
+      pij = add mul idx 32 j
+      old_pe = get pair_e pij
+      npe = get tmp_pe j
+      put pair_e pij npe
+      put pair_e add mul j 32 idx npe
+      put node_e j sub add get node_e j npe old_pe
+      tot = sub add tot npe old_pe
+      sum_p = add sum_p npe
+    end
+  end
+  put total_e 0 tot
+  ret sum_p
+end
+
+fn apply_move idx ulong cand ulong nse ulong to void
+  old_se = get self_e idx
+  put gen idx uint and cand 0xffffffff
+  update_rot_row idx cand
+  put self_e idx nse
+  put total_e 0 sub add get total_e 0 nse old_se
+  sum_p = update_pair_row idx
+  put node_e idx add nse sum_p
+end
+
+fn do_sa_step temp_q8 ulong to void
+  k = get g_k 0
+  idx = pick_target_gen
+  w = ulong get gen idx
+  no = fill_bit_lists w
+  cand = sample_one_neighbor w no
+  nse = calc_self_pen cand
+  new_ne = nse
+  for j ulong k bound 33
+    if ne j idx
+      pe = calc_pair_pen cand j
+      put tmp_pe j pe
+      new_ne = add new_ne pe
+    end
+  end
+  delta = sub long new_ne long get node_e idx
+  if eq accept_move delta temp_q8 1
+    apply_move idx cand nse
+  end
+end
+
+fn main to int
+  init_pop16
+  init_exp_lut
+  put g_t0 0 monons
+  put inplen 0 read_inpath 1
+  put g_seed0 0 parse_u64_arg 2 20263000
+  put g_rng 0 get g_seed0 0
+  put g_targk 0 parse_u64_arg 3 19
+  put g_cycles 0 parse_u64_arg 4 40
+  put g_spc 0 parse_u64_arg 5 400000
+  put outplen 0 read_outpath 6
+
+  load_init_orbits
+  put g_k 0 get g_targk 0
+  init_state_for_k
+  put min_e 0 get total_e 0
+  put hit_zero 0 0
+
+  ncyc = get g_cycles 0
+  spc = get g_spc 0
+  for cyc ulong ncyc bound 10001
+    if eq get total_e 0 0
+      put hit_zero 0 1
+      break
+    end
+    note Pure 1-proposal Metropolis: T_max = 1.6 (q16=104857) down to T_min = 0.22 (q8=56)
+    temp_q16 = ulong 104857
+    cool_every = div spc 100
+    if eq cool_every 0
+      cool_every = ulong 1
+    end
+    for st ulong spc bound 5000001
+      put g_steps 0 add get g_steps 0 1
+      tq8 = shr temp_q16 8
+      if lt tq8 56
+        tq8 = ulong 56
+      end
+      do_sa_step tq8
+      te = get total_e 0
+      if lt te get min_e 0
+        put min_e 0 te
+      end
+      if eq te 0
+        put hit_zero 0 1
+        break
+      end
+      if eq rem add st 1 cool_every 0
+        temp_q16 = shr mul temp_q16 64225 16
+      end
+    end
+    if eq get hit_zero 0 1
+      break
+    end
+    if eq rem add cyc 1 5 0
+      dt = sub monons get g_t0 0
+      if lt dt 0
+        dt = long 0
+      end
+      ostr s_prog
+      odec get g_k 0
+      ostr s_cyc
+      odec add cyc 1
+      ostr s_mine
+      odec get min_e 0
+      ostr s_stp
+      odec get g_steps 0
+      ostr s_ms
+      odec div ulong dt 1000000
+      ostr s_nl
+      oflush
+    end
+    if eq rem add cyc 1 8 0
+      init_state_for_k
+    end
+  end
+
+  if eq get hit_zero 0 1
+    write_witness_file
+    dt = sub monons get g_t0 0
+    if lt dt 0
+      dt = long 0
+    end
+    ca = count_cls_a
+    ostr s_hit
+    odec get g_k 0
+    ostr s_m
+    odec mul get g_k 0 31
+    ostr s_ca
+    odec ca
+    ostr s_cb
+    odec sub get g_k 0 ca
+    ostr s_stp
+    odec get g_steps 0
+    ostr s_seed
+    odec get g_seed0 0
+    ostr s_ms
+    odec div ulong dt 1000000
+    ostr s_nl
+    oflush
+  end
+
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ostr s_fin
+  odec get hit_zero 0
+  ostr s_k
+  odec get g_k 0
+  ostr s_m
+  odec mul get g_k 0 31
+  ostr s_mine
+  odec get min_e 0
+  ostr s_stp
+  odec get g_steps 0
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+  ret 0
+end

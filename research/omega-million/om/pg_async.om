@@ -1,0 +1,1056 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/pg_async.om: Rung 2 Pure OM-2 non-blocking pipelined dual-lane PostgreSQL v3 engine.
+note Lane 0 (Read): batches GET /health, /feed, /posts/:id under one Sync per epoll pass.
+note Lane 1 (Write): pipelines POST /posts and POST /posts/:id/like (each with its own Sync so FK 23503
+note   never poisons sibling writes), answering each client strictly after Postgres ReadyForQuery commit.
+
+const PG_QCAP ulong 1024
+const PG_QMASK ulong 1023
+const PG_TX_SZ ulong 262144
+const PG_RX_SZ ulong 1048576
+
+note Read lane (lane 0) buffers & FIFO queue
+global g_r_fd int 1
+global g_r_ready ulong 1
+global g_r_tx uchar 262144
+global g_r_txpos ulong 1
+global g_r_txlen ulong 1
+global g_r_rx uchar 1048576
+global g_r_rpos ulong 1
+global g_r_rlen ulong 1
+global g_r_qhead ulong 1
+global g_r_qtail ulong 1
+global g_r_unsync ulong 1
+global g_r_qslot uint 1024
+global g_r_qgen uint 1024
+global g_r_qkind uchar 1024
+global g_r_cur_rows ulong 1
+global g_r_cur_err ulong 1
+global g_r_cur_started ulong 1
+
+note Write lane (lane 1) buffers & FIFO queue
+global g_w_fd int 1
+global g_w_ready ulong 1
+global g_w_tx uchar 262144
+global g_w_txpos ulong 1
+global g_w_txlen ulong 1
+global g_w_rx uchar 262144
+global g_w_rpos ulong 1
+global g_w_rlen ulong 1
+global g_w_qhead ulong 1
+global g_w_qtail ulong 1
+global g_w_qslot uint 1024
+global g_w_qgen uint 1024
+global g_w_qkind uchar 1024
+global g_w_qpid ulong 1024
+global g_w_qerr ulong 1
+global g_w_q23503 ulong 1
+global g_w_qins1 ulong 1
+global g_w_qrows ulong 1
+
+note Per-queued-create metadata (1024 x 512 body + 1024 x 64 author)
+global g_w_qbody uchar 524288
+global g_w_qblen ushort 1024
+global g_w_quser uchar 65536
+global g_w_qulen uchar 1024
+
+note Epoll fd & tags (set by server_r2.om)
+global g_epfd int 1
+global g_start_ns long 1
+const TAG_LFD1 ulong 10000001
+const TAG_LFD2 ulong 10000002
+const TAG_PGR ulong 10000003
+const TAG_PGW ulong 10000004
+
+text t_e_nf "{\"error\":\"not found\"}"
+text t_e_badid "{\"error\":\"invalid post id\"}"
+text t_e_pnf "{\"error\":\"post not found\"}"
+text t_e_noauth "{\"error\":\"missing bearer token\"}"
+text t_e_badtok "{\"error\":\"invalid or expired token\"}"
+text t_e_badpay "{\"error\":\"invalid token payload\"}"
+text t_e_badjs "{\"error\":\"malformed JSON body\"}"
+text t_e_breq "{\"error\":\"body is required\"}"
+text t_e_blong "{\"error\":\"body must be at most 500 characters\"}"
+text t_e_int "{\"error\":\"internal server error\"}"
+text t_e_deg "{\"status\":\"degraded\",\"db\":\"unreachable\",\"error\":\"database unreachable\"}"
+text t_ok_hl0 "{\"status\":\"ok\",\"db\":\"ok\",\"uptime_s\":"
+text t_ok_feed0 "{\"posts\":["
+text t_ok_feed1 "]}"
+text t_ok_post0 "{\"post\":"
+text t_ok_like1 "{\"liked\":true,\"already_liked\":false,\"post_id\":"
+text t_ok_like0 "{\"liked\":true,\"already_liked\":true,\"post_id\":"
+text t_ok_lk0 ",\"like_count\":0}}"
+
+note ---- Lane TX builders (lane 0 = read, lane 1 = write) ----
+fn pga_tx_u8 lane ulong v uchar to void
+  if eq lane 0
+    p = get g_r_txlen 0
+    if lt p PG_TX_SZ
+      put g_r_tx p v
+      put g_r_txlen 0 add p 1
+    end
+  else
+    p = get g_w_txlen 0
+    if lt p PG_TX_SZ
+      put g_w_tx p v
+      put g_w_txlen 0 add p 1
+    end
+  end
+end
+
+fn pga_tx_be16 lane ulong v ulong to void
+  pga_tx_u8 lane uchar and shr v 8 255
+  pga_tx_u8 lane uchar and v 255
+end
+
+fn pga_tx_be32 lane ulong v ulong to void
+  pga_tx_u8 lane uchar and shr v 24 255
+  pga_tx_u8 lane uchar and shr v 16 255
+  pga_tx_u8 lane uchar and shr v 8 255
+  pga_tx_u8 lane uchar and v 255
+end
+
+fn pga_tx_patch32 lane ulong pos ulong v ulong to void
+  if eq lane 0
+    put g_r_tx pos uchar and shr v 24 255
+    put g_r_tx add pos 1 uchar and shr v 16 255
+    put g_r_tx add pos 2 uchar and shr v 8 255
+    put g_r_tx add pos 3 uchar and v 255
+  else
+    put g_w_tx pos uchar and shr v 24 255
+    put g_w_tx add pos 1 uchar and shr v 16 255
+    put g_w_tx add pos 2 uchar and shr v 8 255
+    put g_w_tx add pos 3 uchar and v 255
+  end
+end
+
+fn pga_tx_cstr lane ulong s view uchar * to void
+  n = len s
+  for i ulong n bound 64
+    pga_tx_u8 lane get s i
+  end
+  pga_tx_u8 lane uchar 0
+end
+
+fn pga_tx_u64p lane ulong v ulong to void
+  tmp = new uchar 24 0
+  k = ulong 0
+  x = v
+  if eq x 0
+    put tmp 0 uchar 48
+    k = 1
+  else
+    while gt x 0 bound 24
+      put tmp k uchar add 48 rem x 10
+      x = div x 10
+      k = add k 1
+    end
+  end
+  pga_tx_be32 lane k
+  while gt k 0 bound 24
+    k = sub k 1
+    pga_tx_u8 lane get tmp k
+  end
+end
+
+fn pga_tx_sync lane ulong to void
+  pga_tx_u8 lane uchar 83
+  pga_tx_be32 lane 4
+end
+
+note ---- Helper: read BE16 / BE32 from lane RX buffer ----
+fn pga_r_be16 off ulong to ulong
+  ret or shl ulong get g_r_rx off 8 ulong get g_r_rx add off 1
+end
+
+fn pga_r_be32 off ulong to ulong
+  b0 = ulong get g_r_rx off
+  b1 = ulong get g_r_rx add off 1
+  b2 = ulong get g_r_rx add off 2
+  b3 = ulong get g_r_rx add off 3
+  ret or or shl b0 24 shl b1 16 or shl b2 8 b3
+end
+
+fn pga_w_be16 off ulong to ulong
+  ret or shl ulong get g_w_rx off 8 ulong get g_w_rx add off 1
+end
+
+fn pga_w_be32 off ulong to ulong
+  b0 = ulong get g_w_rx off
+  b1 = ulong get g_w_rx add off 1
+  b2 = ulong get g_w_rx add off 2
+  b3 = ulong get g_w_rx add off 3
+  ret or or shl b0 24 shl b1 16 or shl b2 8 b3
+end
+
+note ---- Reuse blocking pg_connect for startup/auth/prepare, then detach fd into nonblocking lane! ----
+fn pga_open_lane lane ulong to bool
+  put g_pg_fd 0 int -1
+  put g_pg_ready 0 0
+  if not pg_connect
+    ret false
+  end
+  fd = get g_pg_fd 0
+  put g_pg_fd 0 int -1
+  put g_pg_ready 0 0
+  ep = get g_epfd 0
+  if eq lane 0
+    put g_r_fd 0 fd
+    put g_r_ready 0 1
+    put g_r_txpos 0 0
+    put g_r_txlen 0 0
+    put g_r_rpos 0 0
+    put g_r_rlen 0 0
+    put g_r_qhead 0 0
+    put g_r_qtail 0 0
+    put g_r_unsync 0 0
+    put g_r_cur_started 0 0
+    rc = epctl ep 1 fd uint 1 TAG_PGR
+  else
+    put g_w_fd 0 fd
+    put g_w_ready 0 1
+    put g_w_txpos 0 0
+    put g_w_txlen 0 0
+    put g_w_rpos 0 0
+    put g_w_rlen 0 0
+    put g_w_qhead 0 0
+    put g_w_qtail 0 0
+    put g_w_qerr 0 0
+    put g_w_q23503 0 0
+    put g_w_qins1 0 0
+    put g_w_qrows 0 0
+    rc = epctl ep 1 fd uint 1 TAG_PGW
+  end
+  ret true
+end
+
+fn pga_close_lane lane ulong to void
+  ep = get g_epfd 0
+  if eq lane 0
+    fd = get g_r_fd 0
+    if ge fd 0
+      x1 = epctl ep 2 fd uint 0 ulong 0
+      x2 = fclose fd
+      put g_r_fd 0 int -1
+    end
+    put g_r_ready 0 0
+    put g_r_txpos 0 0
+    put g_r_txlen 0 0
+    put g_r_rpos 0 0
+    put g_r_rlen 0 0
+    put g_r_unsync 0 0
+    put g_r_cur_started 0 0
+  else
+    fd = get g_w_fd 0
+    if ge fd 0
+      x1 = epctl ep 2 fd uint 0 ulong 0
+      x2 = fclose fd
+      put g_w_fd 0 int -1
+    end
+    put g_w_ready 0 0
+    put g_w_txpos 0 0
+    put g_w_txlen 0 0
+    put g_w_rpos 0 0
+    put g_w_rlen 0 0
+  end
+end
+
+note ---- Nonblocking flush of lane TX buffer ----
+fn pga_flush_read to void
+  if eq get g_r_ready 0 0
+    ret
+  end
+  if gt get g_r_unsync 0 0
+    pga_tx_sync 0
+    put g_r_unsync 0 0
+  end
+  pos = get g_r_txpos 0
+  tot = get g_r_txlen 0
+  if ge pos tot
+    ret
+  end
+  fd = get g_r_fd 0
+  w = send fd g_r_tx pos sub tot pos 16448
+  if gt w 0
+    pos = add pos ulong w
+    if ge pos tot
+      put g_r_txpos 0 0
+      put g_r_txlen 0 0
+      rc = epctl get g_epfd 0 3 fd uint 1 TAG_PGR
+    else
+      put g_r_txpos 0 pos
+      rc = epctl get g_epfd 0 3 fd uint 5 TAG_PGR
+    end
+    ret
+  end
+  if eq w long -11
+    rc = epctl get g_epfd 0 3 fd uint 5 TAG_PGR
+    ret
+  end
+  pga_fail_all_read
+end
+
+fn pga_flush_write to void
+  if eq get g_w_ready 0 0
+    ret
+  end
+  pos = get g_w_txpos 0
+  tot = get g_w_txlen 0
+  if ge pos tot
+    ret
+  end
+  fd = get g_w_fd 0
+  w = send fd g_w_tx pos sub tot pos 16448
+  if gt w 0
+    pos = add pos ulong w
+    if ge pos tot
+      put g_w_txpos 0 0
+      put g_w_txlen 0 0
+      rc = epctl get g_epfd 0 3 fd uint 1 TAG_PGW
+    else
+      put g_w_txpos 0 pos
+      rc = epctl get g_epfd 0 3 fd uint 5 TAG_PGW
+    end
+    ret
+  end
+  if eq w long -11
+    rc = epctl get g_epfd 0 3 fd uint 5 TAG_PGW
+    ret
+  end
+  pga_fail_all_write
+end
+
+note ---- Enqueue queries into Read / Write pipelines ----
+fn pga_enq_read slot ulong gen ulong kind ulong pid ulong to bool
+  if eq get g_r_ready 0 0
+    if not pga_open_lane 0
+      ret false
+    end
+  end
+  hd = get g_r_qhead 0
+  tl = get g_r_qtail 0
+  if ge sub tl hd 900
+    ret false
+  end
+  if gt get g_r_txlen 0 245760
+    pga_flush_read
+    if gt get g_r_txlen 0 245760
+      ret false
+    end
+  end
+  idx = and tl PG_QMASK
+  put g_r_qslot idx uint slot
+  put g_r_qgen idx uint gen
+  put g_r_qkind idx uchar kind
+  put g_r_qtail 0 add tl 1
+  pga_tx_u8 0 uchar 66
+  lpos = get g_r_txlen 0
+  pga_tx_be32 0 0
+  pga_tx_u8 0 uchar 0
+  if eq kind 1
+    pga_tx_cstr 0 t_s1_n
+    pga_tx_be16 0 0
+    pga_tx_be16 0 0
+  end
+  if eq kind 2
+    pga_tx_cstr 0 t_s2_n
+    pga_tx_be16 0 0
+    pga_tx_be16 0 0
+  end
+  if eq kind 3
+    pga_tx_cstr 0 t_s3_n
+    pga_tx_be16 0 0
+    pga_tx_be16 0 1
+    pga_tx_u64p 0 pid
+  end
+  pga_tx_be16 0 0
+  pga_tx_patch32 0 lpos sub get g_r_txlen 0 lpos
+  pga_tx_u8 0 uchar 69
+  pga_tx_be32 0 9
+  pga_tx_u8 0 uchar 0
+  pga_tx_be32 0 0
+  put g_r_unsync 0 add get g_r_unsync 0 1
+  if ge get g_r_unsync 0 128
+    pga_flush_read
+  end
+  ret true
+end
+
+fn pga_save_create_meta idx ulong bl ulong to void
+  ul = get g_jwt_ulen 0
+  if gt ul 64
+    ul = 64
+  end
+  ubase = mul idx 64
+  for i ulong ul bound 64
+    put g_w_quser add ubase i get g_jwt_user i
+  end
+  put g_w_qulen idx uchar ul
+  if le bl 512
+    bbase = mul idx 512
+    for i ulong bl bound 512
+      put g_w_qbody add bbase i get g_post_body i
+    end
+    put g_w_qblen idx ushort bl
+  else
+    put g_w_qblen idx ushort 65535
+  end
+end
+
+fn pga_enq_create slot ulong gen ulong uid ulong to bool
+  if eq get g_w_ready 0 0
+    if not pga_open_lane 1
+      ret false
+    end
+  end
+  hd = get g_w_qhead 0
+  tl = get g_w_qtail 0
+  if ge sub tl hd 900
+    ret false
+  end
+  bl = get g_post_blen 0
+  if gt bl 2000
+    ret false
+  end
+  if gt get g_w_txlen 0 245760
+    pga_flush_write
+    if gt get g_w_txlen 0 245760
+      ret false
+    end
+  end
+  idx = and tl PG_QMASK
+  put g_w_qslot idx uint slot
+  put g_w_qgen idx uint gen
+  put g_w_qkind idx uchar 4
+  put g_w_qpid idx 0
+  pga_save_create_meta idx bl
+  put g_w_qtail 0 add tl 1
+  pga_tx_u8 1 uchar 66
+  lpos = get g_w_txlen 0
+  pga_tx_be32 1 0
+  pga_tx_u8 1 uchar 0
+  pga_tx_cstr 1 t_s4_n
+  pga_tx_be16 1 0
+  pga_tx_be16 1 2
+  pga_tx_u64p 1 uid
+  pga_tx_be32 1 bl
+  for i ulong bl bound 4096
+    pga_tx_u8 1 get g_post_body i
+  end
+  pga_tx_be16 1 0
+  pga_tx_patch32 1 lpos sub get g_w_txlen 0 lpos
+  pga_tx_u8 1 uchar 69
+  pga_tx_be32 1 9
+  pga_tx_u8 1 uchar 0
+  pga_tx_be32 1 0
+  pga_tx_sync 1
+  ret true
+end
+
+fn pga_enq_like slot ulong gen ulong uid ulong pid ulong to bool
+  if eq get g_w_ready 0 0
+    if not pga_open_lane 1
+      ret false
+    end
+  end
+  hd = get g_w_qhead 0
+  tl = get g_w_qtail 0
+  if ge sub tl hd 900
+    ret false
+  end
+  if gt get g_w_txlen 0 245760
+    pga_flush_write
+    if gt get g_w_txlen 0 245760
+      ret false
+    end
+  end
+  idx = and tl PG_QMASK
+  put g_w_qslot idx uint slot
+  put g_w_qgen idx uint gen
+  put g_w_qkind idx uchar 5
+  put g_w_qpid idx pid
+  put g_w_qtail 0 add tl 1
+  pga_tx_u8 1 uchar 66
+  lpos = get g_w_txlen 0
+  pga_tx_be32 1 0
+  pga_tx_u8 1 uchar 0
+  pga_tx_cstr 1 t_s5_n
+  pga_tx_be16 1 0
+  pga_tx_be16 1 2
+  pga_tx_u64p 1 uid
+  pga_tx_u64p 1 pid
+  pga_tx_be16 1 0
+  pga_tx_patch32 1 lpos sub get g_w_txlen 0 lpos
+  pga_tx_u8 1 uchar 69
+  pga_tx_be32 1 9
+  pga_tx_u8 1 uchar 0
+  pga_tx_be32 1 0
+  pga_tx_sync 1
+  ret true
+end
+
+note ---- Read-lane row decoder directly from g_r_rx -> g_jout ----
+fn jo_jstr_rrx off ulong n ulong to void
+  jo_ch uchar 34
+  for i ulong n bound 8192
+    jo_jch get g_r_rx add off i
+  end
+  jo_ch uchar 34
+end
+
+fn jo_rrx_ts off ulong n ulong to void
+  if lt n 19
+    ret
+  end
+  for i ulong 10
+    jo_ch get g_r_rx add off i
+  end
+  jo_ch uchar 84
+  for i ulong 8
+    jo_ch get g_r_rx add add off 11 i
+  end
+  jo_ch uchar 46
+  d0 = uchar 48
+  d1 = uchar 48
+  d2 = uchar 48
+  if gt n 19
+    if eq get g_r_rx add off 19 46
+      p = add off 20
+      e = add off n
+      if lt p e
+        c = get g_r_rx p
+        if and ge c 48 le c 57
+          d0 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_r_rx p
+        if and ge c 48 le c 57
+          d1 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_r_rx p
+        if and ge c 48 le c 57
+          d2 = c
+        end
+      end
+    end
+  end
+  jo_ch d0
+  jo_ch d1
+  jo_ch d2
+  jo_ch uchar 90
+end
+
+fn pga_r_emit_post p0 ulong to void
+  p = p0
+  cl = pga_r_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_id
+  for i ulong cl bound 32
+    jo_ch get g_r_rx add co i
+  end
+  cl = pga_r_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_body
+  jo_jstr_rrx co cl
+  cl = pga_r_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_ts
+  jo_rrx_ts co cl
+  cl = pga_r_be32 p
+  co = add p 4
+  p = add co cl
+  jo_txt t_jo_au
+  jo_jstr_rrx co cl
+  cl = pga_r_be32 p
+  co = add p 4
+  jo_txt t_jo_lk
+  for i ulong cl bound 32
+    jo_ch get g_r_rx add co i
+  end
+  jo_ch uchar 125
+end
+
+fn pga_r_start_item kind ulong to void
+  put g_r_cur_started 0 1
+  put g_r_cur_rows 0 0
+  put g_r_cur_err 0 0
+  jo_reset
+  if eq kind 2
+    jo_txt t_ok_feed0
+  end
+  if eq kind 3
+    jo_txt t_ok_post0
+  end
+end
+
+fn pga_r_finish_item to void
+  hd = get g_r_qhead 0
+  tl = get g_r_qtail 0
+  if ge hd tl
+    put g_r_cur_started 0 0
+    ret
+  end
+  idx = and hd PG_QMASK
+  slot = ulong get g_r_qslot idx
+  gen = ulong get g_r_qgen idx
+  kind = ulong get g_r_qkind idx
+  put g_r_qhead 0 add hd 1
+  put g_r_cur_started 0 0
+  if ne get g_r_cur_err 0 0
+    if eq kind 1
+      set_err_json t_e_deg
+      r2_reply_client slot gen 503
+    else
+      set_err_json t_e_int
+      r2_reply_client slot gen 500
+    end
+    ret
+  end
+  if eq kind 1
+    now = monons
+    diff = sub now get g_start_ns 0
+    if lt diff 0
+      diff = 0
+    end
+    jo_reset
+    jo_txt t_ok_hl0
+    jo_u64 div ulong diff 1000000000
+    jo_ch uchar 125
+    r2_reply_client slot gen 200
+    ret
+  end
+  if eq kind 2
+    jo_txt t_ok_feed1
+    r2_reply_client slot gen 200
+    ret
+  end
+  if eq kind 3
+    if eq get g_r_cur_rows 0 0
+      set_err_json t_e_pnf
+      r2_reply_client slot gen 404
+    else
+      jo_ch uchar 125
+      r2_reply_client slot gen 200
+    end
+  end
+end
+
+fn pga_r_on_msg mt uchar boff ulong blen ulong to void
+  hd = get g_r_qhead 0
+  tl = get g_r_qtail 0
+  if ge hd tl
+    ret
+  end
+  idx = and hd PG_QMASK
+  kind = ulong get g_r_qkind idx
+  if eq mt 50
+    pga_r_start_item kind
+    ret
+  end
+  if eq mt 68
+    if eq get g_r_cur_started 0 0
+      pga_r_start_item kind
+    end
+    cnt = get g_r_cur_rows 0
+    put g_r_cur_rows 0 add cnt 1
+    if or eq kind 2 eq kind 3
+      if ge blen 2
+        if and eq kind 2 gt cnt 0
+          jo_ch uchar 44
+        end
+        pga_r_emit_post add boff 2
+      end
+    end
+    ret
+  end
+  if eq mt 67
+    if eq get g_r_cur_started 0 0
+      pga_r_start_item kind
+    end
+    pga_r_finish_item
+    ret
+  end
+  if eq mt 69
+    put g_r_cur_err 0 1
+    pga_r_finish_item
+    ret
+  end
+end
+
+fn pga_compact_r to void
+  rp = get g_r_rpos 0
+  rl = get g_r_rlen 0
+  if gt rp 0
+    avail = sub rl rp
+    if gt avail 0
+      for i ulong avail bound 1048576
+        put g_r_rx i get g_r_rx add rp i
+      end
+    end
+    put g_r_rpos 0 0
+    put g_r_rlen 0 avail
+  end
+end
+
+fn pga_on_read_in to void
+  fd = get g_r_fd 0
+  if lt fd 0
+    ret
+  end
+  for riter ulong 16
+    pga_compact_r
+    rl = get g_r_rlen 0
+    if ge rl PG_RX_SZ
+      pga_fail_all_read
+      ret
+    end
+    k = recv fd g_r_rx rl sub PG_RX_SZ rl 64
+    if lt k 0
+      if ne k long -11
+        pga_fail_all_read
+      end
+      break
+    end
+    if eq k 0
+      pga_fail_all_read
+      ret
+    end
+    put g_r_rlen 0 add rl ulong k
+    while true bound 16384
+      rp = get g_r_rpos 0
+      rl2 = get g_r_rlen 0
+      if lt sub rl2 rp 5
+        break
+      end
+      mt = get g_r_rx rp
+      ml = pga_r_be32 add rp 1
+      if or lt ml 4 gt ml 500000
+        pga_fail_all_read
+        ret
+      end
+      tot = add 1 ml
+      if lt sub rl2 rp tot
+        break
+      end
+      pga_r_on_msg mt add rp 5 sub ml 4
+      put g_r_rpos 0 add rp tot
+    end
+  end
+end
+
+note ---- Write-lane RX parser (answers each client strictly on ReadyForQuery 'Z') ----
+fn pga_w_store_ts off ulong n ulong to void
+  if lt n 19
+    put g_ins_tslen 0 0
+    ret
+  end
+  for i ulong 10
+    put g_ins_ts i get g_w_rx add off i
+  end
+  put g_ins_ts 10 uchar 84
+  for i ulong 8
+    put g_ins_ts add 11 i get g_w_rx add add off 11 i
+  end
+  put g_ins_ts 19 uchar 46
+  d0 = uchar 48
+  d1 = uchar 48
+  d2 = uchar 48
+  if gt n 19
+    if eq get g_w_rx add off 19 46
+      p = add off 20
+      e = add off n
+      if lt p e
+        c = get g_w_rx p
+        if and ge c 48 le c 57
+          d0 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_w_rx p
+        if and ge c 48 le c 57
+          d1 = c
+          p = add p 1
+        end
+      end
+      if lt p e
+        c = get g_w_rx p
+        if and ge c 48 le c 57
+          d2 = c
+        end
+      end
+    end
+  end
+  put g_ins_ts 20 d0
+  put g_ins_ts 21 d1
+  put g_ins_ts 22 d2
+  put g_ins_ts 23 uchar 90
+  put g_ins_tslen 0 24
+end
+
+fn pga_w_parse_err boff ulong blen ulong to void
+  put g_w_qerr 0 1
+  put g_w_q23503 0 0
+  p = boff
+  e = add boff blen
+  while lt p e bound 64
+    code = get g_w_rx p
+    p = add p 1
+    if eq code 0
+      break
+    end
+    vs = p
+    while lt p e bound 512
+      if eq get g_w_rx p 0
+        break
+      end
+      p = add p 1
+    end
+    vl = sub p vs
+    if and eq code 67 ge vl 5
+      if eq get g_w_rx vs 50
+        if eq get g_w_rx add vs 1 51
+          if eq get g_w_rx add vs 2 53
+            if eq get g_w_rx add vs 3 48
+              if eq get g_w_rx add vs 4 51
+                put g_w_q23503 0 1
+              end
+            end
+          end
+        end
+      end
+    end
+    if lt p e
+      p = add p 1
+    end
+  end
+end
+
+fn pga_w_finish_item to void
+  hd = get g_w_qhead 0
+  tl = get g_w_qtail 0
+  if ge hd tl
+    ret
+  end
+  idx = and hd PG_QMASK
+  slot = ulong get g_w_qslot idx
+  gen = ulong get g_w_qgen idx
+  kind = ulong get g_w_qkind idx
+  pid = get g_w_qpid idx
+  put g_w_qhead 0 add hd 1
+  if eq kind 4
+    if or ne get g_w_qerr 0 0 eq get g_w_qrows 0 0
+      set_err_json t_e_int
+      r2_reply_client slot gen 500
+    else
+      pga_w_reply_created idx slot gen
+    end
+  else
+    if ne get g_w_qerr 0 0
+      if eq get g_w_q23503 0 1
+        set_err_json t_e_pnf
+        r2_reply_client slot gen 404
+      else
+        set_err_json t_e_int
+        r2_reply_client slot gen 500
+      end
+    else
+      jo_reset
+      if eq get g_w_qins1 0 1
+        jo_txt t_ok_like1
+        jo_u64 pid
+        jo_ch uchar 125
+        r2_reply_client slot gen 201
+      else
+        jo_txt t_ok_like0
+        jo_u64 pid
+        jo_ch uchar 125
+        r2_reply_client slot gen 200
+      end
+    end
+  end
+  put g_w_qerr 0 0
+  put g_w_q23503 0 0
+  put g_w_qins1 0 0
+  put g_w_qrows 0 0
+end
+
+fn pga_w_reply_created idx ulong slot ulong gen ulong to void
+  jo_reset
+  jo_txt t_ok_post0
+  jo_txt t_jo_id
+  idl = get g_ins_idlen 0
+  for i ulong idl bound 32
+    jo_ch get g_ins_id i
+  end
+  jo_txt t_jo_body
+  jo_ch uchar 34
+  bl = ulong get g_w_qblen idx
+  if eq bl 65535
+    pbl = get g_post_blen 0
+    for i ulong pbl bound 4096
+      jo_jch get g_post_body i
+    end
+  else
+    bbase = mul idx 512
+    for i ulong bl bound 512
+      jo_jch get g_w_qbody add bbase i
+    end
+  end
+  jo_ch uchar 34
+  jo_txt t_jo_ts
+  tsl = get g_ins_tslen 0
+  for i ulong tsl bound 32
+    jo_ch get g_ins_ts i
+  end
+  jo_txt t_jo_au
+  jo_ch uchar 34
+  ul = ulong get g_w_qulen idx
+  ubase = mul idx 64
+  for i ulong ul bound 64
+    jo_jch get g_w_quser add ubase i
+  end
+  jo_ch uchar 34
+  jo_txt t_ok_lk0
+  r2_reply_client slot gen 201
+end
+
+fn pga_w_on_msg mt uchar boff ulong blen ulong to void
+  if eq mt 68
+    put g_w_qrows 0 add get g_w_qrows 0 1
+    if ge blen 2
+      p = add boff 2
+      c0l = pga_w_be32 p
+      c0o = add p 4
+      p = add c0o c0l
+      if le c0l 32
+        for i ulong c0l bound 32
+          put g_ins_id i get g_w_rx add c0o i
+        end
+        put g_ins_idlen 0 c0l
+      end
+      c1l = pga_w_be32 p
+      c1o = add p 4
+      pga_w_store_ts c1o c1l
+    end
+    ret
+  end
+  if eq mt 67
+    put g_w_qins1 0 0
+    if ge blen 10
+      if eq get g_w_rx add boff 9 49
+        put g_w_qins1 0 1
+      end
+    end
+    ret
+  end
+  if eq mt 69
+    pga_w_parse_err boff blen
+    ret
+  end
+  if eq mt 90
+    pga_w_finish_item
+    ret
+  end
+end
+
+fn pga_compact_w to void
+  rp = get g_w_rpos 0
+  rl = get g_w_rlen 0
+  if gt rp 0
+    avail = sub rl rp
+    if gt avail 0
+      for i ulong avail bound 262144
+        put g_w_rx i get g_w_rx add rp i
+      end
+    end
+    put g_w_rpos 0 0
+    put g_w_rlen 0 avail
+  end
+end
+
+fn pga_on_write_in to void
+  fd = get g_w_fd 0
+  if lt fd 0
+    ret
+  end
+  for riter ulong 16
+    pga_compact_w
+    rl = get g_w_rlen 0
+    if ge rl PG_TX_SZ
+      pga_fail_all_write
+      ret
+    end
+    k = recv fd g_w_rx rl sub PG_TX_SZ rl 64
+    if lt k 0
+      if ne k long -11
+        pga_fail_all_write
+      end
+      break
+    end
+    if eq k 0
+      pga_fail_all_write
+      ret
+    end
+    put g_w_rlen 0 add rl ulong k
+    while true bound 8192
+      rp = get g_w_rpos 0
+      rl2 = get g_w_rlen 0
+      if lt sub rl2 rp 5
+        break
+      end
+      mt = get g_w_rx rp
+      ml = pga_w_be32 add rp 1
+      if or lt ml 4 gt ml 200000
+        pga_fail_all_write
+        ret
+      end
+      tot = add 1 ml
+      if lt sub rl2 rp tot
+        break
+      end
+      pga_w_on_msg mt add rp 5 sub ml 4
+      put g_w_rpos 0 add rp tot
+    end
+  end
+end
+
+fn pga_fail_all_read to void
+  pga_close_lane 0
+  while lt get g_r_qhead 0 get g_r_qtail 0 bound 1024
+    hd = get g_r_qhead 0
+    idx = and hd PG_QMASK
+    slot = ulong get g_r_qslot idx
+    gen = ulong get g_r_qgen idx
+    kind = ulong get g_r_qkind idx
+    put g_r_qhead 0 add hd 1
+    if eq kind 1
+      set_err_json t_e_deg
+      r2_reply_client slot gen 503
+    else
+      set_err_json t_e_int
+      r2_reply_client slot gen 500
+    end
+  end
+end
+
+fn pga_fail_all_write to void
+  pga_close_lane 1
+  while lt get g_w_qhead 0 get g_w_qtail 0 bound 1024
+    hd = get g_w_qhead 0
+    idx = and hd PG_QMASK
+    slot = ulong get g_w_qslot idx
+    gen = ulong get g_w_qgen idx
+    put g_w_qhead 0 add hd 1
+    set_err_json t_e_int
+    r2_reply_client slot gen 500
+  end
+end

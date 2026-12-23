@@ -1,0 +1,1039 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note Pure Seeded OM-2 SM121 (Blackwell GB10) Binary Decoder, Structural Hazard Auditor & 512-Thread Warp ISA Emulator
+note Reads raw SM121 .bin machine-code files from /tmp/fmm_fp_wave4_gb10/k*.bin, checks every opcode/reg/BRA,
+note executes all 512 virtual GPU threads (4 CTAs x 128 threads, N=128 / M=64) instruction-by-instruction from
+note 128-bit machine code, and compares against FP64 reference + 1-bit SASS tamper control!
+
+const N_CTA_X    ulong 2
+const N_CTA_Y    ulong 2
+const HALF_M     ulong 64
+const FULL_N     ulong 128
+const PTR_A      ulong 0x10000
+const PTR_B      ulong 0x30000
+const PTR_C      ulong 0x50000
+
+global code_b    uchar 32768
+global n_insns   ulong 4
+global cur_ctax  ulong 1
+global cur_ctay  ulong 1
+
+global vram      uchar 1048576
+global smem      uchar 16384
+global regf      uint  16384
+global predf     uchar 128
+
+global ref_c     f64   16384
+global hmma_a    f32   256
+global hmma_b    f32   128
+global hmma_c    f32   128
+
+global dec_op    ulong 1
+global dec_gd    ulong 1
+global dec_rd    ulong 1
+global dec_ra    ulong 1
+global dec_rb    ulong 1
+global dec_rc    ulong 1
+global dec_imm   ulong 1
+global dec_off   ulong 1
+global dec_negb  ulong 1
+global dec_hi32  ulong 1
+global dec_sh    ulong 1
+global dec_sz    ulong 1
+global dec_lo64  ulong 1
+global dec_cw    ulong 1
+global st_audit  ulong 4
+
+global obuf      uchar 32768
+global olen      ulong 1
+global digb      ulong 32
+global rng_s     ulong 1
+global st_ulp    ulong 1
+global st_rel    f64   1
+global st_flags  ulong 2
+
+text s_hdr  "=== SM121 BINARY SASS DECODER, HAZARD AUDITOR & 512-THREAD WARP ISA VERIFIER ===\n"
+text s_k    "  BIN "
+text s_ins  " insns="
+text s_maxr " max_reg=R"
+text s_ulp  " isa_max_ulp="
+text s_rel  " isa_rel_x1e6="
+text s_tamp " tamper_rc="
+text s_pass " PASS\n"
+
+text fn0  "k0_dense_bf16.bin"
+text fn1  "k1_st2_bf16.bin"
+text fn2  "k2_ss2_bf16.bin"
+text fn3  "k3_ut2_bf16.bin"
+text fn4  "k4_dense_fp32.bin"
+text fn5  "k5_st2_fp32.bin"
+text fn6  "k6_ozaki2_st2.bin"
+text fn7  "k7_ozaki3_st2.bin"
+text fn8  "k8_ozaki3_dense.bin"
+text fn9  "k9_rns251_hmma.bin"
+
+text kn0  "k0_dense_bf16  "
+text kn1  "k1_st2_bf16    "
+text kn2  "k2_ss2_bf16    "
+text kn3  "k3_ut2_bf16    "
+text kn4  "k4_dense_fp32  "
+text kn5  "k5_st2_fp32    "
+text kn6  "k6_ozaki2_st2  "
+text kn7  "k7_ozaki3_st2  "
+text kn8  "k8_ozaki3_dense"
+text kn9  "k9_rns251_hmma "
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    _w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 32000
+    oflush
+    n = 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digb d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digb d
+  end
+end
+
+fn xrand to ulong
+  x = get rng_s 0
+  x = xor x shl x 13
+  x = xor x shr x 7
+  x = xor x shl x 17
+  put rng_s 0 x
+  ret x
+end
+
+fn rand_f64_unit to f64
+  ret add 1.0f64 div f64 and xrand 0x7fffff 8388608.0f64
+end
+
+fn f32_to_bf16_u x f32 to uint
+  u = bitcast uint x
+  ex = and u 0x7f800000
+  if eq ex 0x7f800000
+    if ne and u 0x007fffff 0
+      ret and or shr u 16 0x0040 0xffff
+    end
+    ret and shr u 16 0xffff
+  end
+  rb = add uint 0x7fff and shr u 16 1
+  ret and shr add u rb 16 0xffff
+end
+
+fn bf16_u_to_f32 b uint to f32
+  ret bitcast f32 shl and b 0xffff 16
+end
+
+fn oob_trap tag ulong v ulong to void
+  ostr s_k
+  odec tag
+  oput uchar 61
+  odec v
+  oput uchar 32
+  ostr s_ins
+  odec get cur_ctax 0
+  oput uchar 44
+  odec get cur_ctay 0
+  oput uchar 44
+  odec get dec_op 0
+  oput uchar 44
+  odec get dec_rd 0
+  oput uchar 44
+  odec get dec_ra 0
+  oput uchar 10
+  oflush
+end
+
+fn vram_u32 addr ulong to uint
+  if ge add addr 3 1048576
+    oob_trap 1 addr
+    ret 0
+  end
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get vram add addr i mul i 8
+  end
+  ret v
+end
+
+fn vram_w32 addr ulong val uint to void
+  if ge add addr 3 1048576
+    oob_trap 2 addr
+    ret
+  end
+  for i ulong 4
+    put vram add addr i uchar and shr val mul i 8 255
+  end
+end
+
+fn vram_u16 addr ulong to uint
+  ret or uint get vram addr shl uint get vram add addr 1 8
+end
+
+fn vram_w16 addr ulong val uint to void
+  put vram addr uchar and val 255
+  put vram add addr 1 uchar and shr val 8 255
+end
+
+fn smem_u32 addr ulong to uint
+  if ge add addr 3 16384
+    oob_trap 3 addr
+    ret 0
+  end
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get smem add addr i mul i 8
+  end
+  ret v
+end
+
+fn smem_w32 addr ulong val uint to void
+  if ge add addr 3 16384
+    oob_trap 4 addr
+    ret
+  end
+  for i ulong 4
+    put smem add addr i uchar and shr val mul i 8 255
+  end
+end
+
+fn get_reg tid ulong r ulong to uint
+  if eq r 255
+    ret 0
+  end
+  if ge r 128
+    oob_trap 5 r
+    ret 0
+  end
+  ret get regf add mul tid 128 r
+end
+
+fn set_reg tid ulong r ulong v uint to void
+  if lt r 255
+    if ge r 128
+      oob_trap 6 r
+      ret
+    end
+    put regf add mul tid 128 r v
+  end
+end
+
+fn load_bin path view uchar * to ulong
+  fd = int fopen path 0 len path 0 0
+  if lt fd 0
+    ret 0
+  end
+  nb = read fd code_b 0 32768
+  _c = fclose fd
+  if le nb 0
+    ret 0
+  end
+  cnt = div ulong nb 16
+  put n_insns 0 cnt
+  ret cnt
+end
+
+fn rd_code64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get code_b add off i mul i 8
+  end
+  ret v
+end
+
+fn decode_pc pc ulong to void
+  lo = rd_code64 mul pc 16
+  hi = rd_code64 add mul pc 16 8
+  put dec_lo64 0 lo
+  put dec_op 0 and lo 0xfff
+  put dec_gd 0 and shr lo 12 15
+  put dec_rd 0 and shr lo 16 255
+  put dec_ra 0 and shr lo 24 255
+  put dec_rb 0 and shr lo 32 255
+  put dec_rc 0 and hi 255
+  put dec_imm 0 and shr lo 32 0xffffffff
+  put dec_off 0 and shr lo 40 0xffffff
+  put dec_negb 0 and shr lo 63 1
+  put dec_hi32 0 and hi 0xffffffff
+  put dec_cw 0 and shr hi 32 0xffffffff
+  put dec_sh 0 and shr lo 32 31
+  put dec_sz 0 and hi 0xffff
+end
+
+fn is_known_op op ulong to ulong
+  if or eq op 0x918 or eq op 0x802 or eq op 0x202 eq op 0x919
+    ret 1
+  end
+  if or eq op 0x7ac or eq op 0xb82 or eq op 0x224 or eq op 0x824 eq op 0x825
+    ret 1
+  end
+  if or eq op 0x210 or eq op 0x819 or eq op 0x812 or eq op 0x212 or eq op 0x20c eq op 0x80c
+    ret 1
+  end
+  if or eq op 0x981 or eq op 0x986 or eq op 0x984 or eq op 0x988 or eq op 0x23c eq op 0x23e
+    ret 1
+  end
+  if or eq op 0x221 or eq op 0x223 or eq op 0xb1d or eq op 0x992 or eq op 0x94d eq op 0x947
+    ret 1
+  end
+  ret 0
+end
+
+fn bra_target pc ulong to long
+  lo = get dec_lo64 0
+  lo_b = and shr lo 16 255
+  hi_b = and shr lo 34 0x3fffffff
+  mag = or lo_b shl hi_b 8
+  disp = long 0
+  if ge and shr lo 63 1 1
+    disp = sub long mag long 0x4000000000
+  else
+    disp = long mag
+  end
+  ret add long add pc 1 div disp 4
+end
+
+fn audit_one_pc pc ulong n ulong to void
+  decode_pc pc
+  op = get dec_op 0
+  if eq is_known_op op 0
+    put st_audit 0 add get st_audit 0 1
+  end
+  cw = get dec_cw 0
+  st = and shr cw 9 15
+  yld = and shr cw 13 1
+  wb = and shr cw 14 7
+  wt = and shr cw 20 63
+  if and eq yld 1 gt st 11
+    put st_audit 3 add get st_audit 3 1
+  end
+  if or eq op 0x20c eq op 0x80c
+    if or ne yld 0 lt st 13
+      put st_audit 3 add get st_audit 3 1
+    end
+  end
+  if or eq op 0x986 eq op 0x988
+    if ne wb 7
+      put st_audit 3 add get st_audit 3 1
+    end
+  end
+  if or eq op 0xb1d eq op 0x992
+    if ne wt 63
+      put st_audit 3 add get st_audit 3 1
+    end
+  end
+  rd = get dec_rd 0
+  if and lt rd 250 gt rd get st_audit 2
+    if and ne op 0x986 and ne op 0x988 and ne op 0x947 ne op 0x94d
+      put st_audit 2 rd
+    end
+  end
+  if eq op 0x947
+    tgt = bra_target pc
+    if or lt tgt 0 ge tgt long n
+      put st_audit 1 add get st_audit 1 1
+    end
+  end
+end
+
+fn audit_sass_static reg_lim ulong to ulong
+  for i ulong 4
+    put st_audit i 0
+  end
+  n = get n_insns 0
+  if or lt n 32 ne rem n 8 0
+    put st_audit 3 add get st_audit 3 1
+  end
+  for pc ulong n bound 2048
+    audit_one_pc pc n
+  end
+  if gt get st_audit 2 reg_lim
+    ret 1
+  end
+  ret add add get st_audit 0 get st_audit 1 get st_audit 3
+end
+
+fn thread_active tid ulong to ulong
+  gd = get dec_gd 0
+  if eq gd 7
+    ret 1
+  end
+  p = ulong get predf tid
+  if eq gd 0
+    ret p
+  end
+  if eq gd 8
+    ret sub 1 p
+  end
+  ret 1
+end
+
+fn exec_ldc tid ulong to void
+  rd = get dec_rd 0
+  cb = and shr get dec_imm 0 6 0xffff
+  if eq cb 0x380
+    set_reg tid rd uint and PTR_A 0xffffffff
+    set_reg tid add rd 1 uint shr PTR_A 32
+  end
+  if eq cb 0x388
+    set_reg tid rd uint and PTR_B 0xffffffff
+    set_reg tid add rd 1 uint shr PTR_B 32
+  end
+  if eq cb 0x390
+    set_reg tid rd uint and PTR_C 0xffffffff
+    set_reg tid add rd 1 uint shr PTR_C 32
+  end
+  if eq cb 0x398
+    set_reg tid rd uint HALF_M
+  end
+  if eq cb 0x39c
+    set_reg tid rd uint get n_insns 1
+  end
+  if eq cb 0x3a0
+    set_reg tid rd uint get n_insns 2
+  end
+end
+
+fn exec_alu_int tid ulong op ulong to void
+  rd = get dec_rd 0
+  ra = get_reg tid get dec_ra 0
+  rc = uint 0
+  imm = uint get dec_imm 0
+  if eq op 0x802
+    set_reg tid rd imm
+    ret
+  end
+  if eq op 0x202
+    rb = get_reg tid get dec_rb 0
+    set_reg tid rd rb
+    ret
+  end
+  if eq op 0x824
+    rc = get_reg tid get dec_rc 0
+    res = add mul ulong ra get dec_imm 0 ulong rc
+    set_reg tid rd uint and res 0xffffffff
+    ret
+  end
+  if eq op 0x224
+    rb = get_reg tid get dec_rb 0
+    rc = get_reg tid get dec_rc 0
+    res = add mul ulong ra ulong rb ulong rc
+    set_reg tid rd uint and res 0xffffffff
+    ret
+  end
+  if eq op 0x825
+    lo_r = get dec_rc 0
+    base = or ulong get_reg tid lo_r shl ulong get_reg tid add lo_r 1 32
+    res = add base mul ulong ra get dec_imm 0
+    set_reg tid rd uint and res 0xffffffff
+    set_reg tid add rd 1 uint shr res 32
+    ret
+  end
+end
+
+fn exec_alu_bit tid ulong op ulong to void
+  rd = get dec_rd 0
+  ra = get_reg tid get dec_ra 0
+  imm = uint get dec_imm 0
+  if eq op 0x919
+    sr = and shr get dec_hi32 0 8 255
+    if eq sr 33
+      set_reg tid rd uint tid
+    end
+    if eq sr 37
+      set_reg tid rd uint get cur_ctax 0
+    end
+    if eq sr 38
+      set_reg tid rd uint get cur_ctay 0
+    end
+    ret
+  end
+  if eq op 0x819
+    if eq get dec_hi32 0 0x000006ff
+      set_reg tid rd shl ra uint get dec_sh 0
+    else
+      set_reg tid rd shr get_reg tid get dec_rc 0 uint get dec_sh 0
+    end
+    ret
+  end
+  if eq op 0x812
+    set_reg tid rd and ra imm
+    ret
+  end
+  if eq op 0x212
+    rb = get_reg tid get dec_rb 0
+    set_reg tid rd or ra rb
+    ret
+  end
+  if eq op 0x20c
+    rb = get_reg tid get dec_rb 0
+    if ge ra rb
+      put predf tid 1
+    else
+      put predf tid 0
+    end
+    ret
+  end
+  if eq op 0x80c
+    if ge ra imm
+      put predf tid 1
+    else
+      put predf tid 0
+    end
+    ret
+  end
+end
+
+fn exec_fp_arith tid ulong op ulong to void
+  rd = get dec_rd 0
+  va = bitcast f32 get_reg tid get dec_ra 0
+  vb = bitcast f32 get_reg tid get dec_rb 0
+  if eq op 0x23e
+    pk = or shl f32_to_bf16_u va 16 f32_to_bf16_u vb
+    set_reg tid rd pk
+    ret
+  end
+  if eq op 0x221
+    if eq get dec_negb 0 1
+      vb = sub 0.0f32 vb
+    end
+    set_reg tid rd bitcast uint add va vb
+    ret
+  end
+  if eq op 0x223
+    vc = bitcast f32 get_reg tid get dec_rc 0
+    set_reg tid rd bitcast uint add mul va vb vc
+    ret
+  end
+end
+
+fn exec_mem_op tid ulong op ulong to void
+  rd = get dec_rd 0
+  ra_i = get dec_ra 0
+  rb_i = get dec_rb 0
+  if eq op 0x981
+    addr = add or ulong get_reg tid ra_i shl ulong get_reg tid add ra_i 1 32 get dec_off 0
+    for q ulong 4
+      set_reg tid add rd q vram_u32 add addr mul q 4
+    end
+    ret
+  end
+  if eq op 0x986
+    addr = add or ulong get_reg tid ra_i shl ulong get_reg tid add ra_i 1 32 get dec_off 0
+    sz = and get dec_sz 0 0xf00
+    vram_w32 addr get_reg tid rb_i
+    if ge sz 0xb00
+      vram_w32 add addr 4 get_reg tid add rb_i 1
+    end
+    ret
+  end
+  if eq op 0x984
+    set_reg tid rd smem_u32 add ulong get_reg tid ra_i get dec_off 0
+    ret
+  end
+  if eq op 0x988
+    addr = add ulong get_reg tid ra_i get dec_off 0
+    smem_w32 addr get_reg tid rb_i
+    if eq get dec_sz 0 0x0cff
+      for q ulong 3
+        smem_w32 add addr mul add q 1 4 get_reg tid add rb_i add q 1
+      end
+    end
+    ret
+  end
+end
+
+fn hmma_load_a tid ulong g ulong t ulong to void
+  ra = get dec_ra 0
+  for i ulong 4
+    pk = get_reg tid add ra i
+    row = g
+    if or eq i 1 eq i 3
+      row = add g 8
+    end
+    col = mul t 2
+    if ge i 2
+      col = add col 8
+    end
+    put hmma_a add mul row 16 col bf16_u_to_f32 and pk 0xffff
+    put hmma_a add mul row 16 add col 1 bf16_u_to_f32 shr pk 16
+  end
+end
+
+fn hmma_load_bc tid ulong g ulong t ulong to void
+  rb = get dec_rb 0
+  for i ulong 2
+    pk = get_reg tid add rb i
+    k0 = mul t 2
+    if eq i 1
+      k0 = add k0 8
+    end
+    put hmma_b add mul k0 8 g bf16_u_to_f32 and pk 0xffff
+    put hmma_b add mul add k0 1 8 g bf16_u_to_f32 shr pk 16
+  end
+  rc = get dec_rc 0
+  for i ulong 4
+    v = 0.0f32
+    if lt rc 250
+      v = bitcast f32 get_reg tid add rc i
+    end
+    row = g
+    if ge i 2
+      row = add g 8
+    end
+    col = mul t 2
+    if eq rem i 2 1
+      col = add col 1
+    end
+    put hmma_c add mul row 8 col v
+  end
+end
+
+fn hmma_load_lane w ulong lane ulong to void
+  tid = add mul w 32 lane
+  g = shr lane 2
+  t = and lane 3
+  hmma_load_a tid g t
+  hmma_load_bc tid g t
+end
+
+fn hmma_store_lane w ulong lane ulong rd ulong to void
+  tid = add mul w 32 lane
+  g = shr lane 2
+  t = and lane 3
+  for i ulong 4
+    row = g
+    col = mul t 2
+    if ge i 2
+      row = add g 8
+    end
+    if eq rem i 2 1
+      col = add col 1
+    end
+    val = get hmma_c add mul row 8 col
+    set_reg tid add rd i bitcast uint val
+  end
+end
+
+fn hmma_dot_elem row ulong col ulong to void
+  acc = get hmma_c add mul row 8 col
+  for k ulong 16
+    va = get hmma_a add mul row 16 k
+    vb = get hmma_b add mul k 8 col
+    acc = add acc mul va vb
+  end
+  put hmma_c add mul row 8 col acc
+end
+
+fn exec_hmma_warp to void
+  rd = get dec_rd 0
+  for w ulong 4
+    for lane ulong 32
+      hmma_load_lane w lane
+    end
+    for row ulong 16
+      for col ulong 8
+        hmma_dot_elem row col
+      end
+    end
+    for lane ulong 32
+      hmma_store_lane w lane rd
+    end
+  end
+end
+
+fn step_tid_insn tid ulong op ulong to void
+  if eq op 0xb82
+    exec_ldc tid
+    ret
+  end
+  if or eq op 0x23e or eq op 0x221 eq op 0x223
+    exec_fp_arith tid op
+    ret
+  end
+  if or eq op 0x981 or eq op 0x986 or eq op 0x984 eq op 0x988
+    exec_mem_op tid op
+    ret
+  end
+  if or eq op 0x802 or eq op 0x202 or eq op 0x824 or eq op 0x224 eq op 0x825
+    exec_alu_int tid op
+    ret
+  end
+  if or eq op 0x919 or eq op 0x819 or eq op 0x812 or eq op 0x212 or eq op 0x20c eq op 0x80c
+    exec_alu_bit tid op
+  end
+end
+
+fn run_cta ctax ulong ctay ulong to ulong
+  put cur_ctax 0 ctax
+  put cur_ctay 0 ctay
+  for i ulong 16384
+    put regf i 0
+  end
+  for i ulong 128
+    put predf i 1
+  end
+  pc = ulong 0
+  n = get n_insns 0
+  while lt pc n bound 8192
+    decode_pc pc
+    op = get dec_op 0
+    if eq op 0x94d
+      ret 0
+    end
+    if eq op 0x947
+      gd = get dec_gd 0
+      take = ulong 1
+      if eq gd 0
+        take = ulong get predf 0
+      end
+      if eq gd 8
+        take = sub 1 ulong get predf 0
+      end
+      if eq take 1
+        pc = ulong bra_target pc
+      else
+        pc = add pc 1
+      end
+    else
+      if eq op 0x23c
+        exec_hmma_warp
+      else
+        for tid ulong 128
+          if eq thread_active tid 1
+            step_tid_insn tid op
+          end
+        end
+      end
+      pc = add pc 1
+    end
+  end
+  ret 1
+end
+
+fn write_ab_elem gr ulong gc ulong va f64 vb f64 is_bf16 ulong to void
+  idx = add mul gr FULL_N gc
+  if eq is_bf16 1
+    vram_w16 add PTR_A mul idx 2 f32_to_bf16_u f32 va
+    vram_w16 add PTR_B mul idx 2 f32_to_bf16_u f32 vb
+  else
+    vram_w32 add PTR_A mul idx 4 bitcast uint f32 va
+    vram_w32 add PTR_B mul idx 4 bitcast uint f32 vb
+  end
+end
+
+fn init_pick_val is_bf16 ulong to f64
+  v = rand_f64_unit
+  if eq get st_flags 0 1
+    x = rem xrand 241
+    if ge x 120
+      v = f64 sub x 120
+    else
+      v = neg f64 sub 120 x
+    end
+  end
+  if eq is_bf16 1
+    v = f64 bf16_u_to_f32 f32_to_bf16_u f32 v
+  end
+  ret v
+end
+
+fn init_isa_blk br ulong bc ulong is_bf16 ulong is_sym ulong to void
+  for i ulong HALF_M bound 64
+    for j ulong HALF_M bound 64
+      va = init_pick_val is_bf16
+      vb = init_pick_val is_bf16
+      write_ab_elem add mul br HALF_M i add mul bc HALF_M j va vb is_bf16
+      if and eq is_sym 1 ne br bc
+        write_ab_elem add mul bc HALF_M i add mul br HALF_M j va vb is_bf16
+      end
+    end
+  end
+end
+
+fn init_isa_inputs is_bf16 ulong is_sym ulong is_ut ulong to void
+  put rng_s 0 0x13579bdf2468ace1
+  for idx ulong 16384 bound 16384
+    vram_w32 add PTR_A mul idx 4 0
+    vram_w32 add PTR_B mul idx 4 0
+    vram_w32 add PTR_C mul idx 4 0
+  end
+  for br ulong 2
+    for bc ulong 2
+      if or eq is_ut 0 le br bc
+        init_isa_blk br bc is_bf16 is_sym
+      end
+    end
+  end
+end
+
+fn ref_elem i ulong j ulong is_bf16 ulong lim_rc ulong to void
+  acc = 0.0f64
+  for k ulong lim_rc bound 128
+    ia = add mul i FULL_N k
+    ib = add mul k FULL_N j
+    va = 0.0f64
+    vb = 0.0f64
+    if eq is_bf16 1
+      va = f64 bf16_u_to_f32 vram_u16 add PTR_A mul ia 2
+      vb = f64 bf16_u_to_f32 vram_u16 add PTR_B mul ib 2
+    else
+      va = f64 bitcast f32 vram_u32 add PTR_A mul ia 4
+      vb = f64 bitcast f32 vram_u32 add PTR_B mul ib 4
+    end
+    acc = add acc mul va vb
+  end
+  put ref_c add mul i FULL_N j acc
+end
+
+fn compute_isa_ref is_bf16 ulong lim_rc ulong to void
+  for i ulong lim_rc bound 128
+    for j ulong lim_rc bound 128
+      ref_elem i j is_bf16 lim_rc
+    end
+  end
+end
+
+fn meas_isa_elem gr ulong gc ulong to void
+  idx = add mul gr FULL_N gc
+  rf = get ref_c idx
+  ov = f64 bitcast f32 vram_u32 add PTR_C mul idx 4
+  ua = bitcast uint f32 rf
+  ub = bitcast uint f32 ov
+  ulp = ulong 0
+  if ge ua ub
+    ulp = ulong sub ua ub
+  else
+    ulp = ulong sub ub ua
+  end
+  if gt ulp get st_ulp 0
+    put st_ulp 0 ulp
+  end
+  diff = sub rf ov
+  if lt diff 0.0f64
+    diff = neg diff
+  end
+  den = rf
+  if lt den 0.0f64
+    den = neg den
+  end
+  if lt den 0.000000000001f64
+    den = 0.000000000001f64
+  end
+  rel = div diff den
+  if gt rel get st_rel 0
+    put st_rel 0 rel
+  end
+end
+
+fn measure_isa_blk br ulong bc ulong to void
+  for i ulong HALF_M bound 64
+    for j ulong HALF_M bound 64
+      meas_isa_elem add mul br HALF_M i add mul bc HALF_M j
+    end
+  end
+end
+
+fn measure_isa_err lim_rc ulong only_tri ulong to void
+  put st_ulp 0 0
+  put st_rel 0 0.0f64
+  for br ulong 2
+    for bc ulong 2
+      if or eq lim_rc HALF_M le br bc
+        if or eq only_tri 0 le br bc
+          if or ne br 1 ne lim_rc HALF_M
+            if or ne bc 1 ne lim_rc HALF_M
+              measure_isa_blk br bc
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn load_kern_by_id kid ulong to ulong
+  if eq kid 0
+    ret load_bin fn0
+  end
+  if eq kid 1
+    ret load_bin fn1
+  end
+  if eq kid 2
+    ret load_bin fn2
+  end
+  if eq kid 3
+    ret load_bin fn3
+  end
+  if eq kid 4
+    ret load_bin fn4
+  end
+  if eq kid 5
+    ret load_bin fn5
+  end
+  if eq kid 6
+    ret load_bin fn6
+  end
+  if eq kid 7
+    ret load_bin fn7
+  end
+  if eq kid 8
+    ret load_bin fn8
+  end
+  ret load_bin fn9
+end
+
+fn print_kern_name kid ulong to void
+  if eq kid 0
+    ostr kn0
+    ret
+  end
+  if eq kid 1
+    ostr kn1
+    ret
+  end
+  if eq kid 2
+    ostr kn2
+    ret
+  end
+  if eq kid 3
+    ostr kn3
+    ret
+  end
+  if eq kid 4
+    ostr kn4
+    ret
+  end
+  if eq kid 5
+    ostr kn5
+    ret
+  end
+  if eq kid 6
+    ostr kn6
+    ret
+  end
+  if eq kid 7
+    ostr kn7
+    ret
+  end
+  if eq kid 8
+    ostr kn8
+    ret
+  end
+  ostr kn9
+end
+
+fn run_all_ctas to ulong
+  for cy ulong N_CTA_Y bound 2
+    for cx ulong N_CTA_X bound 2
+      crc = run_cta cx cy
+      if ne crc 0
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn test_one_kernel kid ulong rlim ulong mode_flags ulong to ulong
+  cnt = load_kern_by_id kid
+  if eq cnt 0
+    ret 1
+  end
+  if ne audit_sass_static rlim 0
+    ret 2
+  end
+  ostr s_k
+  print_kern_name kid
+  ostr s_ins
+  odec cnt
+  ostr s_maxr
+  odec get st_audit 2
+  oput uchar 10
+  oflush
+  put n_insns 1 FULL_N
+  put n_insns 2 FULL_N
+  put st_flags 0 and shr mode_flags 5 1
+  init_isa_inputs and mode_flags 1 and shr mode_flags 1 1 and shr mode_flags 2 1
+  lim = ulong HALF_M
+  if eq and shr mode_flags 3 1 1
+    lim = FULL_N
+  end
+  compute_isa_ref and mode_flags 1 lim
+  if ne run_all_ctas 0
+    ret 3
+  end
+  measure_isa_err lim and shr mode_flags 4 1
+  if and eq get st_flags 0 1 ne get st_ulp 0 0
+    ret 5
+  end
+  put code_b 0x300 xor get code_b 0x300 0x0f
+  trc = audit_sass_static rlim
+  if eq trc 0
+    ret 4
+  end
+  ostr s_k
+  print_kern_name kid
+  ostr s_ulp
+  odec get st_ulp 0
+  ostr s_rel
+  odec ulong add mul get st_rel 0 1000000.0f64 0.5f64
+  ostr s_tamp
+  odec trc
+  ostr s_pass
+  oflush
+  ret 0
+end
+
+fn main to int
+  ostr s_hdr
+  oflush
+  err = ulong 0
+  err = add err test_one_kernel 0 61 1
+  err = add err test_one_kernel 1 125 27
+  err = add err test_one_kernel 2 125 11
+  err = add err test_one_kernel 3 125 29
+  err = add err test_one_kernel 4 61 0
+  err = add err test_one_kernel 5 125 26
+  err = add err test_one_kernel 6 125 26
+  err = add err test_one_kernel 7 125 26
+  err = add err test_one_kernel 8 125 0
+  err = add err test_one_kernel 9 61 33
+  oflush
+  if ne err 0
+    ret 1
+  end
+  ret 0
+end

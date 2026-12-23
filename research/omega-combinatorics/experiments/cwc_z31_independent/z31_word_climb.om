@@ -1,0 +1,676 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/cwc_z31_independent/z31_word_climb.om
+note Pure Seeded OM-2 Step 4 Iterated Individual-Word Symmetry-Breaking Climber for A(32,12,15).
+note Starts from a full-orbit witness produced by this independent experiment (e.g., M=558),
+note deliberately breaks cyclic symmetry by performing exact full-hypercube hi16/lo16 scans over
+note all C(32,15) = 565,722,720 weight-15 words to find:
+note   - deg=0 words (direct +1 extensions),
+note   - deg=1 words (colliding with exactly ONE word w in C -> 1-for-2+ improvements OR 1-for-1
+note     symmetry-breaking plateau perturbations that unlock cascades of 1-for-2 improvements!),
+note   - plus multi-family release (drop_count in {0, 1, 2}) option.
+note Checkpoints the best mixed witness immediately on every M improvement.
+note Usage: z31_word_climb <in_witness> <seed> <rounds> <drop_fams 0|1|2> <out_witness>
+
+const MAX_M     ulong 1024
+const MAX_D1    ulong 16384
+const MAX_PER_W ulong 256
+
+global g_seed0   ulong 1
+global g_rng     ulong 1
+global g_rounds  ulong 1
+global g_dropf   ulong 1
+global g_t0      long  1
+global g_plat    ulong 1
+global g_imp     ulong 1
+
+global pop16     uchar 65536
+global num_dig   ulong 32
+global argbuf    uchar 64
+
+global w16_cnt   ulong 17
+global w16_off   ulong 18
+global w16_list  ushort 65536
+
+global cw        uint  1024
+global cw_hi     ushort 1024
+global cw_lo     ushort 1024
+global g_m       ulong 1
+global best_cw   uint  1024
+global best_m    ulong 1
+
+note Active list per hi16 (dh < 12)
+global act_idx   ushort 1024
+global act_lo    ushort 1024
+global act_need  uchar 1024
+global act_n     ulong 1
+global bkt_cnt   ulong 13
+global bkt_off   ulong 14
+global tmp_idx   ushort 1024
+global tmp_lo    ushort 1024
+global tmp_nd    uchar 1024
+
+note deg=0 and deg=1 buckets indexed by the unique colliding codeword owner_i in 0..M-1
+global d0_w      uint  1024
+global d0_n      ulong 1
+global d1_cnt    ulong 1024
+global d1_w      uint  262144
+global d1_tot    ulong 1
+global cand_owner ulong 1024
+
+global inpath    uchar 256
+global inplen    ulong 1
+global outpath   uchar 256
+global outplen   ulong 1
+global fbuf      uchar 131072
+global wbuf      uchar 131072
+global wpos      ulong 1
+global obuf      uchar 8192
+global opos      ulong 1
+
+text s_init "WORD_CLIMB_INIT M="
+text s_rnd  "WORD_CLIMB_ROUND r="
+text s_m    " M="
+text s_d0   " d0="
+text s_d1   " d1="
+text s_hit  "WORD_CLIMB_IMPROVE M="
+text s_pl   " plat="
+text s_imp  " imp="
+text s_fin  "FINAL_WORD_CLIMB best_M="
+text s_ms   " ms="
+text s_nl   "\n"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 8000
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put num_dig d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get num_dig d
+  end
+end
+
+fn wput c uchar to void
+  p = get wpos 0
+  if lt p 131000
+    put wbuf p c
+    put wpos 0 add p 1
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  if le ulong argcnt idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  acc = ulong 0
+  for i ulong ulong nr bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        acc = add mul acc 10 sub c 48
+      end
+    end
+  end
+  ret acc
+end
+
+fn read_inpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx inpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn read_outpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx outpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn rng_next to ulong
+  x = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 x
+  z = x
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn init_pop16 to void
+  put pop16 0 uchar 0
+  for i ulong 65536 bound 65537
+    if gt i 0
+      p = ulong get pop16 shr i 1
+      put pop16 i uchar add p and i 1
+    end
+  end
+end
+
+fn popcnt32 x ulong to ulong
+  lo = and x 65535
+  hi = and shr x 16 65535
+  ret add ulong get pop16 lo ulong get pop16 hi
+end
+
+fn init_w16_buckets to void
+  for w ulong 17 bound 18
+    put w16_cnt w 0
+  end
+  for x ulong 65536 bound 65537
+    p = ulong get pop16 x
+    put w16_cnt p add get w16_cnt p 1
+  end
+  off = ulong 0
+  for w ulong 17 bound 18
+    put w16_off w off
+    off = add off get w16_cnt w
+    put w16_cnt w 0
+  end
+  put w16_off 17 off
+  for x ulong 65536 bound 65537
+    p = ulong get pop16 x
+    pos = add get w16_off p get w16_cnt p
+    put w16_list pos ushort and x 65535
+    put w16_cnt p add get w16_cnt p 1
+  end
+end
+
+fn sync_hi_lo to void
+  m = get g_m 0
+  for i ulong m bound 1025
+    w = ulong get cw i
+    put cw_hi i ushort and shr w 16 65535
+    put cw_lo i ushort and w 65535
+  end
+end
+
+fn load_witness to int
+  pl = get inplen 0
+  if eq pl 0
+    ret 1
+  end
+  fd = int fopen inpath 0 pl 0 0
+  if lt fd 0
+    ret 2
+  end
+  nr = read fd fbuf 0 131000
+  sc = fclose fd
+  if le nr 0
+    ret 3
+  end
+  cur = ulong 0
+  bc = ulong 0
+  m = ulong 0
+  for pos ulong ulong nr bound 131073
+    ch = ulong get fbuf pos
+    if eq ch 10
+      if eq bc 32
+        if lt m MAX_M
+          put cw m uint and cur 0xffffffff
+          m = add m 1
+        end
+      end
+      cur = ulong 0
+      bc = ulong 0
+    else
+      if eq ch 48
+        cur = shl cur 1
+        bc = add bc 1
+      else
+        if eq ch 49
+          cur = or shl cur 1 1
+          bc = add bc 1
+        end
+      end
+    end
+  end
+  put g_m 0 m
+  ret 0
+end
+
+fn write_word_32 w ulong to void
+  for b ulong 32 bound 33
+    bit = and shr w sub 31 b 1
+    wput uchar add 48 bit
+  end
+  wput uchar 10
+end
+
+fn write_best_witness to void
+  pl = get outplen 0
+  if eq pl 0
+    ret
+  end
+  put wpos 0 0
+  bm = get best_m 0
+  for i ulong bm bound 1025
+    write_word_32 ulong get best_cw i
+  end
+  fd = int fopen outpath 0 pl 577 420
+  if ge fd 0
+    nw = write fd wbuf 0 get wpos 0
+    sc = fclose fd
+  end
+end
+
+fn save_if_best to void
+  m = get g_m 0
+  if gt m get best_m 0
+    put best_m 0 m
+    for i ulong m bound 1025
+      put best_cw i get cw i
+    end
+    write_best_witness
+    dt = sub monons get g_t0 0
+    if lt dt 0
+      dt = long 0
+    end
+    ostr s_hit
+    odec m
+    ostr s_pl
+    odec get g_plat 0
+    ostr s_imp
+    odec get g_imp 0
+    ostr s_ms
+    odec div ulong dt 1000000
+    ostr s_nl
+    oflush
+  end
+end
+
+fn prep_active_for_hi hi ulong to ulong
+  m = get g_m 0
+  for b ulong 13 bound 14
+    put bkt_cnt b 0
+  end
+  an = ulong 0
+  for i ulong m bound 1025
+    dh = ulong get pop16 xor hi ulong get cw_hi i
+    if lt dh 12
+      nd = sub 12 dh
+      put tmp_idx an ushort and i 65535
+      put tmp_lo an get cw_lo i
+      put tmp_nd an uchar and nd 255
+      put bkt_cnt nd add get bkt_cnt nd 1
+      an = add an 1
+    end
+  end
+  off = ulong 0
+  for k ulong 12 bound 13
+    nd = sub 12 k
+    put bkt_off nd off
+    off = add off get bkt_cnt nd
+    put bkt_cnt nd 0
+  end
+  for i ulong an bound 1025
+    nd = ulong get tmp_nd i
+    pos = add get bkt_off nd get bkt_cnt nd
+    put act_idx pos get tmp_idx i
+    put act_lo pos get tmp_lo i
+    put act_need pos uchar and nd 255
+    put bkt_cnt nd add get bkt_cnt nd 1
+  end
+  put act_n 0 an
+  ret an
+end
+
+fn record_d0 w ulong to void
+  n = get d0_n 0
+  if lt n 1024
+    put d0_w n uint and w 0xffffffff
+    put d0_n 0 add n 1
+  end
+end
+
+fn record_d1 owner ulong w ulong to void
+  note Skip if w equals cw[owner] itself
+  if eq ulong get cw owner w
+    ret
+  end
+  put d1_tot 0 add get d1_tot 0 1
+  c = get d1_cnt owner
+  if lt c MAX_PER_W
+    put d1_w add mul owner MAX_PER_W c uint and w 0xffffffff
+    put d1_cnt owner add c 1
+  end
+end
+
+fn check_lo_deg1 lo ulong an ulong hi_sh ulong to void
+  col = ulong 0
+  ow = ulong 0
+  for i ulong an bound 1025
+    dl = ulong get pop16 xor lo ulong get act_lo i
+    if lt dl ulong get act_need i
+      col = add col 1
+      if gt col 1
+        ret
+      end
+      ow = ulong get act_idx i
+    end
+  end
+  w = or hi_sh lo
+  if eq col 0
+    record_d0 w
+  else
+    record_d1 ow w
+  end
+end
+
+fn scan_one_hi hi ulong l_start ulong l_len ulong to void
+  an = prep_active_for_hi hi
+  hi_sh = shl hi 16
+  for lo_i ulong l_len bound 13000
+    lo = ulong get w16_list add l_start lo_i
+    check_lo_deg1 lo an hi_sh
+  end
+end
+
+fn scan_deg0_deg1 to void
+  sync_hi_lo
+  m = get g_m 0
+  put d0_n 0 0
+  put d1_tot 0 0
+  for i ulong m bound 1025
+    put d1_cnt i 0
+  end
+  for wh ulong 16 bound 17
+    wl = sub 15 wh
+    h_start = get w16_off wh
+    h_len = sub get w16_off add wh 1 h_start
+    l_start = get w16_off wl
+    l_len = sub get w16_off add wl 1 l_start
+    for hi_i ulong h_len bound 13000
+      hi = ulong get w16_list add h_start hi_i
+      scan_one_hi hi l_start l_len
+    end
+  end
+end
+
+fn compat_with_code w ulong to ulong
+  m = get g_m 0
+  for i ulong m bound 1025
+    if lt popcnt32 xor w ulong get cw i 12
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn absorb_d0 to ulong
+  n0 = get d0_n 0
+  if eq n0 0
+    ret 0
+  end
+  added = ulong 0
+  note Shuffle d0_w and greedily add mutually compatible words
+  for i ulong n0 bound 1025
+    j = add i rem rng_next sub n0 i
+    ti = ulong get d0_w i
+    put d0_w i get d0_w j
+    put d0_w j uint and ti 0xffffffff
+  end
+  for i ulong n0 bound 1025
+    w = ulong get d0_w i
+    if eq compat_with_code w 1
+      m = get g_m 0
+      if lt m MAX_M
+        put cw m uint and w 0xffffffff
+        put g_m 0 add m 1
+        added = add added 1
+      end
+    end
+  end
+  if gt added 0
+    put g_imp 0 add get g_imp 0 added
+    save_if_best
+  end
+  ret added
+end
+
+fn try_1for2_on_owner ow ulong to ulong
+  c = get d1_cnt ow
+  if lt c 2
+    ret 0
+  end
+  base = mul ow MAX_PER_W
+  for i ulong c bound 257
+    wi = ulong get d1_w add base i
+    j = add i 1
+    while lt j c bound 257
+      wj = ulong get d1_w add base j
+      if ge popcnt32 xor wi wj 12
+        note Found exact 1-for-2 swap! Replace cw[ow] with wi and append wj!
+        put cw ow uint and wi 0xffffffff
+        m = get g_m 0
+        if lt m MAX_M
+          put cw m uint and wj 0xffffffff
+          put g_m 0 add m 1
+          put g_imp 0 add get g_imp 0 1
+          save_if_best
+          ret 1
+        end
+      end
+      j = add j 1
+    end
+  end
+  ret 0
+end
+
+fn try_all_1for2 to ulong
+  m = get g_m 0
+  st = rem rng_next m
+  for step ulong m bound 1025
+    ow = add st step
+    if ge ow m
+      ow = sub ow m
+    end
+    if eq try_1for2_on_owner ow 1
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn compat_except w ulong skip_idx ulong to ulong
+  m = get g_m 0
+  for j ulong m bound 1025
+    if ne j skip_idx
+      if lt popcnt32 xor w ulong get cw j 12
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn shuffle_cand_owners nc ulong to void
+  for i ulong nc bound 1025
+    j = add i rem rng_next sub nc i
+    ti = get cand_owner i
+    put cand_owner i get cand_owner j
+    put cand_owner j ti
+  end
+end
+
+fn collect_cand_owners to ulong
+  m = get g_m 0
+  nc = ulong 0
+  for i ulong m bound 1025
+    if gt get d1_cnt i 0
+      put cand_owner nc i
+      nc = add nc 1
+    end
+  end
+  ret nc
+end
+
+fn do_plateau_swaps max_swaps ulong to ulong
+  nc = collect_cand_owners
+  if eq nc 0
+    ret 0
+  end
+  shuffle_cand_owners nc
+  swapped = ulong 0
+  for i ulong nc bound 1025
+    if ge swapped max_swaps
+      break
+    end
+    ow = get cand_owner i
+    c = get d1_cnt ow
+    idx = add mul ow MAX_PER_W rem rng_next c
+    w = ulong get d1_w idx
+    if eq compat_except w ow 1
+      put cw ow uint and w 0xffffffff
+      swapped = add swapped 1
+      put g_plat 0 add get g_plat 0 1
+    end
+  end
+  ret swapped
+end
+
+fn drop_random_families nf ulong to void
+  for d ulong nf bound 4
+    m = get g_m 0
+    if le m 31
+      ret
+    end
+    nfams = div m 31
+    fam = rem rng_next nfams
+    lo = mul fam 31
+    hi = add lo 31
+    nm = ulong 0
+    for i ulong m bound 1025
+      if lt i lo
+        put cw nm get cw i
+        nm = add nm 1
+      else
+        if ge i hi
+          put cw nm get cw i
+          nm = add nm 1
+        end
+      end
+    end
+    put g_m 0 nm
+  end
+end
+
+fn main to int
+  init_pop16
+  init_w16_buckets
+  put g_t0 0 monons
+  put inplen 0 read_inpath 1
+  put g_seed0 0 parse_u64_arg 2 20264000
+  put g_rng 0 get g_seed0 0
+  put g_rounds 0 parse_u64_arg 3 30
+  put g_dropf 0 parse_u64_arg 4 0
+  put outplen 0 read_outpath 5
+
+  rc = load_witness
+  if ne rc 0
+    ret rc
+  end
+  put best_m 0 0
+  save_if_best
+  if gt get g_dropf 0 0
+    drop_random_families get g_dropf 0
+  end
+
+  ostr s_init
+  odec get g_m 0
+  ostr s_nl
+  oflush
+
+  nr = get g_rounds 0
+  for r ulong nr bound 501
+    scan_deg0_deg1
+    dt = sub monons get g_t0 0
+    if lt dt 0
+      dt = long 0
+    end
+    ostr s_rnd
+    odec add r 1
+    ostr s_m
+    odec get g_m 0
+    ostr s_d0
+    odec get d0_n 0
+    ostr s_d1
+    odec get d1_tot 0
+    ostr s_ms
+    odec div ulong dt 1000000
+    ostr s_nl
+    oflush
+
+    if gt absorb_d0 0
+      note Re-scan after absorbing d0 words!
+      put g_plat 0 get g_plat 0
+    else
+      if eq try_all_1for2 0
+        sw = do_plateau_swaps 12
+        if eq sw 0
+          break
+        end
+      end
+    end
+  end
+
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ostr s_fin
+  odec get best_m 0
+  ostr s_pl
+  odec get g_plat 0
+  ostr s_imp
+  odec get g_imp 0
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+  ret 0
+end

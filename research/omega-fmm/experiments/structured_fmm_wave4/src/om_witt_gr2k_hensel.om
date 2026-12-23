@@ -1,0 +1,1762 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note Pure Seeded OM-2 Witt-Galois GR(2^k, 2) = (Z/2^k Z)[w]/(w^2 + w + 1) Hensel Lifter & Verifier.
+note Reads F_4/F_2 scheme from stdin (F4_FLIP_COLLIDER header + TERM lines), computes exact F_4 Jacobian J,
+note Hensel-lifts to k=1..24 (2^8 BF16 mantissa, 2^16, 2^24 FP32 mantissa),
+note and reports honest real-embedding + dual-real scalar multiplication counts.
+
+const MAXR    ulong 80
+const MAXDIM  ulong 25
+const MAXEQ   ulong 5700
+const VW      ulong 64
+const EW      ulong 92
+const MAXIN   ulong 32768
+
+global t_a    ulong 256
+global t_b    ulong 256
+global t_c    ulong 256
+global t_sgn  long 256
+global t_nnz  ulong 1
+global t_dense long 5700
+global g_rsg  long 1
+
+global g_op   ulong 1
+global g_n    ulong 1
+global g_da   ulong 1
+global g_db   ulong 1
+global g_dc   ulong 1
+global g_r    ulong 1
+global g_neq  ulong 1
+global g_nvar ulong 1
+global g_vw   ulong 1
+global g_ew   ulong 1
+global g_rank ulong 1
+global g_sre  ulong 1
+global g_sim  ulong 1
+global g_uvr  ulong 1
+global g_uvi  ulong 1
+
+note Input scheme bitmasks (up to 80 terms)
+global u0_lo  ulong 80
+global u0_hi  ulong 80
+global v0_lo  ulong 80
+global v0_hi  ulong 80
+global w0_lo  ulong 80
+global w0_hi  ulong 80
+
+note Lifted GR(2^k, 2) scheme (80 * 25 = 2000 entries each)
+global u_re   ulong 2000
+global u_im   ulong 2000
+global v_re   ulong 2000
+global v_im   ulong 2000
+global w_re   ulong 2000
+global w_im   ulong 2000
+
+note Bit-sliced F_4 Jacobian [J | I]
+global j_lo   ulong 364800
+global j_hi   ulong 364800
+global t_lo   ulong 524400
+global t_hi   ulong 524400
+
+global piv_col ulong 5700
+global is_piv  uchar 4096
+
+note Residue E^(m) and transformed T*E^(m) in F_4 bitplanes
+global e_lo   ulong 92
+global e_hi   ulong 92
+global te_lo  ulong 5700
+global te_hi  ulong 5700
+
+global qu_re  long 2000
+global qu_im  long 2000
+global qv_re  long 2000
+global qv_im  long 2000
+global qw_re  long 2000
+global qw_im  long 2000
+global qd_u   long 80
+global qd_v   long 80
+global qd_w   long 80
+global qd_lcm long 1
+global g_qok  ulong 1
+
+note Scratch / I/O
+global f4mul  ulong 16
+global f4inv  ulong 4
+global inbuf  uchar 32768
+global inlen  ulong 1
+global inpos  ulong 1
+global obuf   uchar 16384
+global olen   ulong 1
+global digb   ulong 32
+global argb   uchar 128
+
+text s_hdr    "GR2K_HENSEL op="
+text s_n      " n="
+text s_dims   " dims="
+text s_x      "x"
+text s_r      " r="
+text s_f4err  " f4_err="
+text s_neq    " m_eq="
+text s_nvar   " n_var="
+text s_jrank  " j_rank="
+text s_coker  " coker="
+text s_ker    " ker="
+text s_maxk   " max_k="
+text s_failk  " fail_k="
+text s_k8     " gr256_err="
+text s_k16    " gr64k_err="
+text s_k24    " gr16m_err="
+text s_tamp24 " gr24_tamper="
+text s_reim0  " pure_real_terms="
+text s_rmul1  " real_muls_1x="
+text s_rmul2  " dual_shared_b_2x="
+text s_eisen  " eisenstein_3x_vs_naive="
+text s_qwok   " qw_exact_lcm="
+text s_qwerr  " qw_err="
+text s_term   "GR24_TERM "
+text s_qwterm  "QW_TERM "
+text s_sp     " "
+text s_nl     "\n"
+text s_colon  ":"
+text s_plusw  "+w*"
+text s_hex    "0123456789abcdef"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 16000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digb d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digb d
+  end
+end
+
+fn ohex v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 20
+    put digb d and x 15
+    x = shr x 4
+    d = add d 1
+  end
+  while gt d 0 bound 20
+    d = sub d 1
+    oput get s_hex get digb d
+  end
+end
+
+fn parse_u64 idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argb 0 60
+  if le nr 0
+    ret defv
+  end
+  v = ulong 0
+  for i ulong ulong nr bound 64
+    c = ulong get argb i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn init_f4_tables to void
+  for i ulong 16 bound 17
+    put f4mul i 0
+  end
+  put f4mul 5 1
+  put f4mul 6 2
+  put f4mul 7 3
+  put f4mul 9 2
+  put f4mul 10 3
+  put f4mul 11 1
+  put f4mul 13 3
+  put f4mul 14 1
+  put f4mul 15 2
+  put f4inv 0 0
+  put f4inv 1 1
+  put f4inv 2 3
+  put f4inv 3 2
+end
+
+fn f4m a ulong b ulong to ulong
+  ret get f4mul add mul a 4 b
+end
+
+fn f4_at lo ulong hi ulong k ulong to ulong
+  b0 = and shr lo k 1
+  b1 = and shr hi k 1
+  ret or b0 shl b1 1
+end
+
+fn sym_pack i ulong j ulong n ulong to ulong
+  p = i
+  q = j
+  if gt p q
+    p = j
+    q = i
+  end
+  t = mul p sub sub mul 2 n p 1
+  ret add div t 2 q
+end
+
+fn skew_pack i ulong j ulong n ulong to ulong
+  p = i
+  q = j
+  if gt p q
+    p = j
+    q = i
+  end
+  t = mul p sub sub mul 2 n p 1
+  ret add div t 2 sub sub q p 1
+end
+
+fn struct_dim st ulong n ulong to ulong
+  if eq st 0
+    ret mul n n
+  end
+  if eq st 4
+    ret div mul n sub n 1 2
+  end
+  ret div mul n add n 1 2
+end
+
+fn left_idx st ulong i ulong j ulong n ulong to ulong
+  put g_rsg 0 long 1
+  if eq st 0
+    ret add mul i n j
+  end
+  if eq st 1
+    if lt j i
+      ret 999
+    end
+    ret sym_pack i j n
+  end
+  if eq st 2
+    if gt j i
+      ret 999
+    end
+    ret sym_pack i j n
+  end
+  if eq st 3
+    ret sym_pack i j n
+  end
+  if eq st 4
+    if eq i j
+      ret 999
+    end
+    if gt i j
+      put g_rsg 0 long -1
+    end
+    ret skew_pack i j n
+  end
+  if gt i j
+    put g_rsg 0 long -1
+  end
+  ret sym_pack i j n
+end
+
+fn add_coo a ulong b ulong c ulong sg long to void
+  k = get t_nnz 0
+  put t_a k a
+  put t_b k b
+  put t_c k c
+  put t_sgn k sg
+  put t_nnz 0 add k 1
+end
+
+fn build_mul_k sb ulong gmode ulong i ulong j ulong al ulong sga long to void
+  n = get g_n 0
+  for k ulong n bound 9
+    be = left_idx sb j k n
+    sgb = get g_rsg 0
+    if lt be 999
+      sg = mul sga sgb
+      if eq gmode 1
+        if le i k
+          add_coo al be sym_pack i k n sg
+        end
+      else
+        add_coo al be add mul i n k sg
+      end
+    end
+  end
+end
+
+fn build_mul_tensor sa ulong sb ulong gmode ulong n ulong to void
+  put g_da 0 struct_dim sa n
+  put g_db 0 struct_dim sb n
+  if eq gmode 1
+    put g_dc 0 div mul n add n 1 2
+  else
+    put g_dc 0 mul n n
+  end
+  put t_nnz 0 0
+  for i ulong n bound 9
+    for j ulong n bound 9
+      al = left_idx sa i j n
+      sga = get g_rsg 0
+      if lt al 999
+        build_mul_k sb gmode i j al sga
+      end
+    end
+  end
+end
+
+fn build_t_tensor st ulong n ulong to void
+  d = struct_dim st n
+  put g_da 0 d
+  put g_db 0 d
+  put g_dc 0 div mul n add n 1 2
+  put t_nnz 0 0
+  for i ulong n bound 9
+    for k ulong n bound 9
+      if le i k
+        ga = sym_pack i k n
+        for j ulong n bound 9
+          al = left_idx st i j n
+          sga = get g_rsg 0
+          be = left_idx st k j n
+          sgb = get g_rsg 0
+          if lt al 999
+            if lt be 999
+              add_coo al be ga mul sga sgb
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn add_dense_coo k ulong db ulong dc ulong to void
+  a = get t_a k
+  b = get t_b k
+  c = get t_c k
+  e = add mul add mul a db b dc c
+  v = add get t_dense e get t_sgn k
+  put t_dense e v
+end
+
+fn build_dense_target to void
+  db = get g_db 0
+  dc = get g_dc 0
+  neq = mul mul get g_da 0 db dc
+  put g_neq 0 neq
+  for idx ulong neq bound 5700
+    put t_dense idx long 0
+  end
+  nnz = get t_nnz 0
+  for k ulong nnz bound 256
+    add_dense_coo k db dc
+  end
+end
+
+fn dispatch_tensor op ulong n ulong to void
+  if eq op 0
+    build_mul_tensor 3 3 0 n
+    ret
+  end
+  if eq op 1
+    build_t_tensor 3 n
+    ret
+  end
+  if eq op 2
+    build_mul_tensor 4 0 0 n
+    ret
+  end
+  if eq op 3
+    build_mul_tensor 1 4 0 n
+    ret
+  end
+  if eq op 4
+    build_mul_tensor 4 4 0 n
+    ret
+  end
+  if eq op 5
+    build_mul_tensor 3 0 0 n
+    ret
+  end
+  if eq op 6
+    build_mul_tensor 3 4 0 n
+    ret
+  end
+  if eq op 7
+    build_mul_tensor 1 3 0 n
+    ret
+  end
+  if eq op 8
+    build_mul_tensor 1 2 0 n
+    ret
+  end
+  if eq op 9
+    build_mul_tensor 1 1 1 n
+    ret
+  end
+  if eq op 10
+    build_mul_tensor 1 0 0 n
+    ret
+  end
+  if eq op 11
+    build_t_tensor 0 n
+    ret
+  end
+  if eq op 12
+    build_t_tensor 1 n
+    ret
+  end
+  if eq op 13
+    build_t_tensor 4 n
+    ret
+  end
+  if eq op 14
+    build_mul_tensor 3 5 0 n
+    ret
+  end
+  if eq op 15
+    build_mul_tensor 5 5 0 n
+    ret
+  end
+  if eq op 16
+    build_mul_tensor 0 0 0 n
+    ret
+  end
+  if eq op 17
+    build_mul_tensor 5 0 0 n
+    ret
+  end
+  if eq op 18
+    build_mul_tensor 1 5 0 n
+    ret
+  end
+  build_t_tensor 5 n
+end
+
+fn build_tensor op ulong n ulong to void
+  dispatch_tensor op n
+  build_dense_target
+end
+
+fn skip_ws to void
+  n = get inlen 0
+  p = get inpos 0
+  while lt p n bound 32768
+    c = ulong get inbuf p
+    if eq c 32
+      p = add p 1
+    else
+      if eq c 9
+        p = add p 1
+      else
+        put inpos 0 p
+        ret
+      end
+    end
+  end
+  put inpos 0 p
+end
+
+fn skip_eol to void
+  n = get inlen 0
+  p = get inpos 0
+  while lt p n bound 32768
+    c = ulong get inbuf p
+    p = add p 1
+    if eq c 10
+      put inpos 0 p
+      ret
+    end
+  end
+  put inpos 0 p
+end
+
+fn hex_dig c ulong to ulong
+  if ge c 48
+    if le c 57
+      ret sub c 48
+    end
+  end
+  if ge c 97
+    if le c 102
+      ret add 10 sub c 97
+    end
+  end
+  if ge c 65
+    if le c 70
+      ret add 10 sub c 65
+    end
+  end
+  ret 99
+end
+
+fn read_hex_tok to ulong
+  skip_ws
+  n = get inlen 0
+  p = get inpos 0
+  v = ulong 0
+  while lt p n bound 32
+    d = hex_dig ulong get inbuf p
+    if eq d 99
+      put inpos 0 p
+      ret v
+    end
+    v = or shl v 4 d
+    p = add p 1
+  end
+  put inpos 0 p
+  ret v
+end
+
+fn read_dec_tok to ulong
+  skip_ws
+  n = get inlen 0
+  p = get inpos 0
+  v = ulong 0
+  while lt p n bound 32
+    c = ulong get inbuf p
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+        p = add p 1
+      else
+        put inpos 0 p
+        ret v
+      end
+    else
+      put inpos 0 p
+      ret v
+    end
+  end
+  put inpos 0 p
+  ret v
+end
+
+fn match_op_n_hdr n ulong to void
+  for i ulong n bound 256
+    c = ulong get inbuf i
+    if eq c 10
+      ret
+    end
+    if le add i 3 n
+      if eq ulong get inbuf i 111
+        if eq ulong get inbuf add i 1 112
+          if eq ulong get inbuf add i 2 61
+            put inpos 0 add i 3
+            put g_op 0 read_dec_tok
+          end
+        end
+      end
+      if eq ulong get inbuf i 32
+        if eq ulong get inbuf add i 1 110
+          if eq ulong get inbuf add i 2 61
+            put inpos 0 add i 3
+            put g_n 0 read_dec_tok
+          end
+        end
+      end
+    end
+  end
+end
+
+fn is_term_line p ulong n ulong to ulong
+  if gt add p 5 n
+    ret 0
+  end
+  if ne ulong get inbuf p 84
+    ret 0
+  end
+  if ne ulong get inbuf add p 1 69
+    ret 0
+  end
+  if ne ulong get inbuf add p 2 82
+    ret 0
+  end
+  if ne ulong get inbuf add p 3 77
+    ret 0
+  end
+  if ne ulong get inbuf add p 4 32
+    ret 0
+  end
+  ret 1
+end
+
+fn read_term_line cnt ulong to void
+  idx = read_dec_tok
+  ul = read_hex_tok
+  uh = read_hex_tok
+  vl = read_hex_tok
+  vh = read_hex_tok
+  wl = read_hex_tok
+  wh = read_hex_tok
+  if lt cnt MAXR
+    put u0_lo cnt ul
+    put u0_hi cnt uh
+    put v0_lo cnt vl
+    put v0_hi cnt vh
+    put w0_lo cnt wl
+    put w0_hi cnt wh
+  end
+end
+
+fn load_scheme_stdin to ulong
+  tot = ulong 0
+  while lt tot 32760 bound 64
+    r = read 0 inbuf tot sub 32760 tot
+    if le r 0
+      put inlen 0 tot
+      tot = 32760
+    else
+      tot = add tot ulong r
+      put inlen 0 tot
+    end
+  end
+  n = get inlen 0
+  if eq n 0
+    ret 0
+  end
+  match_op_n_hdr n
+  put inpos 0 0
+  cnt = ulong 0
+  while lt get inpos 0 n bound 512
+    p = get inpos 0
+    if eq is_term_line p n 1
+      put inpos 0 add p 5
+      read_term_line cnt
+      if lt cnt MAXR
+        cnt = add cnt 1
+      end
+    end
+    skip_eol
+  end
+  put g_r 0 cnt
+  ret cnt
+end
+
+fn init_lifted_term q ulong to void
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for a ulong da bound 25
+    idx = add mul q MAXDIM a
+    put u_re idx and shr get u0_lo q a 1
+    put u_im idx and shr get u0_hi q a 1
+  end
+  for b ulong db bound 25
+    idx = add mul q MAXDIM b
+    put v_re idx and shr get v0_lo q b 1
+    put v_im idx and shr get v0_hi q b 1
+  end
+  for c ulong dc bound 25
+    idx = add mul q MAXDIM c
+    put w_re idx and shr get w0_lo q c 1
+    put w_im idx and shr get w0_hi q c 1
+  end
+end
+
+fn init_lifted_from_f4 to void
+  r = get g_r 0
+  for q ulong r bound 80
+    init_lifted_term q
+  end
+end
+
+fn mask_k k ulong to ulong
+  if ge k 64
+    ret not ulong 0
+  end
+  ret sub shl ulong 1 k 1
+end
+
+fn gr2k_uv ua ulong vb ulong mask ulong to void
+  ur = get u_re ua
+  ui = get u_im ua
+  vr = get v_re vb
+  vi = get v_im vb
+  p0 = mul ur vr
+  p1 = mul ui vi
+  put g_uvr 0 and sub p0 p1 mask
+  p2 = add mul ur vi mul ui vr
+  put g_uvi 0 and sub p2 p1 mask
+end
+
+fn gr2k_mulw_accum wc ulong mask ulong to void
+  uvr = get g_uvr 0
+  uvi = get g_uvi 0
+  wr = get w_re wc
+  wi = get w_im wc
+  p0 = mul uvr wr
+  p1 = mul uvi wi
+  p2 = add mul uvr wi mul uvi wr
+  tr = and sub p0 p1 mask
+  ti = and sub p2 p1 mask
+  put g_sre 0 and add get g_sre 0 tr mask
+  put g_sim 0 and add get g_sim 0 ti mask
+end
+
+fn gr2k_accum_term q ulong a ulong b ulong c ulong mask ulong to void
+  gr2k_uv add mul q MAXDIM a add mul q MAXDIM b mask
+  gr2k_mulw_accum add mul q MAXDIM c mask
+end
+
+fn eval_gr2k_sum e ulong mask ulong to void
+  db = get g_db 0
+  dc = get g_dc 0
+  a = div e mul db dc
+  rem_bc = rem e mul db dc
+  b = div rem_bc dc
+  c = rem rem_bc dc
+  r = get g_r 0
+  put g_sre 0 0
+  put g_sim 0 0
+  for q ulong r bound 80
+    gr2k_accum_term q a b c mask
+  end
+end
+
+fn verify_gr2k_entry e ulong mask ulong to ulong
+  eval_gr2k_sum e mask
+  tgt = and bitcast ulong get t_dense e mask
+  if ne get g_sre 0 tgt
+    ret 1
+  end
+  if ne get g_sim 0 0
+    ret 1
+  end
+  ret 0
+end
+
+fn verify_gr2k k ulong tamper ulong to ulong
+  mask = mask_k k
+  neq = get g_neq 0
+  if eq tamper 1
+    put u_re 0 xor get u_re 0 1
+  end
+  errs = ulong 0
+  for e ulong neq bound 5700
+    errs = add errs verify_gr2k_entry e mask
+  end
+  if eq tamper 1
+    put u_re 0 xor get u_re 0 1
+  end
+  ret errs
+end
+
+fn j_xor_col row ulong col ulong val ulong to void
+  if eq val 0
+    ret
+  end
+  w = div col 64
+  bit = shl ulong 1 rem col 64
+  idx = add mul row VW w
+  if ne and val 1 0
+    put j_lo idx xor get j_lo idx bit
+  end
+  if ne and val 2 0
+    put j_hi idx xor get j_hi idx bit
+  end
+end
+
+fn j_set_u q ulong a ulong vw ulong row ulong to void
+  if ne vw 0
+    col = add mul q get g_da 0 a
+    j_xor_col row col vw
+  end
+end
+
+fn j_set_v q ulong b ulong uw ulong row ulong to void
+  if ne uw 0
+    col = add mul get g_r 0 get g_da 0 add mul q get g_db 0 b
+    j_xor_col row col uw
+  end
+end
+
+fn j_set_w q ulong c ulong uv ulong row ulong to void
+  if ne uv 0
+    off = mul get g_r 0 add get g_da 0 get g_db 0
+    col = add off add mul q get g_dc 0 c
+    j_xor_col row col uv
+  end
+end
+
+fn build_j_term q ulong a ulong b ulong c ulong row ulong to void
+  u = f4_at get u0_lo q get u0_hi q a
+  v = f4_at get v0_lo q get v0_hi q b
+  w = f4_at get w0_lo q get w0_hi q c
+  j_set_u q a f4m v w row
+  j_set_v q b f4m u w row
+  j_set_w q c f4m u v row
+end
+
+fn build_jacobian_row a ulong b ulong c ulong row ulong to void
+  r = get g_r 0
+  for q ulong r bound 80
+    build_j_term q a b c row
+  end
+end
+
+fn zero_jt_row row ulong to void
+  vw = get g_vw 0
+  ew = get g_ew 0
+  jb = mul row VW
+  for w ulong vw bound 64
+    put j_lo add jb w 0
+    put j_hi add jb w 0
+  end
+  tb = mul row EW
+  for w ulong ew bound 92
+    put t_lo add tb w 0
+    put t_hi add tb w 0
+  end
+  rw = div row 64
+  rbit = shl ulong 1 rem row 64
+  put t_lo add tb rw rbit
+end
+
+fn build_jacobian to void
+  r = get g_r 0
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  nvar = mul r add add da db dc
+  neq = mul mul da db dc
+  put g_nvar 0 nvar
+  put g_neq 0 neq
+  put g_vw 0 div add nvar 63 64
+  put g_ew 0 div add neq 63 64
+  for col ulong nvar bound 4096
+    put is_piv col uchar 0
+  end
+  for row ulong neq bound 5700
+    zero_jt_row row
+  end
+  for a ulong da bound 25
+    for b ulong db bound 25
+      for c ulong dc bound 25
+        row = add mul add mul a db b dc c
+        build_jacobian_row a b c row
+      end
+    end
+  end
+end
+
+fn row_scale_j row ulong c ulong to void
+  vw = get g_vw 0
+  jb = mul row VW
+  if eq c 2
+    for w ulong vw bound 64
+      idx = add jb w
+      lo = get j_lo idx
+      hi = get j_hi idx
+      put j_lo idx hi
+      put j_hi idx xor lo hi
+    end
+    ret
+  end
+  for w ulong vw bound 64
+    idx = add jb w
+    lo = get j_lo idx
+    hi = get j_hi idx
+    put j_lo idx xor lo hi
+    put j_hi idx lo
+  end
+end
+
+fn row_scale_t row ulong c ulong to void
+  ew = get g_ew 0
+  tb = mul row EW
+  if eq c 2
+    for w ulong ew bound 92
+      idx = add tb w
+      lo = get t_lo idx
+      hi = get t_hi idx
+      put t_lo idx hi
+      put t_hi idx xor lo hi
+    end
+    ret
+  end
+  for w ulong ew bound 92
+    idx = add tb w
+    lo = get t_lo idx
+    hi = get t_hi idx
+    put t_lo idx xor lo hi
+    put t_hi idx lo
+  end
+end
+
+fn row_scale row ulong c ulong to void
+  if eq c 1
+    ret
+  end
+  row_scale_j row c
+  row_scale_t row c
+end
+
+fn row_xor_j1 djb ulong sjb ulong vw ulong to void
+  for w ulong vw bound 64
+    di = add djb w
+    si = add sjb w
+    put j_lo di xor get j_lo di get j_lo si
+    put j_hi di xor get j_hi di get j_hi si
+  end
+end
+
+fn row_xor_j2 djb ulong sjb ulong vw ulong to void
+  for w ulong vw bound 64
+    di = add djb w
+    si = add sjb w
+    slo = get j_lo si
+    shi = get j_hi si
+    put j_lo di xor get j_lo di shi
+    put j_hi di xor get j_hi di xor slo shi
+  end
+end
+
+fn row_xor_j3 djb ulong sjb ulong vw ulong to void
+  for w ulong vw bound 64
+    di = add djb w
+    si = add sjb w
+    slo = get j_lo si
+    shi = get j_hi si
+    put j_lo di xor get j_lo di xor slo shi
+    put j_hi di xor get j_hi di slo
+  end
+end
+
+fn row_xor_t1 dtb ulong stb ulong ew ulong to void
+  for w ulong ew bound 92
+    di = add dtb w
+    si = add stb w
+    put t_lo di xor get t_lo di get t_lo si
+    put t_hi di xor get t_hi di get t_hi si
+  end
+end
+
+fn row_xor_t2 dtb ulong stb ulong ew ulong to void
+  for w ulong ew bound 92
+    di = add dtb w
+    si = add stb w
+    slo = get t_lo si
+    shi = get t_hi si
+    put t_lo di xor get t_lo di shi
+    put t_hi di xor get t_hi di xor slo shi
+  end
+end
+
+fn row_xor_t3 dtb ulong stb ulong ew ulong to void
+  for w ulong ew bound 92
+    di = add dtb w
+    si = add stb w
+    slo = get t_lo si
+    shi = get t_hi si
+    put t_lo di xor get t_lo di xor slo shi
+    put t_hi di xor get t_hi di slo
+  end
+end
+
+fn row_xor_scaled dst ulong src ulong c ulong to void
+  if eq c 0
+    ret
+  end
+  vw = get g_vw 0
+  ew = get g_ew 0
+  djb = mul dst VW
+  sjb = mul src VW
+  dtb = mul dst EW
+  stb = mul src EW
+  if eq c 1
+    row_xor_j1 djb sjb vw
+    row_xor_t1 dtb stb ew
+    ret
+  end
+  if eq c 2
+    row_xor_j2 djb sjb vw
+    row_xor_t2 dtb stb ew
+    ret
+  end
+  row_xor_j3 djb sjb vw
+  row_xor_t3 dtb stb ew
+end
+
+fn row_swap_j b1 ulong b2 ulong vw ulong to void
+  for w ulong vw bound 64
+    x = get j_lo add b1 w
+    put j_lo add b1 w get j_lo add b2 w
+    put j_lo add b2 w x
+    y = get j_hi add b1 w
+    put j_hi add b1 w get j_hi add b2 w
+    put j_hi add b2 w y
+  end
+end
+
+fn row_swap_t b1 ulong b2 ulong ew ulong to void
+  for w ulong ew bound 92
+    x = get t_lo add b1 w
+    put t_lo add b1 w get t_lo add b2 w
+    put t_lo add b2 w x
+    y = get t_hi add b1 w
+    put t_hi add b1 w get t_hi add b2 w
+    put t_hi add b2 w y
+  end
+end
+
+fn row_swap r1 ulong r2 ulong to void
+  if eq r1 r2
+    ret
+  end
+  row_swap_j mul r1 VW mul r2 VW get g_vw 0
+  row_swap_t mul r1 EW mul r2 EW get g_ew 0
+end
+
+fn j_entry row ulong col ulong to ulong
+  w = div col 64
+  bit = rem col 64
+  idx = add mul row VW w
+  b0 = and shr get j_lo idx bit 1
+  b1 = and shr get j_hi idx bit 1
+  ret or b0 shl b1 1
+end
+
+fn find_pivot_row rk ulong col ulong neq ulong to ulong
+  for rr ulong neq bound 5700
+    if ge rr rk
+      if ne j_entry rr col 0
+        ret rr
+      end
+    end
+  end
+  ret neq
+end
+
+fn elim_col rk ulong col ulong neq ulong to void
+  for rr ulong neq bound 5700
+    if ne rr rk
+      c = j_entry rr col
+      if ne c 0
+        row_xor_scaled rr rk c
+      end
+    end
+  end
+end
+
+fn rref_jacobian to void
+  neq = get g_neq 0
+  nvar = get g_nvar 0
+  rk = ulong 0
+  for col ulong nvar bound 4096
+    if lt rk neq
+      piv = find_pivot_row rk col neq
+      if lt piv neq
+        row_swap rk piv
+        val = j_entry rk col
+        row_scale rk get f4inv val
+        elim_col rk col neq
+        put piv_col rk col
+        put is_piv col uchar 1
+        rk = add rk 1
+      end
+    end
+  end
+  put g_rank 0 rk
+end
+
+fn parity64 x ulong to ulong
+  v = xor x shr x 32
+  v = xor v shr v 16
+  v = xor v shr v 8
+  v = xor v shr v 4
+  v = xor v shr v 2
+  v = xor v shr v 1
+  ret and v 1
+end
+
+fn set_discrepancy_bit e ulong mask ulong m ulong to void
+  eval_gr2k_sum e mask
+  tgt = and bitcast ulong get t_dense e mask
+  dre = and sub tgt get g_sre 0 mask
+  dim = and sub 0 get g_sim 0 mask
+  elo = and shr dre m 1
+  ehi = and shr dim m 1
+  ew_i = div e 64
+  ebit = shl ulong 1 rem e 64
+  if ne elo 0
+    put e_lo ew_i or get e_lo ew_i ebit
+  end
+  if ne ehi 0
+    put e_hi ew_i or get e_hi ew_i ebit
+  end
+end
+
+fn compute_discrepancy_f4 m ulong to void
+  neq = get g_neq 0
+  ew = get g_ew 0
+  for w ulong ew bound 92
+    put e_lo w 0
+    put e_hi w 0
+  end
+  mask = mask_k add m 1
+  for e ulong neq bound 5700
+    set_discrepancy_bit e mask m
+  end
+end
+
+fn eval_t_row row ulong ew ulong to ulong
+  tb = mul row EW
+  alo = ulong 0
+  ahi = ulong 0
+  for w ulong ew bound 92
+    tlo = get t_lo add tb w
+    thi = get t_hi add tb w
+    elo = get e_lo w
+    ehi = get e_hi w
+    p0 = and tlo elo
+    p1 = and thi ehi
+    cr = xor and tlo ehi and thi elo
+    alo = xor alo xor p0 p1
+    ahi = xor ahi xor cr p1
+  end
+  r0 = parity64 alo
+  r1 = parity64 ahi
+  put te_lo row r0
+  put te_hi row r1
+  ret or r0 shl r1 1
+end
+
+fn apply_t_and_check_consistent to ulong
+  neq = get g_neq 0
+  ew = get g_ew 0
+  rk = get g_rank 0
+  ok = ulong 1
+  for row ulong neq bound 5700
+    rv = eval_t_row row ew
+    if ge row rk
+      if ne rv 0
+        ok = 0
+      end
+    end
+  end
+  ret ok
+end
+
+fn apply_delta_u col ulong elo ulong ehi ulong bitm ulong to void
+  da = get g_da 0
+  q = div col da
+  a = rem col da
+  idx = add mul q MAXDIM a
+  if ne elo 0
+    put u_re idx or get u_re idx bitm
+  end
+  if ne ehi 0
+    put u_im idx or get u_im idx bitm
+  end
+end
+
+fn apply_delta_v c2 ulong elo ulong ehi ulong bitm ulong to void
+  db = get g_db 0
+  q = div c2 db
+  b = rem c2 db
+  idx = add mul q MAXDIM b
+  if ne elo 0
+    put v_re idx or get v_re idx bitm
+  end
+  if ne ehi 0
+    put v_im idx or get v_im idx bitm
+  end
+end
+
+fn apply_delta_w c3 ulong elo ulong ehi ulong bitm ulong to void
+  dc = get g_dc 0
+  q = div c3 dc
+  c = rem c3 dc
+  idx = add mul q MAXDIM c
+  if ne elo 0
+    put w_re idx or get w_re idx bitm
+  end
+  if ne ehi 0
+    put w_im idx or get w_im idx bitm
+  end
+end
+
+fn apply_delta_col col ulong elo ulong ehi ulong bitm ulong to void
+  r = get g_r 0
+  off_v = mul r get g_da 0
+  if lt col off_v
+    apply_delta_u col elo ehi bitm
+    ret
+  end
+  off_w = add off_v mul r get g_db 0
+  if lt col off_w
+    apply_delta_v sub col off_v elo ehi bitm
+    ret
+  end
+  apply_delta_w sub col off_w elo ehi bitm
+end
+
+fn apply_particular_delta m ulong to void
+  rk = get g_rank 0
+  bitm = shl ulong 1 m
+  for p ulong rk bound 4096
+    elo = get te_lo p
+    ehi = get te_hi p
+    if ne or elo ehi 0
+      apply_delta_col get piv_col p elo ehi bitm
+    end
+  end
+end
+
+fn term_has_im_u q ulong da ulong to ulong
+  for a ulong da bound 25
+    if ne get u_im add mul q MAXDIM a 0
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn term_has_im_v q ulong db ulong to ulong
+  for b ulong db bound 25
+    if ne get v_im add mul q MAXDIM b 0
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn term_has_im_w q ulong dc ulong to ulong
+  for c ulong dc bound 25
+    if ne get w_im add mul q MAXDIM c 0
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn count_scalar_metrics to void
+  r = get g_r 0
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  pure_real = ulong 0
+  rmul1 = ulong 0
+  rmul2 = ulong 0
+  for q ulong r bound 80
+    uim = term_has_im_u q da
+    vim = term_has_im_v q db
+    wim = term_has_im_w q dc
+    if eq or or uim vim wim 0
+      pure_real = add pure_real 1
+      rmul1 = add rmul1 1
+      rmul2 = add rmul2 2
+    else
+      if ne uim 0
+        if ne vim 0
+          rmul1 = add rmul1 3
+        else
+          rmul1 = add rmul1 2
+        end
+      else
+        rmul1 = add rmul1 2
+      end
+      rmul2 = add rmul2 3
+    end
+  end
+  ostr s_reim0
+  odec pure_real
+  ostr s_rmul1
+  odec rmul1
+  ostr s_rmul2
+  odec rmul2
+  ostr s_eisen
+  odec mul r 3
+  ostr s_colon
+  odec mul get t_nnz 0 3
+  ostr s_nl
+end
+
+fn print_gr24_terms to void
+  r = get g_r 0
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for q ulong r bound 80
+    ostr s_term
+    odec q
+    ostr s_sp
+    for a ulong da bound 25
+      idx = add mul q MAXDIM a
+      ohex get u_re idx
+      ostr s_plusw
+      ohex get u_im idx
+      if lt add a 1 da
+        oput uchar 44
+      end
+    end
+    ostr s_sp
+    for b ulong db bound 25
+      idx = add mul q MAXDIM b
+      ohex get v_re idx
+      ostr s_plusw
+      ohex get v_im idx
+      if lt add b 1 db
+        oput uchar 44
+      end
+    end
+    ostr s_sp
+    for c ulong dc bound 25
+      idx = add mul q MAXDIM c
+      ohex get w_re idx
+      ostr s_plusw
+      ohex get w_im idx
+      if lt add c 1 dc
+        oput uchar 44
+      end
+    end
+    ostr s_nl
+  end
+end
+
+fn run_hensel_loop maxk_arg ulong to void
+  f4err = verify_gr2k 1 0
+  max_k = ulong 1
+  fail_k = ulong 0
+  err8 = ulong 999999
+  err16 = ulong 999999
+  err24 = ulong 999999
+  tamp24 = ulong 0
+  if eq f4err 0
+    m = ulong 1
+    while lt m maxk_arg bound 33
+      compute_discrepancy_f4 m
+      ok = apply_t_and_check_consistent
+      if eq ok 0
+        fail_k = add m 1
+        m = maxk_arg
+      else
+        apply_particular_delta m
+        ev = verify_gr2k add m 1 0
+        if ne ev 0
+          fail_k = add m 1
+          m = maxk_arg
+        else
+          max_k = add m 1
+          if eq max_k 8
+            err8 = ulong 0
+          end
+          if eq max_k 16
+            err16 = ulong 0
+          end
+          if eq max_k 24
+            err24 = ulong 0
+            tamp24 = verify_gr2k 24 1
+          end
+          m = add m 1
+        end
+      end
+    end
+  end
+  ostr s_f4err
+  odec f4err
+  ostr s_neq
+  odec get g_neq 0
+  ostr s_nvar
+  odec get g_nvar 0
+  ostr s_jrank
+  odec get g_rank 0
+  ostr s_coker
+  odec sub get g_neq 0 get g_rank 0
+  ostr s_ker
+  odec sub get g_nvar 0 get g_rank 0
+  ostr s_maxk
+  odec max_k
+  ostr s_failk
+  odec fail_k
+  ostr s_k8
+  odec err8
+  ostr s_k16
+  odec err16
+  ostr s_k24
+  odec err24
+  ostr s_tamp24
+  odec tamp24
+  put g_sre 0 max_k
+end
+
+fn sx32_d x ulong d ulong to long
+  p = and mul x d 4294967295
+  if ge p 2147483648
+    ret sub long p 4294967296
+  end
+  ret long p
+end
+
+fn abs_l v long to long
+  if lt v 0
+    ret neg v
+  end
+  ret v
+end
+
+fn gcd_l a long b long to long
+  x = abs_l a
+  y = abs_l b
+  while ne y 0 bound 64
+    t = rem x y
+    x = y
+    y = t
+  end
+  ret x
+end
+
+fn lcm_l a long b long to long
+  if eq a 0
+    ret b
+  end
+  if eq b 0
+    ret a
+  end
+  g = gcd_l a b
+  ret mul div a g b
+end
+
+fn axis_re ax ulong idx ulong to ulong
+  if eq ax 0
+    ret get u_re idx
+  end
+  if eq ax 1
+    ret get v_re idx
+  end
+  ret get w_re idx
+end
+
+fn axis_im ax ulong idx ulong to ulong
+  if eq ax 0
+    ret get u_im idx
+  end
+  if eq ax 1
+    ret get v_im idx
+  end
+  ret get w_im idx
+end
+
+fn vec_fits_d ax ulong q ulong dim ulong d ulong to ulong
+  for i ulong dim bound 25
+    idx = add mul q MAXDIM i
+    v1 = sx32_d axis_re ax idx d
+    v2 = sx32_d axis_im ax idx d
+    if gt abs_l v1 256
+      ret 0
+    end
+    if gt abs_l v2 256
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn find_pair_denom ax ulong q ulong dim ulong to long
+  for k ulong 32 bound 33
+    d = add mul k 2 1
+    if ne vec_fits_d ax q dim d 0
+      ret long d
+    end
+  end
+  for m ulong 7 bound 8
+    d = mul 3 add mul m 2 3
+    if ne vec_fits_d ax q dim d 0
+      ret long d
+    end
+  end
+  if ne vec_fits_d ax q dim 105 0
+    ret long 105
+  end
+  if ne vec_fits_d ax q dim 315 0
+    ret long 315
+  end
+  ret long 0
+end
+
+fn fill_q_term q ulong to ulong
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  du = find_pair_denom 0 q da
+  dv = find_pair_denom 1 q db
+  dw = find_pair_denom 2 q dc
+  if eq du 0
+    ret 0
+  end
+  if eq dv 0
+    ret 0
+  end
+  if eq dw 0
+    ret 0
+  end
+  put qd_u q du
+  put qd_v q dv
+  put qd_w q dw
+  for a ulong da bound 25
+    idx = add mul q MAXDIM a
+    put qu_re idx sx32_d get u_re idx ulong du
+    put qu_im idx sx32_d get u_im idx ulong du
+  end
+  for b ulong db bound 25
+    idx = add mul q MAXDIM b
+    put qv_re idx sx32_d get v_re idx ulong dv
+    put qv_im idx sx32_d get v_im idx ulong dv
+  end
+  for c ulong dc bound 25
+    idx = add mul q MAXDIM c
+    put qw_re idx sx32_d get w_re idx ulong dw
+    put qw_im idx sx32_d get w_im idx ulong dw
+  end
+  ret 1
+end
+
+fn qw_mul_uv ua ulong vb ulong to void
+  ur = get qu_re ua
+  ui = get qu_im ua
+  vr = get qv_re vb
+  vi = get qv_im vb
+  p0 = mul ur vr
+  p1 = mul ui vi
+  p2 = add mul ur vi mul ui vr
+  put g_uvr 0 bitcast ulong sub p0 p1
+  put g_uvi 0 bitcast ulong sub p2 p1
+end
+
+fn qw_mul_w wc ulong sc long to void
+  uvr = bitcast long get g_uvr 0
+  uvi = bitcast long get g_uvi 0
+  wr = get qw_re wc
+  wi = get qw_im wc
+  p0 = mul uvr wr
+  p1 = mul uvi wi
+  p2 = add mul uvr wi mul uvi wr
+  tr = mul sub p0 p1 sc
+  ti = mul sub p2 p1 sc
+  put g_sre 0 bitcast ulong add bitcast long get g_sre 0 tr
+  put g_sim 0 bitcast ulong add bitcast long get g_sim 0 ti
+end
+
+fn qw_accum_term q ulong a ulong b ulong c ulong lcmv long to void
+  qw_mul_uv add mul q MAXDIM a add mul q MAXDIM b
+  dq = mul mul get qd_u q get qd_v q get qd_w q
+  sc = div lcmv dq
+  qw_mul_w add mul q MAXDIM c sc
+end
+
+fn verify_qw_entry e ulong lcmv long to ulong
+  db = get g_db 0
+  dc = get g_dc 0
+  a = div e mul db dc
+  rem_bc = rem e mul db dc
+  b = div rem_bc dc
+  c = rem rem_bc dc
+  r = get g_r 0
+  put g_sre 0 0
+  put g_sim 0 0
+  for q ulong r bound 80
+    qw_accum_term q a b c lcmv
+  end
+  tgt = mul get t_dense e lcmv
+  if ne bitcast long get g_sre 0 tgt
+    ret 1
+  end
+  if ne bitcast long get g_sim 0 long 0
+    ret 1
+  end
+  ret 0
+end
+
+fn check_qw_exact to void
+  r = get g_r 0
+  lcmv = long 1
+  for q ulong r bound 80
+    ok = fill_q_term q
+    if eq ok 0
+      put qd_lcm 0 long 0
+      put g_qok 0 999999
+      ret
+    end
+    dq = mul mul get qd_u q get qd_v q get qd_w q
+    lcmv = lcm_l lcmv dq
+  end
+  put qd_lcm 0 lcmv
+  neq = get g_neq 0
+  errs = ulong 0
+  for e ulong neq bound 5700
+    errs = add errs verify_qw_entry e lcmv
+  end
+  put g_qok 0 errs
+end
+
+fn osdec v long to void
+  if lt v 0
+    oput uchar 45
+    ovec = add ulong neg add v 1 1
+    odec ovec
+    ret
+  end
+  odec ulong v
+end
+
+fn print_qw_axis_u q ulong d ulong to void
+  for a ulong d bound 25
+    idx = add mul q MAXDIM a
+    osdec get qu_re idx
+    ostr s_plusw
+    osdec get qu_im idx
+    if lt add a 1 d
+      oput uchar 44
+    end
+  end
+end
+
+fn print_qw_axis_v q ulong d ulong to void
+  for b ulong d bound 25
+    idx = add mul q MAXDIM b
+    osdec get qv_re idx
+    ostr s_plusw
+    osdec get qv_im idx
+    if lt add b 1 d
+      oput uchar 44
+    end
+  end
+end
+
+fn print_qw_axis_w q ulong d ulong to void
+  for c ulong d bound 25
+    idx = add mul q MAXDIM c
+    osdec get qw_re idx
+    ostr s_plusw
+    osdec get qw_im idx
+    if lt add c 1 d
+      oput uchar 44
+    end
+  end
+end
+
+fn print_qw_terms to void
+  r = get g_r 0
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for q ulong r bound 80
+    ostr s_qwterm
+    odec q
+    ostr s_sp
+    odec ulong get qd_u q
+    ostr s_sp
+    odec ulong get qd_v q
+    ostr s_sp
+    odec ulong get qd_w q
+    ostr s_sp
+    print_qw_axis_u q da
+    ostr s_sp
+    print_qw_axis_v q db
+    ostr s_sp
+    print_qw_axis_w q dc
+    ostr s_nl
+  end
+end
+
+fn main to int
+  init_f4_tables
+  cnt = load_scheme_stdin
+  if eq cnt 0
+    ret 1
+  end
+  op_ov = parse_u64 1 999
+  n_ov = parse_u64 2 999
+  maxk_arg = parse_u64 3 24
+  dump_terms = parse_u64 4 0
+  if ne op_ov 999
+    put g_op 0 op_ov
+  end
+  if ne n_ov 999
+    put g_n 0 n_ov
+  end
+  build_tensor get g_op 0 get g_n 0
+  init_lifted_from_f4
+  build_jacobian
+  rref_jacobian
+  ostr s_hdr
+  odec get g_op 0
+  ostr s_n
+  odec get g_n 0
+  ostr s_dims
+  odec get g_da 0
+  ostr s_x
+  odec get g_db 0
+  ostr s_x
+  odec get g_dc 0
+  ostr s_r
+  odec get g_r 0
+  run_hensel_loop maxk_arg
+  qok = ulong 999999
+  qlcm = long 0
+  if ge get g_sre 0 32
+    check_qw_exact
+    qok = get g_qok 0
+    qlcm = get qd_lcm 0
+  end
+  ostr s_qwok
+  odec ulong qlcm
+  ostr s_qwerr
+  odec qok
+  count_scalar_metrics
+  if eq dump_terms 1
+    if ge get g_sre 0 24
+      print_gr24_terms
+    end
+  end
+  if eq dump_terms 2
+    if eq qok 0
+      print_qw_terms
+    end
+  end
+  oflush
+  ret 0
+end

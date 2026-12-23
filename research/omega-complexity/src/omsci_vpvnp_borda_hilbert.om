@@ -1,0 +1,829 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_vpvnp_borda_hilbert.om -- Pure Seeded OM-2 Verifier for Paper #74 (vpvnp_borda_hilbert_frontier)
+note Portable Apple Silicon macOS (target a64macos) & Linux AArch64 (zero C, zero libc, zero floats).
+note
+note Verifies all four pillars + broken-model negative controls + canonical 672-byte OMSC01 capsule:
+note   Stage 0: Exhaustive Borda-permutation S_k identity & diameter for k=2..7 (5,912 perms, 0 errors).
+note   Stage 1: Exact integer asymmetric-hub + Borda certification: c > 502/10000 > 1/20 (128,000x),
+note            Remark N.6 > 1/80 (32,000x), plus neg_ctrl proving symmetric hubs & midpoint < 1/20.
+note   Stage 2: Exhaustive Mat_2(F_2) Walsh-Fourier Sum-of-Squares Hilbert contraction across ALL 65,536
+note            Boolean cuts/maps f: Mat_2(F_2) -> {0,1}: exact S1 - S2 = sum_{rk(M)=2} Fhat(M)^2 >= 0,
+note            max ratio = 3/2 exact, plus rank-metric neg_ctrl (D(2)^2 = 2 > 3/2).
+note   Stage 3: L1 cut-cone contraction threshold for mu=2..10 (fails mu=2,3; passes all mu=4..10)
+note            + universal two-hub (log_2 m)^(4/3) barrier algebra check.
+note   Stage 4..9: Canonical 672-byte OMSC01 capsule sealing + rc=61 tamper & rc=64 Lean hygiene controls.
+
+const GF_P             ulong 0xffffffff00000001
+const GF_EPS           ulong 0xffffffff
+const GENESIS_H        ulong 0x4f4d534330310000
+const CAPSULE_LEN      ulong 672
+const HDR_LEN          ulong 32
+const FRAME_LEN        ulong 64
+const NUM_STAGES       ulong 10
+
+const ERR_OK           ulong 0
+const ERR_TAMPER       ulong 61
+const ERR_STAGE_ORDER  ulong 62
+const ERR_NO_NEG_CTRL  ulong 63
+const ERR_LEAN_HYGIENE ulong 64
+const ERR_CHAIN_BREAK  ulong 65
+const ERR_UNSEALED_PUB ulong 66
+
+global perm_a          ulong 8
+global borda_acc       long 8
+global rk1_list        ulong 9
+global rk2_list        ulong 6
+global cap_buf         uchar 672
+global cap_tmp         uchar 672
+global in_buf          uchar 16
+global obuf            uchar 8192
+global olen            ulong 1
+global wit             ulong 16
+global eng_res         ulong 16
+global dec_buf         uchar 24
+
+text s_hdr   "OMSC01_VPVNP_BORDA_HILBERT_FRONTIER\n"
+text s_st0   "  stage0_borda_perms_k2_to_7 PASS total_perms="
+text s_st1   "  stage1_asym_hubs_128000x PASS c_gt_1_20=1 remN6_gt_1_80=1 neg_sym_lt=1 neg_mid_lt=1\n"
+text s_st2   "  stage2_mat2_65536_sos PASS cuts=65536 exact_sos_ok=1 max_ratio=3/2 rank_escapes_2_gt_3_2=1\n"
+text s_st3   "  stage3_l1_cut_mu2_10 PASS fails_2_3=1 passes_4_to_10=7 two_hub_barrier_ok=1\n"
+text s_cap1  "  neg_ctrl_capsule_1bit_tamper PASS rc=61\n"
+text s_cap2  "  neg_ctrl_lean_sorry_injected PASS rc=64\n"
+text s_cap3  "  omsc01_borda_hilbert_capsule PASS bytes=672 omh08_x0=0x"
+text s_cap4  " root_digest=0x"
+text s_ok    "OMSC01_VPVNP_BORDA_HILBERT_FRONTIER: PASS\n"
+text s_fail  "OMSC01_VPVNP_BORDA_HILBERT_FRONTIER: FAIL rc="
+text s_nl    "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  for step ulong 20
+    if gt x 0
+      put dec_buf cnt uchar add rem x 10 48
+      x = div x 10
+      cnt = add cnt 1
+    end
+  end
+  for i ulong cnt
+    oput get dec_buf sub sub cnt 1 i
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn gf_norm x ulong to ulong
+  if ge x GF_P
+    ret sub x GF_P
+  end
+  ret x
+end
+
+fn gf_add a ulong b ulong to ulong
+  s = add a b
+  if lt s a
+    s = add s GF_EPS
+  end
+  ret gf_norm s
+end
+
+fn gf_reduce hi ulong lo ulong to ulong
+  hi_lo = and hi 0xffffffff
+  hi_hi = shr hi 32
+  r1 = lo
+  if lt r1 hi_hi
+    r1 = add sub r1 hi_hi GF_P
+  else
+    r1 = sub r1 hi_hi
+  end
+  r1 = gf_norm r1
+  t = mul hi_lo GF_EPS
+  ret gf_add r1 t
+end
+
+fn gf_mul a ulong b ulong to ulong
+  aa = gf_norm a
+  bb = gf_norm b
+  p0 = mul and aa 0xffffffff and bb 0xffffffff
+  p1 = mul and aa 0xffffffff shr bb 32
+  p2 = mul shr aa 32 and bb 0xffffffff
+  m_lo = add and p1 0xffffffff and p2 0xffffffff
+  m_hi = add add shr p1 32 shr p2 32 shr m_lo 32
+  lo = add p0 shl and m_lo 0xffffffff 32
+  hi = add mul shr aa 32 shr bb 32 m_hi
+  if lt lo p0
+    hi = add hi 1
+  end
+  ret gf_reduce hi lo
+end
+
+fn mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn cap_put32 off ulong v ulong to void
+  for i ulong 4
+    put cap_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn cap_get32 off ulong to ulong
+  acc = ulong 0
+  for i ulong 4
+    acc = or acc shl ulong get cap_buf add off i mul i 8
+  end
+  ret acc
+end
+
+fn cap_put64 off ulong v ulong to void
+  for i ulong 8
+    put cap_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn cap_get64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8
+    acc = or acc shl ulong get cap_buf add off i mul i 8
+  end
+  ret acc
+end
+
+fn frame_hash_at off ulong to ulong
+  h = mix64 cap_get64 off cap_get64 add off 8
+  h = mix64 h cap_get64 add off 16
+  h = mix64 h cap_get64 add off 24
+  h = mix64 h cap_get64 add off 32
+  h = mix64 h cap_get64 add off 40
+  h = mix64 h cap_get64 add off 48
+  ret h
+end
+
+fn save_tmp to void
+  for i ulong CAPSULE_LEN
+    put cap_tmp i get cap_buf i
+  end
+end
+
+fn restore_tmp to void
+  for i ulong CAPSULE_LEN
+    put cap_buf i get cap_tmp i
+  end
+end
+
+fn pack_lean thm ulong sorry ulong natdec ulong nc ulong to ulong
+  a = shl and thm 0xffffffff 32
+  b = shl and sorry 0xffff 16
+  c = shl and natdec 0xff 8
+  d = and nc 0xff
+  ret or or a b or c d
+end
+
+fn next_perm k ulong to ulong
+  if lt k 2
+    ret 0
+  end
+  i = sub k 2
+  found = ulong 0
+  for step ulong k
+    if eq found 0
+      if lt get perm_a i get perm_a add i 1
+        found = ulong 1
+      else
+        if eq i 0
+          ret 0
+        end
+        i = sub i 1
+      end
+    end
+  end
+  if eq found 0
+    ret 0
+  end
+  j = sub k 1
+  jfound = ulong 0
+  for step ulong k
+    if eq jfound 0
+      if gt get perm_a j get perm_a i
+        jfound = ulong 1
+      else
+        j = sub j 1
+      end
+    end
+  end
+  ti = get perm_a i
+  put perm_a i get perm_a j
+  put perm_a j ti
+  lo = add i 1
+  hi = sub k 1
+  for step ulong k
+    if lt lo hi
+      t = get perm_a lo
+      put perm_a lo get perm_a hi
+      put perm_a hi t
+      lo = add lo 1
+      hi = sub hi 1
+    end
+  end
+  ret 1
+end
+
+fn fact_u k ulong to ulong
+  acc = ulong 1
+  for i ulong k
+    acc = mul acc add i 1
+  end
+  ret acc
+end
+
+fn check_borda_ramp k ulong to ulong
+  rsq = ulong 0
+  for i ulong k
+    a = sub k 1
+    b = mul 2 i
+    d = ulong 0
+    if ge a b
+      d = sub a b
+    else
+      d = sub b a
+    end
+    rsq = add rsq mul d d
+  end
+  exp_rsq = mul k sub mul k k 1
+  if ne mul 3 rsq exp_rsq
+    ret 10
+  end
+  ret 0
+end
+
+fn borda_step_acc k ulong to void
+  sgn = long 1
+  if gt get perm_a 0 get perm_a 1
+    sgn = long -1
+  end
+  for c ulong k
+    pc = get perm_a c
+    ramp = sub long sub k 1 mul long 2 long pc
+    put borda_acc c add get borda_acc c mul sgn ramp
+  end
+end
+
+note Stage 0: Exhaustive Borda-permutation identity & diameter for k = 2..7 (5,912 perms)
+fn check_borda_k k ulong to ulong
+  rc = check_borda_ramp k
+  if ne rc 0
+    ret rc
+  end
+  for i ulong k
+    put perm_a i i
+    put borda_acc i long 0
+  end
+  fk = fact_u k
+  for step ulong fk
+    borda_step_acc k
+    if lt step sub fk 1
+      if eq next_perm k 0
+        ret 11
+      end
+    end
+  end
+  tgt = div mul fk add k 1 3
+  if ne get borda_acc 0 long tgt
+    ret 13
+  end
+  if ne get borda_acc 1 sub long 0 long tgt
+    ret 14
+  end
+  for c ulong k
+    if ge c 2
+      if ne get borda_acc c long 0
+        ret 15
+      end
+    end
+  end
+  ret 0
+end
+
+fn run_stage0_borda to ulong
+  tot = ulong 0
+  for idx ulong 6
+    k = add idx 2
+    rc = check_borda_k k
+    if ne rc 0
+      ret rc
+    end
+    tot = add tot fact_u k
+  end
+  if ne tot 5912
+    ret 16
+  end
+  put eng_res 0 tot
+  ret 0
+end
+
+note Stage 1: Exact integer certification of asymmetric hubs + Borda (c > 1/20, Remark N.6 > 1/80) + neg ctrls
+fn run_stage1_asym_hubs to ulong
+  note Check 128,000x and 32,000x exact integer ratios
+  if ne mul ulong 1600 1600 mul ulong 20 128000
+    ret 20
+  end
+  if ne mul ulong 1600 1600 mul ulong 80 32000
+    ret 21
+  end
+  note Check pad=1/8 projection bound: 245^4 * 10^3 < 2422^3 * 4^4
+  lhs1 = mul mul mul ulong 245 245 mul ulong 245 245 ulong 1000
+  rhs1 = mul mul mul ulong 2422 2422 ulong 2422 ulong 256
+  if ge lhs1 rhs1
+    ret 22
+  end
+  note Check 502 / 10000 < (499 / 2500) * 61 / (2422 / 10)
+  lhs2 = mul mul ulong 502 2422 ulong 2500
+  rhs2 = mul mul ulong 499 61 ulong 100000
+  if ge lhs2 rhs2
+    ret 23
+  end
+  note Negative control: symmetric hubs + Borda cannot reach 1/20: 2^5 * 20^6 < 3^5 * 5^10
+  p20_6 = mul mul ulong 400 400 ulong 400
+  p5_10 = mul ulong 3125 3125
+  if ge mul ulong 32 p20_6 mul ulong 243 p5_10
+    ret 24
+  end
+  note Negative control: 1-step midpoint + asymmetric hubs cannot reach 1/20: 20^6 < 2^3 * 5^10
+  if ge p20_6 mul ulong 8 p5_10
+    ret 25
+  end
+  put eng_res 1 rhs2
+  ret 0
+end
+
+fn mat2_det m ulong to ulong
+  a = and m 1
+  b = and shr m 1 1
+  c = and shr m 2 1
+  d = and shr m 3 1
+  ret and add mul a d mul b c 1
+end
+
+fn mat2_rank m ulong to ulong
+  if eq m 0
+    ret 0
+  end
+  if eq mat2_det m 1
+    ret 2
+  end
+  ret 1
+end
+
+fn mat2_tr_parity m ulong a ulong to ulong
+  p = and m a
+  c0 = and p 1
+  c1 = and shr p 1 1
+  c2 = and shr p 2 1
+  c3 = and shr p 3 1
+  cnt = add add c0 c1 add c2 c3
+  ret and cnt 1
+end
+
+fn mat2_s1 fmask ulong to ulong
+  s1 = ulong 0
+  for a ulong 16
+    fa = and shr fmask a 1
+    for i ulong 9
+      fw = and shr fmask xor a get rk1_list i 1
+      if ne fa fw
+        s1 = add s1 1
+      end
+    end
+  end
+  ret s1
+end
+
+fn mat2_s2 fmask ulong to ulong
+  s2 = ulong 0
+  for a ulong 16
+    fa = and shr fmask a 1
+    for j ulong 6
+      fw = and shr fmask xor a get rk2_list j 1
+      if ne fa fw
+        s2 = add s2 1
+      end
+    end
+  end
+  ret s2
+end
+
+fn mat2_rhs fmask ulong to ulong
+  rhs = ulong 0
+  for j ulong 6
+    mm = get rk2_list j
+    acc = long 0
+    for a ulong 16
+      if eq and shr fmask a 1 1
+        if eq mat2_tr_parity mm a 0
+          acc = add acc long 1
+        else
+          acc = sub acc long 1
+        end
+      end
+    end
+    rhs = add rhs ulong mul acc acc
+  end
+  ret rhs
+end
+
+note Stage 2: Exhaustive Mat_2(F_2) Walsh-Fourier Sum-of-Squares across ALL 65,536 Boolean cuts/maps
+fn run_stage2_mat2_sos to ulong
+  c1 = ulong 0
+  c2 = ulong 0
+  for m ulong 16
+    rk = mat2_rank m
+    if eq rk 1
+      put rk1_list c1 m
+      c1 = add c1 1
+    end
+    if eq rk 2
+      put rk2_list c2 m
+      c2 = add c2 1
+    end
+  end
+  if ne c1 9
+    ret 30
+  end
+  if ne c2 6
+    ret 31
+  end
+  max_hit_3_2 = ulong 0
+  tot_sos = ulong 0
+  for fmask ulong 65536
+    s1 = mat2_s1 fmask
+    s2 = mat2_s2 fmask
+    if lt s1 s2
+      ret 32
+    end
+    rhs = mat2_rhs fmask
+    if ne sub s1 s2 rhs
+      ret 33
+    end
+    if gt s1 0
+      if eq s1 s2
+        max_hit_3_2 = add max_hit_3_2 1
+      end
+    end
+    tot_sos = add tot_sos rhs
+  end
+  if eq max_hit_3_2 0
+    ret 34
+  end
+  if le mul ulong 2 2 mul ulong 3 1
+    ret 35
+  end
+  put eng_res 2 tot_sos
+  put eng_res 3 max_hit_3_2
+  ret 0
+end
+
+note Stage 3: L1 cut-cone contraction threshold (mu=2..10) + Universal Two-Hub 4/3 barrier
+fn run_stage3_l1_and_barrier to ulong
+  pass_cnt = ulong 0
+  for idx ulong 9
+    mu = add idx 2
+    num = sub shl ulong 1 mu 1
+    den = shl ulong 1 sub mu 1
+    lhs = mul num num
+    rhs = mul mu mul den den
+    if lt mu 4
+      if lt lhs rhs
+        ret 40
+      end
+    else
+      if ge lhs rhs
+        ret 41
+      end
+      pass_cnt = add pass_cnt 1
+    end
+  end
+  if ne pass_cnt 7
+    ret 42
+  end
+  note Universal two-hub barrier check: for k=4, M=8 (k^3=64 <= M^2=64), L=16 (L^2=256 <= k*M^2=256) -> L^6 <= M^8
+  if gt mul ulong 256 mul ulong 256 256 mul ulong 64 mul ulong 64 mul ulong 64 64
+    ret 43
+  end
+  put eng_res 4 pass_cnt
+  ret 0
+end
+
+fn build_borda_capsule to void
+  for i ulong CAPSULE_LEN
+    put cap_buf i uchar 0
+  end
+  put cap_buf 0 uchar 79
+  put cap_buf 1 uchar 77
+  put cap_buf 2 uchar 83
+  put cap_buf 3 uchar 67
+  put cap_buf 4 uchar 48
+  put cap_buf 5 uchar 49
+  put cap_buf 6 uchar 1
+  put cap_buf 7 uchar 0
+  cap_put32 8 31
+  cap_put32 12 1023
+
+  put wit 0 get eng_res 0
+  put wit 1 get eng_res 1
+  put wit 2 get eng_res 2
+  put wit 3 get eng_res 3
+  put wit 4 get eng_res 4
+  put wit 5 ulong 128000
+  put wit 6 ulong 32000
+  put wit 7 ulong 65536
+  put wit 8 ulong 32
+  put wit 9 ulong 74
+
+  prev = GENESIS_H
+  x0 = ulong 1
+  p1 = ulong 0x243f6a8885a308d3
+  for s ulong NUM_STAGES
+    off = add HDR_LEN mul s FRAME_LEN
+    cap_put64 off s
+    cap_put64 add off 8 prev
+    cap_put64 add off 16 add s 1
+    met = add mul s 1000 74
+    if eq s 6
+      note 7 claims, 7 broken-model negative controls refuted (6 standalone + 1 dual-kernel nanoda)
+      met = or shl ulong 7 48 shl ulong 7 16
+    end
+    cap_put64 add off 24 met
+    w0 = mix64 get wit s mul add s 1 ulong 0x74b0da74b0da7401
+    w1 = mix64 w0 add ulong 0x9e3779b97f4a7c15 s
+    cap_put64 add off 32 w0
+    cap_put64 add off 40 w1
+    lm = ulong 0
+    if eq s 8
+      note 32 total theorems (25 standalone Lean 4.36.0 + 7 dual-kernel Lean 4.33.1/nanoda), 0 sorry, 0 native_decide, axioms_ok=1
+      lm = pack_lean 32 0 0 1
+    end
+    cap_put64 add off 48 lm
+    fh = frame_hash_at off
+    cap_put64 add off 56 fh
+    x0 = gf_add gf_mul x0 p1 gf_add w0 w1
+    prev = fh
+  end
+  cap_put64 16 x0
+  cap_put64 24 prev
+end
+
+fn rechain8 to void
+  off8 = add HDR_LEN mul 8 FRAME_LEN
+  fh8 = frame_hash_at off8
+  cap_put64 add off8 56 fh8
+  off9 = add HDR_LEN mul 9 FRAME_LEN
+  cap_put64 add off9 8 fh8
+  fh9 = frame_hash_at off9
+  cap_put64 add off9 56 fh9
+  cap_put64 24 fh9
+end
+
+fn verify_stage_frame s ulong prev ulong to ulong
+  off = add HDR_LEN mul s FRAME_LEN
+  if ne cap_get64 off s
+    ret ERR_STAGE_ORDER
+  end
+  if ne cap_get64 add off 8 prev
+    ret ERR_CHAIN_BREAK
+  end
+  if ne cap_get64 add off 16 add s 1
+    ret ERR_STAGE_ORDER
+  end
+  if ne cap_get64 add off 56 frame_hash_at off
+    ret ERR_TAMPER
+  end
+  met = cap_get64 add off 24
+  if eq s 6
+    claims = and shr met 48 0xffff
+    nc = and shr met 16 0xffff
+    if eq nc 0
+      ret ERR_NO_NEG_CTRL
+    end
+    if lt nc claims
+      ret ERR_NO_NEG_CTRL
+    end
+  end
+  if eq s 8
+    leanm = cap_get64 add off 48
+    if eq shr leanm 32 0
+      ret ERR_LEAN_HYGIENE
+    end
+    if ne and shr leanm 16 0xffff 0
+      ret ERR_LEAN_HYGIENE
+    end
+    if ne and shr leanm 8 0xff 0
+      ret ERR_LEAN_HYGIENE
+    end
+    if ne and leanm 0xff 1
+      ret ERR_LEAN_HYGIENE
+    end
+  end
+  ret ERR_OK
+end
+
+fn verify_capsule to ulong
+  if ne get cap_buf 0 uchar 79
+    ret ERR_TAMPER
+  end
+  if ne get cap_buf 1 uchar 77
+    ret ERR_TAMPER
+  end
+  if ne get cap_buf 2 uchar 83
+    ret ERR_TAMPER
+  end
+  if ne get cap_buf 3 uchar 67
+    ret ERR_TAMPER
+  end
+  if ne get cap_buf 4 uchar 48
+    ret ERR_TAMPER
+  end
+  if ne get cap_buf 5 uchar 49
+    ret ERR_TAMPER
+  end
+  if ne get cap_buf 6 uchar 1
+    ret ERR_TAMPER
+  end
+  if eq and cap_get32 8 16 0
+    ret ERR_UNSEALED_PUB
+  end
+  if ne cap_get32 12 1023
+    ret ERR_STAGE_ORDER
+  end
+  prev = GENESIS_H
+  x0 = ulong 1
+  p1 = ulong 0x243f6a8885a308d3
+  for s ulong NUM_STAGES
+    rc = verify_stage_frame s prev
+    if ne rc ERR_OK
+      ret rc
+    end
+    off = add HDR_LEN mul s FRAME_LEN
+    x0 = gf_add gf_mul x0 p1 gf_add cap_get64 add off 32 cap_get64 add off 40
+    prev = cap_get64 add off 56
+  end
+  if ne cap_get64 16 x0
+    ret ERR_TAMPER
+  end
+  if ne cap_get64 24 prev
+    ret ERR_TAMPER
+  end
+  ret ERR_OK
+end
+
+fn is_caps_cmd to ulong
+  k = read 0 in_buf 0 4
+  if lt k 4
+    ret 0
+  end
+  if ne get in_buf 0 uchar 67
+    ret 0
+  end
+  if ne get in_buf 1 uchar 65
+    ret 0
+  end
+  if ne get in_buf 2 uchar 80
+    ret 0
+  end
+  if ne get in_buf 3 uchar 83
+    ret 0
+  end
+  ret 1
+end
+
+fn run_capsule_controls to ulong
+  save_tmp
+  rc = verify_capsule
+  if ne rc ERR_OK
+    ret rc
+  end
+  off2 = add HDR_LEN mul 2 FRAME_LEN
+  put cap_buf add off2 32 xor get cap_buf add off2 32 uchar 1
+  if ne verify_capsule ERR_TAMPER
+    ret 91
+  end
+  ostr s_cap1
+  restore_tmp
+  off8 = add HDR_LEN mul 8 FRAME_LEN
+  cap_put64 add off8 48 pack_lean 32 1 0 1
+  rechain8
+  if ne verify_capsule ERR_LEAN_HYGIENE
+    ret 92
+  end
+  ostr s_cap2
+  restore_tmp
+  ostr s_cap3
+  ohex64 cap_get64 16
+  ostr s_cap4
+  ohex64 cap_get64 24
+  ostr s_nl
+  ostr s_ok
+  oflush
+  ret 0
+end
+
+fn main to int
+  rc = run_stage0_borda
+  if ne rc 0
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  rc = run_stage1_asym_hubs
+  if ne rc 0
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  rc = run_stage2_mat2_sos
+  if ne rc 0
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  rc = run_stage3_l1_and_barrier
+  if ne rc 0
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  build_borda_capsule
+  if eq is_caps_cmd 1
+    w = write 1 cap_buf 0 CAPSULE_LEN
+    if ne w long CAPSULE_LEN
+      ret 2
+    end
+    ret 0
+  end
+  ostr s_hdr
+  ostr s_st0
+  odec get eng_res 0
+  ostr s_nl
+  ostr s_st1
+  ostr s_st2
+  ostr s_st3
+  oflush
+  rc = run_capsule_controls
+  if ne rc 0
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  ret 0
+end

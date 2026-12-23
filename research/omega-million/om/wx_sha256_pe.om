@@ -1,0 +1,515 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/wx_sha256_pe.om: Pure OM-2 W^X Zero-Data-RAM ARMv8-Crypto SHA-256 & HMAC-SHA256 PE Engine
+note   - Emits sealed W^X RX AArch64 kernels (SHA256H/SHA256H2/SHA256SU0/SHA256SU1) into memfd+mapnew(RW) -> wxseal (RX)
+note   - Inline RX literal pool via PC-relative LDR Qt for baked hm_ih/hm_oh/K[0..63] (zero data-RAM key reads!)
+note   - Strictly preserves all callee-saved registers (X19..X30, V8..V15); uses only caller-saved V0..V7, V16..V18, X0..X2, X9
+note   - Supports live zero-downtime key-rotation hot-swap (slot 0 <-> slot 1, maps_rwx_count=0)
+note   - Automatic pure-OM-2 fallback on non-ARMv8-Crypto hosts (e.g., x86_64)
+
+global g_wxsh_code        uint 512
+global g_wxsh_nwords      ulong 1
+global g_wxsh_slot_h      long 4
+global g_wxsh_slot_state  ulong 4
+global g_wxsh_slot_seal   ulong 4
+global g_wxsh_slot_bytes  ulong 4
+global g_wxsh_active      ulong 1
+global g_wxsh_hmac_on     ulong 1
+global g_wxsh_blk_bytes   ulong 1
+global g_wxsh_blk_seal    ulong 1
+global g_wxsh_cpu_checked ulong 1
+global g_wxsh_has_sha2    ulong 1
+global g_wxsh_tmpbuf      uchar 16384
+
+text t_wxsh_cpuinfo "/proc/cpuinfo"
+text t_wxsh_maps    "/proc/self/maps"
+text t_wxsh_mfd_blk "omega_wx_sha256_blk"
+text t_wxsh_mfd_hm0 "omega_wx_hmac24_s0"
+text t_wxsh_mfd_hm1 "omega_wx_hmac24_s1"
+text t_wxsh_feat    "Features"
+text t_wxsh_sha2    " sha2"
+
+fn wxsh_mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn wxsh_match_at pos ulong pat view uchar * to bool
+  pl = len pat
+  for j ulong pl bound 16
+    if ne get g_wxsh_tmpbuf add pos j get pat j
+      ret false
+    end
+  end
+  ret true
+end
+
+note Detect ARMv8-Crypto SHA2 (Features ... sha2) via /proc/cpuinfo; returns 1 on ARM64+sha2, 0 otherwise
+fn wxsh_detect_sha2 to ulong
+  if ne get g_wxsh_cpu_checked 0 0
+    ret get g_wxsh_has_sha2 0
+  end
+  put g_wxsh_cpu_checked 0 1
+  put g_wxsh_has_sha2 0 0
+  fd = int fopen t_wxsh_cpuinfo 0 len t_wxsh_cpuinfo 0 0
+  if lt fd 0
+    ret 0
+  end
+  n = read fd g_wxsh_tmpbuf 0 16384
+  c0 = fclose fd
+  if le n 16
+    ret 0
+  end
+  un = ulong n
+  has_feat = ulong 0
+  has_sha2 = ulong 0
+  for i ulong sub un 10 bound 16384
+    if wxsh_match_at i t_wxsh_feat
+      has_feat = 1
+    end
+    if wxsh_match_at i t_wxsh_sha2
+      b5 = get g_wxsh_tmpbuf add i 5
+      if or eq b5 32 or eq b5 10 eq b5 9
+        has_sha2 = 1
+      end
+    end
+  end
+  if and eq has_feat 1 eq has_sha2 1
+    put g_wxsh_has_sha2 0 1
+    ret 1
+  end
+  ret 0
+end
+
+note Scan /proc/self/maps: returns (rwx_count << 32) | rx_found
+fn wxsh_check_maps to ulong
+  fd = int fopen t_wxsh_maps 0 len t_wxsh_maps 0 0
+  if lt fd 0
+    ret 0
+  end
+  n = read fd g_wxsh_tmpbuf 0 16384
+  c0 = fclose fd
+  if le n 4
+    ret 0
+  end
+  un = ulong n
+  rx_ok = ulong 0
+  rwx_cnt = ulong 0
+  for i ulong sub un 4 bound 16384
+    if eq get g_wxsh_tmpbuf i 114
+      c1 = get g_wxsh_tmpbuf add i 1
+      c2 = get g_wxsh_tmpbuf add i 2
+      c3 = get g_wxsh_tmpbuf add i 3
+      if and eq c2 120 eq c3 112
+        if eq c1 119
+          rwx_cnt = add rwx_cnt 1
+        end
+        if eq c1 45
+          rx_ok = 1
+        end
+      end
+    end
+  end
+  ret or shl rwx_cnt 32 rx_ok
+end
+
+note --- AArch64 / ARMv8-Crypto instruction emitters ---
+fn wxsh_emit w uint to void
+  idx = get g_wxsh_nwords 0
+  if lt idx 512
+    put g_wxsh_code idx w
+    put g_wxsh_nwords 0 add idx 1
+  end
+end
+
+fn wxsh_ins_ldr_q_lit rt ulong target_word ulong to uint
+  cur = get g_wxsh_nwords 0
+  delta = sub target_word cur
+  ret uint or or ulong 0x9c000000 shl and delta 524287 5 rt
+end
+
+fn wxsh_ins_ldr_q_uoff rt ulong rn ulong idx16 ulong to uint
+  ret uint or or or ulong 0x3dc00000 shl idx16 10 shl rn 5 rt
+end
+
+fn wxsh_ins_str_q_uoff rt ulong rn ulong idx16 ulong to uint
+  ret uint or or or ulong 0x3d800000 shl idx16 10 shl rn 5 rt
+end
+
+fn wxsh_ins_rev32_16b rd ulong rn ulong to uint
+  ret uint or or ulong 0x6e200800 shl rn 5 rd
+end
+
+fn wxsh_ins_mov_16b rd ulong rn ulong to uint
+  ret uint or or or ulong 0x4ea01c00 shl rn 16 shl rn 5 rd
+end
+
+fn wxsh_ins_add_4s rd ulong rn ulong rm ulong to uint
+  ret uint or or or ulong 0x4ea08400 shl rm 16 shl rn 5 rd
+end
+
+fn wxsh_ins_eor_16b rd ulong rn ulong rm ulong to uint
+  ret uint or or or ulong 0x6e201c00 shl rm 16 shl rn 5 rd
+end
+
+fn wxsh_ins_sha256h rd ulong rn ulong rm ulong to uint
+  ret uint or or or ulong 0x5e004000 shl rm 16 shl rn 5 rd
+end
+
+fn wxsh_ins_sha256h2 rd ulong rn ulong rm ulong to uint
+  ret uint or or or ulong 0x5e005000 shl rm 16 shl rn 5 rd
+end
+
+fn wxsh_ins_sha256su0 rd ulong rn ulong to uint
+  ret uint or or ulong 0x5e282800 shl rn 5 rd
+end
+
+fn wxsh_ins_sha256su1 rd ulong rn ulong rm ulong to uint
+  ret uint or or or ulong 0x5e006000 shl rm 16 shl rn 5 rd
+end
+
+fn wxsh_ins_ins_d0 rd ulong rn ulong to uint
+  ret uint or or ulong 0x4e081c00 shl rn 5 rd
+end
+
+fn wxsh_ins_ins_d1 rd ulong rn ulong to uint
+  ret uint or or ulong 0x4e181c00 shl rn 5 rd
+end
+
+fn wxsh_ins_umov_d0 rd ulong rn ulong to uint
+  ret uint or or ulong 0x4e083c00 shl rn 5 rd
+end
+
+fn wxsh_ins_movz_x rd ulong imm16 ulong to uint
+  ret uint or or ulong 0xd2800000 shl and imm16 65535 5 rd
+end
+
+note Emit 64 rounds of ARMv8-Crypto SHA-256 compression using V0..V1 (state), V4..V7 (W), V16..V18 (scratch)
+note k_pool_word is the word index in g_wxsh_code where K[0..63] starts (64 uint32 words)
+fn wxsh_emit_64rounds k_pool_word ulong to void
+  for g ulong 16
+    w0 = add 4 and g 3
+    kword = add k_pool_word mul g 4
+    wxsh_emit wxsh_ins_ldr_q_lit 18 kword
+    wxsh_emit wxsh_ins_add_4s 16 w0 18
+    wxsh_emit wxsh_ins_mov_16b 17 0
+    wxsh_emit wxsh_ins_sha256h 0 1 16
+    wxsh_emit wxsh_ins_sha256h2 1 17 16
+    if lt g 12
+      w1 = add 4 and add g 1 3
+      w2 = add 4 and add g 2 3
+      w3 = add 4 and add g 3 3
+      wxsh_emit wxsh_ins_sha256su0 w0 w1
+      wxsh_emit wxsh_ins_sha256su1 w0 w2 w3
+    end
+  end
+end
+
+note Build 1-block hardware SHA-256 compressor into g_wxsh_code:
+note   ABI: X0 = ptr to [H[0..7] as 8xLE uint32 (32B), BLK[0..63] as raw BE bytes (64B)]
+note   Updates H[0..7] in-place; returns 0 in X0.
+fn wxsh_build_blk_code to ulong
+  put g_wxsh_nwords 0 0
+  note Code is 122 words -> 16-byte aligned literal pool starts at word 124!
+  k_pool = ulong 124
+  note Load state H[0..7] into V0, V1 and save copies in V2, V3
+  wxsh_emit wxsh_ins_ldr_q_uoff 0 0 0
+  wxsh_emit wxsh_ins_ldr_q_uoff 1 0 1
+  wxsh_emit wxsh_ins_mov_16b 2 0
+  wxsh_emit wxsh_ins_mov_16b 3 1
+  note Load 64-byte message block from [X0+32..X0+95] and byte-swap 32-bit words
+  wxsh_emit wxsh_ins_ldr_q_uoff 4 0 2
+  wxsh_emit wxsh_ins_ldr_q_uoff 5 0 3
+  wxsh_emit wxsh_ins_ldr_q_uoff 6 0 4
+  wxsh_emit wxsh_ins_ldr_q_uoff 7 0 5
+  wxsh_emit wxsh_ins_rev32_16b 4 4
+  wxsh_emit wxsh_ins_rev32_16b 5 5
+  wxsh_emit wxsh_ins_rev32_16b 6 6
+  wxsh_emit wxsh_ins_rev32_16b 7 7
+  note 64 rounds (16*5 + 12*2 = 104 insns)
+  wxsh_emit_64rounds k_pool
+  note Accumulate H += H_init, store back to [X0+0..31], return 0
+  wxsh_emit wxsh_ins_add_4s 0 0 2
+  wxsh_emit wxsh_ins_add_4s 1 1 3
+  wxsh_emit wxsh_ins_str_q_uoff 0 0 0
+  wxsh_emit wxsh_ins_str_q_uoff 1 0 1
+  wxsh_emit wxsh_ins_movz_x 0 0
+  wxsh_emit uint 0xd65f03c0
+  note Pad to word 120 with NOP (0xD503201F)
+  while lt get g_wxsh_nwords 0 k_pool bound 16
+    wxsh_emit uint 0xd503201f
+  end
+  note Append K[0..63] inline RX literal pool
+  for i ulong 64
+    wxsh_emit get sh_k i
+  end
+  ret get g_wxsh_nwords 0
+end
+
+note Build zero-data-RAM 24-byte RFC 2104 HMAC-SHA256 kernel into g_wxsh_code:
+note   ABI: (X0=hdr[0..7], X1=hdr[8..15], X2=hdr[16..23]) -> X0=64-bit LE HMAC-SHA256 tag
+note   Baked RX literal pool: hm_ih[0..7], hm_oh[0..7], K[0..63], inner/outer padding words
+fn wxsh_build_hmac24_code to ulong
+  put g_wxsh_nwords 0 0
+  note Code is <= 240 words; place 16-byte aligned RX literal pool at word 240:
+  note   [240..247] = hm_ih[0..7]
+  note   [248..255] = hm_oh[0..7]
+  note   [256..259] = inner W[12..15] = [0, 0, 0, 704]
+  note   [260..263] = outer W[8..11]  = [0x80000000, 0, 0, 0]
+  note   [264..267] = outer W[12..15] = [0, 0, 0, 768]
+  note   [268..331] = K[0..63]
+  p_ih  = ulong 240
+  p_oh  = ulong 248
+  p_iw3 = ulong 256
+  p_ow2 = ulong 260
+  p_ow3 = ulong 264
+  p_k   = ulong 268
+
+  note --- Inner block: state = hm_ih, msg = (X0, X1, X2, 0x80, 0..., bitlen=704) ---
+  wxsh_emit wxsh_ins_ldr_q_lit 0 p_ih
+  wxsh_emit wxsh_ins_ldr_q_lit 1 add p_ih 4
+  wxsh_emit wxsh_ins_mov_16b 2 0
+  wxsh_emit wxsh_ins_mov_16b 3 1
+
+  wxsh_emit wxsh_ins_ins_d0 4 0
+  wxsh_emit wxsh_ins_ins_d1 4 1
+  wxsh_emit wxsh_ins_rev32_16b 4 4
+
+  wxsh_emit wxsh_ins_ins_d0 5 2
+  wxsh_emit wxsh_ins_movz_x 9 128
+  wxsh_emit wxsh_ins_ins_d1 5 9
+  wxsh_emit wxsh_ins_rev32_16b 5 5
+
+  wxsh_emit wxsh_ins_eor_16b 6 6 6
+  wxsh_emit wxsh_ins_ldr_q_lit 7 p_iw3
+
+  wxsh_emit_64rounds p_k
+  wxsh_emit wxsh_ins_add_4s 0 0 2
+  wxsh_emit wxsh_ins_add_4s 1 1 3
+
+  note --- Outer block: state = hm_oh, msg = (inner_digest[0..7], 0x80000000, 0..., bitlen=768) ---
+  wxsh_emit wxsh_ins_mov_16b 4 0
+  wxsh_emit wxsh_ins_mov_16b 5 1
+  wxsh_emit wxsh_ins_ldr_q_lit 6 p_ow2
+  wxsh_emit wxsh_ins_ldr_q_lit 7 p_ow3
+
+  wxsh_emit wxsh_ins_ldr_q_lit 0 p_oh
+  wxsh_emit wxsh_ins_ldr_q_lit 1 add p_oh 4
+  wxsh_emit wxsh_ins_mov_16b 2 0
+  wxsh_emit wxsh_ins_mov_16b 3 1
+
+  wxsh_emit_64rounds p_k
+  wxsh_emit wxsh_ins_add_4s 0 0 2
+
+  note Extract first 8 bytes of outer digest as 64-bit LE tag in X0
+  wxsh_emit wxsh_ins_rev32_16b 0 0
+  wxsh_emit wxsh_ins_umov_d0 0 0
+  wxsh_emit uint 0xd65f03c0
+
+  note Pad to word 240 with NOP
+  while lt get g_wxsh_nwords 0 p_ih bound 32
+    wxsh_emit uint 0xd503201f
+  end
+  note Literal pool: hm_ih[0..7]
+  for i ulong 8
+    wxsh_emit get hm_ih i
+  end
+  note Literal pool: hm_oh[0..7]
+  for i ulong 8
+    wxsh_emit get hm_oh i
+  end
+  note inner W[12..15] = [0, 0, 0, 704]
+  wxsh_emit uint 0
+  wxsh_emit uint 0
+  wxsh_emit uint 0
+  wxsh_emit uint 704
+  note outer W[8..11] = [0x80000000, 0, 0, 0]
+  wxsh_emit uint 0x80000000
+  wxsh_emit uint 0
+  wxsh_emit uint 0
+  wxsh_emit uint 0
+  note outer W[12..15] = [0, 0, 0, 768]
+  wxsh_emit uint 0
+  wxsh_emit uint 0
+  wxsh_emit uint 0
+  wxsh_emit uint 768
+  note K[0..63]
+  for i ulong 64
+    wxsh_emit get sh_k i
+  end
+  ret get g_wxsh_nwords 0
+end
+
+note Emit & seal wx_sha256_blk into RX memory and wire it into sha256_hmac.om (g_sh_wx_on=1).
+note Returns 1 if hardware ARMv8-Crypto W^X kernel is active, 0 if pure-OM-2 fallback is used.
+fn wxsh_init_blk to ulong
+  sh_init
+  if eq wxsh_detect_sha2 0
+    put g_sh_wx_on 0 0
+    ret 0
+  end
+  if ne get g_sh_wx_on 0 0
+    ret 1
+  end
+  nwords = wxsh_build_blk_code
+  mfd = int memfd t_wxsh_mfd_blk 0 len t_wxsh_mfd_blk 0
+  if lt mfd 0
+    ret 0
+  end
+  if lt ftrunc mfd 4096 0
+    c0 = fclose mfd
+    ret 0
+  end
+  h = mapnew mfd 0 4096 3 1
+  c1 = fclose mfd
+  if le h 0
+    ret 0
+  end
+  sval = ulong 0x4f4d575853480001
+  for i ulong nwords bound 512
+    w = mapset h mul i 4 4 ulong get g_wxsh_code i
+    sval = wxsh_mix64 sval ulong get g_wxsh_code i
+  end
+  sr = wxseal h 4096
+  if ne sr 0
+    ret 0
+  end
+  put g_sh_wx_h 0 h
+  put g_sh_wx_on 0 1
+  put g_wxsh_blk_bytes 0 mul nwords 4
+  put g_wxsh_blk_seal 0 sval
+  ret 1
+end
+
+note Stage wx_hmac24 into slot (0 or 1) in RW state (state=1, NOT yet sealed) for negative-control testing or sealing.
+note Returns seal value on success, 0 on failure.
+fn wxsh_stage_hmac24_slot slot ulong to ulong
+  sh_init
+  old_h = get g_wxsh_slot_h slot
+  if gt old_h 0
+    dr = mapdrop old_h
+    put g_wxsh_slot_h slot 0
+  end
+  nwords = wxsh_build_hmac24_code
+  mfd = int 0
+  if eq slot 0
+    mfd = int memfd t_wxsh_mfd_hm0 0 len t_wxsh_mfd_hm0 0
+  else
+    mfd = int memfd t_wxsh_mfd_hm1 0 len t_wxsh_mfd_hm1 0
+  end
+  if lt mfd 0
+    ret 0
+  end
+  if lt ftrunc mfd 4096 0
+    c0 = fclose mfd
+    ret 0
+  end
+  h = mapnew mfd 0 4096 3 1
+  c1 = fclose mfd
+  if le h 0
+    ret 0
+  end
+  sval = ulong 0x4f4d5758484d0001
+  sval = wxsh_mix64 sval slot
+  for i ulong nwords bound 512
+    w = mapset h mul i 4 4 ulong get g_wxsh_code i
+    sval = wxsh_mix64 sval ulong get g_wxsh_code i
+  end
+  put g_wxsh_slot_h slot h
+  put g_wxsh_slot_state slot 1
+  put g_wxsh_slot_seal slot sval
+  put g_wxsh_slot_bytes slot mul nwords 4
+  ret sval
+end
+
+note Seal staged slot (RW -> RX via wxseal) and transition state 1 -> 2. Returns 1 on success, 0 on error.
+fn wxsh_seal_hmac24_slot slot ulong to ulong
+  if ne get g_wxsh_slot_state slot 1
+    ret 0
+  end
+  h = get g_wxsh_slot_h slot
+  sr = wxseal h 4096
+  if ne sr 0
+    ret 0
+  end
+  put g_wxsh_slot_state slot 2
+  ret 1
+end
+
+note Initialize hardware wx_hmac24 in slot 0 from current hm_ih/hm_oh (call hmac_set_key first!).
+note Returns 1 if hardware W^X kernel is active, 0 if pure-OM-2 fallback is used.
+fn wxsh_init_hmac24 to ulong
+  sh_init
+  if eq wxsh_detect_sha2 0
+    put g_wxsh_hmac_on 0 0
+    ret 0
+  end
+  sval = wxsh_stage_hmac24_slot 0
+  if eq sval 0
+    put g_wxsh_hmac_on 0 0
+    ret 0
+  end
+  if eq wxsh_seal_hmac24_slot 0 0
+    put g_wxsh_hmac_on 0 0
+    ret 0
+  end
+  put g_wxsh_active 0 0
+  put g_wxsh_hmac_on 0 1
+  ret 1
+end
+
+note Live zero-downtime key-rotation hot-swap (slot 0 <-> slot 1, maps_rwx_count=0):
+note   Caller populates hm_key/hm_klen, then calls wxsh_rotate_key.
+note   Stages & seals new RX kernel in standby slot, flips active slot atomically, retires old slot (state=3).
+fn wxsh_rotate_key to ulong
+  hmac_set_key
+  if eq wxsh_detect_sha2 0
+    put g_wxsh_hmac_on 0 0
+    ret 0
+  end
+  old_s = get g_wxsh_active 0
+  new_s = sub 1 and old_s 1
+  sval = wxsh_stage_hmac24_slot new_s
+  if eq sval 0
+    ret 0
+  end
+  if eq wxsh_seal_hmac24_slot new_s 0
+    ret 0
+  end
+  put g_wxsh_active 0 new_s
+  put g_wxsh_hmac_on 0 1
+  put g_wxsh_slot_state old_s 3
+  ret 1
+end
+
+note Strict W^X slot executor with fail-closed state & seal gates (rc=88 unsealed, rc=89 tampered seal)
+fn wxsh_exec_slot slot ulong expected_seal ulong a0 ulong a1 ulong a2 ulong to ulong
+  if ne get g_wxsh_slot_state slot 2
+    ret 0xffffffffffffff58
+  end
+  if ne get g_wxsh_slot_seal slot expected_seal
+    ret 0xffffffffffffff59
+  end
+  ret wxcall get g_wxsh_slot_h slot a0 a1 a2
+end
+
+note Compute 64-bit LE RFC 2104 HMAC-SHA256 tag over 24-byte header (a0, a1, a2) using active W^X kernel or pure-OM-2 fallback
+fn wxsh_hmac24_exec a0 ulong a1 ulong a2 ulong to ulong
+  if ne get g_wxsh_hmac_on 0 0
+    s = get g_wxsh_active 0
+    ret wxsh_exec_slot s get g_wxsh_slot_seal s a0 a1 a2
+  end
+  for i ulong 8
+    put hm_msg i uchar and shr a0 mul i 8 255
+    put hm_msg add 8 i uchar and shr a1 mul i 8 255
+    put hm_msg add 16 i uchar and shr a2 mul i 8 255
+  end
+  put hm_mlen 0 24
+  hmac_run
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get hm_mac i mul i 8
+  end
+  ret v
+end

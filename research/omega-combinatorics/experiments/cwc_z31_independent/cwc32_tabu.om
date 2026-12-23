@@ -1,0 +1,817 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/cwc_z31_independent/cwc32_tabu.om
+note Pure Seeded OM-2 Exact-Delta O(nn)-per-255-neighbors Tabu + Breakout Local Search
+note for A(32, 12, 15). Zero prior codeword lists, patches, or external seeds.
+note Maintains exact M x M pairwise distance matrix dist[i][j] (L2-resident) and scans
+note ALL 255 1-bit swaps of conflicted words using only the ~30..45 near neighbors (d <= 12).
+note Supports:
+note   - Witness continuation (load M words, append best low-conflict word, climb M -> M+1 -> ...)
+note   - Pure-from-scratch random initialization at target M (in_witness = "RANDOM")
+note Usage: cwc32_tabu <in_witness_or_RANDOM> <seed> <start_or_target_M> <max_steps> <tabu_base> <out_witness>
+
+const MAX_M   ulong 768
+const DIST_SZ ulong 589824
+const TABU_SZ ulong 24576
+const MAX_W   ulong 256
+
+global g_seed0  ulong 1
+global g_rng    ulong 1
+global g_t0     long  1
+global g_m      ulong 1
+global g_target ulong 1
+global g_maxstp ulong 1
+global g_tbase  ulong 1
+global g_steps  ulong 1
+global g_best_m ulong 1
+
+global pop16    uchar 65536
+global debruijn ulong 64
+global num_dig  ulong 32
+global argbuf   uchar 256
+global inpath   uchar 256
+global inplen   ulong 1
+global outpath  uchar 256
+global outplen  ulong 1
+global rbuf     uchar 131072
+global wbuf     uchar 131072
+global wpos     ulong 1
+global obuf     uchar 8192
+global opos     ulong 1
+
+global cw       uint  768
+global best_cw  uint  768
+global dist     uchar 589824
+global node_e   uint  768
+global total_e  ulong 1
+global conf_lst uint  768
+global conf_n   ulong 1
+global near_lst uint  768
+global near_n   ulong 1
+
+note Delta penalty grid [32 * 32] (shifted by +1024 to stay unsigned) for all (p, q) swaps
+global dgrid    uint  1024
+note Tabu tenure per (word i, bit b): tabu_until[i * 32 + b]
+global tabu_u   ulong 24576
+note Lists of bit positions (0..31) for fast subset loops
+global b_a      uchar 32
+global b_b      uchar 32
+global b_c      uchar 32
+global b_d      uchar 32
+global pos1     uchar 32
+global pos0     uchar 32
+
+note Best move return registers and scan params
+global mv_ok    ulong 1
+global mv_i     ulong 1
+global mv_p     ulong 1
+global mv_q     ulong 1
+global mv_de    long  1
+global mv_ties  ulong 1
+global sc_step  ulong 1
+global sc_cure  ulong 1
+global sc_mine  ulong 1
+
+text s_hit   "TABU_HIT M="
+text s_stp   " steps="
+text s_seed  " seed="
+text s_ms    " ms="
+text s_prog  "TABU_PROG M="
+text s_mine  " min_E="
+text s_cure  " cur_E="
+text s_cn    " conf="
+text s_fin   "FINAL_TABU best_M="
+text s_nl    "\n"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 8000
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put num_dig d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get num_dig d
+  end
+end
+
+fn wput c uchar to void
+  p = get wpos 0
+  if lt p 131000
+    put wbuf p c
+    put wpos 0 add p 1
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  if le ulong argcnt idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  v = ulong 0
+  for i ulong ulong nr bound 64
+    ch = ulong get argbuf i
+    if ge ch 48
+      if le ch 57
+        v = add mul v 10 sub ch 48
+      end
+    end
+  end
+  ret v
+end
+
+fn read_path_arg idx ulong is_out ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx argbuf 0 250
+  if le nr 0
+    ret 0
+  end
+  for i ulong ulong nr bound 256
+    if eq is_out 1
+      put outpath i get argbuf i
+    else
+      put inpath i get argbuf i
+    end
+  end
+  ret ulong nr
+end
+
+fn init_pop16 to void
+  put pop16 0 uchar 0
+  for i ulong 65536 bound 65537
+    if gt i 0
+      put pop16 i uchar add ulong get pop16 shr i 1 and i 1
+    end
+  end
+end
+
+fn init_debruijn to void
+  magic = ulong 0x03f79d71b4cb0a89
+  for i ulong 64 bound 65
+    idx = shr mul shl ulong 1 i magic 58
+    put debruijn idx i
+  end
+end
+
+fn popcnt32 x ulong to ulong
+  ret add ulong get pop16 and x 65535 ulong get pop16 and shr x 16 65535
+end
+
+fn ctz64 x ulong to ulong
+  lsb = and x sub 0 x
+  idx = shr mul lsb ulong 0x03f79d71b4cb0a89 58
+  ret get debruijn idx
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 ulong 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 ulong 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 ulong 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn rand_wt15 to ulong
+  w = ulong 0
+  c = ulong 0
+  while lt c 15 bound 256
+    b = and rng_next 31
+    bit = shl ulong 1 b
+    if eq and w bit 0
+      w = or w bit
+      c = add c 1
+    end
+  end
+  ret w
+end
+
+fn is_random_arg to ulong
+  if ne get inplen 0 6
+    ret 0
+  end
+  if ne ulong get inpath 0 82
+    ret 0
+  end
+  if ne ulong get inpath 1 65
+    ret 0
+  end
+  ret 1
+end
+
+fn load_witness to ulong
+  pl = get inplen 0
+  if eq pl 0
+    ret 1
+  end
+  fd = int fopen inpath 0 pl 0 0
+  if lt fd 0
+    ret 2
+  end
+  nr = read fd rbuf 0 131072
+  sc = fclose fd
+  if le nr 0
+    ret 3
+  end
+  m = ulong 0
+  cur = ulong 0
+  bc = ulong 0
+  for i ulong ulong nr bound 131073
+    ch = ulong get rbuf i
+    if eq ch 10
+      if eq bc 32
+        if eq popcnt32 cur 15
+          if lt m MAX_M
+            put cw m uint cur
+            m = add m 1
+          end
+        end
+      end
+      cur = ulong 0
+      bc = ulong 0
+    else
+      if eq ch 48
+        cur = shl cur 1
+        bc = add bc 1
+      else
+        if eq ch 49
+          cur = or shl cur 1 1
+          bc = add bc 1
+        end
+      end
+    end
+  end
+  put g_m 0 m
+  ret 0
+end
+
+fn write_word_32 w ulong to void
+  for b ulong 32 bound 33
+    bit = and shr w sub 31 b 1
+    wput uchar add 48 bit
+  end
+  wput uchar 10
+end
+
+fn write_best_witness to void
+  pl = get outplen 0
+  if eq pl 0
+    ret
+  end
+  put wpos 0 0
+  bm = get g_best_m 0
+  for i ulong bm bound 769
+    write_word_32 ulong get best_cw i
+  end
+  fd = int fopen outpath 0 pl 577 420
+  if ge fd 0
+    nw = write fd wbuf 0 get wpos 0
+    sc = fclose fd
+  end
+end
+
+fn verify_and_save to ulong
+  m = get g_m 0
+  for i ulong m bound 769
+    wi = ulong get cw i
+    if ne popcnt32 wi 15
+      ret 0
+    end
+    j = add i 1
+    while lt j m bound 769
+      if lt popcnt32 xor wi ulong get cw j 12
+        ret 0
+      end
+      j = add j 1
+    end
+  end
+  put g_best_m 0 m
+  for i ulong m bound 769
+    put best_cw i get cw i
+  end
+  write_best_witness
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ostr s_hit
+  odec m
+  ostr s_stp
+  odec get g_steps 0
+  ostr s_seed
+  odec get g_seed0 0
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+  ret 1
+end
+
+fn pair_pen_d d ulong to ulong
+  if lt d 12
+    ret shr sub 12 d 1
+  end
+  ret 0
+end
+
+fn rebuild_dist_and_energy to void
+  m = get g_m 0
+  for i ulong m bound 769
+    put node_e i uint 0
+    put dist add mul i MAX_M i uchar 0
+  end
+  tot = ulong 0
+  for i ulong m bound 769
+    wi = ulong get cw i
+    row_i = mul i MAX_M
+    j = add i 1
+    while lt j m bound 769
+      d = popcnt32 xor wi ulong get cw j
+      put dist add row_i j uchar d
+      put dist add mul j MAX_M i uchar d
+      if lt d 12
+        p = shr sub 12 d 1
+        put node_e i uint add ulong get node_e i p
+        put node_e j uint add ulong get node_e j p
+        tot = add tot p
+      end
+      j = add j 1
+    end
+  end
+  put total_e 0 tot
+end
+
+fn clear_tabu to void
+  for k ulong TABU_SZ bound 24577
+    put tabu_u k 0
+  end
+end
+
+fn build_conf_list to ulong
+  m = get g_m 0
+  cn = ulong 0
+  for i ulong m bound 769
+    if gt ulong get node_e i 0
+      put conf_lst cn uint i
+      cn = add cn 1
+    end
+  end
+  put conf_n 0 cn
+  ret cn
+end
+
+fn extract_bits_into mask ulong which ulong to ulong
+  n = ulong 0
+  x = mask
+  while ne x 0 bound 33
+    b = ctz64 x
+    x = and x sub x 1
+    if eq which 0
+      put b_a n uchar b
+    else
+      if eq which 1
+        put b_b n uchar b
+      else
+        if eq which 2
+          put b_c n uchar b
+        else
+          put b_d n uchar b
+        end
+      end
+    end
+    n = add n 1
+  end
+  ret n
+end
+
+fn add_grid_rect na ulong nb ulong to void
+  for ia ulong na bound 33
+    pa = shl ulong get b_a ia 5
+    for ib ulong nb bound 33
+      idx = add pa ulong get b_b ib
+      put dgrid idx uint add ulong get dgrid idx 1
+    end
+  end
+end
+
+fn sub_grid_rect_cd nc ulong nd ulong to void
+  for ic ulong nc bound 33
+    pc = shl ulong get b_c ic 5
+    for id ulong nd bound 33
+      idx = add pc ulong get b_d id
+      put dgrid idx uint sub ulong get dgrid idx 1
+    end
+  end
+end
+
+fn accum_word_deltas wi ulong wj ulong d ulong to void
+  note d <= 12: d_new = d-2 (+1 pen) on (wi & ~wj) x (~wi & wj)
+  m_a = and wi xor wj ulong 0xffffffff
+  m_b = and xor wi ulong 0xffffffff wj
+  na = extract_bits_into m_a 0
+  nb = extract_bits_into m_b 1
+  add_grid_rect na nb
+  if le d 10
+    note d <= 10: d_new = d+2 (-1 pen) on (wi & wj) x (~wi & ~wj)
+    m_c = and wi wj
+    m_d = and xor wi ulong 0xffffffff xor wj ulong 0xffffffff
+    nc = extract_bits_into m_c 2
+    nd = extract_bits_into m_d 3
+    sub_grid_rect_cd nc nd
+  end
+end
+
+fn fill_pos10 wi ulong to void
+  n1 = ulong 0
+  n0 = ulong 0
+  for b ulong 32 bound 33
+    if ne and shr wi b 1 0
+      put pos1 n1 uchar b
+      n1 = add n1 1
+    else
+      put pos0 n0 uchar b
+      n0 = add n0 1
+    end
+  end
+end
+
+fn clear_dgrid_for_wi wi ulong to void
+  fill_pos10 wi
+  for i1 ulong 15 bound 16
+    p = shl ulong get pos1 i1 5
+    for i0 ulong 17 bound 18
+      q = ulong get pos0 i0
+      put dgrid add p q uint 1024
+    end
+  end
+end
+
+fn consider_swap_cand i ulong p ulong q ulong de long to void
+  tb = mul i 32
+  st = get sc_step 0
+  is_tabu = ulong 0
+  if gt get tabu_u add tb p st
+    is_tabu = ulong 1
+  else
+    if gt get tabu_u add tb q st
+      is_tabu = ulong 1
+    end
+  end
+  if eq is_tabu 1
+    if lt add long get sc_cure 0 de long get sc_mine 0
+      is_tabu = ulong 0
+    end
+  end
+  if ne is_tabu 0
+    ret
+  end
+  if eq get mv_ok 0 0
+    put mv_ok 0 1
+    put mv_i 0 i
+    put mv_p 0 p
+    put mv_q 0 q
+    put mv_de 0 de
+    put mv_ties 0 1
+    ret
+  end
+  bde = get mv_de 0
+  if lt de bde
+    put mv_i 0 i
+    put mv_p 0 p
+    put mv_q 0 q
+    put mv_de 0 de
+    put mv_ties 0 1
+    ret
+  end
+  if eq de bde
+    nt = add get mv_ties 0 1
+    put mv_ties 0 nt
+    if eq rem rng_next nt 0
+      put mv_i 0 i
+      put mv_p 0 p
+      put mv_q 0 q
+    end
+  end
+end
+
+fn accum_near_for_word i ulong to void
+  wi = ulong get cw i
+  clear_dgrid_for_wi wi
+  m = get g_m 0
+  row_i = mul i MAX_M
+  for j ulong m bound 769
+    if ne j i
+      d = ulong get dist add row_i j
+      if le d 12
+        accum_word_deltas wi ulong get cw j d
+      end
+    end
+  end
+end
+
+fn scan_best_swap_for_word i ulong step ulong cur_e ulong min_e ulong to void
+  put sc_step 0 step
+  put sc_cure 0 cur_e
+  put sc_mine 0 min_e
+  accum_near_for_word i
+  for i1 ulong 15 bound 16
+    p = ulong get pos1 i1
+    p32 = shl p 5
+    for i0 ulong 17 bound 18
+      q = ulong get pos0 i0
+      de = sub long ulong get dgrid add p32 q long 1024
+      consider_swap_cand i p q de
+    end
+  end
+end
+
+fn apply_pen_diff i ulong j ulong po ulong pn ulong to void
+  if eq po pn
+    ret
+  end
+  if gt pn po
+    df = sub pn po
+    put node_e i uint add ulong get node_e i df
+    put node_e j uint add ulong get node_e j df
+    put total_e 0 add get total_e 0 df
+  else
+    df = sub po pn
+    put node_e i uint sub ulong get node_e i df
+    put node_e j uint sub ulong get node_e j df
+    put total_e 0 sub get total_e 0 df
+  end
+end
+
+fn update_pair_dist i ulong j ulong p ulong q ulong to void
+  wj = ulong get cw j
+  bp = and shr wj p 1
+  bq = and shr wj q 1
+  if eq bp bq
+    ret
+  end
+  idx_ij = add mul i MAX_M j
+  d_old = ulong get dist idx_ij
+  d_new = d_old
+  if eq bp 1
+    d_new = add d_old 2
+  else
+    d_new = sub d_old 2
+  end
+  put dist idx_ij uchar d_new
+  put dist add mul j MAX_M i uchar d_new
+  apply_pen_diff i j pair_pen_d d_old pair_pen_d d_new
+end
+
+fn apply_swap_move i ulong p ulong q ulong to void
+  wi = ulong get cw i
+  nw = xor xor wi shl ulong 1 p shl ulong 1 q
+  put cw i uint nw
+  m = get g_m 0
+  for j ulong m bound 769
+    if ne j i
+      update_pair_dist i j p q
+    end
+  end
+end
+
+fn append_best_word_to_m to void
+  m = get g_m 0
+  best_w = rand_wt15
+  best_p = ulong 999999
+  for t ulong 50000 bound 50001
+    w = rand_wt15
+    pe = ulong 0
+    for j ulong m bound 769
+      d = popcnt32 xor w ulong get cw j
+      if lt d 12
+        pe = add pe shr sub 12 d 1
+        if ge pe best_p
+          break
+        end
+      end
+    end
+    if lt pe best_p
+      best_p = pe
+      best_w = w
+      if le best_p 1
+        break
+      end
+    end
+  end
+  put cw m uint best_w
+  put g_m 0 add m 1
+  rebuild_dist_and_energy
+  clear_tabu
+end
+
+fn random_perturb_k k ulong to void
+  m = get g_m 0
+  for t ulong k bound 65
+    i = rem rng_next m
+    wi = ulong get cw i
+    p = ulong 0
+    for tr ulong 64 bound 65
+      b = and rng_next 31
+      if ne and shr wi b 1 0
+        p = b
+        break
+      end
+    end
+    q = ulong 0
+    for tr ulong 64 bound 65
+      b = and rng_next 31
+      if eq and shr wi b 1 0
+        q = b
+        break
+      end
+    end
+    apply_swap_move i p q
+  end
+end
+
+fn tabu_one_step s ulong cur_e ulong min_e ulong to void
+  cn = build_conf_list
+  if eq cn 0
+    ret
+  end
+  put mv_ok 0 0
+  put mv_de 0 long 999999
+  put mv_ties 0 0
+  scan_n = cn
+  if gt scan_n 16
+    scan_n = ulong 16
+  end
+  for k ulong scan_n bound 17
+    ci = ulong 0
+    if le cn 16
+      ci = ulong get conf_lst k
+    else
+      ci = ulong get conf_lst rem rng_next cn
+    end
+    scan_best_swap_for_word ci s cur_e min_e
+  end
+  if eq get mv_ok 0 0
+    ci = ulong get conf_lst rem rng_next cn
+    fill_pos10 ulong get cw ci
+    rp = rem rng_next 15
+    rq = rem rng_next 17
+    apply_swap_move ci ulong get pos1 rp ulong get pos0 rq
+    ret
+  end
+  mi = get mv_i 0
+  mp = get mv_p 0
+  mq = get mv_q 0
+  apply_swap_move mi mp mq
+  tbase = get g_tbase 0
+  ten = add tbase rem rng_next add tbase 5
+  tb = mul mi 32
+  put tabu_u add tb mp add s ten
+  put tabu_u add tb mq add s ten
+end
+
+fn run_tabu_at_current_m max_s ulong to ulong
+  min_e = get total_e 0
+  stag = ulong 0
+  for s ulong max_s bound 50000001
+    cur_e = get total_e 0
+    if eq cur_e 0
+      ret 1
+    end
+    tabu_one_step s cur_e min_e
+    put g_steps 0 add get g_steps 0 1
+    new_e = get total_e 0
+    if lt new_e min_e
+      min_e = new_e
+      stag = ulong 0
+      if eq min_e 0
+        ret 1
+      end
+    else
+      stag = add stag 1
+      if ge stag 60000
+        pk = add 3 rem rng_next 6
+        random_perturb_k pk
+        clear_tabu
+        stag = ulong 0
+      end
+    end
+    if eq rem add s 1 50000 0
+      ostr s_prog
+      odec get g_m 0
+      ostr s_mine
+      odec min_e
+      ostr s_cure
+      odec get total_e 0
+      ostr s_cn
+      odec get conf_n 0
+      ostr s_stp
+      odec get g_steps 0
+      ostr s_nl
+      oflush
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  init_pop16
+  init_debruijn
+  put g_t0 0 monons
+  put inplen 0 read_path_arg 1 0
+  put g_seed0 0 parse_u64_arg 2 20280001
+  put g_rng 0 get g_seed0 0
+  put g_target 0 parse_u64_arg 3 660
+  put g_maxstp 0 parse_u64_arg 4 2000000
+  put g_tbase 0 parse_u64_arg 5 12
+  put outplen 0 read_path_arg 6 1
+  put g_steps 0 0
+  put g_best_m 0 0
+
+  if eq is_random_arg 1
+    m0 = get g_target 0
+    if gt m0 MAX_M
+      m0 = MAX_M
+    end
+    for i ulong m0 bound 769
+      put cw i uint rand_wt15
+    end
+    put g_m 0 m0
+    rebuild_dist_and_energy
+    clear_tabu
+    ok = run_tabu_at_current_m get g_maxstp 0
+    if eq ok 1
+      sv = verify_and_save
+      while lt get g_m 0 680 bound 64
+        append_best_word_to_m
+        ok2 = run_tabu_at_current_m get g_maxstp 0
+        if eq ok2 0
+          break
+        end
+        sv2 = verify_and_save
+      end
+    end
+  else
+    rc = load_witness
+    if ne rc 0
+      ret int rc
+    end
+    sv0 = verify_and_save
+    while lt get g_m 0 get g_target 0 bound 64
+      append_best_word_to_m
+      ok = run_tabu_at_current_m get g_maxstp 0
+      if eq ok 0
+        break
+      end
+      sv = verify_and_save
+    end
+  end
+
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ostr s_fin
+  odec get g_best_m 0
+  ostr s_stp
+  odec get g_steps 0
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+  ret 0
+end

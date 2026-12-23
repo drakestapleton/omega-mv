@@ -1,0 +1,678 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omsci_hec9_contraction_prover.om -- Pure Seeded OM-2 Sparse-Domain AC-3 + MRV + Hypercube-Edge
+note Contraction-Map Prover for N<=10 (including N=9, 10-party) Holographic Entropy Cone inequalities!
+note Supports m<=17 (MAX_ROWS=131072), n<=28 (14+14 split dist_b), MAX_POOL=33554432.
+note Zero C, zero GCC, zero CUDA, zero Python runtime dependency.
+note
+note Reads binary candidate spec from stdin (fd 0):
+note   Header (3 x u64 = 24 bytes): N (<= 10), m (<= 17), n (<= 28)
+note   LHS (m x 2 x u64): mask_i, alpha_i
+note   RHS (n x 2 x u64): mask_j, beta_j
+note   Optional seed (1 x u64): node_limit (default 5000000 if EOF)
+note Writes text summary to stdout (fd 1) and, if SOLVED, writes raw u32 map[0..2^m-1] to fd 3.
+
+const MAX_ROWS   ulong 131072
+const MAX_POOL   ulong 33554432
+const MAX_TRAIL  ulong 16777216
+const MAX_Q      ulong 131072
+const Q_MASK     ulong 131071
+
+global in_buf    uchar 8192
+global g_N       ulong 1
+global g_m       ulong 1
+global g_n       ulong 1
+global g_rows    ulong 1
+global g_nlo     ulong 1
+global g_nhi     ulong 1
+global g_lomask  ulong 1
+global g_limit   ulong 1
+
+global lhs_mask  ulong 32
+global lhs_wt    ulong 32
+global rhs_mask  ulong 32
+global rhs_wt    ulong 32
+
+global bx        ulong 16
+global by        ulong 16
+
+global dist_a    ulong 131072
+global dist_blo  ulong 16384
+global dist_bhi  ulong 16384
+
+global dom_val0  uint  16777216
+global dom_val1  uint  16777216
+global dom_off   uint  131072
+global dom_len   uint  131072
+global dom_cap   uint  131072
+global pool_ptr  ulong 1
+
+global fixed     uchar 131072
+global fmap      uint  131072
+
+global sl_cur    long  16
+global dfs_y     ulong 32
+global dfs_st    ulong 32
+global gen_x     ulong 1
+global gen_cap   ulong 1
+global gen_over  ulong 1
+
+global tr_x      uint  16777216
+global tr_oldlen uint  16777216
+global tr_sp     ulong 1
+
+global q_buf     uint  131072
+global q_in      uchar 131072
+global q_head    ulong 1
+global q_tail    ulong 1
+
+global stk_x     uint  131072
+global stk_idx   uint  131072
+global stk_tr    uint  131072
+global stk_sp    ulong 1
+
+global nodes     ulong 1
+global obuf      uchar 16384
+global olen      ulong 1
+
+text s_ok   "CONTRACTION_PROVER: SOLVED m="
+text s_n    " n="
+text s_nd   " nodes="
+text s_ed   " edges_ok="
+text s_fail "CONTRACTION_PROVER: UNSAT_OR_LIMIT m="
+text s_ov   "CONTRACTION_PROVER: POOL_OVERFLOW x="
+text s_nl   "\n"
+
+fn oflush to void
+  k = get olen 0
+  if gt k 0
+    w = write 1 obuf 0 k
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  k = get olen 0
+  if ge k 16000
+    oflush
+    k = get olen 0
+  end
+  put obuf k c
+  put olen 0 add k 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  cur = v
+  d = ulong 10000000000000000000
+  st = ulong 0
+  while gt d 0 bound 24
+    q = div cur d
+    cur = rem cur d
+    if or gt q 0 eq st 1
+      oput uchar add q 48
+      st = 1
+    end
+    d = div d 10
+  end
+end
+
+fn rd_u64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8
+    b = ulong get in_buf add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn dom_get idx ulong to uint
+  if lt idx 16777216
+    ret get dom_val0 idx
+  end
+  ret get dom_val1 sub idx 16777216
+end
+
+fn dom_put idx ulong v uint to void
+  if lt idx 16777216
+    put dom_val0 idx v
+  else
+    put dom_val1 sub idx 16777216 v
+  end
+end
+
+fn dist_b_fast y1 ulong y2 ulong to ulong
+  d = xor y1 y2
+  lo = and d get g_lomask 0
+  hi = shr d get g_nlo 0
+  ret add get dist_blo lo get dist_bhi hi
+end
+
+fn prep_dist_a to void
+  m = get g_m 0
+  rows = shl ulong 1 m
+  put g_rows 0 rows
+  for x ulong rows bound 131072
+    da = ulong 0
+    for i1 ulong m bound 18
+      if ne and shr x i1 1 0
+        da = add da get lhs_wt i1
+      end
+    end
+    put dist_a x da
+  end
+end
+
+fn prep_dist_b to void
+  n = get g_n 0
+  nlo = n
+  if gt nlo 14
+    nlo = ulong 14
+  end
+  nhi = sub n nlo
+  put g_nlo 0 nlo
+  put g_nhi 0 nhi
+  put g_lomask 0 sub shl ulong 1 nlo 1
+  nlo_sz = shl ulong 1 nlo
+  for y1 ulong nlo_sz bound 16384
+    db1 = ulong 0
+    for j1 ulong nlo bound 14
+      if ne and shr y1 j1 1 0
+        db1 = add db1 get rhs_wt j1
+      end
+    end
+    put dist_blo y1 db1
+  end
+  nhi_sz = shl ulong 1 nhi
+  for y2 ulong nhi_sz bound 16384
+    db2 = ulong 0
+    for j2 ulong nhi bound 14
+      if ne and shr y2 j2 1 0
+        db2 = add db2 get rhs_wt add nlo j2
+      end
+    end
+    put dist_bhi y2 db2
+  end
+end
+
+fn prep_bounds to void
+  m = get g_m 0
+  n = get g_n 0
+  np = get g_N 0
+  put bx 0 0
+  put by 0 0
+  for p ulong np bound 12
+    pbit = shl ulong 1 p
+    mx = ulong 0
+    for i2 ulong m bound 18
+      if ne and get lhs_mask i2 pbit 0
+        mx = or mx shl ulong 1 i2
+      end
+    end
+    my = ulong 0
+    for j3 ulong n bound 28
+      if ne and get rhs_mask j3 pbit 0
+        my = or my shl ulong 1 j3
+      end
+    end
+    put bx add p 1 mx
+    put by add p 1 my
+  end
+end
+
+fn prep_tables to void
+  prep_dist_a
+  prep_dist_b
+  prep_bounds
+end
+
+fn sl_can_step d ulong st ulong nb ulong to ulong
+  w = long get rhs_wt d
+  for r ulong nb bound 12
+    if ne and shr get by r d 1 st
+      if lt get sl_cur r w
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn sl_sub_step d ulong st ulong nb ulong to void
+  w = long get rhs_wt d
+  for r ulong nb bound 12
+    if ne and shr get by r d 1 st
+      put sl_cur r sub get sl_cur r w
+    end
+  end
+end
+
+fn sl_add_step d ulong st ulong nb ulong to void
+  w = long get rhs_wt d
+  for r ulong nb bound 12
+    if ne and shr get by r d 1 st
+      put sl_cur r add get sl_cur r w
+    end
+  end
+end
+
+fn gen_init_bound x ulong nb ulong to ulong
+  for r0 ulong nb bound 12
+    put sl_cur r0 long get dist_a xor x get bx r0
+  end
+  off = get pool_ptr 0
+  put dom_off x uint off
+  for r1 ulong nb bound 12
+    if eq x get bx r1
+      if ge off MAX_POOL
+        put gen_over 0 1
+        ret 2
+      end
+      dom_put off uint get by r1
+      put pool_ptr 0 add off 1
+      put dom_len x uint 1
+      put dom_cap x uint 1
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn gen_domain_for_x x ulong to ulong
+  nb = add get g_N 0 1
+  bstat = gen_init_bound x nb
+  if eq bstat 1
+    ret 1
+  end
+  if eq bstat 2
+    ret 0
+  end
+  n = get g_n 0
+  off = get pool_ptr 0
+  cnt = ulong 0
+  put dfs_y 0 0
+  put dfs_st 0 0
+  d = ulong 0
+  while true bound 20000000
+    st = get dfs_st d
+    if eq st 2
+      if eq d 0
+        break
+      end
+      d = sub d 1
+      sl_add_step d sub get dfs_st d 1 nb
+      continue
+    end
+    put dfs_st d add st 1
+    if eq sl_can_step d st nb 1
+      sl_sub_step d st nb
+      ny = or get dfs_y d shl st d
+      if eq add d 1 n
+        p = add off cnt
+        if ge p MAX_POOL
+          put gen_over 0 1
+          ret 0
+        end
+        dom_put p uint ny
+        cnt = add cnt 1
+        sl_add_step d st nb
+      else
+        d = add d 1
+        put dfs_y d ny
+        put dfs_st d 0
+      end
+    end
+  end
+  put pool_ptr 0 add off cnt
+  put dom_len x uint cnt
+  put dom_cap x uint cnt
+  ret cnt
+end
+
+fn q_push x ulong to void
+  if eq get q_in x uchar 0
+    put q_in x uchar 1
+    tl = get q_tail 0
+    put q_buf tl uint x
+    put q_tail 0 and add tl 1 Q_MASK
+  end
+end
+
+fn q_pop to ulong
+  hd = get q_head 0
+  x = ulong get q_buf hd
+  put q_head 0 and add hd 1 Q_MASK
+  put q_in x uchar 0
+  ret x
+end
+
+fn q_empty to ulong
+  if eq get q_head 0 get q_tail 0
+    ret 1
+  end
+  ret 0
+end
+
+fn record_shrink x ulong old_l ulong to ulong
+  sp = get tr_sp 0
+  if ge sp MAX_TRAIL
+    ret 0
+  end
+  put tr_x sp uint x
+  put tr_oldlen sp uint old_l
+  put tr_sp 0 add sp 1
+  ret 1
+end
+
+fn restore_trail target ulong to void
+  sp = get tr_sp 0
+  while gt sp target bound 16777216
+    sp = sub sp 1
+    vx = ulong get tr_x sp
+    ol = get tr_oldlen sp
+    put dom_len vx ol
+    put fixed vx uchar 0
+  end
+  put tr_sp 0 target
+  while eq q_empty 0 bound 131072
+    z = q_pop
+  end
+end
+
+fn has_support yv ulong u_off ulong u_len ulong alpha ulong to ulong
+  for j ulong u_len bound 131072
+    yu = ulong dom_get add u_off j
+    if le dist_b_fast yv yu alpha
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn swap_out_cand v_off ulong k ulong last ulong to void
+  a = dom_get add v_off k
+  b = dom_get add v_off last
+  dom_put add v_off last a
+  dom_put add v_off k b
+end
+
+fn revise_edge v ulong u ulong alpha ulong to ulong
+  u_off = ulong get dom_off u
+  u_len = ulong get dom_len u
+  if eq u_len 0
+    ret 0
+  end
+  v_off = ulong get dom_off v
+  v_len = ulong get dom_len v
+  new_len = v_len
+  k = ulong 0
+  saved = ulong 0
+  while lt k new_len bound 131072
+    yv = ulong dom_get add v_off k
+    if eq has_support yv u_off u_len alpha 0
+      if eq saved 0
+        if eq record_shrink v v_len 0
+          ret 0
+        end
+        saved = 1
+      end
+      new_len = sub new_len 1
+      swap_out_cand v_off k new_len
+    else
+      k = add k 1
+    end
+  end
+  if lt new_len v_len
+    put dom_len v uint new_len
+    if eq new_len 0
+      ret 0
+    end
+    q_push v
+  end
+  ret 1
+end
+
+fn ac3_propagate to ulong
+  m = get g_m 0
+  while eq q_empty 0 bound 10000000
+    u = q_pop
+    for i ulong m bound 18
+      v = xor u shl ulong 1 i
+      alpha = get lhs_wt i
+      if eq revise_edge v u alpha 0
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn pick_mrv to ulong
+  rows = get g_rows 0
+  best_x = ulong 9999999
+  best_c = ulong 9999999
+  for x ulong rows bound 131072
+    c = ulong get dom_len x
+    if gt c 1
+      if lt c best_c
+        best_c = c
+        best_x = x
+        if eq c 2
+          ret best_x
+        end
+      end
+    end
+  end
+  ret best_x
+end
+
+fn assign_single x ulong idx ulong to ulong
+  off = ulong get dom_off x
+  ol = ulong get dom_len x
+  if ge idx ol
+    ret 0
+  end
+  if eq record_shrink x ol 0
+    ret 0
+  end
+  chosen = dom_get add off idx
+  first = dom_get off
+  dom_put off chosen
+  dom_put add off idx first
+  put dom_len x uint 1
+  q_push x
+  ret ac3_propagate
+end
+
+fn verify_all_edges to ulong
+  rows = get g_rows 0
+  m = get g_m 0
+  N = get g_N 0
+  nb = add N 1
+  for x0 ulong rows bound 131072
+    if ne ulong get dom_len x0 1
+      ret 0
+    end
+    put fmap x0 dom_get ulong get dom_off x0
+  end
+  for r ulong nb bound 12
+    if ne ulong get fmap get bx r get by r
+      ret 0
+    end
+  end
+  ok_edges = ulong 0
+  for x1 ulong rows bound 131072
+    yx = ulong get fmap x1
+    for i ulong m bound 18
+      x2 = xor x1 shl ulong 1 i
+      if gt x2 x1
+        y2 = ulong get fmap x2
+        if gt dist_b_fast yx y2 get lhs_wt i
+          ret 0
+        end
+        ok_edges = add ok_edges 1
+      end
+    end
+  end
+  ret ok_edges
+end
+
+fn solve_csp to ulong
+  rows = get g_rows 0
+  put pool_ptr 0 0
+  put tr_sp 0 0
+  put q_head 0 0
+  put q_tail 0 0
+  put gen_over 0 0
+  for x0 ulong rows bound 131072
+    put q_in x0 uchar 0
+    put fixed x0 uchar 0
+    c = gen_domain_for_x x0
+    if eq get gen_over 0 1
+      ostr s_ov
+      odec x0
+      ostr s_nl
+      oflush
+      ret 0
+    end
+    if eq c 0
+      ret 0
+    end
+  end
+  for x1 ulong rows bound 131072
+    q_push x1
+  end
+  if eq ac3_propagate 0
+    ret 0
+  end
+  put stk_sp 0 0
+  put nodes 0 0
+  cur_x = pick_mrv
+  cur_idx = ulong 0
+  lim = get g_limit 0
+  while lt get nodes 0 lim bound 50000000
+    if eq cur_x 9999999
+      ret 1
+    end
+    clen = ulong get dom_len cur_x
+    if lt cur_idx clen
+      put nodes 0 add get nodes 0 1
+      sp = get stk_sp 0
+      put stk_x sp uint cur_x
+      put stk_idx sp uint cur_idx
+      put stk_tr sp uint get tr_sp 0
+      put stk_sp 0 add sp 1
+      if eq assign_single cur_x cur_idx 1
+        cur_x = pick_mrv
+        cur_idx = ulong 0
+      else
+        sp = sub get stk_sp 0 1
+        put stk_sp 0 sp
+        restore_trail ulong get stk_tr sp
+        cur_idx = add cur_idx 1
+      end
+    else
+      sp = get stk_sp 0
+      if eq sp 0
+        ret 0
+      end
+      sp = sub sp 1
+      put stk_sp 0 sp
+      cur_x = ulong get stk_x sp
+      cur_idx = add ulong get stk_idx sp 1
+      restore_trail ulong get stk_tr sp
+    end
+  end
+  ret 0
+end
+
+fn write_map_fd3 to void
+  rows = get g_rows 0
+  pos = ulong 0
+  while lt pos rows bound 131072
+    chunk = sub rows pos
+    if gt chunk 1024
+      chunk = ulong 1024
+    end
+    for k ulong chunk bound 1024
+      v = ulong get fmap add pos k
+      bo = mul k 4
+      put obuf bo uchar and v 255
+      put obuf add bo 1 uchar and shr v 8 255
+      put obuf add bo 2 uchar and shr v 16 255
+      put obuf add bo 3 uchar and shr v 24 255
+    end
+    w = write 3 obuf 0 mul chunk 4
+    pos = add pos chunk
+  end
+end
+
+fn main to int
+  nr = read 0 in_buf 0 8192
+  if lt nr long 24
+    ret 2
+  end
+  N = rd_u64 0
+  m = rd_u64 8
+  n = rd_u64 16
+  if or gt N 10 or gt m 17 gt n 28
+    ret 3
+  end
+  put g_N 0 N
+  put g_m 0 m
+  put g_n 0 n
+  off = ulong 24
+  for i ulong m bound 18
+    put lhs_mask i rd_u64 off
+    put lhs_wt i rd_u64 add off 8
+    off = add off 16
+  end
+  for j ulong n bound 28
+    put rhs_mask j rd_u64 off
+    put rhs_wt j rd_u64 add off 8
+    off = add off 16
+  end
+  if ge ulong nr add off 8
+    put g_limit 0 rd_u64 off
+  else
+    put g_limit 0 5000000
+  end
+
+  prep_tables
+  ok = solve_csp
+  if eq ok 1
+    ed = verify_all_edges
+    if gt ed 0
+      ostr s_ok
+      odec m
+      ostr s_n
+      odec n
+      ostr s_nd
+      odec get nodes 0
+      ostr s_ed
+      odec ed
+      ostr s_nl
+      oflush
+      write_map_fd3
+      ret 0
+    end
+  end
+  ostr s_fail
+  odec m
+  ostr s_n
+  odec n
+  ostr s_nd
+  odec get nodes 0
+  ostr s_nl
+  oflush
+  ret 1
+end

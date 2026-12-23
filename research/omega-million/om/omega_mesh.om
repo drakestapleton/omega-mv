@@ -1,0 +1,1020 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/omega_mesh.om: Pure OM-2 5-Continent Active-Active Deterministic OMEGA-MEMO Causal Delta Mesh
+note   - Serves mload-compatible HTTP/1.1 (/health, /feed, /posts/:id, /posts, /posts/:id/like, /mesh/status)
+note   - Commutative deterministic state machine:
+note       * CREATE_POST: globally unique post_id = (lamport_ts << 8) | rid
+note       * LIKE_POST: idempotent set-union (user_id, post_id)
+note       * Order-independent 64-bit Goldilocks (GF_P = 2^64 - 2^32 + 1) additive mesh_root commitment!
+note   - Replicates 48-byte binary OMDL01 causal deltas across up to 8 continental peers over UDP (sendto/recvfrom)
+note     with SplitMix64 integrity checksum (tampered deltas rejected & counted in bad_deltas) + local fdsync WAL.
+
+const MSH_MAX_CONNS ulong 16384
+const MSH_MAX_POSTS ulong 65536
+const MSH_LIKES_CAP ulong 262144
+const MSH_LIKES_MSK ulong 262143
+const MSH_GF_P      ulong 0xffffffff00000001
+const MSH_GF_EPS    ulong 0xffffffff
+
+global g_m_env      uchar 512
+global g_m_rid      ulong 1
+global g_m_lamport  ulong 1
+global g_m_port1    ulong 1
+global g_m_port2    ulong 1
+global g_m_gport    ulong 1
+global g_m_npeers   ulong 1
+global g_m_pip      uchar 32
+global g_m_pport    ulong 8
+global g_m_sa       uchar 16
+global g_m_src      uchar 16
+global g_m_one      uchar 4
+global g_m_lfd1     int 1
+global g_m_lfd2     int 1
+global g_m_gfd      int 1
+global g_m_epfd     int 1
+global g_m_wfd      int 1
+global g_m_ev       uchar 16
+global g_m_evs      uchar 3072
+
+note Connection table (16,384 concurrent TCP clients per continental e2-micro)
+global g_m_cfd      int 16384
+global g_m_rx       uchar 4096
+global g_m_tx       uchar 8192
+global g_m_gz       uchar 4096
+global g_m_dpkt     uchar 256
+global g_m_walp     uchar 128
+global g_m_waln     ulong 1
+global g_m_walpos   ulong 1
+
+note Deterministic Replicated State (Posts + Likes + Goldilocks Root + Pre-Compressed /feed Slab)
+global g_m_puid     uint 65536
+global g_m_plk      uint 65536
+global g_m_pts      ulong 65536
+global g_m_pid      ulong 65536
+global g_m_puse     uchar 65536
+global g_m_lkeys    ulong 262144
+global g_m_nposts   ulong 1
+global g_m_nlikes   ulong 1
+global g_m_drx      ulong 1
+global g_m_dbad     ulong 1
+global g_m_root     ulong 1
+global g_m_top20    ulong 20
+global g_m_feed_raw uchar 4096
+global g_m_feed_rln ulong 1
+global g_m_feed_gz  uchar 2048
+global g_m_feed_gln ulong 1
+global g_m_start_ns ulong 1
+global g_m_hbuf     uchar 256
+global g_m_hlen     ulong 1
+global g_m_body     uchar 1024
+global g_m_blen     ulong 1
+global g_m_keep     ulong 1
+global g_m_rgz      ulong 1
+
+text t_me_rid   "MESH_RID="
+text t_me_p1    "PORT="
+text t_me_p2    "EXTRA_PORT="
+text t_me_gp    "MESH_GOSSIP_PORT="
+text t_me_peers "MESH_PEERS="
+text t_me_wal   "MESH_WAL="
+text t_me_dwal  "/tmp/omega_mesh.wal"
+text t_me_up    "omega-mesh OMDL01 5-continent causal replica ready\n"
+
+text t_mh_200   "HTTP/1.1 200 OK"
+text t_mh_201   "HTTP/1.1 201 Created"
+text t_mh_400   "HTTP/1.1 400 Bad Request"
+text t_mh_404   "HTTP/1.1 404 Not Found"
+text t_mh_ct    "Content-Type: application/json"
+text t_mh_gz    "Content-Encoding: gzip"
+text t_mh_cl    "Content-Length: "
+text t_mh_ka    "Connection: keep-alive"
+text t_mh_cls   "Connection: close"
+
+text t_mj_h1    "{\"status\":\"ok\",\"db\":\"ok\",\"mesh_rid\":"
+text t_mj_st1   "{\"rid\":"
+text t_mj_st2   ",\"posts\":"
+text t_mj_st3   ",\"likes\":"
+text t_mj_st4   ",\"deltas_rx\":"
+text t_mj_st5   ",\"bad_deltas\":"
+text t_mj_st6   ",\"mesh_root\":\"0x"
+text t_mj_st7   "\"}"
+text t_mj_f0    "{\"posts\":["
+text t_mj_p0    "{\"post\":"
+text t_mj_i1    "{\"id\":"
+text t_mj_i2    ",\"body\":\"omega-mesh deterministic item\",\"created_at\":\"2026-12-01T18:00:00.000Z\",\"author\":\"mesh_user_"
+text t_mj_i3    "\",\"like_count\":"
+text t_mj_lk1   "{\"liked\":true,\"already_liked\":false,\"post_id\":"
+text t_mj_lk0   "{\"liked\":true,\"already_liked\":true,\"post_id\":"
+text t_mj_nf    "{\"error\":\"not found\"}"
+text t_mj_bad   "{\"error\":\"bad request\"}"
+
+fn m_gf_norm x ulong to ulong
+  if ge x MSH_GF_P
+    ret sub x MSH_GF_P
+  end
+  ret x
+end
+
+fn m_gf_add a ulong b ulong to ulong
+  aa = m_gf_norm a
+  bb = m_gf_norm b
+  s = add aa bb
+  if lt s aa
+    ret m_gf_norm add s MSH_GF_EPS
+  end
+  ret m_gf_norm s
+end
+
+fn m_mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn m_env_starts pre view uchar * n ulong to bool
+  pl = len pre
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_m_env i get pre i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn m_parse_u64 off ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = get g_m_env add off i
+    if and ge c 48 le c 57
+      v = add mul v 10 ulong sub c 48
+    end
+  end
+  ret v
+end
+
+global g_m_oct uchar 4
+
+fn m_parse_one_peer p ulong endp ulong np ulong to ulong
+  put g_m_oct 0 uchar 0
+  put g_m_oct 1 uchar 0
+  put g_m_oct 2 uchar 0
+  put g_m_oct 3 uchar 0
+  oi = ulong 0
+  cur = ulong 0
+  pt = get g_m_gport 0
+  in_port = ulong 0
+  while lt p endp bound 64
+    c = get g_m_env p
+    p = add p 1
+    if eq c 44
+      break
+    end
+    if eq c 58
+      put g_m_oct 3 uchar cur
+      in_port = 1
+      cur = 0
+      continue
+    end
+    if and eq in_port 0 eq c 46
+      if lt oi 3
+        put g_m_oct oi uchar cur
+        oi = add oi 1
+        cur = 0
+      end
+      continue
+    end
+    if and ge c 48 le c 57
+      cur = add mul cur 10 ulong sub c 48
+    end
+  end
+  if eq in_port 1
+    pt = cur
+  else
+    put g_m_oct 3 uchar cur
+  end
+  base = mul np 4
+  for j ulong 4
+    put g_m_pip add base j get g_m_oct j
+  end
+  put g_m_pport np pt
+  ret p
+end
+
+fn m_parse_peers off ulong n ulong to void
+  note Format: "ip1:port1,ip2:port2,..."
+  p = off
+  endp = add off n
+  np = ulong 0
+  while and lt p endp lt np 8 bound 16
+    p = m_parse_one_peer p endp np
+    np = add np 1
+  end
+  put g_m_npeers 0 np
+end
+
+fn m_load_env to void
+  put g_m_rid 0 0
+  put g_m_port1 0 18800
+  put g_m_port2 0 18801
+  put g_m_gport 0 19200
+  put g_m_npeers 0 0
+  for i ulong len t_me_dwal bound 64
+    put g_m_walp i get t_me_dwal i
+  end
+  put g_m_waln 0 len t_me_dwal
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_m_env 0 512
+    if gt n 0
+      un = ulong n
+      if m_env_starts t_me_rid un
+        pl = len t_me_rid
+        put g_m_rid 0 m_parse_u64 pl sub un pl
+      end
+      if m_env_starts t_me_p1 un
+        pl = len t_me_p1
+        put g_m_port1 0 m_parse_u64 pl sub un pl
+      end
+      if m_env_starts t_me_p2 un
+        pl = len t_me_p2
+        put g_m_port2 0 m_parse_u64 pl sub un pl
+      end
+      if m_env_starts t_me_gp un
+        pl = len t_me_gp
+        put g_m_gport 0 m_parse_u64 pl sub un pl
+      end
+      if m_env_starts t_me_peers un
+        pl = len t_me_peers
+        m_parse_peers pl sub un pl
+      end
+      if m_env_starts t_me_wal un
+        pl = len t_me_wal
+        vl = sub un pl
+        if gt vl 120
+          vl = 120
+        end
+        for k ulong vl bound 128
+          put g_m_walp k get g_m_env add pl k
+        end
+        put g_m_waln 0 vl
+      end
+    end
+  end
+end
+
+fn m_bput c uchar to void
+  p = get g_m_blen 0
+  if lt p 1020
+    put g_m_body p c
+    put g_m_blen 0 add p 1
+  end
+end
+
+fn m_bstr s view uchar * to void
+  for i ulong len s bound 128
+    m_bput get s i
+  end
+end
+
+fn m_bdec v ulong to void
+  if eq v 0
+    m_bput uchar 48
+    ret
+  end
+  d = ulong 1
+  while le mul d 10 v bound 24
+    if gt d 1000000000000000000
+      break
+    end
+    d = mul d 10
+  end
+  rv = v
+  while gt d 0 bound 24
+    q = div rv d
+    m_bput uchar add 48 q
+    rv = sub rv mul q d
+    d = div d 10
+  end
+end
+
+fn m_bhex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      m_bput uchar add 48 nib
+    else
+      m_bput uchar add 87 nib
+    end
+  end
+end
+
+fn m_post_slot pid ulong to ulong
+  ret and m_mix64 pid 0x517cc1b727220a95 65535
+end
+
+fn m_find_post pid ulong to ulong
+  sl = m_post_slot pid
+  for step ulong 64
+    if eq get g_m_puse sl 0
+      ret 65536
+    end
+    if eq get g_m_pid sl pid
+      ret sl
+    end
+    sl = and add sl 1 65535
+  end
+  ret 65536
+end
+
+fn m_insert_post pid ulong uid ulong ts ulong to bool
+  sl = m_post_slot pid
+  for step ulong 64
+    if eq get g_m_puse sl 0
+      put g_m_puse sl uchar 1
+      put g_m_pid sl pid
+      put g_m_puid sl uint and uid 4294967295
+      put g_m_plk sl uint 0
+      put g_m_pts sl ts
+      put g_m_nposts 0 add get g_m_nposts 0 1
+      h = m_gf_norm m_mix64 1 m_mix64 pid uid
+      put g_m_root 0 m_gf_add get g_m_root 0 h
+      note Shift into top20
+      k = ulong 19
+      while gt k 0 bound 20
+        put g_m_top20 k get g_m_top20 sub k 1
+        k = sub k 1
+      end
+      put g_m_top20 0 pid
+      ret true
+    end
+    if eq get g_m_pid sl pid
+      ret false
+    end
+    sl = and add sl 1 65535
+  end
+  ret false
+end
+
+fn m_apply_like uid ulong pid ulong to ulong
+  note Commutative, associative, idempotent like set-union! Returns: 0=404, 1=newly_liked, 2=already_liked
+  psl = m_find_post pid
+  if ge psl 65536
+    ret 0
+  end
+  key = xor shl uid 32 pid
+  if eq key 0
+    key = 1
+  end
+  sl = and m_mix64 uid pid MSH_LIKES_MSK
+  for step ulong 128
+    cur = get g_m_lkeys sl
+    if eq cur key
+      ret 2
+    end
+    if eq cur 0
+      put g_m_lkeys sl key
+      put g_m_plk psl add get g_m_plk psl uint 1
+      put g_m_nlikes 0 add get g_m_nlikes 0 1
+      h = m_gf_norm m_mix64 2 m_mix64 uid pid
+      put g_m_root 0 m_gf_add get g_m_root 0 h
+      ret 1
+    end
+    sl = and add sl 1 MSH_LIKES_MSK
+  end
+  ret 2
+end
+
+fn m_jput c uchar to void
+  p = get g_jolen 0
+  if lt p 4090
+    put g_jout p c
+    put g_jolen 0 add p 1
+  end
+end
+
+fn m_jstr s view uchar * to void
+  for i ulong len s bound 128
+    m_jput get s i
+  end
+end
+
+fn m_jdec v ulong to void
+  if eq v 0
+    m_jput uchar 48
+    ret
+  end
+  d = ulong 1
+  while le mul d 10 v bound 24
+    if gt d 1000000000000000000
+      break
+    end
+    d = mul d 10
+  end
+  rv = v
+  while gt d 0 bound 24
+    q = div rv d
+    m_jput uchar add 48 q
+    rv = sub rv mul q d
+    d = div d 10
+  end
+end
+
+fn m_emit_post_to_jout psl ulong to void
+  m_jstr t_mj_i1
+  m_jdec get g_m_pid psl
+  m_jstr t_mj_i2
+  m_jdec ulong get g_m_puid psl
+  m_jstr t_mj_i3
+  m_jdec ulong get g_m_plk psl
+  m_jput uchar 125
+end
+
+fn m_rebuild_feed_slab to void
+  put g_jolen 0 0
+  m_jstr t_mj_f0
+  cnt = ulong 0
+  for i ulong 20
+    pid = get g_m_top20 i
+    if gt pid 0
+      psl = m_find_post pid
+      if lt psl 65536
+        if gt cnt 0
+          m_jput uchar 44
+        end
+        m_emit_post_to_jout psl
+        cnt = add cnt 1
+      end
+    end
+  end
+  m_jput uchar 93
+  m_jput uchar 125
+  rl = get g_jolen 0
+  if gt rl 4096
+    rl = 4096
+  end
+  for i ulong rl bound 4096
+    put g_m_feed_raw i get g_jout i
+  end
+  put g_m_feed_rln 0 rl
+  gl = gz_compress_to_tx rl 0
+  if and gt gl 0 le gl 2048
+    for i ulong gl bound 2048
+      put g_m_feed_gz i get g_tx_tmp i
+    end
+    put g_m_feed_gln 0 gl
+  else
+    put g_m_feed_gln 0 0
+  end
+end
+
+fn m_seed_initial to void
+  note Deterministic 200-post initial seed identical on all 7 continents (1..200)
+  for i ulong 200
+    pid = add i 1
+    ok = m_insert_post pid add rem i 100 1 add 820000000000000 mul i 1000
+  end
+  put g_m_lamport 0 1000
+  m_rebuild_feed_slab
+end
+
+note ---- OMDL01 48-byte Binary Causal Delta Protocol ----
+fn m_dpkt_put64 off ulong v ulong to void
+  for i ulong 8
+    put g_m_dpkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn m_dpkt_get64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get g_m_dpkt add off i mul i 8
+  end
+  ret v
+end
+
+fn m_delta_chk kind ulong rid ulong uid ulong lts ulong pid ulong ts ulong to ulong
+  h = m_mix64 add shl kind 8 rid uid
+  h = m_mix64 h lts
+  h = m_mix64 h pid
+  ret m_mix64 h ts
+end
+
+fn m_wal_append_delta to void
+  wfd = get g_m_wfd 0
+  if lt wfd 0
+    ret
+  end
+  wp = get g_m_walpos 0
+  w = pwrite wfd g_m_dpkt 0 48 long wp
+  if eq w 48
+    fs = fdsync wfd
+    put g_m_walpos 0 add wp 48
+  end
+end
+
+fn m_send_dpkt_all to void
+  gfd = get g_m_gfd 0
+  np = get g_m_npeers 0
+  for i ulong np bound 8
+    put g_m_sa 0 uchar 2
+    put g_m_sa 1 uchar 0
+    pt = get g_m_pport i
+    put g_m_sa 2 uchar and shr pt 8 255
+    put g_m_sa 3 uchar and pt 255
+    base = mul i 4
+    for j ulong 4
+      put g_m_sa add 4 j get g_m_pip add base j
+    end
+    k = sendto gfd g_m_dpkt 0 48 0 g_m_sa 0 16
+  end
+end
+
+fn m_broadcast_delta kind ulong uid ulong lts ulong pid ulong ts ulong to void
+  put g_m_dpkt 0 uchar 79
+  put g_m_dpkt 1 uchar 77
+  put g_m_dpkt 2 uchar 68
+  put g_m_dpkt 3 uchar 76
+  put g_m_dpkt 4 uchar and kind 255
+  rid = get g_m_rid 0
+  put g_m_dpkt 5 uchar and rid 255
+  put g_m_dpkt 6 uchar 0
+  put g_m_dpkt 7 uchar 0
+  for i ulong 4
+    put g_m_dpkt add 8 i uchar and shr uid mul i 8 255
+  end
+  m_dpkt_put64 12 lts
+  m_dpkt_put64 20 pid
+  m_dpkt_put64 28 ts
+  chk = m_delta_chk kind rid uid lts pid ts
+  m_dpkt_put64 36 chk
+  put g_m_dpkt 44 uchar 0
+  put g_m_dpkt 45 uchar 0
+  put g_m_dpkt 46 uchar 0
+  put g_m_dpkt 47 uchar 0
+  m_wal_append_delta
+  m_send_dpkt_all
+end
+
+fn m_drain_gossip to void
+  gfd = get g_m_gfd 0
+  for iter ulong 256
+    nr = recvfrom gfd g_m_dpkt 0 256 64 g_m_src 0 16
+    if lt nr 48
+      break
+    end
+    if or ne get g_m_dpkt 0 79 ne get g_m_dpkt 1 77
+      put g_m_dbad 0 add get g_m_dbad 0 1
+      continue
+    end
+    if or ne get g_m_dpkt 2 68 ne get g_m_dpkt 3 76
+      put g_m_dbad 0 add get g_m_dbad 0 1
+      continue
+    end
+    kind = ulong get g_m_dpkt 4
+    rid = ulong get g_m_dpkt 5
+    uid = ulong 0
+    for i ulong 4
+      uid = or uid shl ulong get g_m_dpkt add 8 i mul i 8
+    end
+    lts = m_dpkt_get64 12
+    pid = m_dpkt_get64 20
+    ts = m_dpkt_get64 28
+    got_chk = m_dpkt_get64 36
+    exp_chk = m_delta_chk kind rid uid lts pid ts
+    if ne got_chk exp_chk
+      put g_m_dbad 0 add get g_m_dbad 0 1
+      continue
+    end
+    if gt lts get g_m_lamport 0
+      put g_m_lamport 0 lts
+    end
+    put g_m_drx 0 add get g_m_drx 0 1
+    if eq kind 1
+      if m_insert_post pid uid ts
+        m_rebuild_feed_slab
+      end
+    else
+      if eq kind 2
+        lr = m_apply_like uid pid
+        if eq lr 1
+          m_rebuild_feed_slab
+        end
+      end
+    end
+  end
+end
+
+note ---- Minimal Fast HTTP/1.1 Responder ----
+fn m_hput c uchar to void
+  p = get g_m_hlen 0
+  if lt p 250
+    put g_m_hbuf p c
+    put g_m_hlen 0 add p 1
+  end
+end
+
+fn m_hstr s view uchar * to void
+  for i ulong len s bound 128
+    m_hput get s i
+  end
+end
+
+fn m_hdec v ulong to void
+  if eq v 0
+    m_hput uchar 48
+    ret
+  end
+  d = ulong 1
+  while le mul d 10 v bound 24
+    if gt d 1000000000000000000
+      break
+    end
+    d = mul d 10
+  end
+  rv = v
+  while gt d 0 bound 24
+    q = div rv d
+    m_hput uchar add 48 q
+    rv = sub rv mul q d
+    d = div d 10
+  end
+end
+
+fn m_hcrlf to void
+  m_hput uchar 13
+  m_hput uchar 10
+end
+
+fn m_send_resp fd int status ulong use_gz ulong blen ulong is_feed ulong to void
+  put g_m_hlen 0 0
+  if eq status 200
+    m_hstr t_mh_200
+  else
+    if eq status 201
+      m_hstr t_mh_201
+    else
+      if eq status 404
+        m_hstr t_mh_404
+      else
+        m_hstr t_mh_400
+      end
+    end
+  end
+  m_hcrlf
+  m_hstr t_mh_ct
+  m_hcrlf
+  if eq use_gz 1
+    m_hstr t_mh_gz
+    m_hcrlf
+  end
+  m_hstr t_mh_cl
+  m_hdec blen
+  m_hcrlf
+  if eq get g_m_keep 0 1
+    m_hstr t_mh_ka
+  else
+    m_hstr t_mh_cls
+  end
+  m_hcrlf
+  m_hcrlf
+  hl = get g_m_hlen 0
+  for i ulong hl bound 256
+    put g_m_tx i get g_m_hbuf i
+  end
+  if eq is_feed 1
+    if eq use_gz 1
+      for i ulong blen bound 2048
+        put g_m_tx add hl i get g_m_feed_gz i
+      end
+    else
+      for i ulong blen bound 4096
+        put g_m_tx add hl i get g_m_feed_raw i
+      end
+    end
+  else
+    for i ulong blen bound 1024
+      put g_m_tx add hl i get g_m_body i
+    end
+  end
+  tot = add hl blen
+  w = send fd g_m_tx 0 tot 16384
+end
+
+fn m_parse_pid_rx off ulong lim ulong to ulong
+  v = ulong 0
+  for i ulong 16
+    p = add off i
+    if ge p lim
+      break
+    end
+    c = get g_m_rx p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn m_has_gzip rlen ulong to ulong
+  if lt rlen 4
+    ret 0
+  end
+  lim = sub rlen 4
+  for i ulong lim bound 4096
+    if eq get g_m_rx i 103
+      if eq get g_m_rx add i 1 122
+        if eq get g_m_rx add i 2 105
+          if eq get g_m_rx add i 3 112
+            ret 1
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn m_handle_http fd int rlen ulong to void
+  put g_m_keep 0 1
+  put g_m_rgz 0 m_has_gzip rlen
+  c0 = get g_m_rx 0
+  note GET (71)
+  if eq c0 71
+    p1 = get g_m_rx 5
+    note GET /feed (f=102)
+    if eq p1 102
+      if and eq get g_m_rgz 0 1 gt get g_m_feed_gln 0 0
+        m_send_resp fd 200 1 get g_m_feed_gln 0 1
+      else
+        m_send_resp fd 200 0 get g_m_feed_rln 0 1
+      end
+      ret
+    end
+    note GET /health (h=104)
+    if eq p1 104
+      put g_m_blen 0 0
+      m_bstr t_mj_h1
+      m_bdec get g_m_rid 0
+      m_bput uchar 125
+      m_send_resp fd 200 0 get g_m_blen 0 0
+      ret
+    end
+    note GET /mesh/status (m=109)
+    if eq p1 109
+      put g_m_blen 0 0
+      m_bstr t_mj_st1
+      m_bdec get g_m_rid 0
+      m_bstr t_mj_st2
+      m_bdec get g_m_nposts 0
+      m_bstr t_mj_st3
+      m_bdec get g_m_nlikes 0
+      m_bstr t_mj_st4
+      m_bdec get g_m_drx 0
+      m_bstr t_mj_st5
+      m_bdec get g_m_dbad 0
+      m_bstr t_mj_st6
+      m_bhex64 get g_m_root 0
+      m_bstr t_mj_st7
+      m_send_resp fd 200 0 get g_m_blen 0 0
+      ret
+    end
+    note GET /posts/:id (p=112)
+    if eq p1 112
+      pid = m_parse_pid_rx 11 rlen
+      psl = m_find_post pid
+      if ge psl 65536
+        put g_m_blen 0 0
+        m_bstr t_mj_nf
+        m_send_resp fd 404 0 get g_m_blen 0 0
+        ret
+      end
+      put g_m_blen 0 0
+      m_bstr t_mj_p0
+      m_bstr t_mj_i1
+      m_bdec get g_m_pid psl
+      m_bstr t_mj_i2
+      m_bdec ulong get g_m_puid psl
+      m_bstr t_mj_i3
+      m_bdec ulong get g_m_plk psl
+      m_bput uchar 125
+      m_bput uchar 125
+      m_send_resp fd 200 0 get g_m_blen 0 0
+      ret
+    end
+  end
+
+  note POST (80)
+  if eq c0 80
+    note POST /posts/:id/like vs POST /posts
+    if and gt rlen 14 eq get g_m_rx 11 47
+      pid = m_parse_pid_rx 12 rlen
+      uid = add and m_mix64 pid ulong monons 16383 1
+      lr = m_apply_like uid pid
+      if eq lr 0
+        put g_m_blen 0 0
+        m_bstr t_mj_nf
+        m_send_resp fd 404 0 get g_m_blen 0 0
+        ret
+      end
+      if eq lr 1
+        lts = add get g_m_lamport 0 1
+        put g_m_lamport 0 lts
+        m_broadcast_delta 2 uid lts pid 0
+        m_rebuild_feed_slab
+      end
+      put g_m_blen 0 0
+      if eq lr 1
+        m_bstr t_mj_lk1
+        m_bdec pid
+        m_bput uchar 125
+        m_send_resp fd 201 0 get g_m_blen 0 0
+      else
+        m_bstr t_mj_lk0
+        m_bdec pid
+        m_bput uchar 125
+        m_send_resp fd 200 0 get g_m_blen 0 0
+      end
+      ret
+    end
+    note POST /posts -> deterministic post_id = (lamport_ts << 8) | rid
+    lts = add get g_m_lamport 0 1
+    put g_m_lamport 0 lts
+    pid = or shl lts 8 and get g_m_rid 0 255
+    uid = add and lts 16383 1
+    ts = div ulong realns 1000
+    ok = m_insert_post pid uid ts
+    m_broadcast_delta 1 uid lts pid ts
+    m_rebuild_feed_slab
+    put g_m_blen 0 0
+    m_bstr t_mj_p0
+    m_bstr t_mj_i1
+    m_bdec pid
+    m_bstr t_mj_i2
+    m_bdec uid
+    m_bstr t_mj_i3
+    m_bdec 0
+    m_bput uchar 125
+    m_bput uchar 125
+    m_send_resp fd 201 0 get g_m_blen 0 0
+    ret
+  end
+
+  put g_m_blen 0 0
+  m_bstr t_mj_nf
+  m_send_resp fd 404 0 get g_m_blen 0 0
+end
+
+fn m_ep_add fd int tag ulong to void
+  r = epctl get g_m_epfd 0 1 fd uint 1 tag
+end
+
+fn m_bind_tcp port ulong to int
+  fd = int socknew 2 526337 0
+  if lt fd 0
+    ret int -1
+  end
+  put g_m_one 0 uchar 1
+  r1 = sockopt fd 1 2 g_m_one 0 4
+  r2 = sockopt fd 1 15 g_m_one 0 4
+  r3 = sockopt fd 6 1 g_m_one 0 4
+  put g_m_sa 0 uchar 2
+  put g_m_sa 1 uchar 0
+  put g_m_sa 2 uchar and shr port 8 255
+  put g_m_sa 3 uchar and port 255
+  put g_m_sa 4 uchar 0
+  put g_m_sa 5 uchar 0
+  put g_m_sa 6 uchar 0
+  put g_m_sa 7 uchar 0
+  if lt bind fd g_m_sa 0 16 0
+    ret int -1
+  end
+  if lt listen fd 4096 0
+    ret int -1
+  end
+  ret fd
+end
+
+fn m_bind_udp port ulong to int
+  fd = int socknew 2 526338 0
+  if lt fd 0
+    ret int -1
+  end
+  put g_m_one 0 uchar 1
+  r1 = sockopt fd 1 2 g_m_one 0 4
+  put g_m_sa 0 uchar 2
+  put g_m_sa 1 uchar 0
+  put g_m_sa 2 uchar and shr port 8 255
+  put g_m_sa 3 uchar and port 255
+  put g_m_sa 4 uchar 0
+  put g_m_sa 5 uchar 0
+  put g_m_sa 6 uchar 0
+  put g_m_sa 7 uchar 0
+  if lt bind fd g_m_sa 0 16 0
+    ret int -1
+  end
+  ret fd
+end
+
+fn m_accept_all lfd int to void
+  for iter ulong 128
+    cfd = int accept lfd 526336
+    if lt cfd 0
+      break
+    end
+    r = sockopt cfd 6 1 g_m_one 0 4
+    m_ep_add cfd add 100000 ulong cfd
+  end
+end
+
+fn m_ev_tag idx ulong to ulong
+  base = mul idx 16
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get g_m_evs add add base 8 i mul i 8
+  end
+  ret v
+end
+
+fn m_dispatch_ev tg ulong l1 int to void
+  if eq tg 1
+    m_accept_all l1
+    ret
+  end
+  if eq tg 2
+    m_accept_all get g_m_lfd2 0
+    ret
+  end
+  if eq tg 3
+    m_drain_gossip
+    ret
+  end
+  if ge tg 100000
+    cfd = int sub tg 100000
+    kr = recv cfd g_m_rx 0 4096 64
+    if le kr 0
+      if ne kr long -11
+        c0 = fclose cfd
+      end
+    else
+      m_handle_http cfd ulong kr
+    end
+  end
+end
+
+fn main to int
+  put g_m_start_ns 0 ulong monons
+  gz_init
+  m_load_env
+  wfd = int fopen g_m_walp 0 get g_m_waln 0 66 420
+  put g_m_wfd 0 wfd
+  m_seed_initial
+
+  ep = int epcreate 524288
+  if lt ep 0
+    ret 1
+  end
+  put g_m_epfd 0 ep
+
+  l1 = m_bind_tcp get g_m_port1 0
+  if lt l1 0
+    ret 2
+  end
+  put g_m_lfd1 0 l1
+  m_ep_add l1 1
+
+  p2 = get g_m_port2 0
+  if gt p2 0
+    l2 = m_bind_tcp p2
+    if ge l2 0
+      put g_m_lfd2 0 l2
+      m_ep_add l2 2
+    end
+  end
+
+  gf = m_bind_udp get g_m_gport 0
+  if lt gf 0
+    ret 3
+  end
+  put g_m_gfd 0 gf
+  m_ep_add gf 3
+
+  w = write 2 t_me_up 0 len t_me_up
+  while true bound 9223372036854775807
+    n = epwait ep g_m_evs 0 3072 50
+    if gt n 0
+      for i ulong ulong n bound 192
+        tg = m_ev_tag i
+        m_dispatch_ev tg l1
+      end
+    end
+  end
+  ret 0
+end

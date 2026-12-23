@@ -1,0 +1,697 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/bench_wire.om: Pure Seeded OM-2 HTTP/1.1 Keep-Alive Head-to-Head Wire Benchmark.
+note Compares official RFC 8259 JSON+gzip vs Pure-Omega OMFD01+gzip vs OMFD01 raw on identical
+note concurrency, identical PostgreSQL 18.7 queries, and identical endpoint mix (50% feed, 40% post,
+note 8% like, 2% create). Zero C, zero Go, zero Python, zero libc.
+
+const BW_MAX_CONNS ulong 1024
+const BW_RX_SZ ulong 16384
+const BW_TX_SZ ulong 2048
+const BW_HIST_N ulong 10000
+
+global g_env uchar 2048
+global g_epfd int 1
+global g_epev uchar 4096
+global g_saddr uchar 16
+global g_one uchar 4
+global g_ip uchar 4
+
+global g_mode ulong 1
+global g_conns ulong 1
+global g_dur_s ulong 1
+global g_port1 ulong 1
+global g_port2 ulong 1
+global g_tok uchar 512
+global g_tlen ulong 1
+
+global g_fd int 1024
+global g_st uchar 1024
+global g_rpos ulong 1024
+global g_rlen ulong 1024
+global g_hend ulong 1024
+global g_clen ulong 1024
+global g_tstart long 1024
+global g_seq ulong 1024
+global g_rx uchar 16777216
+global g_tx uchar 2048
+global g_txlen ulong 1
+
+global g_reqs ulong 1
+global g_errs ulong 1
+global g_bytes ulong 1
+global g_hist ulong 10000
+global g_out uchar 2048
+global g_olen ulong 1
+
+text t_e_host "BENCH_HOST="
+text t_e_mode "BENCH_MODE="
+text t_e_conns "BENCH_CONNS="
+text t_e_dur "BENCH_DUR="
+text t_e_p1 "PORT="
+text t_e_p2 "EXTRA_PORT="
+text t_e_tok "BENCH_TOKEN="
+
+text t_get "GET "
+text t_post "POST "
+text t_h1 " HTTP/1.1"
+text t_h2 "Host: 127.0.0.1"
+text t_h3 "Connection: keep-alive"
+text t_ae_gz "Accept-Encoding: gzip"
+text t_auth "Authorization: Bearer "
+text t_ct_js "Content-Type: application/json"
+text t_cl "Content-Length: "
+text t_p_feed "/feed"
+text t_p_om_feed "/om/feed"
+text t_p_post "/posts/"
+text t_p_om_post "/om/posts/"
+text t_p_like "/like"
+text t_p_posts "/posts"
+text t_p_om_posts "/om/posts"
+text t_js_body "{\"body\":\"Pure Omega io_uring and OMFD01 binary wire benchmark post payload matching realistic seeded social feed text length for fair gzip and framing parity.\"}"
+text t_om_body "Pure Omega io_uring and OMFD01 binary wire benchmark post payload matching realistic seeded social feed text length for fair gzip and framing parity."
+text t_hn_cl "content-length:"
+
+fn env_starts pat view uchar * n ulong to bool
+  pl = len pat
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_env i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64_env off ulong n ulong to ulong
+  v = ulong 0
+  if eq n 0
+    ret 0
+  end
+  for i ulong n bound 20
+    c = get g_env add off i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn parse_ipv4_env off ulong n ulong to void
+  oct = ulong 0
+  val = ulong 0
+  for i ulong n bound 32
+    c = get g_env add off i
+    if eq c 46
+      if lt oct 4
+        put g_ip oct uchar and val 255
+        oct = add oct 1
+        val = 0
+      end
+    else
+      if and ge c 48 le c 57
+        val = add mul val 10 ulong sub c 48
+      end
+    end
+  end
+  if lt oct 4
+    put g_ip oct uchar and val 255
+  end
+end
+
+fn load_env to void
+  put g_ip 0 uchar 127
+  put g_ip 1 uchar 0
+  put g_ip 2 uchar 0
+  put g_ip 3 uchar 1
+  put g_mode 0 0
+  put g_conns 0 128
+  put g_dur_s 0 10
+  put g_port1 0 18800
+  put g_port2 0 18801
+  put g_tlen 0 0
+  put g_one 0 uchar 1
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_env 0 2048
+    if gt n 0
+      un = ulong n
+      if env_starts t_e_host un
+        parse_ipv4_env len t_e_host sub un len t_e_host
+      end
+      if env_starts t_e_mode un
+        put g_mode 0 parse_u64_env len t_e_mode sub un len t_e_mode
+      end
+      if env_starts t_e_conns un
+        v = parse_u64_env len t_e_conns sub un len t_e_conns
+        if and ge v 1 le v BW_MAX_CONNS
+          put g_conns 0 v
+        end
+      end
+      if env_starts t_e_dur un
+        v = parse_u64_env len t_e_dur sub un len t_e_dur
+        if ge v 1
+          put g_dur_s 0 v
+        end
+      end
+      if env_starts t_e_p1 un
+        v = parse_u64_env len t_e_p1 sub un len t_e_p1
+        if gt v 0
+          put g_port1 0 v
+        end
+      end
+      if env_starts t_e_p2 un
+        put g_port2 0 parse_u64_env len t_e_p2 sub un len t_e_p2
+      end
+      if env_starts t_e_tok un
+        pl = len t_e_tok
+        vl = sub un pl
+        if gt vl 512
+          vl = 512
+        end
+        for k ulong vl bound 512
+          put g_tok k get g_env add pl k
+        end
+        put g_tlen 0 vl
+      end
+    end
+  end
+end
+
+fn tx_reset to void
+  put g_txlen 0 0
+end
+
+fn tx_ch c uchar to void
+  p = get g_txlen 0
+  if lt p BW_TX_SZ
+    put g_tx p c
+    put g_txlen 0 add p 1
+  end
+end
+
+fn tx_txt s view uchar * to void
+  n = len s
+  p = get g_txlen 0
+  for i ulong n bound 256
+    if lt p BW_TX_SZ
+      put g_tx p get s i
+      p = add p 1
+    end
+  end
+  put g_txlen 0 p
+end
+
+fn tx_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    tx_ch uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    tx_ch get tmp k
+  end
+end
+
+fn tx_crlf to void
+  tx_ch uchar 13
+  tx_ch uchar 10
+end
+
+fn tx_http11 to void
+  tx_txt t_h1
+  tx_crlf
+  tx_txt t_h2
+  tx_crlf
+  tx_txt t_h3
+  tx_crlf
+end
+
+fn tx_auth to void
+  tx_txt t_auth
+  tl = get g_tlen 0
+  p = get g_txlen 0
+  for i ulong tl bound 512
+    if lt p BW_TX_SZ
+      put g_tx p get g_tok i
+      p = add p 1
+    end
+  end
+  put g_txlen 0 p
+  tx_crlf
+end
+
+fn build_req slot ulong to void
+  seq = get g_seq slot
+  put g_seq slot add seq 1
+  bucket = rem add seq mul slot 7 100
+  mode = get g_mode 0
+  is_om = ulong 0
+  if ne mode 0
+    is_om = 1
+  end
+  use_gz = ulong 0
+  if ne mode 2
+    use_gz = 1
+  end
+  pid = add 1 rem add mul seq 31 mul slot 997 500000
+  tx_reset
+  if lt bucket 50
+    tx_txt t_get
+    if eq is_om 1
+      tx_txt t_p_om_feed
+    else
+      tx_txt t_p_feed
+    end
+    tx_http11
+    if eq use_gz 1
+      tx_txt t_ae_gz
+      tx_crlf
+    end
+    tx_crlf
+    ret
+  end
+  if lt bucket 90
+    tx_txt t_get
+    if eq is_om 1
+      tx_txt t_p_om_post
+    else
+      tx_txt t_p_post
+    end
+    tx_u64 pid
+    tx_http11
+    if eq use_gz 1
+      tx_txt t_ae_gz
+      tx_crlf
+    end
+    tx_crlf
+    ret
+  end
+  if lt bucket 98
+    tx_txt t_post
+    if eq is_om 1
+      tx_txt t_p_om_post
+    else
+      tx_txt t_p_post
+    end
+    tx_u64 pid
+    tx_txt t_p_like
+    tx_http11
+    if eq use_gz 1
+      tx_txt t_ae_gz
+      tx_crlf
+    end
+    tx_auth
+    tx_txt t_cl
+    tx_u64 0
+    tx_crlf
+    tx_crlf
+    ret
+  end
+  tx_txt t_post
+  if eq is_om 1
+    tx_txt t_p_om_posts
+  else
+    tx_txt t_p_posts
+  end
+  tx_http11
+  if eq use_gz 1
+    tx_txt t_ae_gz
+    tx_crlf
+  end
+  tx_auth
+  if eq is_om 1
+    bl = len t_om_body
+    tx_txt t_cl
+    tx_u64 add bl 2
+    tx_crlf
+    tx_crlf
+    tx_ch uchar and bl 255
+    tx_ch uchar and shr bl 8 255
+    tx_txt t_om_body
+  else
+    tx_txt t_ct_js
+    tx_crlf
+    tx_txt t_cl
+    tx_u64 len t_js_body
+    tx_crlf
+    tx_crlf
+    tx_txt t_js_body
+  end
+end
+
+fn send_req slot ulong to void
+  fd = get g_fd slot
+  if lt fd 0
+    ret
+  end
+  build_req slot
+  put g_rlen slot 0
+  put g_hend slot 0
+  put g_clen slot 0
+  put g_tstart slot monons
+  tot = get g_txlen 0
+  w = send fd g_tx 0 tot 16448
+  if ne w long tot
+    put g_errs 0 add get g_errs 0 1
+  end
+end
+
+fn to_low c uchar to uchar
+  if and ge c 65 le c 90
+    ret add c 32
+  end
+  ret c
+end
+
+fn rx_find_hdr base ulong rlen ulong to ulong
+  if lt rlen 4
+    ret 0
+  end
+  lim = sub rlen 3
+  for i ulong lim bound 1024
+    if eq get g_rx add base i 13
+      if eq get g_rx add base add i 1 10
+        if eq get g_rx add base add i 2 13
+          if eq get g_rx add base add i 3 10
+            ret add i 4
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn rx_parse_cl base ulong hend ulong to ulong
+  p = ulong 0
+  while lt p hend bound 1024
+    if eq get g_rx add base p 10
+      s = add p 1
+      if lt add s 15 hend
+        m = ulong 1
+        for k ulong 15
+          if ne to_low get g_rx add base add s k get t_hn_cl k
+            m = 0
+          end
+        end
+        if eq m 1
+          q = add s 15
+          while lt q hend bound 16
+            if ne get g_rx add base q 32
+              break
+            end
+            q = add q 1
+          end
+          v = ulong 0
+          while lt q hend bound 16
+            c = get g_rx add base q
+            if or lt c 48 gt c 57
+              break
+            end
+            v = add mul v 10 ulong sub c 48
+            q = add q 1
+          end
+          ret v
+        end
+      end
+    end
+    p = add p 1
+  end
+  ret 0
+end
+
+fn record_done slot ulong tot ulong ok ulong to void
+  now = monons
+  dt = sub now get g_tstart slot
+  if lt dt 0
+    dt = 0
+  end
+  bkt = div ulong dt 50000
+  if ge bkt BW_HIST_N
+    bkt = sub BW_HIST_N 1
+  end
+  put g_hist bkt add get g_hist bkt 1
+  if eq ok 1
+    put g_reqs 0 add get g_reqs 0 1
+    put g_bytes 0 add get g_bytes 0 tot
+  else
+    put g_errs 0 add get g_errs 0 1
+  end
+end
+
+fn check_complete slot ulong base ulong rlen ulong stop_now ulong to void
+  hend = get g_hend slot
+  if eq hend 0
+    hend = rx_find_hdr base rlen
+    if eq hend 0
+      ret
+    end
+    put g_hend slot hend
+    put g_clen slot rx_parse_cl base hend
+  end
+  tot = add hend get g_clen slot
+  if lt rlen tot
+    ret
+  end
+  ok = ulong 0
+  if ge hend 12
+    if eq get g_rx add base 9 50
+      if eq get g_rx add base 10 48
+        ok = 1
+      end
+    end
+  end
+  record_done slot tot ok
+  if eq stop_now 0
+    send_req slot
+  end
+end
+
+fn on_conn_read slot ulong stop_now ulong to void
+  fd = get g_fd slot
+  if lt fd 0
+    ret
+  end
+  base = mul slot BW_RX_SZ
+  rlen = get g_rlen slot
+  k = recv fd g_rx add base rlen sub BW_RX_SZ rlen 64
+  if le k 0
+    if ne k long -11
+      put g_errs 0 add get g_errs 0 1
+      x = epctl get g_epfd 0 2 fd uint 0 ulong 0
+      xc = fclose fd
+      put g_fd slot int -1
+    end
+    ret
+  end
+  rlen = add rlen ulong k
+  put g_rlen slot rlen
+  check_complete slot base rlen stop_now
+end
+
+fn ev_u32 off ulong to uint
+  b0 = uint get g_epev off
+  b1 = uint get g_epev add off 1
+  b2 = uint get g_epev add off 2
+  b3 = uint get g_epev add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn ev_u64 off ulong to ulong
+  lo = ulong ev_u32 off
+  hi = ulong ev_u32 add off 4
+  ret or lo shl hi 32
+end
+
+fn dial_conn slot ulong to bool
+  fd = socknew 2 524289 0
+  if lt fd 0
+    ret false
+  end
+  x = sockopt int fd 6 1 g_one 0 4
+  port = get g_port1 0
+  if and gt get g_port2 0 0 eq and slot 1 1
+    port = get g_port2 0
+  end
+  for i ulong 16
+    put g_saddr i uchar 0
+  end
+  put g_saddr 0 uchar 2
+  put g_saddr 2 uchar and shr port 8 255
+  put g_saddr 3 uchar and port 255
+  put g_saddr 4 get g_ip 0
+  put g_saddr 5 get g_ip 1
+  put g_saddr 6 get g_ip 2
+  put g_saddr 7 get g_ip 3
+  if lt connect int fd g_saddr 0 16 0
+    xc = fclose int fd
+    ret false
+  end
+  put g_fd slot int fd
+  put g_seq slot 0
+  rc = epctl get g_epfd 0 1 int fd uint 1 slot
+  ret ge rc 0
+end
+
+fn hist_pct pct_num ulong pct_den ulong to ulong
+  tot = add get g_reqs 0 get g_errs 0
+  if eq tot 0
+    ret 0
+  end
+  target = div mul tot pct_num pct_den
+  acc = ulong 0
+  for i ulong BW_HIST_N bound 10000
+    acc = add acc get g_hist i
+    if ge acc target
+      ret mul add i 1 50
+    end
+  end
+  ret mul BW_HIST_N 50
+end
+
+fn out_ch c uchar to void
+  p = get g_olen 0
+  if lt p 2048
+    put g_out p c
+    put g_olen 0 add p 1
+  end
+end
+
+fn out_txt s view uchar * to void
+  n = len s
+  p = get g_olen 0
+  for i ulong n bound 128
+    if lt p 2048
+      put g_out p get s i
+      p = add p 1
+    end
+  end
+  put g_olen 0 p
+end
+
+fn out_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    out_ch uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    out_ch get tmp k
+  end
+end
+
+text t_o0 "{\"mode\":"
+text t_o1 ",\"conns\":"
+text t_o2 ",\"dur_ms\":"
+text t_o3 ",\"reqs\":"
+text t_o4 ",\"errs\":"
+text t_o5 ",\"rps\":"
+text t_o6 ",\"bytes\":"
+text t_o7 ",\"avg_bytes\":"
+text t_o8 ",\"p50_us\":"
+text t_o9 ",\"p95_us\":"
+text t_o10 ",\"p99_us\":"
+text t_o11 "}\n"
+
+fn print_result nc ulong dms ulong to void
+  reqs = get g_reqs 0
+  rps = div mul reqs 1000 dms
+  avgb = ulong 0
+  if gt reqs 0
+    avgb = div get g_bytes 0 reqs
+  end
+  put g_olen 0 0
+  out_txt t_o0
+  out_u64 get g_mode 0
+  out_txt t_o1
+  out_u64 nc
+  out_txt t_o2
+  out_u64 dms
+  out_txt t_o3
+  out_u64 reqs
+  out_txt t_o4
+  out_u64 get g_errs 0
+  out_txt t_o5
+  out_u64 rps
+  out_txt t_o6
+  out_u64 get g_bytes 0
+  out_txt t_o7
+  out_u64 avgb
+  out_txt t_o8
+  out_u64 hist_pct 50 100
+  out_txt t_o9
+  out_u64 hist_pct 95 100
+  out_txt t_o10
+  out_u64 hist_pct 99 100
+  out_txt t_o11
+  w = write 1 g_out 0 get g_olen 0
+end
+
+fn main to int
+  load_env
+  ep = epcreate 524288
+  if lt ep 0
+    ret 1
+  end
+  put g_epfd 0 int ep
+  nc = get g_conns 0
+  for i ulong nc bound 1024
+    put g_fd i int -1
+    if not dial_conn i
+      ret 2
+    end
+  end
+  t0 = monons
+  t_end = add t0 long mul get g_dur_s 0 1000000000
+  for i ulong nc bound 1024
+    send_req i
+  end
+  while true bound 9223372036854775807
+    now = monons
+    stop_now = ulong 0
+    if ge now t_end
+      stop_now = 1
+    end
+    nr = epwait int ep g_epev 0 4096 10
+    if gt nr 0
+      for i ulong ulong nr bound 256
+        slot = ev_u64 add mul i 16 8
+        if lt slot nc
+          on_conn_read slot stop_now
+        end
+      end
+    end
+    if eq stop_now 1
+      break
+    end
+  end
+  t1 = monons
+  dms = div ulong sub t1 t0 1000000
+  if eq dms 0
+    dms = 1
+  end
+  print_result nc dms
+  ret 0
+end

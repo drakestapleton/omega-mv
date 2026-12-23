@@ -1,0 +1,1176 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/overnight_1pflop_fmm/src/fmm_true_bp_collider.om
+note Pure Seeded OM-2 True Boyar-Peralta (2010) Cancellation Linear SLP Collider v3
+note Features:
+note   - O(1) 4096-slot ht1 (1-base) + O(1) 65536-slot ht2 (2-sum B[i] +/- B[j]) with 1-cycle gen reset!
+note   - Exact O(1) detection of dist=0, dist=1 (T +/- c in B), AND dist=2 (T +/- c in B +/- B)!
+note   - Supports MAX_ROWS=256, D <= 64, MAX_BASE=512, MAX_FRESH=448 (handles up to 6x6x6 / 3x8x8!).
+note   - Pairs with Tellegen Transposition (W^T) AND GL_m(Z)xGL_n(Z)xGL_p(Z) shear-flip co-optimization.
+note Zero C, zero gcc, zero CUDA, zero Python, zero Wolfram, zero heap allocation.
+note Usage: fmm_true_bp_collider <seed> <trials> <time_ms> < mat.cse > best_dag.cse
+
+const MAX_ROWS   ulong 256
+const MAX_BASE   ulong 512
+const MAX_FRESH  ulong 448
+const HT_SZ      ulong 4096
+const HT_MASK    ulong 4095
+const HT2_SZ     ulong 65536
+const HT2_MASK   ulong 65535
+const OUT_WDS    ulong 8
+const IBUF_SZ    ulong 262144
+const OBUF_SZ    ulong 98304
+
+note Original rows (1 u64 pos/neg since D <= 64)
+global orig_p    ulong 256
+global orig_n    ulong 256
+global orig_w    ulong 256
+
+note Deduplicated unique targets (weight >= 2)
+global tp        ulong 256
+global tn        ulong 256
+global tw        ulong 256
+global row_kind  ulong 256
+global row_map   ulong 256
+global row_sgn   ulong 256
+global g_nu      ulong 1
+
+note Active trial Base B[0..nb-1]
+global bp        ulong 512
+global bn        ulong 512
+global bw        ulong 512
+global b_csgn    ulong 512
+global g_nb      ulong 1
+
+note 4096-slot O(1) open-addressing hash table ht1 for canonical Base vectors (ht_gen == cur_gen)
+global ht_p      ulong 4096
+global ht_n      ulong 4096
+global ht_id     ulong 4096
+global ht_gen    ulong 4096
+
+note 65536-slot O(1) open-addressing hash table ht2 for canonical 2-sums B[i] +/- B[j] (O(1) dist=2!)
+global ht2_p     ulong 65536
+global ht2_n     ulong 65536
+global ht2_gen   ulong 65536
+global g_gen     ulong 1
+
+note Per-target Boyar-Peralta distance & dist-1 witness cache
+global dist      ulong 256
+global sol_id    ulong 256
+global sol_sgn   ulong 256
+global d1_a      ulong 256
+global d1_b      ulong 256
+global d1_s      ulong 256
+
+note Current trial fresh gates
+global tr_a      ulong 448
+global tr_b      ulong 448
+global tr_s      ulong 448
+global tr_nf     ulong 1
+
+note Best DAG found across all trials
+global best_a    ulong 448
+global best_b    ulong 448
+global best_s    ulong 448
+global best_nf   ulong 1
+global best_add  ulong 1
+global best_sid  ulong 256
+global best_ssg  ulong 256
+
+note Top-K candidate gates for randomized Boyar-Peralta tie-breaking
+global top_a     ulong 24
+global top_b     ulong 24
+global top_s     ulong 24
+global top_sc    ulong 24
+global top_cnt   ulong 1
+
+note Arithmetic scratch
+global r_p       ulong 1
+global r_n       ulong 1
+global r_s       ulong 1
+global c_p       ulong 1
+global c_n       ulong 1
+
+global g_nr      ulong 1
+global g_nc      ulong 1
+global g_rng     ulong 1
+global g_trials  ulong 1
+global g_tmax    ulong 1
+global g_done_tr ulong 1
+global g_t0      long  1
+global g_naive   ulong 1
+global g_unsolv  ulong 1
+
+global ibuf      uchar 262144
+global ilen      ulong 1
+global ipos      ulong 1
+global obuf      uchar 98304
+global olen      ulong 1
+global argbuf    uchar 64
+global digbuf    ulong 32
+
+text s_hdr  "# FMM_OM2_TRUE_BP_V3 nrows="
+text s_nc   " ncols="
+text s_nu   " uniq="
+text s_nv   " naive="
+text s_red  " reduced="
+text s_fr   " fresh="
+text s_tr   " trials="
+text s_ms   " ms="
+text s_sp   " "
+text s_nl   "\n"
+text s_err  "# ERROR bad_bp_input\n"
+
+note --- I/O ---
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 94000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digbuf d
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  n = ulong nr
+  v = ulong 0
+  for i ulong n bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn read_all_stdin to void
+  tot = ulong 0
+  while lt tot 262140 bound 4096
+    remn = sub 262140 tot
+    if gt remn 4096
+      remn = ulong 4096
+    end
+    got = read 0 ibuf tot remn
+    if le got 0
+      break
+    end
+    tot = add tot ulong got
+  end
+  put ilen 0 tot
+  put ipos 0 0
+end
+
+fn next_u64 to ulong
+  n = get ilen 0
+  p = get ipos 0
+  while lt p n bound 262144
+    c = ulong get ibuf p
+    if eq c 35
+      while lt p n bound 4096
+        if eq ulong get ibuf p 10
+          break
+        end
+        p = add p 1
+      end
+    else
+      if ge c 48
+        if le c 57
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  v = ulong 0
+  while lt p n bound 32
+    c = ulong get ibuf p
+    if lt c 48
+      break
+    end
+    if gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  put ipos 0 p
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn popcnt64 x ulong to ulong
+  v = sub x and shr x 1 0x5555555555555555
+  v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+  v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+  ret shr mul v 0x0101010101010101 56
+end
+
+fn elapsed_ms to ulong
+  dt = sub monons get g_t0 0
+  if le dt long 0
+    ret 0
+  end
+  ret ulong div dt long 1000000
+end
+
+note --- Exact ternary u64 arithmetic + ht1 + ht2 (O(1) gen-stamped) ---
+
+fn tadd xp ulong xn ulong yp ulong yn ulong to ulong
+  if ne or and xp yp and xn yn 0
+    ret 0
+  end
+  can = or and xp yn and xn yp
+  put r_p 0 xor or xp yp can
+  put r_n 0 xor or xn yn can
+  ret 1
+end
+
+fn tadd_s xp ulong xn ulong yp ulong yn ulong s ulong to ulong
+  if eq s 0
+    ret tadd xp xn yp yn
+  end
+  ret tadd xp xn yn yp
+end
+
+fn canon_pn p ulong n ulong to void
+  m = or p n
+  if eq m 0
+    put r_p 0 0
+    put r_n 0 0
+    put r_s 0 0
+    ret
+  end
+  if ne and n and m neg m 0
+    put r_p 0 n
+    put r_n 0 p
+    put r_s 0 1
+  else
+    put r_p 0 p
+    put r_n 0 n
+    put r_s 0 0
+  end
+end
+
+fn hash_raw cp ulong cn ulong to ulong
+  h = mul xor cp mul cn 0x9e3779b97f4a7c15 0xbf58476d1ce4e5b9
+  ret xor h shr h 23
+end
+
+fn ht_insert cp ulong cn ulong k ulong to void
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT_MASK
+  for step ulong 64
+    if ne get ht_gen slot gen
+      put ht_p slot cp
+      put ht_n slot cn
+      put ht_id slot add k 1
+      put ht_gen slot gen
+      ret
+    end
+    if eq get ht_p slot cp
+      if eq get ht_n slot cn
+        ret
+      end
+    end
+    slot = and add slot 1 HT_MASK
+  end
+end
+
+fn ht_find p ulong n ulong to ulong
+  canon_pn p n
+  cp = get r_p 0
+  cn = get r_n 0
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT_MASK
+  for step ulong 64
+    if ne get ht_gen slot gen
+      ret 0
+    end
+    if eq get ht_p slot cp
+      if eq get ht_n slot cn
+        ret get ht_id slot
+      end
+    end
+    slot = and add slot 1 HT_MASK
+  end
+  ret 0
+end
+
+fn ht2_insert p ulong n ulong to void
+  canon_pn p n
+  cp = get r_p 0
+  cn = get r_n 0
+  if eq or cp cn 0
+    ret
+  end
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT2_MASK
+  for step ulong 16
+    if ne get ht2_gen slot gen
+      put ht2_p slot cp
+      put ht2_n slot cn
+      put ht2_gen slot gen
+      ret
+    end
+    if eq get ht2_p slot cp
+      if eq get ht2_n slot cn
+        ret
+      end
+    end
+    slot = and add slot 1 HT2_MASK
+  end
+end
+
+fn ht2_has p ulong n ulong to ulong
+  canon_pn p n
+  cp = get r_p 0
+  cn = get r_n 0
+  gen = get g_gen 0
+  slot = and hash_raw cp cn HT2_MASK
+  for step ulong 16
+    if ne get ht2_gen slot gen
+      ret 0
+    end
+    if eq get ht2_p slot cp
+      if eq get ht2_n slot cn
+        ret 1
+      end
+    end
+    slot = and add slot 1 HT2_MASK
+  end
+  ret 0
+end
+
+fn ht2_add_new_base k ulong to void
+  kp = get bp k
+  kn = get bn k
+  for j ulong k bound 512
+    if eq tadd kp kn get bp j get bn j 1
+      ht2_insert get r_p 0 get r_n 0
+    end
+    if eq tadd kp kn get bn j get bp j 1
+      ht2_insert get r_p 0 get r_n 0
+    end
+  end
+end
+
+note --- Deduplicate rows ---
+
+fn deduplicate_rows to void
+  nr = get g_nr 0
+  nu = ulong 0
+  for r ulong nr bound 256
+    wt = get orig_w r
+    if lt wt 2
+      put row_kind r 0
+      put row_map r r
+      put row_sgn r 0
+      continue
+    end
+    canon_pn get orig_p r get orig_n r
+    cp = get r_p 0
+    cn = get r_n 0
+    cs = get r_s 0
+    found = ulong 0
+    for u ulong nu bound 256
+      if eq get tp u cp
+        if eq get tn u cn
+          put row_kind r 1
+          put row_map r u
+          put row_sgn r cs
+          found = ulong 1
+          break
+        end
+      end
+    end
+    if eq found 0
+      put tp nu cp
+      put tn nu cn
+      put tw nu wt
+      put row_kind r 1
+      put row_map r nu
+      put row_sgn r cs
+      nu = add nu 1
+    end
+  end
+  put g_nu 0 nu
+end
+
+note --- Exact O(1) Boyar-Peralta Distance Evaluation (d=0, d=1 via ht1, d=2 via ht2!) ---
+
+fn eval_diff_dist dp ulong dn ulong best ulong to ulong
+  if gt ht_find dp dn 0
+    ret 1
+  end
+  if gt best 2
+    if eq ht2_has dp dn 1
+      ret 2
+    end
+  end
+  w = popcnt64 or dp dn
+  if lt w best
+    ret w
+  end
+  ret best
+end
+
+fn eval_new_dist u ulong to ulong
+  cd = get dist u
+  if eq cd 0
+    ret 0
+  end
+  up = get tp u
+  un = get tn u
+  cp = get c_p 0
+  cn = get c_n 0
+  if eq up cp
+    if eq un cn
+      ret 0
+    end
+  end
+  best = cd
+  if eq tadd up un cn cp 1
+    best = eval_diff_dist get r_p 0 get r_n 0 best
+    if eq best 1
+      ret 1
+    end
+  end
+  if eq tadd up un cp cn 1
+    best = eval_diff_dist get r_p 0 get r_n 0 best
+  end
+  ret best
+end
+
+fn check_target_minus u ulong k ulong to ulong
+  if eq tadd get tp u get tn u get bn k get bp k 0
+    ret 0
+  end
+  dp = get r_p 0
+  dn = get r_n 0
+  f0 = ht_find dp dn
+  if gt f0 0
+    m0 = sub f0 1
+    if ne m0 k
+      put dist u 1
+      put d1_a u k
+      put d1_b u m0
+      put d1_s u xor get r_s 0 get b_csgn m0
+      ret 1
+    end
+  end
+  if gt get dist u 2
+    if eq ht2_has dp dn 1
+      put dist u 2
+      ret 0
+    end
+  end
+  w0 = popcnt64 or dp dn
+  if lt w0 get dist u
+    put dist u w0
+  end
+  ret 0
+end
+
+fn check_target_plus u ulong k ulong to ulong
+  if eq tadd get tp u get tn u get bp k get bn k 0
+    ret 0
+  end
+  dp = get r_p 0
+  dn = get r_n 0
+  f1 = ht_find dp dn
+  if gt f1 0
+    m1 = sub f1 1
+    if ne m1 k
+      put dist u 1
+      put d1_a u k
+      put d1_b u m1
+      sg = xor get r_s 0 get b_csgn m1
+      put d1_s u xor sg 1
+      ret 1
+    end
+  end
+  if gt get dist u 2
+    if eq ht2_has dp dn 1
+      put dist u 2
+      ret 0
+    end
+  end
+  w1 = popcnt64 or dp dn
+  if lt w1 get dist u
+    put dist u w1
+  end
+  ret 0
+end
+
+fn update_one_target u ulong k ulong to void
+  if eq get dist u 0
+    ret
+  end
+  kp = get bp k
+  kn = get bn k
+  up = get tp u
+  un = get tn u
+  if eq up kp
+    if eq un kn
+      put dist u 0
+      put sol_id u k
+      put sol_sgn u 0
+      put g_unsolv 0 sub get g_unsolv 0 1
+      ret
+    end
+  end
+  if eq up kn
+    if eq un kp
+      put dist u 0
+      put sol_id u k
+      put sol_sgn u 1
+      put g_unsolv 0 sub get g_unsolv 0 1
+      ret
+    end
+  end
+  if eq check_target_minus u k 1
+    ret
+  end
+  ok = check_target_plus u k
+end
+
+fn update_dists_exact k ulong to void
+  nu = get g_nu 0
+  for u ulong nu bound 256
+    update_one_target u k
+  end
+end
+
+fn commit_base_gate a ulong b ulong s ulong to ulong
+  nb = get g_nb 0
+  if ge nb MAX_BASE
+    ret 0
+  end
+  nf = get tr_nf 0
+  if ge nf MAX_FRESH
+    ret 0
+  end
+  if eq tadd_s get bp a get bn a get bp b get bn b s 0
+    ret 0
+  end
+  vp = get r_p 0
+  vn = get r_n 0
+  if eq or vp vn 0
+    ret 0
+  end
+  put bp nb vp
+  put bn nb vn
+  put bw nb popcnt64 or vp vn
+  canon_pn vp vn
+  put b_csgn nb get r_s 0
+  ht_insert get r_p 0 get r_n 0 nb
+  ht2_add_new_base nb
+  put tr_a nf a
+  put tr_b nf b
+  put tr_s nf s
+  put tr_nf 0 add nf 1
+  put g_nb 0 add nb 1
+  update_dists_exact nb
+  ret 1
+end
+
+note --- Scoring candidates by TRUE Boyar-Peralta (max sum_drop, MAX Euclidean norm sum(new_d^2)!) ---
+
+fn score_cand_bp mode ulong to ulong
+  nu = get g_nu 0
+  d_sum = ulong 0
+  e_loss = ulong 0
+  d1_new = ulong 0
+  for u ulong nu bound 256
+    cd = get dist u
+    if eq cd 0
+      continue
+    end
+    nd = eval_new_dist u
+    if lt nd cd
+      d_sum = add d_sum sub cd nd
+      e_loss = add e_loss sub mul cd cd mul nd nd
+      if eq nd 1
+        d1_new = add d1_new 1
+      end
+    end
+  end
+  if eq d_sum 0
+    ret 0
+  end
+  norm_bonus = ulong 0
+  if lt e_loss 60000
+    norm_bonus = sub 60000 e_loss
+  end
+  if eq mode 1
+    ret add mul add d_sum d1_new 65536 norm_bonus
+  end
+  if eq mode 4
+    ret add mul add mul d_sum 2 d1_new 65536 norm_bonus
+  end
+  ret add mul d_sum 65536 norm_bonus
+end
+
+fn top_push a ulong b ulong s ulong sc ulong to void
+  cnt = get top_cnt 0
+  if lt cnt 24
+    put top_a cnt a
+    put top_b cnt b
+    put top_s cnt s
+    put top_sc cnt sc
+    put top_cnt 0 add cnt 1
+    ret
+  end
+  min_i = ulong 0
+  min_s = get top_sc 0
+  for k ulong 24
+    sk = get top_sc k
+    if lt sk min_s
+      min_s = sk
+      min_i = k
+    end
+  end
+  if gt sc min_s
+    put top_a min_i a
+    put top_b min_i b
+    put top_s min_i s
+    put top_sc min_i sc
+  else
+    if eq sc min_s
+      if eq and rng_next 3 0
+        put top_a min_i a
+        put top_b min_i b
+        put top_s min_i s
+        put top_sc min_i sc
+      end
+    end
+  end
+end
+
+fn try_solve_dist1 mode ulong to ulong
+  nu = get g_nu 0
+  put top_cnt 0 0
+  best_sc = ulong 0
+  for u ulong nu bound 256
+    if eq get dist u 1
+      a = get d1_a u
+      b = get d1_b u
+      s = get d1_s u
+      if eq tadd_s get bp a get bn a get bp b get bn b s 1
+        canon_pn get r_p 0 get r_n 0
+        put c_p 0 get r_p 0
+        put c_n 0 get r_n 0
+        sc = add 1 score_cand_bp mode
+        if gt sc best_sc
+          best_sc = sc
+        end
+        top_push a b s sc
+      end
+    end
+  end
+  cnt = get top_cnt 0
+  if eq cnt 0
+    ret 0
+  end
+  pick = ulong 0
+  if eq mode 0
+    for k ulong cnt bound 24
+      if eq get top_sc k best_sc
+        pick = k
+        break
+      end
+    end
+  else
+    pick = rem rng_next cnt
+  end
+  ret commit_base_gate get top_a pick get top_b pick get top_s pick
+end
+
+fn eval_pair_cand a ulong b ulong s ulong mode ulong to ulong
+  if eq tadd_s get bp a get bn a get bp b get bn b s 0
+    ret 0
+  end
+  vp = get r_p 0
+  vn = get r_n 0
+  if le popcnt64 or vp vn 1
+    ret 0
+  end
+  if gt ht_find vp vn 0
+    ret 0
+  end
+  canon_pn vp vn
+  put c_p 0 get r_p 0
+  put c_n 0 get r_n 0
+  sc = score_cand_bp mode
+  if gt sc 0
+    top_push a b s sc
+  end
+  ret sc
+end
+
+fn pick_from_top_bp mode ulong best_sc ulong to ulong
+  cnt = get top_cnt 0
+  fl = best_sc
+  if eq mode 1
+    fl = and best_sc 0xffffffffffff0000
+  end
+  if eq mode 2
+    fl = and best_sc 0xffffffffffff0000
+  end
+  if eq mode 3
+    hi = shr best_sc 16
+    if gt hi 1
+      fl = shl sub hi 1 16
+    else
+      fl = ulong 1
+    end
+  end
+  if eq mode 4
+    fl = and best_sc 0xffffffffffff0000
+  end
+  elig = ulong 0
+  for k ulong cnt bound 24
+    if ge get top_sc k fl
+      elig = add elig 1
+    end
+  end
+  if eq elig 0
+    elig = cnt
+    fl = ulong 0
+  end
+  want = rem rng_next elig
+  seen = ulong 0
+  for k ulong cnt bound 24
+    if ge get top_sc k fl
+      if eq seen want
+        ret k
+      end
+      seen = add seen 1
+    end
+  end
+  ret 0
+end
+
+fn try_bp_pair_step mode ulong to ulong
+  nb = get g_nb 0
+  put top_cnt 0 0
+  best_sc = ulong 0
+  if le nb 260
+    for a ulong nb bound 260
+      b = add a 1
+      while lt b nb bound 260
+        s0 = eval_pair_cand a b 0 mode
+        if gt s0 best_sc
+          best_sc = s0
+        end
+        s1 = eval_pair_cand a b 1 mode
+        if gt s1 best_sc
+          best_sc = s1
+        end
+        b = add b 1
+      end
+    end
+  else
+    for att ulong 8000
+      a = rem rng_next nb
+      b = rem rng_next nb
+      if ne a b
+        sc = eval_pair_cand a b and rng_next 1 mode
+        if gt sc best_sc
+          best_sc = sc
+        end
+      end
+    end
+  end
+  if eq get top_cnt 0 0
+    ret 0
+  end
+  pick = pick_from_top_bp mode best_sc
+  ret commit_base_gate get top_a pick get top_b pick get top_s pick
+end
+
+fn find_min_unsolved to ulong
+  nu = get g_nu 0
+  best_u = ulong 999
+  best_d = ulong 999
+  for u ulong nu bound 256
+    d = get dist u
+    if gt d 0
+      if lt d best_d
+        best_d = d
+        best_u = u
+      end
+    end
+  end
+  ret best_u
+end
+
+fn peel_with_base up ulong un ulong best_k ulong bsgn ulong to ulong
+  if eq bsgn 0
+    ok = tadd up un get bn best_k get bp best_k
+  else
+    ok = tadd up un get bp best_k get bn best_k
+  end
+  dn = get r_n 0
+  m = or get r_p 0 dn
+  if eq m 0
+    ret 0
+  end
+  nc = get g_nc 0
+  for c ulong nc bound 64
+    bit = shl ulong 1 c
+    if ne and m bit 0
+      bit_neg = ulong 0
+      if ne and dn bit 0
+        bit_neg = ulong 1
+      end
+      ret commit_base_gate best_k c xor bit_neg bsgn
+    end
+  end
+  ret 0
+end
+
+fn peel_one_step to ulong
+  bu = find_min_unsolved
+  if eq bu 999
+    ret 0
+  end
+  up = get tp bu
+  un = get tn bu
+  nb = get g_nb 0
+  best_k = ulong 0
+  bsgn = ulong 0
+  best_w = ulong 999
+  for k ulong nb bound 512
+    if eq tadd up un get bn k get bp k 1
+      w0 = popcnt64 or get r_p 0 get r_n 0
+      if lt w0 best_w
+        best_w = w0
+        best_k = k
+        bsgn = ulong 0
+      end
+    end
+    if eq tadd up un get bp k get bn k 1
+      w1 = popcnt64 or get r_p 0 get r_n 0
+      if lt w1 best_w
+        best_w = w1
+        best_k = k
+        bsgn = ulong 1
+      end
+    end
+  end
+  ret peel_with_base up un best_k bsgn
+end
+
+fn init_wt2_target u ulong to void
+  up = get tp u
+  un = get tn u
+  m = or up un
+  c0 = ulong 999
+  c1 = ulong 999
+  s1 = ulong 0
+  nc = get g_nc 0
+  for c ulong nc bound 64
+    bit = shl ulong 1 c
+    if ne and m bit 0
+      if eq c0 999
+        c0 = c
+      else
+        c1 = c
+        if ne and un bit 0
+          s1 = ulong 1
+        end
+      end
+    end
+  end
+  put d1_a u c0
+  put d1_b u c1
+  put d1_s u s1
+end
+
+fn init_trial to void
+  nc = get g_nc 0
+  nu = get g_nu 0
+  put g_nb 0 nc
+  put tr_nf 0 0
+  put g_gen 0 add get g_gen 0 1
+  for c ulong nc bound 64
+    b = shl ulong 1 c
+    put bp c b
+    put bn c 0
+    put bw c 1
+    put b_csgn c 0
+    ht_insert b 0 c
+    ht2_add_new_base c
+  end
+  put g_unsolv 0 nu
+  for u ulong nu bound 256
+    wt = get tw u
+    put dist u sub wt 1
+    put sol_id u 0
+    put sol_sgn u 0
+    if eq wt 2
+      init_wt2_target u
+    end
+  end
+end
+
+fn save_best_trial to void
+  nf = get tr_nf 0
+  put best_add 0 nf
+  put best_nf 0 nf
+  for k ulong nf bound 448
+    put best_a k get tr_a k
+    put best_b k get tr_b k
+    put best_s k get tr_s k
+  end
+  nu = get g_nu 0
+  for u ulong nu bound 256
+    put best_sid u get sol_id u
+    put best_ssg u get sol_sgn u
+  end
+end
+
+fn run_one_trial tr ulong to void
+  init_trial
+  mode = rem tr 5
+  for step ulong MAX_FRESH bound 448
+    if eq get g_unsolv 0 0
+      break
+    end
+    if ge get tr_nf 0 get best_add 0
+      ret
+    end
+    if ge get g_nb 0 MAX_BASE
+      ret
+    end
+    if eq try_solve_dist1 mode 1
+      continue
+    end
+    if eq try_bp_pair_step mode 1
+      continue
+    end
+    if eq peel_one_step 0
+      ret
+    end
+  end
+  if eq get g_unsolv 0 0
+    if lt get tr_nf 0 get best_add 0
+      save_best_trial
+    end
+  end
+end
+
+fn load_mat_stdin to ulong
+  read_all_stdin
+  if eq get ilen 0 0
+    ret 0
+  end
+  nr = next_u64
+  nc = next_u64
+  if eq nr 0
+    ret 0
+  end
+  if gt nr MAX_ROWS
+    ret 0
+  end
+  if gt nc 64
+    ret 0
+  end
+  put g_nr 0 nr
+  put g_nc 0 nc
+  naive = ulong 0
+  for r ulong nr bound 256
+    p0 = ulong 0
+    n0 = ulong 0
+    for w ulong 6
+      pw = next_u64
+      nw = next_u64
+      if eq w 0
+        p0 = pw
+        n0 = nw
+      end
+    end
+    put orig_p r p0
+    put orig_n r n0
+    wt = popcnt64 or p0 n0
+    put orig_w r wt
+    if gt wt 1
+      naive = add naive sub wt 1
+    end
+  end
+  put g_naive 0 naive
+  deduplicate_rows
+  ret 1
+end
+
+fn emit_one_row r ulong to void
+  if eq get row_kind r 0
+    p0 = get orig_p r
+    n0 = get orig_n r
+    for w ulong OUT_WDS bound 8
+      if gt w 0
+        ostr s_sp
+      end
+      if eq w 0
+        odec p0
+        ostr s_sp
+        odec n0
+      else
+        odec 0
+        ostr s_sp
+        odec 0
+      end
+    end
+    ostr s_nl
+    ret
+  end
+  u = get row_map r
+  col = get best_sid u
+  neg_f = xor get row_sgn r get best_ssg u
+  tw_idx = div col 64
+  bit = shl ulong 1 rem col 64
+  for w ulong OUT_WDS bound 8
+    if gt w 0
+      ostr s_sp
+    end
+    if eq w tw_idx
+      if eq neg_f 0
+        odec bit
+        ostr s_sp
+        odec 0
+      else
+        odec 0
+        ostr s_sp
+        odec bit
+      end
+    else
+      odec 0
+      ostr s_sp
+      odec 0
+    end
+  end
+  ostr s_nl
+end
+
+fn emit_best to void
+  ostr s_hdr
+  odec get g_nr 0
+  ostr s_nc
+  odec get g_nc 0
+  ostr s_nu
+  odec get g_nu 0
+  ostr s_nv
+  odec get g_naive 0
+  ostr s_red
+  odec get best_add 0
+  ostr s_fr
+  odec get best_nf 0
+  ostr s_tr
+  odec get g_done_tr 0
+  ostr s_ms
+  odec elapsed_ms
+  ostr s_nl
+  odec get g_nr 0
+  ostr s_sp
+  odec get g_nc 0
+  ostr s_sp
+  odec get best_nf 0
+  ostr s_sp
+  odec get best_add 0
+  ostr s_nl
+  nf = get best_nf 0
+  for k ulong nf bound 448
+    odec get best_a k
+    ostr s_sp
+    odec get best_b k
+    ostr s_sp
+    odec get best_s k
+    ostr s_nl
+  end
+  nr = get g_nr 0
+  for r ulong nr bound 256
+    emit_one_row r
+  end
+  oflush
+end
+
+fn main to int
+  put g_t0 0 monons
+  put g_rng 0 add parse_u64_arg 1 42 1
+  put g_trials 0 parse_u64_arg 2 100
+  put g_tmax 0 parse_u64_arg 3 0
+  if eq load_mat_stdin 0
+    ostr s_err
+    oflush
+    ret 1
+  end
+  put best_add 0 999999999
+  tr_max = get g_trials 0
+  tmax = get g_tmax 0
+  done = ulong 0
+  for tr ulong tr_max bound 100000
+    if gt tmax 0
+      if ge elapsed_ms tmax
+        break
+      end
+    end
+    run_one_trial tr
+    done = add done 1
+  end
+  put g_done_tr 0 done
+  emit_best
+  ret 0
+end

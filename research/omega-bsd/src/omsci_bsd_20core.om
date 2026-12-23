@@ -1,0 +1,971 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_bsd_20core.om -- Zero-Execve 20-Core Grace ARMv9 Parallel BSD Silicon Collider
+note 100% Pure Seeded OM-2 (zero Wolfram, zero C, zero gcc, zero libc, zero Python).
+note Sweeps ALL square-free congruent-number curves E_D: y^2 = x^3 - D^2*x up to D = 1,000,000
+note (~607,927 elliptic curves!) in L2-cache-resident 50,000-D slices across 20 Grace cores:
+note   - Exact Tunnell-Waldspurger lattice sieve (odd + even D) -> exact rank-0 |Sha(E_D)| & rank>=2
+note   - Exact 2-Selmer F_2 bit-matrix Gaussian elimination -> Parity Conjecture + 2^s2 | |Sha|
+note   - 64-way u64 Register BSD Prime-Bias & Murmuration Collider across 51 primes p <= 600
+
+const D_MAX         ulong 1000000
+const SLICE_LEN     ulong 50000
+const SLICE_HALF    ulong 25000
+const SLICE_WORDS   ulong 782
+const NUM_WORKERS   ulong 20
+const MURM_P_MAX    ulong 600
+const MSG_WORDS     ulong 24
+const MSG_BYTES     ulong 192
+
+global spf          uint 1000001
+global sqf          uchar 1000001
+global ap_e1        int 601
+global leg_tab      byte 361201
+
+note Per-worker L2-resident buffers (allocated in BSS, touched only in worker slice!)
+global tun_odd_s    int 50001
+global tun_even_s   int 25001
+global mask_r0      ulong 782
+global mask_r2      ulong 782
+global leg_pos      ulong 782
+global leg_neg      ulong 782
+
+note 2-Selmer scratch (max k=7 odd primes for D <= 1,000,000 -> max 18 vars/rows)
+global pfac         ulong 12
+global s_rows       ulong 24
+global loc2_h       ulong 3
+global loc2_f       ulong 6
+global cur_a        long 5
+global cur_bi       long 3
+
+note Worker & parent IPC arrays
+global cpu_map      ulong 20
+global pids         int 20
+global rd_fds       int 20
+global pbuf         uchar 16
+global cmask        uchar 16
+global wstatus      uchar 16
+global msg_out      uchar 192
+global msg_in       uchar 192
+global loc_st       long 24
+global tot_st       long 24
+global obuf         uchar 4096
+global olen         ulong 1
+
+text s_hdr     "OMSC01_20CORE_GRACE_BSD_1M_COLLIDER\n"
+text s_cfg     "  workers=20 topology=10x_X925+10x_A725 D_max=1000000 slice=50000_L2_resident\n"
+text s_r1      "  curves_sqfree="
+text s_r2      " w_pos="
+text s_r3      " w_neg="
+text s_r4      " rank0_exact="
+text s_r5      " rank2plus_exact="
+text s_r6      "  record_max_sha="
+text s_r7      " at_D="
+text s_r8      " sqrt_sha="
+text s_r9      " r0_sha_div4="
+text s_s1      "  selmer2_parity_err="
+text s_s2      " bsd_compat_err="
+text s_s3      " tun_div_err="
+text s_s4      "  selmer2_dist(s2=0..6)=["
+text s_s5      "] first_s2_5_D="
+text s_s6      " first_s2_6_D="
+text s_m1      "  murm64_1M primes="
+text s_m2      " r0_mean_ap_milli="
+text s_m3      " r2_mean_ap_milli="
+text s_m4      " bsd_bias_milli="
+text s_t1      "  elapsed_ms="
+text s_t2      " curves_per_sec="
+text s_ok      "OMSC01_20CORE_BSD_1M: PASS\n"
+text s_fail    "OMSC01_20CORE_BSD_1M: FAIL code="
+text s_comma   ","
+text s_nl      "\n"
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+w = write 1 obuf 0 n
+put olen 0 0
+end
+end
+
+fn oput c uchar to void
+n = get olen 0
+if ge n 4000
+oflush
+n = get olen 0
+end
+put obuf n c
+put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+for i ulong len s bound 256
+oput get s i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+n = ulong 0
+x = v
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+while gt x 0 bound 24
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+end
+while gt n 0 bound 24
+n = sub n 1
+oput get d n
+end
+end
+
+fn oidec v long to void
+if lt v 0
+oput uchar 45
+odec ulong neg v
+else
+odec ulong v
+end
+end
+
+fn popcnt64 x ulong to ulong
+v = sub x and shr x 1 0x5555555555555555
+v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+ret shr mul v 0x0101010101010101 56
+end
+
+fn isqrt_u n ulong to ulong
+if eq n 0
+ret 0
+end
+r = ulong fsqrt f64 n
+while gt mul r r n bound 8
+r = sub r 1
+end
+while le mul add r 1 add r 1 n bound 8
+r = add r 1
+end
+ret r
+end
+
+fn smod x long p long to long
+r = rem x p
+if lt r 0
+r = add r p
+end
+ret r
+end
+
+fn powmod a ulong e ulong p ulong to ulong
+res = ulong 1
+base = rem a p
+exp = e
+while gt exp 0 bound 64
+if eq and exp 1 1
+res = rem mul res base p
+end
+base = rem mul base base p
+exp = shr exp 1
+end
+ret res
+end
+
+fn legendre a long p ulong to long
+pl = long p
+am = smod a pl
+if eq am 0
+ret 0
+end
+if eq powmod ulong am shr sub p 1 1 p 1
+ret 1
+end
+ret -1
+end
+
+fn compute_ap_e1_odd p ulong to long
+pl = long p
+exp = shr sub p 1 1
+lsum = long 0
+for xv ulong p bound 2048
+xl = long xv
+note E_1: y^2 = x^3 - x -> 4*x^3 - 4*x
+fx = rem mul xl sub mul xl xl 1 pl
+if lt fx 0
+fx = add fx pl
+end
+if ne fx 0
+if eq powmod ulong fx exp p 1
+lsum = add lsum 1
+else
+lsum = sub lsum 1
+end
+end
+end
+ret neg lsum
+end
+
+fn init_parent_tables to void
+for i ulong add D_MAX 1 bound 1000010
+put spf i uint 0
+put sqf i uchar 1
+end
+put sqf 0 uchar 0
+i = ulong 2
+while le mul i i D_MAX bound 1100
+if eq get spf i 0
+j = mul i i
+while le j D_MAX bound 1100000
+if eq get spf j 0
+put spf j uint i
+end
+j = add j i
+end
+sq = mul i i
+k = sq
+while le k D_MAX bound 1100000
+put sqf k uchar 0
+k = add k sq
+end
+end
+i = add i 1
+end
+for p ulong add MURM_P_MAX 1
+put ap_e1 p int 0
+if and ge p 5 eq get spf p 0
+if eq and p 3 1
+put ap_e1 p int compute_ap_e1_odd p
+base = mul p 601
+put leg_tab base byte 0
+for r ulong p bound 601
+if gt r 0
+put leg_tab add base r byte legendre long r p
+end
+end
+end
+end
+end
+end
+
+note ============================================================
+note L2-Resident Slice Tunnell Sieve for D in [d_lo, d_hi]
+note ============================================================
+fn sieve_slice_odd_y zx ulong w long d_lo ulong d_hi ulong to void
+y = ulong 1
+if gt d_lo zx
+y = isqrt_u sub d_lo zx
+if lt add zx mul y y d_lo
+y = add y 1
+end
+if eq and y 1 0
+y = add y 1
+end
+end
+while le add zx mul y y d_hi bound 1100
+idx = sub add zx mul y y d_lo
+put tun_odd_s idx int add long get tun_odd_s idx w
+y = add y 2
+end
+end
+
+fn sieve_slice_odd d_lo ulong d_hi ulong to void
+n = add sub d_hi d_lo 1
+for i ulong n bound 50010
+put tun_odd_s i int 0
+end
+z = ulong 0
+while le mul 8 mul z z d_hi bound 400
+z8 = mul 8 mul z z
+wz = long 2
+if eq z 0
+wz = 1
+end
+if eq and z 1 0
+wz = neg wz
+end
+x = ulong 0
+while le add z8 mul 2 mul x x d_hi bound 800
+wx = mul wz 2
+if gt x 0
+wx = mul wx 2
+end
+sieve_slice_odd_y add z8 mul 2 mul x x wx d_lo d_hi
+x = add x 1
+end
+z = add z 1
+end
+end
+
+fn sieve_slice_even_y zx ulong w long m_lo ulong m_hi ulong to void
+y = ulong 1
+if gt m_lo zx
+y = isqrt_u sub m_lo zx
+if lt add zx mul y y m_lo
+y = add y 1
+end
+if eq and y 1 0
+y = add y 1
+end
+end
+while le add zx mul y y m_hi bound 800
+idx = sub add zx mul y y m_lo
+put tun_even_s idx int add long get tun_even_s idx w
+y = add y 2
+end
+end
+
+fn sieve_slice_even m_lo ulong m_hi ulong to void
+n = add sub m_hi m_lo 1
+for i ulong n bound 25010
+put tun_even_s i int 0
+end
+z = ulong 0
+while le mul 8 mul z z m_hi bound 300
+z8 = mul 8 mul z z
+wz = long 2
+if eq z 0
+wz = 1
+end
+if eq and z 1 0
+wz = neg wz
+end
+x = ulong 0
+while le add z8 mul 4 mul x x m_hi bound 500
+wx = mul wz 2
+if gt x 0
+wx = mul wx 2
+end
+sieve_slice_even_y add z8 mul 4 mul x x wx m_lo m_hi
+x = add x 1
+end
+z = add z 1
+end
+end
+
+note ============================================================
+note Exact 2-Selmer F_2 Bit-Matrix Collider (per curve)
+note ============================================================
+fn enc2_u x long to ulong
+v2 = ulong 0
+u = x
+if lt u 0
+u = neg u
+end
+while eq and u 1 0 bound 64
+u = shr u 1
+v2 = xor v2 1
+end
+r = ulong and u 7
+if lt x 0
+r = and sub 8 r 7
+end
+b1 = ulong 0
+b2 = ulong 0
+if or eq r 3 eq r 7
+b1 = 1
+end
+if or eq r 3 eq r 5
+b2 = 1
+end
+ret or v2 or shl b1 1 shl b2 2
+end
+
+fn enc2_pair a long b long to ulong
+ret or enc2_u a shl enc2_u b 3
+end
+
+fn find_loc2_duals w0 ulong w1 ulong w2 ulong to void
+cnt = ulong 0
+b0 = ulong 0
+b1 = ulong 0
+for m ulong 64
+if gt m 0
+p0 = and popcnt64 and m w0 1
+p1 = and popcnt64 and m w1 1
+p2 = and popcnt64 and m w2 1
+if and and eq p0 0 eq p1 0 eq p2 0
+if eq cnt 0
+put loc2_h 0 m
+b0 = m
+cnt = 1
+else
+if eq cnt 1
+if ne m b0
+put loc2_h 1 m
+b1 = m
+cnt = 2
+end
+else
+if and ne m b0 and ne m b1 ne m xor b0 b1
+put loc2_h 2 m
+cnt = 3
+break
+end
+end
+end
+end
+end
+end
+end
+
+fn gf2_rank n_rows ulong n_cols ulong to ulong
+r = ulong 0
+for col ulong n_cols bound 24
+bit = shl ulong 1 col
+piv = ulong 99
+i = r
+while lt i n_rows bound 24
+if ne and get s_rows i bit 0
+piv = i
+break
+end
+i = add i 1
+end
+if ne piv 99
+tmp = get s_rows r
+put s_rows r get s_rows piv
+put s_rows piv tmp
+pv = get s_rows r
+j = add r 1
+while lt j n_rows bound 24
+rv = get s_rows j
+if ne and rv bit 0
+put s_rows j xor rv pv
+end
+j = add j 1
+end
+r = add r 1
+end
+end
+ret r
+end
+
+fn selmer2_lmask k ulong i ulong p ulong to ulong
+lmask = ulong 0
+if eq and p 3 3
+lmask = or lmask 1
+end
+if or eq and p 7 3 eq and p 7 5
+lmask = or lmask 2
+end
+for j ulong k bound 12
+if ne j i
+if eq legendre long get pfac j p -1
+lmask = or lmask shl ulong 1 add j 2
+end
+end
+end
+ret lmask
+end
+
+fn selmer2_one_p d ulong k ulong n_half ulong i ulong rn ulong to ulong
+p = get pfac i
+c_dp = ulong 0
+if eq legendre long div d p p -1
+c_dp = 1
+end
+c_m1 = ulong 0
+if eq and p 3 3
+c_m1 = 1
+end
+c_2 = ulong 0
+if or eq and p 7 3 eq and p 7 5
+c_2 = 1
+end
+lmask = selmer2_lmask k i p
+row1 = lmask
+if eq c_dp 1
+row1 = xor row1 shl ulong 1 add i 2
+end
+if eq c_m1 1
+row1 = xor row1 shl ulong 1 add add n_half i 2
+end
+put s_rows rn row1
+row2 = shl lmask n_half
+if eq c_2 1
+row2 = xor row2 shl ulong 1 add i 2
+end
+if eq xor c_m1 c_dp 1
+row2 = xor row2 shl ulong 1 add add n_half i 2
+end
+put s_rows add rn 1 row2
+ret add rn 2
+end
+
+fn selmer2_add_loc2 d ulong k ulong n_half ulong rn_in ulong to ulong
+for b ulong 6
+put loc2_f b 0
+end
+for idx ulong n_half bound 12
+val = long -1
+if eq idx 1
+val = 2
+end
+if ge idx 2
+val = long get pfac sub idx 2
+end
+e = enc2_u val
+b1 = shl ulong 1 idx
+b2 = shl ulong 1 add idx n_half
+if eq and e 1 1
+put loc2_f 0 or get loc2_f 0 b1
+put loc2_f 3 or get loc2_f 3 b2
+end
+if eq and e 2 2
+put loc2_f 1 or get loc2_f 1 b1
+put loc2_f 4 or get loc2_f 4 b2
+end
+if eq and e 4 4
+put loc2_f 2 or get loc2_f 2 b1
+put loc2_f 5 or get loc2_f 5 b2
+end
+end
+dl = long d
+w0 = enc2_pair -1 neg dl
+w1 = enc2_pair dl 2
+w2 = enc2_pair 1 5
+if eq and d 1 0
+w2 = enc2_pair 5 sub 5 dl
+end
+find_loc2_duals w0 w1 w2
+rn = rn_in
+for a ulong 3
+h = get loc2_h a
+row = ulong 0
+for bit ulong 6
+if ne and h shl ulong 1 bit 0
+row = xor row get loc2_f bit
+end
+end
+put s_rows rn row
+rn = add rn 1
+end
+ret rn
+end
+
+fn factor_odd_primes d ulong to ulong
+t = d
+if eq and t 1 0
+t = shr t 1
+end
+k = ulong 0
+while gt t 1 bound 12
+p = ulong get spf t
+if eq p 0
+put pfac k t
+k = add k 1
+break
+end
+put pfac k p
+k = add k 1
+t = div t p
+end
+ret k
+end
+
+fn compute_selmer2 d ulong k ulong to ulong
+n_half = add k 2
+n_vars = mul n_half 2
+put s_rows 0 or ulong 1 shl ulong 1 n_half
+rn = ulong 1
+for i ulong k bound 12
+rn = selmer2_one_p d k n_half i rn
+end
+rn = selmer2_add_loc2 d k n_half rn
+rk = gf2_rank rn n_vars
+ret sub sub n_vars rk 2
+end
+
+note ============================================================
+note Worker Slice Execution: Tunnell + 2-Selmer + 64-Way Murmuration
+note loc_st layout (24 signed longs):
+note   0=sqfree, 1=wpos, 2=wneg, 3=r0_cnt, 4=r2_cnt, 5=parity_err, 6=bsd_err, 7=tun_err
+note   8=max_sha, 9=max_sha_D, 10=r0_sha_div4
+note   11..17=s2_dist[0..6]
+note   18=first_s2_5_D, 19=first_s2_6_D
+note   20=sum_r0_ap, 21=sum_r2_ap, 22=n_p_cm
+note ============================================================
+fn worker_process_wpos d ulong d_lo ulong m_lo ulong k ulong s2 ulong to void
+put loc_st 1 add get loc_st 1 1
+tv = long 0
+if eq and d 1 1
+tv = long get tun_odd_s sub d d_lo
+else
+tv = long get tun_even_s sub shr d 1 m_lo
+end
+off = sub d d_lo
+word = shr off 6
+bit = shl ulong 1 and off 63
+if ne tv 0
+if lt tv 0
+tv = neg tv
+end
+den = shl ulong 1 add k 1
+if ne rem ulong tv den 0
+put loc_st 7 add get loc_st 7 1
+else
+q = div ulong tv den
+sha = mul q q
+put loc_st 3 add get loc_st 3 1
+put mask_r0 word or get mask_r0 word bit
+if gt long sha get loc_st 8
+put loc_st 8 long sha
+put loc_st 9 long d
+end
+if ne rem sha shl ulong 1 s2 0
+put loc_st 6 add get loc_st 6 1
+end
+if ge s2 2
+put loc_st 10 add get loc_st 10 1
+end
+end
+else
+put loc_st 4 add get loc_st 4 1
+put mask_r2 word or get mask_r2 word bit
+if lt s2 2
+put loc_st 6 add get loc_st 6 1
+end
+end
+end
+
+fn worker_build_leg_slice p ulong d_lo ulong n_len ulong n_words ulong to void
+base = mul p 601
+for w ulong n_words bound 800
+put leg_pos w 0
+put leg_neg w 0
+end
+r = rem d_lo p
+for off ulong n_len bound 50010
+lv = get leg_tab add base r
+if ne lv 0
+w = shr off 6
+b = shl ulong 1 and off 63
+if gt lv 0
+put leg_pos w or get leg_pos w b
+else
+put leg_neg w or get leg_neg w b
+end
+end
+r = add r 1
+if eq r p
+r = 0
+end
+end
+end
+
+fn worker_dot_masks ap1 long n_words ulong to void
+c0p = ulong 0
+c0n = ulong 0
+c2p = ulong 0
+c2n = ulong 0
+for w ulong n_words bound 800
+lp = get leg_pos w
+ln = get leg_neg w
+c0p = add c0p popcnt64 and get mask_r0 w lp
+c0n = add c0n popcnt64 and get mask_r0 w ln
+c2p = add c2p popcnt64 and get mask_r2 w lp
+c2n = add c2n popcnt64 and get mask_r2 w ln
+end
+put loc_st 20 add get loc_st 20 mul ap1 sub long c0p long c0n
+put loc_st 21 add get loc_st 21 mul ap1 sub long c2p long c2n
+end
+
+fn worker_murm_one_p p ulong d_lo ulong n_len ulong n_words ulong to void
+worker_build_leg_slice p d_lo n_len n_words
+worker_dot_masks long get ap_e1 p n_words
+end
+
+fn worker_murm_slice d_lo ulong d_hi ulong to void
+n_len = add sub d_hi d_lo 1
+n_words = shr add n_len 63 6
+n_p = ulong 0
+for p ulong add MURM_P_MAX 1
+if ne get ap_e1 p 0
+n_p = add n_p 1
+worker_murm_one_p p d_lo n_len n_words
+end
+end
+put loc_st 22 long n_p
+end
+
+fn worker_eval_one_d d ulong d_lo ulong m_lo ulong to void
+put loc_st 0 add get loc_st 0 1
+k = factor_odd_primes d
+s2 = compute_selmer2 d k
+sb = s2
+if gt sb 6
+sb = 6
+end
+put loc_st add 11 sb add get loc_st add 11 sb 1
+if and eq s2 5 eq get loc_st 18 0
+put loc_st 18 long d
+end
+if and ge s2 6 eq get loc_st 19 0
+put loc_st 19 long d
+end
+r8 = and d 7
+wpos = ulong 0
+if or eq r8 1 or eq r8 2 eq r8 3
+wpos = 1
+end
+if ne and s2 1 sub 1 wpos
+put loc_st 5 add get loc_st 5 1
+end
+if eq wpos 1
+worker_process_wpos d d_lo m_lo k s2
+else
+put loc_st 2 add get loc_st 2 1
+end
+end
+
+fn worker_send_msg wr_fd int to void
+for i ulong MSG_WORDS
+v = bitcast ulong get loc_st i
+off = mul i 8
+for b ulong 8
+put msg_out add off b uchar and shr v mul b 8 255
+end
+end
+sent = ulong 0
+while lt sent MSG_BYTES bound 64
+nw = write wr_fd msg_out sent sub MSG_BYTES sent
+if le nw 0
+break
+end
+sent = add sent ulong nw
+end
+cf = fclose wr_fd
+end
+
+fn run_worker_slice w_id ulong wr_fd int to void
+d_lo = add mul w_id SLICE_LEN 1
+d_hi = mul add w_id 1 SLICE_LEN
+m_lo = shr add d_lo 1 1
+m_hi = shr d_hi 1
+sieve_slice_odd d_lo d_hi
+sieve_slice_even m_lo m_hi
+for i ulong 24
+put loc_st i 0
+end
+for w ulong SLICE_WORDS
+put mask_r0 w 0
+put mask_r2 w 0
+end
+d = d_lo
+while le d d_hi bound 50010
+if eq get sqf d 1
+worker_eval_one_d d d_lo m_lo
+end
+d = add d 1
+end
+worker_murm_slice d_lo d_hi
+worker_send_msg wr_fd
+exit 0
+end
+
+fn pin_cpu cpu ulong to void
+for i ulong 16
+put cmask i uchar 0
+end
+byte_idx = shr cpu 3
+bit_idx = and cpu 7
+put cmask byte_idx uchar shl ulong 1 bit_idx
+rc = cpuset 0 cmask 0 16
+end
+
+fn read_pbuf_i32 off ulong to int
+b0 = ulong get pbuf off
+b1 = ulong get pbuf add off 1
+b2 = ulong get pbuf add off 2
+b3 = ulong get pbuf add off 3
+ret int or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn read_i64_le off ulong to long
+v = ulong 0
+for b ulong 8
+v = or v shl ulong get msg_in add off b mul b 8
+end
+ret bitcast long v
+end
+
+fn merge_worker_msg to void
+for i ulong 8
+put tot_st i add get tot_st i read_i64_le mul i 8
+end
+wsha = read_i64_le 64
+wshad = read_i64_le 72
+if gt wsha get tot_st 8
+put tot_st 8 wsha
+put tot_st 9 wshad
+end
+put tot_st 10 add get tot_st 10 read_i64_le 80
+for s ulong 7
+idx = add 11 s
+put tot_st idx add get tot_st idx read_i64_le mul idx 8
+end
+f5 = read_i64_le 144
+if and gt f5 0 or eq get tot_st 18 0 lt f5 get tot_st 18
+put tot_st 18 f5
+end
+f6 = read_i64_le 152
+if and gt f6 0 or eq get tot_st 19 0 lt f6 get tot_st 19
+put tot_st 19 f6
+end
+put tot_st 20 add get tot_st 20 read_i64_le 160
+put tot_st 21 add get tot_st 21 read_i64_le 168
+put tot_st 22 read_i64_le 176
+end
+
+fn print_parent_summary dt_ms ulong to int
+cps = div mul ulong get tot_st 0 1000 dt_ms
+ostr s_r1
+odec ulong get tot_st 0
+ostr s_r2
+odec ulong get tot_st 1
+ostr s_r3
+odec ulong get tot_st 2
+ostr s_r4
+odec ulong get tot_st 3
+ostr s_r5
+odec ulong get tot_st 4
+ostr s_nl
+ostr s_r6
+odec ulong get tot_st 8
+ostr s_r7
+odec ulong get tot_st 9
+ostr s_r8
+odec isqrt_u ulong get tot_st 8
+ostr s_r9
+odec ulong get tot_st 10
+ostr s_nl
+ostr s_s1
+odec ulong get tot_st 5
+ostr s_s2
+odec ulong get tot_st 6
+ostr s_s3
+odec ulong get tot_st 7
+ostr s_nl
+ostr s_s4
+for s ulong 7
+if gt s 0
+ostr s_comma
+end
+odec ulong get tot_st add 11 s
+end
+ostr s_s5
+odec ulong get tot_st 18
+ostr s_s6
+odec ulong get tot_st 19
+ostr s_nl
+n_p = get tot_st 22
+m_r0 = div mul get tot_st 20 1000 mul get tot_st 3 n_p
+m_r2 = div mul get tot_st 21 1000 mul get tot_st 4 n_p
+bias = sub m_r2 m_r0
+ostr s_m1
+odec ulong n_p
+ostr s_m2
+oidec m_r0
+ostr s_m3
+oidec m_r2
+ostr s_m4
+oidec bias
+ostr s_nl
+ostr s_t1
+odec dt_ms
+ostr s_t2
+odec cps
+ostr s_nl
+ok = ulong 1
+if ne get tot_st 5 0
+ok = 0
+end
+if ne get tot_st 6 0
+ok = 0
+end
+if ne get tot_st 7 0
+ok = 0
+end
+if ge bias 0
+ok = 0
+end
+if eq ok 0
+ostr s_fail
+odec 2
+ostr s_nl
+oflush
+ret 2
+end
+ostr s_ok
+oflush
+ret 0
+end
+
+fn spawn_all_workers to ulong
+for w ulong NUM_WORKERS
+prc = pipefds pbuf 0 8 0
+if lt prc 0
+ret 0
+end
+rfd = read_pbuf_i32 0
+wfd = read_pbuf_i32 4
+pid = int fork
+if eq pid 0
+cf = fclose rfd
+pin_cpu get cpu_map w
+run_worker_slice w wfd
+end
+cf = fclose wfd
+put pids w pid
+put rd_fds w rfd
+end
+ret 1
+end
+
+fn reap_all_workers to void
+for w ulong NUM_WORKERS
+rfd = get rd_fds w
+got = ulong 0
+while lt got MSG_BYTES bound 64
+nr = read rfd msg_in got sub MSG_BYTES got
+if le nr 0
+break
+end
+got = add got ulong nr
+end
+cf = fclose rfd
+wp = waitpid get pids w wstatus 0 16 0
+merge_worker_msg
+end
+end
+
+fn main to int
+ostr s_hdr
+ostr s_cfg
+oflush
+init_parent_tables
+for i ulong 20
+put cpu_map i i
+end
+for i ulong 24
+put tot_st i 0
+end
+t0 = monons
+if ne spawn_all_workers 1
+ostr s_fail
+odec 1
+ostr s_nl
+oflush
+ret 1
+end
+reap_all_workers
+t1 = monons
+dt_ms = div sub ulong t1 ulong t0 1000000
+if eq dt_ms 0
+dt_ms = 1
+end
+ret print_parent_summary dt_ms
+end

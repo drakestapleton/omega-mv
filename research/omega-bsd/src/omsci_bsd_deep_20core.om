@@ -1,0 +1,1290 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_bsd_deep_20core.om -- 20-Core Grace ARMv9 Sustained Deep-Space BSD Silicon Collider
+note 100% Pure Seeded OM-2 (zero Wolfram, zero C, zero gcc, zero libc, zero Python).
+note
+note Architecture engineered for sustained 10-minute (600 s) multi-hundred-million-curve sweeps:
+note   - Constant ~25 MiB/worker RAM (works seamlessly up to D = 1,000,000,000+)
+note   - Wave size: 20 workers x 1,000,000 = 20,000,000 D per wave (4 MiB odd+even Tunnell buffers)
+note   - Zero-multiplication incremental finite-difference Tunnell-Waldspurger lattice sieve
+note   - Segmented prime-factorization + square-free sieve (primes <= 31,622 -> 3,401 primes in L1)
+note   - Fast binary Jacobi symbol (zero powmod!) + exact 2-Selmer F_2 bit-matrix Gaussian elimination
+note   - 64-way u64 Register BSD Murmuration prime-bias tracker per 20M wave
+note   - Live per-wave checkpoint streaming + automatic time-boxed stop (CLI arg 1 = target seconds)
+
+const SLICE_LEN     ulong 1000000
+const ODD_LEN       ulong 500000
+const EVEN_LEN      ulong 250000
+const SLICE_WORDS   ulong 15625
+const WAVE_SPAN     ulong 20000000
+const NUM_WORKERS   ulong 20
+const MAX_SMALL_P   ulong 46340
+const NUM_SMALL_P   ulong 4800
+const MURM_P_MAX    ulong 600
+const MSG_WORDS     ulong 32
+const MSG_BYTES     ulong 256
+
+note Parent precomputed L1 tables (read-only across fork)
+global is_comp      uchar 46341
+global small_p      uint 4800
+global n_small_p    ulong 1
+global ap_e1        int 601
+global leg_tab      byte 361201
+
+note Per-worker segmented buffers (~24 MiB/worker, reused across waves inside fork)
+global tun_odd_s    int 500001
+global tun_even_s   int 250001
+global sqf_s        uchar 1000001
+global rem_d        uint 1000001
+global pf_cnt       uchar 1000001
+global pf_idx       ushort 8000008
+global mask_r0      ulong 15625
+global mask_r2      ulong 15625
+global leg_pos      ulong 15625
+global leg_neg      ulong 15625
+
+note 2-Selmer scratch (max k=8 odd primes for D <= 10^9 -> max 20 vars/rows)
+global pfac         ulong 12
+global s_rows       ulong 24
+global loc2_h       ulong 3
+global loc2_f       ulong 6
+
+note IPC & running totals (32 signed longs = 256 bytes/worker)
+note   0=sqfree, 1=wpos, 2=wneg, 3=r0_cnt, 4=r2_cnt, 5=parity_err, 6=bsd_err, 7=tun_err
+note   8=max_sha, 9=max_sha_D, 10=r0_sha_div4
+note   11..19=s2_dist[0..8]  (0,1,2,3,4,5,6,7,8+)
+note   20=first_s2_6_D, 21=first_s2_7_D, 22=first_s2_8_D
+note   23=first_r4_cand_D (w=+1, t=0, s2>=4), 24=first_r6_cand_D (w=+1, t=0, s2>=6)
+note   25=r6_cand_cnt (w=+1, t=0, s2>=6)
+note   26=sum_r0_ap, 27=sum_r2_ap, 28=n_p_cm
+note   29=max_s2_seen, 30=max_s2_D, 31=max_sha_s2
+global cpu_map      ulong 20
+global pids         int 20
+global rd_fds       int 20
+global pbuf         uchar 16
+global cmask        uchar 16
+global wstatus      uchar 16
+global msg_out      uchar 256
+global msg_in       uchar 256
+global loc_st       long 32
+global wave_st      long 32
+global tot_st       long 32
+global arg_buf      uchar 32
+global obuf         uchar 8192
+global olen         ulong 1
+
+text s_hdr     "OMSC01_20CORE_GRACE_BSD_DEEP_COLLIDER\n"
+text s_cfg1    "  workers=20 wave_span=20000000 zero_mul_tunnell=1 binary_jacobi=1 target_sec="
+text s_w1      "WAVE "
+text s_w2      " D_hi="
+text s_w3      " t="
+text s_w4      "s wave_ms="
+text s_w5      " tot_sqfree="
+text s_w6      " r0="
+text s_w7      " r2+="
+text s_w8      " max_sha="
+text s_w9      "@"
+text s_w10     " bias="
+text s_w11     " s2[5,6,7,8+]=["
+text s_w12     "] err="
+text s_rec1    "  >>> NEW_RECORD_SHA |Sha|="
+text s_rec2    " (sqrt="
+text s_rec3    ") at D="
+text s_rec4    " s2="
+text s_hi6     "  >>> RARE_S2_6_HIT first_D="
+text s_hi7     "  >>> ULTRA_RARE_S2_7_HIT first_D="
+text s_hi8     "  >>> EXTREME_S2_8_HIT first_D="
+text s_hr6     "  >>> HIGH_SELMER_WPOS_L0_S2GE6 (w=+1, L=0 -> rank>=2, s2>=6) D="
+text s_fin0    "=== DEEP_BSD_HUNT_SUMMARY ===\n"
+text s_fin1    "  waves="
+text s_fin2    " D_max_reached="
+text s_fin3    " elapsed_ms="
+text s_fin4    " avg_curves_per_sec="
+text s_fin5    "  total_sqfree="
+text s_fin6    " w_pos="
+text s_fin7    " w_neg="
+text s_fin8    " rank0_exact="
+text s_fin9    " rank2plus_exact="
+text s_fin10   "  record_max_sha="
+text s_fin11   " at_D="
+text s_fin12   " sqrt_sha="
+text s_fin13   " r0_sha_div4="
+text s_fin14   "  errors: parity="
+text s_fin15   " bsd_compat="
+text s_fin16   " tun_div="
+text s_fin17   "  selmer2_dist(s2=0..8+)=["
+text s_fin18   "] max_s2="
+text s_fin19   " at_D="
+text s_fin20   "  first_D: s2_6="
+text s_fin21   " s2_7="
+text s_fin22   " s2_8="
+text s_fin23   " r6_cand="
+text s_fin24   " r6_cand_cnt="
+text s_fin25   "  murm64_global primes="
+text s_fin26   " r0_mean_ap_milli="
+text s_fin27   " r2_mean_ap_milli="
+text s_fin28   " bsd_bias_milli="
+text s_ok      "OMSC01_20CORE_BSD_DEEP: PASS\n"
+text s_fail    "OMSC01_20CORE_BSD_DEEP: FAIL code="
+text s_comma   ","
+text s_nl      "\n"
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+w = write 1 obuf 0 n
+put olen 0 0
+end
+end
+
+fn oput c uchar to void
+n = get olen 0
+if ge n 8000
+oflush
+n = get olen 0
+end
+put obuf n c
+put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+for i ulong len s bound 256
+oput get s i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+n = ulong 0
+x = v
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+while gt x 0 bound 24
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+end
+while gt n 0 bound 24
+n = sub n 1
+oput get d n
+end
+end
+
+fn oidec v long to void
+if lt v 0
+oput uchar 45
+odec ulong neg v
+else
+odec ulong v
+end
+end
+
+fn popcnt64 x ulong to ulong
+v = sub x and shr x 1 0x5555555555555555
+v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+ret shr mul v 0x0101010101010101 56
+end
+
+fn isqrt_u n ulong to ulong
+if eq n 0
+ret 0
+end
+r = ulong fsqrt f64 n
+while gt mul r r n bound 8
+r = sub r 1
+end
+while le mul add r 1 add r 1 n bound 8
+r = add r 1
+end
+ret r
+end
+
+note Fast binary Jacobi symbol (a / n) for odd n >= 3 (zero powmod!)
+fn jacobi a_in ulong n_in ulong to long
+a = rem a_in n_in
+n = n_in
+t = long 1
+while ne a 0 bound 64
+while eq and a 1 0 bound 64
+a = shr a 1
+r8 = and n 7
+if or eq r8 3 eq r8 5
+t = neg t
+end
+end
+tmp = a
+a = n
+n = tmp
+if and eq and a 3 3 eq and n 3 3
+t = neg t
+end
+a = rem a n
+end
+if eq n 1
+ret t
+end
+ret 0
+end
+
+fn smod x long p long to long
+r = rem x p
+if lt r 0
+r = add r p
+end
+ret r
+end
+
+fn compute_ap_e1_odd p ulong to long
+pl = long p
+lsum = long 0
+for xv ulong p bound 2048
+xl = long xv
+fx = rem mul xl sub mul xl xl 1 pl
+if lt fx 0
+fx = add fx pl
+end
+if ne fx 0
+lsum = add lsum jacobi ulong fx p
+end
+end
+ret neg lsum
+end
+
+fn init_parent_tables to void
+for i ulong add MAX_SMALL_P 1
+put is_comp i uchar 0
+end
+cnt = ulong 0
+i = ulong 2
+while le i MAX_SMALL_P bound 50000
+if eq get is_comp i 0
+put small_p cnt uint i
+cnt = add cnt 1
+if le mul i i MAX_SMALL_P
+j = mul i i
+while le j MAX_SMALL_P bound 50000
+put is_comp j uchar 1
+j = add j i
+end
+end
+end
+i = add i 1
+end
+put n_small_p 0 cnt
+for p ulong add MURM_P_MAX 1
+put ap_e1 p int 0
+if and ge p 5 eq get is_comp p 0
+if eq and p 3 1
+put ap_e1 p int compute_ap_e1_odd p
+base = mul p 601
+put leg_tab base byte 0
+for r ulong p bound 601
+if gt r 0
+put leg_tab add base r byte jacobi r p
+end
+end
+end
+end
+end
+end
+
+note ============================================================
+note Zero-Multiplication Incremental Tunnell Sieve for [d_lo, d_hi]
+note   d_lo is ALWAYS odd (base + 1), d_hi = base + 1,000,000
+note   tun_odd_s[i] stores D = d_lo + 2*i (i in 0..499,999)
+note   m_lo = (base/2) + 1 is ALWAYS odd; tun_even_s[i] stores m = m_lo + 2*i (i in 0..249,999)
+note ============================================================
+fn sieve_odd_y_inc zx ulong w int d_lo ulong to void
+y = ulong 1
+if gt d_lo zx
+y = isqrt_u sub d_lo zx
+if lt add zx mul y y d_lo
+y = add y 1
+end
+if eq and y 1 0
+y = add y 1
+end
+end
+idx = shr sub add zx mul y y d_lo 1
+step = add mul 2 y 2
+while lt idx ODD_LEN bound 50000
+put tun_odd_s idx add get tun_odd_s idx w
+idx = add idx step
+step = add step 4
+end
+end
+
+fn sieve_slice_odd d_lo ulong d_hi ulong to void
+for i ulong ODD_LEN bound 500010
+put tun_odd_s i int 0
+end
+z = ulong 0
+while le mul 8 mul z z d_hi bound 20000
+z8 = mul 8 mul z z
+wz = int 2
+if eq z 0
+wz = 1
+end
+if eq and z 1 0
+wz = neg wz
+end
+x = ulong 0
+while le add z8 mul 2 mul x x d_hi bound 35000
+wx = mul wz 2
+if gt x 0
+wx = mul wx 2
+end
+sieve_odd_y_inc add z8 mul 2 mul x x wx d_lo
+x = add x 1
+end
+z = add z 1
+end
+end
+
+fn sieve_even_y_inc zx ulong w int m_lo ulong to void
+y = ulong 1
+if gt m_lo zx
+y = isqrt_u sub m_lo zx
+if lt add zx mul y y m_lo
+y = add y 1
+end
+if eq and y 1 0
+y = add y 1
+end
+end
+idx = shr sub add zx mul y y m_lo 1
+step = add mul 2 y 2
+while lt idx EVEN_LEN bound 30000
+put tun_even_s idx add get tun_even_s idx w
+idx = add idx step
+step = add step 4
+end
+end
+
+fn sieve_slice_even m_lo ulong m_hi ulong to void
+for i ulong EVEN_LEN bound 250010
+put tun_even_s i int 0
+end
+z = ulong 0
+while le mul 8 mul z z m_hi bound 15000
+z8 = mul 8 mul z z
+wz = int 2
+if eq z 0
+wz = 1
+end
+if eq and z 1 0
+wz = neg wz
+end
+x = ulong 0
+while le add z8 mul 4 mul x x m_hi bound 20000
+wx = mul wz 2
+if gt x 0
+wx = mul wx 2
+end
+sieve_even_y_inc add z8 mul 4 mul x x wx m_lo
+x = add x 1
+end
+z = add z 1
+end
+end
+
+note ============================================================
+note Segmented Square-Free + Prime-Factorization Sieve for [d_lo, d_hi]
+note ============================================================
+fn seg_mark_p2 p ulong d_lo ulong to void
+sq = mul p p
+r = rem d_lo sq
+off = ulong 0
+if ne r 0
+off = sub sq r
+end
+while lt off SLICE_LEN bound 1000010
+put sqf_s off uchar 0
+off = add off sq
+end
+end
+
+fn seg_record_odd_p pidx ulong p ulong d_lo ulong to void
+r = rem d_lo p
+off = ulong 0
+if ne r 0
+off = sub p r
+end
+while lt off SLICE_LEN bound 1000010
+if eq get sqf_s off 1
+c = ulong get pf_cnt off
+if lt c 8
+put pf_idx add mul off 8 c ushort pidx
+put pf_cnt off uchar add c 1
+end
+put rem_d off uint div ulong get rem_d off p
+end
+off = add off p
+end
+end
+
+fn seg_sieve_slice d_lo ulong d_hi ulong to void
+for i ulong SLICE_LEN bound 1000010
+put sqf_s i uchar 1
+d = add d_lo i
+if eq and d 1 0
+d = shr d 1
+end
+put rem_d i uint d
+put pf_cnt i uchar 0
+end
+note Mark multiples of 4 as non-square-free
+seg_mark_p2 2 d_lo
+np = get n_small_p 0
+pi = ulong 1
+while lt pi np bound 5000
+p = ulong get small_p pi
+if gt mul p p d_hi
+break
+end
+seg_mark_p2 p d_lo
+pi = add pi 1
+end
+pi = ulong 1
+while lt pi np bound 5000
+p = ulong get small_p pi
+if gt mul p p d_hi
+break
+end
+seg_record_odd_p pi p d_lo
+pi = add pi 1
+end
+end
+
+note ============================================================
+note Exact 2-Selmer F_2 Bit-Matrix Collider (Binary Jacobi, u64 RREF)
+note ============================================================
+fn enc2_u x long to ulong
+v2 = ulong 0
+u = x
+if lt u 0
+u = neg u
+end
+while eq and u 1 0 bound 64
+u = shr u 1
+v2 = xor v2 1
+end
+r = ulong and u 7
+if lt x 0
+r = and sub 8 r 7
+end
+b1 = ulong 0
+b2 = ulong 0
+if or eq r 3 eq r 7
+b1 = 1
+end
+if or eq r 3 eq r 5
+b2 = 1
+end
+ret or v2 or shl b1 1 shl b2 2
+end
+
+fn enc2_pair a long b long to ulong
+ret or enc2_u a shl enc2_u b 3
+end
+
+fn find_loc2_duals w0 ulong w1 ulong w2 ulong to void
+cnt = ulong 0
+b0 = ulong 0
+b1 = ulong 0
+for m ulong 64
+if gt m 0
+p0 = and popcnt64 and m w0 1
+p1 = and popcnt64 and m w1 1
+p2 = and popcnt64 and m w2 1
+if and and eq p0 0 eq p1 0 eq p2 0
+if eq cnt 0
+put loc2_h 0 m
+b0 = m
+cnt = 1
+else
+if eq cnt 1
+if ne m b0
+put loc2_h 1 m
+b1 = m
+cnt = 2
+end
+else
+if and ne m b0 and ne m b1 ne m xor b0 b1
+put loc2_h 2 m
+cnt = 3
+break
+end
+end
+end
+end
+end
+end
+end
+
+fn gf2_rank n_rows ulong n_cols ulong to ulong
+r = ulong 0
+for col ulong n_cols bound 24
+bit = shl ulong 1 col
+piv = ulong 99
+i = r
+while lt i n_rows bound 24
+if ne and get s_rows i bit 0
+piv = i
+break
+end
+i = add i 1
+end
+if ne piv 99
+tmp = get s_rows r
+put s_rows r get s_rows piv
+put s_rows piv tmp
+pv = get s_rows r
+j = add r 1
+while lt j n_rows bound 24
+rv = get s_rows j
+if ne and rv bit 0
+put s_rows j xor rv pv
+end
+j = add j 1
+end
+r = add r 1
+end
+end
+ret r
+end
+
+fn selmer2_lmask k ulong i ulong p ulong to ulong
+lmask = ulong 0
+if eq and p 3 3
+lmask = or lmask 1
+end
+if or eq and p 7 3 eq and p 7 5
+lmask = or lmask 2
+end
+for j ulong k bound 12
+if ne j i
+if eq jacobi get pfac j p -1
+lmask = or lmask shl ulong 1 add j 2
+end
+end
+end
+ret lmask
+end
+
+fn selmer2_one_p d ulong k ulong n_half ulong i ulong rn ulong to ulong
+p = get pfac i
+c_dp = ulong 0
+if eq jacobi div d p p -1
+c_dp = 1
+end
+c_m1 = ulong 0
+if eq and p 3 3
+c_m1 = 1
+end
+c_2 = ulong 0
+if or eq and p 7 3 eq and p 7 5
+c_2 = 1
+end
+lmask = selmer2_lmask k i p
+row1 = lmask
+if eq c_dp 1
+row1 = xor row1 shl ulong 1 add i 2
+end
+if eq c_m1 1
+row1 = xor row1 shl ulong 1 add add n_half i 2
+end
+put s_rows rn row1
+row2 = shl lmask n_half
+if eq c_2 1
+row2 = xor row2 shl ulong 1 add i 2
+end
+if eq xor c_m1 c_dp 1
+row2 = xor row2 shl ulong 1 add add n_half i 2
+end
+put s_rows add rn 1 row2
+ret add rn 2
+end
+
+fn selmer2_add_loc2 d ulong k ulong n_half ulong rn_in ulong to ulong
+for b ulong 6
+put loc2_f b 0
+end
+for idx ulong n_half bound 12
+val = long -1
+if eq idx 1
+val = 2
+end
+if ge idx 2
+val = long get pfac sub idx 2
+end
+e = enc2_u val
+b1 = shl ulong 1 idx
+b2 = shl ulong 1 add idx n_half
+if eq and e 1 1
+put loc2_f 0 or get loc2_f 0 b1
+put loc2_f 3 or get loc2_f 3 b2
+end
+if eq and e 2 2
+put loc2_f 1 or get loc2_f 1 b1
+put loc2_f 4 or get loc2_f 4 b2
+end
+if eq and e 4 4
+put loc2_f 2 or get loc2_f 2 b1
+put loc2_f 5 or get loc2_f 5 b2
+end
+end
+dl = long d
+w0 = enc2_pair -1 neg dl
+w1 = enc2_pair dl 2
+w2 = enc2_pair 1 5
+if eq and d 1 0
+w2 = enc2_pair 5 sub 5 dl
+end
+find_loc2_duals w0 w1 w2
+rn = rn_in
+for a ulong 3
+h = get loc2_h a
+row = ulong 0
+for bit ulong 6
+if ne and h shl ulong 1 bit 0
+row = xor row get loc2_f bit
+end
+end
+put s_rows rn row
+rn = add rn 1
+end
+ret rn
+end
+
+fn load_pfac_from_seg off ulong to ulong
+c = ulong get pf_cnt off
+base = mul off 8
+for i ulong c bound 10
+pidx = ulong get pf_idx add base i
+put pfac i ulong get small_p pidx
+end
+remv = ulong get rem_d off
+if gt remv 1
+put pfac c remv
+c = add c 1
+end
+ret c
+end
+
+fn compute_selmer2 d ulong k ulong to ulong
+n_half = add k 2
+n_vars = mul n_half 2
+put s_rows 0 or ulong 1 shl ulong 1 n_half
+rn = ulong 1
+for i ulong k bound 12
+rn = selmer2_one_p d k n_half i rn
+end
+rn = selmer2_add_loc2 d k n_half rn
+rk = gf2_rank rn n_vars
+ret sub sub n_vars rk 2
+end
+
+note ============================================================
+note Worker Per-Curve Evaluation + 64-Way Murmuration
+note ============================================================
+fn set_mask_r0 off ulong to void
+w = shr off 6
+b = shl ulong 1 and off 63
+put mask_r0 w or get mask_r0 w b
+end
+
+fn worker_wpos_r0 d ulong off ulong k ulong s2 ulong tv_in long to void
+tv = tv_in
+if lt tv 0
+tv = neg tv
+end
+den = shl ulong 1 add k 1
+if ne rem ulong tv den 0
+put loc_st 7 add get loc_st 7 1
+ret
+end
+q = div ulong tv den
+sha = mul q q
+put loc_st 3 add get loc_st 3 1
+set_mask_r0 off
+if gt long sha get loc_st 8
+put loc_st 8 long sha
+put loc_st 9 long d
+put loc_st 31 long s2
+end
+if ne rem sha shl ulong 1 s2 0
+put loc_st 6 add get loc_st 6 1
+end
+if ge s2 2
+put loc_st 10 add get loc_st 10 1
+end
+end
+
+fn worker_wpos_r2 d ulong off ulong s2 ulong to void
+put loc_st 4 add get loc_st 4 1
+w = shr off 6
+put mask_r2 w or get mask_r2 w shl ulong 1 and off 63
+if lt s2 2
+put loc_st 6 add get loc_st 6 1
+end
+if and ge s2 4 eq get loc_st 23 0
+put loc_st 23 long d
+end
+if ge s2 6
+put loc_st 25 add get loc_st 25 1
+if eq get loc_st 24 0
+put loc_st 24 long d
+end
+end
+end
+
+fn worker_process_wpos d ulong off ulong m_lo ulong k ulong s2 ulong to void
+put loc_st 1 add get loc_st 1 1
+tv = long 0
+if eq and d 1 1
+tv = long get tun_odd_s shr off 1
+else
+tv = long get tun_even_s shr sub shr d 1 m_lo 1
+end
+if ne tv 0
+worker_wpos_r0 d off k s2 tv
+else
+worker_wpos_r2 d off s2
+end
+end
+
+fn worker_eval_one off ulong d_lo ulong m_lo ulong to void
+d = add d_lo off
+put loc_st 0 add get loc_st 0 1
+k = load_pfac_from_seg off
+s2 = compute_selmer2 d k
+sb = s2
+if gt sb 8
+sb = 8
+end
+put loc_st add 11 sb add get loc_st add 11 sb 1
+if gt long s2 get loc_st 29
+put loc_st 29 long s2
+put loc_st 30 long d
+end
+if and eq s2 6 eq get loc_st 20 0
+put loc_st 20 long d
+end
+if and eq s2 7 eq get loc_st 21 0
+put loc_st 21 long d
+end
+if and ge s2 8 eq get loc_st 22 0
+put loc_st 22 long d
+end
+r8 = and d 7
+wpos = ulong 0
+if or eq r8 1 or eq r8 2 eq r8 3
+wpos = 1
+end
+if ne and s2 1 sub 1 wpos
+put loc_st 5 add get loc_st 5 1
+end
+if eq wpos 1
+worker_process_wpos d off m_lo k s2
+else
+put loc_st 2 add get loc_st 2 1
+end
+end
+
+fn worker_build_leg_slice p ulong d_lo ulong to void
+base = mul p 601
+for w ulong SLICE_WORDS bound 16000
+put leg_pos w 0
+put leg_neg w 0
+end
+r = rem d_lo p
+for off ulong SLICE_LEN bound 1000010
+lv = get leg_tab add base r
+if ne lv 0
+w = shr off 6
+b = shl ulong 1 and off 63
+if gt lv 0
+put leg_pos w or get leg_pos w b
+else
+put leg_neg w or get leg_neg w b
+end
+end
+r = add r 1
+if eq r p
+r = 0
+end
+end
+end
+
+fn worker_dot_masks ap1 long to void
+c0p = ulong 0
+c0n = ulong 0
+c2p = ulong 0
+c2n = ulong 0
+for w ulong SLICE_WORDS bound 16000
+lp = get leg_pos w
+ln = get leg_neg w
+c0p = add c0p popcnt64 and get mask_r0 w lp
+c0n = add c0n popcnt64 and get mask_r0 w ln
+c2p = add c2p popcnt64 and get mask_r2 w lp
+c2n = add c2n popcnt64 and get mask_r2 w ln
+end
+put loc_st 26 add get loc_st 26 mul ap1 sub long c0p long c0n
+put loc_st 27 add get loc_st 27 mul ap1 sub long c2p long c2n
+end
+
+fn worker_murm_slice d_lo ulong to void
+n_p = ulong 0
+for p ulong add MURM_P_MAX 1
+if ne get ap_e1 p 0
+n_p = add n_p 1
+worker_build_leg_slice p d_lo
+worker_dot_masks long get ap_e1 p
+end
+end
+put loc_st 28 long n_p
+end
+
+fn worker_send_msg wr_fd int to void
+for i ulong MSG_WORDS
+v = bitcast ulong get loc_st i
+off = mul i 8
+for b ulong 8
+put msg_out add off b uchar and shr v mul b 8 255
+end
+end
+sent = ulong 0
+while lt sent MSG_BYTES bound 64
+nw = write wr_fd msg_out sent sub MSG_BYTES sent
+if le nw 0
+break
+end
+sent = add sent ulong nw
+end
+cf = fclose wr_fd
+end
+
+fn run_worker_slice wave_base ulong w_id ulong wr_fd int to void
+d_lo = add add wave_base mul w_id SLICE_LEN 1
+d_hi = sub add d_lo SLICE_LEN 1
+m_lo = shr add d_lo 1 1
+m_hi = shr d_hi 1
+sieve_slice_odd d_lo d_hi
+sieve_slice_even m_lo m_hi
+seg_sieve_slice d_lo d_hi
+for i ulong 32
+put loc_st i 0
+end
+for w ulong SLICE_WORDS bound 16000
+put mask_r0 w 0
+put mask_r2 w 0
+end
+for off ulong SLICE_LEN bound 1000010
+if eq get sqf_s off 1
+worker_eval_one off d_lo m_lo
+end
+end
+worker_murm_slice d_lo
+worker_send_msg wr_fd
+exit 0
+end
+
+note ============================================================
+note Parent Wave Orchestration & Live Reporting
+note ============================================================
+fn pin_cpu cpu ulong to void
+for i ulong 16
+put cmask i uchar 0
+end
+byte_idx = shr cpu 3
+bit_idx = and cpu 7
+put cmask byte_idx uchar shl ulong 1 bit_idx
+rc = cpuset 0 cmask 0 16
+end
+
+fn read_pbuf_i32 off ulong to int
+b0 = ulong get pbuf off
+b1 = ulong get pbuf add off 1
+b2 = ulong get pbuf add off 2
+b3 = ulong get pbuf add off 3
+ret int or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn read_i64_le off ulong to long
+v = ulong 0
+for b ulong 8
+v = or v shl ulong get msg_in add off b mul b 8
+end
+ret bitcast long v
+end
+
+fn min_pos a long b long to long
+if eq b 0
+ret a
+end
+if eq a 0
+ret b
+end
+if lt b a
+ret b
+end
+ret a
+end
+
+fn merge_into_wave to void
+for i ulong 8
+put wave_st i add get wave_st i read_i64_le mul i 8
+end
+wsha = read_i64_le 64
+wshad = read_i64_le 72
+ws2 = read_i64_le 248
+if gt wsha get wave_st 8
+put wave_st 8 wsha
+put wave_st 9 wshad
+put wave_st 31 ws2
+end
+put wave_st 10 add get wave_st 10 read_i64_le 80
+for s ulong 9
+idx = add 11 s
+put wave_st idx add get wave_st idx read_i64_le mul idx 8
+end
+for f ulong 5
+idx = add 20 f
+put wave_st idx min_pos get wave_st idx read_i64_le mul idx 8
+end
+put wave_st 25 add get wave_st 25 read_i64_le 200
+put wave_st 26 add get wave_st 26 read_i64_le 208
+put wave_st 27 add get wave_st 27 read_i64_le 216
+put wave_st 28 read_i64_le 224
+ms2 = read_i64_le 232
+ms2d = read_i64_le 240
+if gt ms2 get wave_st 29
+put wave_st 29 ms2
+put wave_st 30 ms2d
+end
+end
+
+fn fold_wave_into_tot to void
+for i ulong 8
+put tot_st i add get tot_st i get wave_st i
+end
+if gt get wave_st 8 get tot_st 8
+put tot_st 8 get wave_st 8
+put tot_st 9 get wave_st 9
+put tot_st 31 get wave_st 31
+ostr s_rec1
+odec ulong get tot_st 8
+ostr s_rec2
+odec isqrt_u ulong get tot_st 8
+ostr s_rec3
+odec ulong get tot_st 9
+ostr s_rec4
+odec ulong get tot_st 31
+ostr s_nl
+end
+put tot_st 10 add get tot_st 10 get wave_st 10
+for s ulong 9
+idx = add 11 s
+put tot_st idx add get tot_st idx get wave_st idx
+end
+if and eq get tot_st 20 0 gt get wave_st 20 0
+put tot_st 20 get wave_st 20
+ostr s_hi6
+odec ulong get tot_st 20
+ostr s_nl
+end
+if gt get wave_st 21 0
+if eq get tot_st 21 0
+put tot_st 21 get wave_st 21
+end
+ostr s_hi7
+odec ulong get wave_st 21
+ostr s_nl
+end
+if gt get wave_st 22 0
+if eq get tot_st 22 0
+put tot_st 22 get wave_st 22
+end
+ostr s_hi8
+odec ulong get wave_st 22
+ostr s_nl
+end
+put tot_st 23 min_pos get tot_st 23 get wave_st 23
+if and eq get tot_st 24 0 gt get wave_st 24 0
+put tot_st 24 get wave_st 24
+ostr s_hr6
+odec ulong get tot_st 24
+ostr s_nl
+end
+put tot_st 25 add get tot_st 25 get wave_st 25
+put tot_st 26 add get tot_st 26 get wave_st 26
+put tot_st 27 add get tot_st 27 get wave_st 27
+put tot_st 28 get wave_st 28
+if gt get wave_st 29 get tot_st 29
+put tot_st 29 get wave_st 29
+put tot_st 30 get wave_st 30
+end
+end
+
+fn spawn_wave wave_base ulong to ulong
+for w ulong NUM_WORKERS
+prc = pipefds pbuf 0 8 0
+if lt prc 0
+ret 0
+end
+rfd = read_pbuf_i32 0
+wfd = read_pbuf_i32 4
+pid = int fork
+if eq pid 0
+cf = fclose rfd
+pin_cpu get cpu_map w
+run_worker_slice wave_base w wfd
+end
+cf = fclose wfd
+put pids w pid
+put rd_fds w rfd
+end
+ret 1
+end
+
+fn reap_wave to void
+for i ulong 32
+put wave_st i 0
+end
+for w ulong NUM_WORKERS
+rfd = get rd_fds w
+got = ulong 0
+while lt got MSG_BYTES bound 64
+nr = read rfd msg_in got sub MSG_BYTES got
+if le nr 0
+break
+end
+got = add got ulong nr
+end
+cf = fclose rfd
+wp = waitpid get pids w wstatus 0 4 0
+merge_into_wave
+end
+end
+
+fn compute_wave_bias to long
+np = get wave_st 28
+if le np 0
+ret 0
+end
+if le get wave_st 3 0
+ret 0
+end
+if le get wave_st 4 0
+ret 0
+end
+wr0 = div mul get wave_st 26 1000 mul get wave_st 3 np
+wr2 = div mul get wave_st 27 1000 mul get wave_st 4 np
+ret sub wr2 wr0
+end
+
+fn print_wave_line wave_idx ulong d_hi ulong tot_sec ulong w_ms ulong to void
+wbias = compute_wave_bias
+errs = add add get tot_st 5 get tot_st 6 get tot_st 7
+ostr s_w1
+odec wave_idx
+ostr s_w2
+odec d_hi
+ostr s_w3
+odec tot_sec
+ostr s_w4
+odec w_ms
+ostr s_w5
+odec ulong get tot_st 0
+ostr s_w6
+odec ulong get tot_st 3
+ostr s_w7
+odec ulong get tot_st 4
+ostr s_w8
+odec ulong get tot_st 8
+ostr s_w9
+odec ulong get tot_st 9
+ostr s_w10
+oidec wbias
+ostr s_w11
+odec ulong get tot_st 16
+ostr s_comma
+odec ulong get tot_st 17
+ostr s_comma
+odec ulong get tot_st 18
+ostr s_comma
+odec ulong get tot_st 19
+ostr s_w12
+odec ulong errs
+ostr s_nl
+oflush
+end
+
+fn parse_target_secs to ulong
+if lt argcnt 2
+ret 600
+end
+n = argread 1 arg_buf 0 31
+if le n 0
+ret 600
+end
+v = ulong 0
+for i ulong ulong n bound 32
+c = ulong get arg_buf i
+if and ge c 48 le c 57
+v = add mul v 10 sub c 48
+end
+end
+if eq v 0
+ret 600
+end
+ret v
+end
+
+fn print_final_summary waves ulong d_max_done ulong tot_ms ulong to int
+cps = div mul ulong get tot_st 0 1000 tot_ms
+ostr s_fin0
+ostr s_fin1
+odec waves
+ostr s_fin2
+odec d_max_done
+ostr s_fin3
+odec tot_ms
+ostr s_fin4
+odec cps
+ostr s_nl
+ostr s_fin5
+odec ulong get tot_st 0
+ostr s_fin6
+odec ulong get tot_st 1
+ostr s_fin7
+odec ulong get tot_st 2
+ostr s_fin8
+odec ulong get tot_st 3
+ostr s_fin9
+odec ulong get tot_st 4
+ostr s_nl
+ostr s_fin10
+odec ulong get tot_st 8
+ostr s_fin11
+odec ulong get tot_st 9
+ostr s_fin12
+odec isqrt_u ulong get tot_st 8
+ostr s_fin13
+odec ulong get tot_st 10
+ostr s_nl
+ostr s_fin14
+odec ulong get tot_st 5
+ostr s_fin15
+odec ulong get tot_st 6
+ostr s_fin16
+odec ulong get tot_st 7
+ostr s_nl
+ostr s_fin17
+for s ulong 9
+if gt s 0
+ostr s_comma
+end
+odec ulong get tot_st add 11 s
+end
+ostr s_fin18
+odec ulong get tot_st 29
+ostr s_fin19
+odec ulong get tot_st 30
+ostr s_nl
+ostr s_fin20
+odec ulong get tot_st 20
+ostr s_fin21
+odec ulong get tot_st 21
+ostr s_fin22
+odec ulong get tot_st 22
+ostr s_fin23
+odec ulong get tot_st 24
+ostr s_fin24
+odec ulong get tot_st 25
+ostr s_nl
+np = get tot_st 28
+mr0 = div mul get tot_st 26 1000 mul get tot_st 3 np
+mr2 = div mul get tot_st 27 1000 mul get tot_st 4 np
+bias = sub mr2 mr0
+ostr s_fin25
+odec ulong np
+ostr s_fin26
+oidec mr0
+ostr s_fin27
+oidec mr2
+ostr s_fin28
+oidec bias
+ostr s_nl
+ok = ulong 1
+if ne get tot_st 5 0
+ok = 0
+end
+if ne get tot_st 6 0
+ok = 0
+end
+if ne get tot_st 7 0
+ok = 0
+end
+if ge bias 0
+ok = 0
+end
+if eq ok 0
+ostr s_fail
+odec 2
+ostr s_nl
+oflush
+ret 2
+end
+ostr s_ok
+oflush
+ret 0
+end
+
+fn main to int
+target_sec = parse_target_secs
+ostr s_hdr
+ostr s_cfg1
+odec target_sec
+ostr s_nl
+oflush
+init_parent_tables
+for i ulong 20
+put cpu_map i i
+end
+for i ulong 32
+put tot_st i 0
+end
+t_start = monons
+wave = ulong 0
+while lt wave 100 bound 100
+w0 = monons
+wave_base = mul wave WAVE_SPAN
+if ne spawn_wave wave_base 1
+ostr s_fail
+odec 1
+ostr s_nl
+oflush
+ret 1
+end
+reap_wave
+w1 = monons
+fold_wave_into_tot
+wave = add wave 1
+w_ms = div sub ulong w1 ulong w0 1000000
+tot_sec = div sub ulong w1 ulong t_start 1000000000
+print_wave_line wave mul wave WAVE_SPAN tot_sec w_ms
+if ge tot_sec target_sec
+break
+end
+end
+t_end = monons
+tot_ms = div sub ulong t_end ulong t_start 1000000
+if eq tot_ms 0
+tot_ms = 1
+end
+ret print_final_summary wave mul wave WAVE_SPAN tot_ms
+end

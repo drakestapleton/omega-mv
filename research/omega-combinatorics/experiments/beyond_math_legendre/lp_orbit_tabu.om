@@ -1,0 +1,935 @@
+target a64macos
+om2
+
+note Pure OM-2 Orbit-Space Steepest-Descent Adaptive Tabu Legendre Pair Collider
+note Reads: "L G1 G2 SEED MAX_STEPS" from stdin.
+note If G1 == 0: enumerates all unique subgroups H=<g1,g2> of (Z/LZ)* with 26 <= M <= 64 and prints "L g1 g2 H_sz M K".
+note Otherwise: runs ultra-fast incremental G[t][r] orbit-space steepest-descent tabu search for H=<G1,G2>.
+
+const MAX_M ulong 68
+const MAX_K ulong 100
+const W_SUM long 32
+
+note Flattened 3D W_sym[t * 68 * 68 + r * 68 + q]: 100 * 68 * 68 = 462400 longs (~3.7 MiB)
+global w_sym long 462400
+note Flattened 2D G_A[t * 68 + r], G_B[t * 68 + r]: 100 * 68 = 6800 longs
+global ga long 6800
+global gb long 6800
+
+global sub_elems ulong 256
+global orb_of ulong 256
+global orb_sz long 68
+global lag_rep ulong 100
+global lag_w long 100
+global xa long 68
+global xb long 68
+global best_xa long 68
+global best_xb long 68
+global paf_p long 100
+global tabu_a ulong 68
+global tabu_b ulong 68
+global arr_a long 256
+global arr_b long 256
+global seen_h ulong 512
+global units ulong 256
+global in_buf uchar 128
+global out_buf uchar 256
+
+global g_l ulong 1
+global g_g1 ulong 1
+global g_g2 ulong 1
+global g_m ulong 1
+global g_k ulong 1
+global g_rng ulong 1
+global g_max_steps ulong 1
+global g_sa long 1
+global g_sb long 1
+global g_epaf long 1
+global g_obj long 1
+global g_best_obj long 1
+global g_step ulong 1
+global g_no_imp ulong 1
+global g_rst ulong 1
+global g_nseen ulong 1
+global g_pos ulong 1
+
+global g_bm_w ulong 1
+global g_bm_r ulong 1
+global g_bm_do long 1
+global g_ties ulong 1
+
+text msg_sol "ORBIT_SOLUTION_FOUND L="
+text msg_g1 " G1="
+text msg_g2 " G2="
+text msg_m " M="
+text msg_k " K="
+text msg_step " STEP="
+text msg_obj " BEST_OBJ="
+text msg_rst " RST="
+text msg_sp " "
+text msg_nl "\n"
+text msg_A "A: "
+text msg_B "B: "
+text msg_ver_ok "VERIFY_EXACT: PASS\n"
+text msg_ver_bad "VERIFY_EXACT: FAIL\n"
+text msg_done "DONE L="
+
+fn write_str s view uchar * to void
+w = write 1 s 0 len s
+ret
+end
+
+fn write_ulong v ulong to void
+if eq v ulong 0
+put out_buf 0 uchar 48
+w = write 1 out_buf 0 ulong 1
+ret
+end
+idx = ulong 0
+x = v
+while gt x ulong 0 bound 32
+d = rem x ulong 10
+put out_buf idx uchar add d ulong 48
+idx = add idx ulong 1
+x = div x ulong 10
+end
+i = ulong 0
+j = sub idx ulong 1
+while lt i j bound 32
+ti = get out_buf i
+tj = get out_buf j
+put out_buf i tj
+put out_buf j ti
+i = add i ulong 1
+j = sub j ulong 1
+end
+w = write 1 out_buf 0 idx
+ret
+end
+
+fn write_long v long to void
+if lt v long 0
+put out_buf 0 uchar 45
+w = write 1 out_buf 0 ulong 1
+write_ulong ulong neg v
+ret
+end
+write_ulong ulong v
+ret
+end
+
+fn gcd a ulong b ulong to ulong
+x = a
+y = b
+while gt y ulong 0 bound 256
+r = rem x y
+x = y
+y = r
+end
+ret x
+end
+
+fn mix64 x ulong to ulong
+z = xor x shr x ulong 30
+z = mul z ulong 0xbf58476d1ce4e5b9
+z = xor z shr z ulong 27
+z = mul z ulong 0x94d049bb133111eb
+z = xor z shr z ulong 31
+ret z
+end
+
+fn rng_next to ulong
+x = get g_rng 0
+x = xor x shl x ulong 13
+x = xor x shr x ulong 7
+x = xor x shl x ulong 17
+put g_rng 0 x
+ret x
+end
+
+fn f_sum s long to long
+e = sub s long 1
+if lt s long 0
+e = add s long 1
+end
+ret mul e e
+end
+
+fn build_subgroup l ulong g1 ulong g2 ulong to ulong
+i = ulong 0
+while lt i l bound 256
+put arr_a i long 0
+i = add i ulong 1
+end
+put arr_a 1 long 1
+put sub_elems 0 ulong 1
+h_sz = ulong 1
+head = ulong 0
+while lt head h_sz bound 256
+cur = get sub_elems head
+head = add head ulong 1
+n1 = rem mul cur g1 l
+if eq get arr_a n1 long 0
+put arr_a n1 long 1
+put sub_elems h_sz n1
+h_sz = add h_sz ulong 1
+end
+n2 = rem mul cur g2 l
+if eq get arr_a n2 long 0
+put arr_a n2 long 1
+put sub_elems h_sz n2
+h_sz = add h_sz ulong 1
+end
+end
+ret h_sz
+end
+
+fn build_orbits l ulong h_sz ulong to ulong
+i = ulong 0
+while lt i l bound 256
+put orb_of i ulong 9999
+i = add i ulong 1
+end
+m = ulong 0
+i = ulong 0
+while lt i l bound 256
+if eq get orb_of i ulong 9999
+if ge m MAX_M
+ret ulong 999
+end
+sz = long 0
+j = ulong 0
+while lt j h_sz bound 256
+g = get sub_elems j
+img = rem mul i g l
+if eq get orb_of img ulong 9999
+put orb_of img m
+sz = add sz long 1
+end
+j = add j ulong 1
+end
+put orb_sz m sz
+m = add m ulong 1
+end
+i = add i ulong 1
+end
+put g_m 0 m
+ret m
+end
+
+fn build_lags l ulong h_sz ulong to ulong
+i = ulong 0
+while lt i l bound 256
+put arr_b i long 0
+i = add i ulong 1
+end
+k = ulong 0
+i = ulong 1
+while lt i l bound 256
+if eq get arr_b i long 0
+if ge k MAX_K
+ret ulong 999
+end
+put lag_rep k i
+cnt = long 0
+j = ulong 0
+while lt j h_sz bound 256
+g = get sub_elems j
+img = rem mul i g l
+if eq get arr_b img long 0
+put arr_b img long 1
+cnt = add cnt long 1
+end
+neg_img = sub l img
+if eq get arr_b neg_img long 0
+put arr_b neg_img long 1
+cnt = add cnt long 1
+end
+j = add j ulong 1
+end
+put lag_w k cnt
+k = add k ulong 1
+end
+i = add i ulong 1
+end
+put g_k 0 k
+ret k
+end
+
+fn build_w_sym_lag t ulong to void
+l = get g_l 0
+s = get lag_rep t
+tbase = mul t ulong 4624
+i = ulong 0
+while lt i l bound 256
+ip = add i s
+if ge ip l
+ip = sub ip l
+end
+r = get orb_of i
+q = get orb_of ip
+if ne r q
+idx1 = add tbase add mul r ulong 68 q
+put w_sym idx1 add get w_sym idx1 long 1
+idx1 = add tbase add mul q ulong 68 r
+put w_sym idx1 add get w_sym idx1 long 1
+end
+i = add i ulong 1
+end
+ret
+end
+
+fn build_w_sym to void
+k = get g_k 0
+tot = mul k ulong 4624
+z = ulong 0
+while lt z tot bound 500000
+put w_sym z long 0
+z = add z ulong 1
+end
+t = ulong 0
+while lt t k bound 100
+build_w_sym_lag t
+t = add t ulong 1
+end
+ret
+end
+
+fn expand_seqs to void
+l = get g_l 0
+i = ulong 0
+while lt i l bound 256
+r = get orb_of i
+put arr_a i get xa r
+put arr_b i get xb r
+i = add i ulong 1
+end
+ret
+end
+
+fn recompute_g_row t ulong to void
+m = get g_m 0
+tbase = mul t ulong 4624
+gbase = mul t ulong 68
+r = ulong 0
+while lt r m bound 68
+rbase = add tbase mul r ulong 68
+sa = long 0
+sb = long 0
+q = ulong 0
+while lt q m bound 68
+w = get w_sym add rbase q
+sa = add sa mul w get xa q
+sb = add sb mul w get xb q
+q = add q ulong 1
+end
+put ga add gbase r sa
+put gb add gbase r sb
+r = add r ulong 1
+end
+ret
+end
+
+fn recompute_paf_lag t ulong to long
+l = get g_l 0
+s = get lag_rep t
+tot = long 2
+i = ulong 0
+while lt i l bound 256
+ip = add i s
+if ge ip l
+ip = sub ip l
+end
+ta = mul get arr_a i get arr_a ip
+tb = mul get arr_b i get arr_b ip
+tot = add tot add ta tb
+i = add i ulong 1
+end
+put paf_p t tot
+ret mul get lag_w t mul tot tot
+end
+
+fn recompute_all to void
+expand_seqs
+m = get g_m 0
+k = get g_k 0
+sa = long 0
+sb = long 0
+r = ulong 0
+while lt r m bound 68
+sz = get orb_sz r
+sa = add sa mul sz get xa r
+sb = add sb mul sz get xb r
+r = add r ulong 1
+end
+put g_sa 0 sa
+put g_sb 0 sb
+
+ep = long 0
+t = ulong 0
+while lt t k bound 100
+ep = add ep recompute_paf_lag t
+recompute_g_row t
+t = add t ulong 1
+end
+put g_epaf 0 ep
+pen = mul W_SUM add f_sum sa f_sum sb
+put g_obj 0 add ep pen
+ret
+end
+
+fn init_random to void
+m = get g_m 0
+r = ulong 0
+while lt r m bound 68
+va = long -1
+if eq and rng_next ulong 1 ulong 1
+va = long 1
+end
+vb = long -1
+if eq and rng_next ulong 1 ulong 1
+vb = long 1
+end
+put xa r va
+put xb r vb
+put tabu_a r ulong 0
+put tabu_b r ulong 0
+r = add r ulong 1
+end
+recompute_all
+ret
+end
+
+fn save_best to void
+m = get g_m 0
+r = ulong 0
+while lt r m bound 68
+put best_xa r get xa r
+put best_xb r get xb r
+r = add r ulong 1
+end
+ret
+end
+
+fn load_best to void
+m = get g_m 0
+r = ulong 0
+while lt r m bound 68
+put xa r get best_xa r
+put xb r get best_xb r
+put tabu_a r ulong 0
+put tabu_b r ulong 0
+r = add r ulong 1
+end
+recompute_all
+ret
+end
+
+fn eval_flip_orbit which ulong r ulong to long
+k = get g_k 0
+sgn = mul long -2 get xa r
+if ne which ulong 0
+sgn = mul long -2 get xb r
+end
+dep = long 0
+t = ulong 0
+while lt t k bound 100
+d = get ga add mul t ulong 68 r
+if ne which ulong 0
+d = get gb add mul t ulong 68 r
+end
+d = mul sgn d
+p = get paf_p t
+p = mul d add add p p d
+dep = add dep mul get lag_w t p
+t = add t ulong 1
+end
+s_old = get g_sa 0
+if ne which ulong 0
+s_old = get g_sb 0
+end
+s_new = add s_old mul sgn get orb_sz r
+dpen = mul W_SUM sub f_sum s_new f_sum s_old
+ret add dep dpen
+end
+
+fn update_g_row_a gbase ulong tbase ulong sgn long to void
+m = get g_m 0
+q = ulong 0
+while lt q m bound 68
+w = get w_sym add tbase q
+if ne w long 0
+gi = add gbase q
+put ga gi add get ga gi mul sgn w
+end
+q = add q ulong 1
+end
+ret
+end
+
+fn update_g_row_b gbase ulong tbase ulong sgn long to void
+m = get g_m 0
+q = ulong 0
+while lt q m bound 68
+w = get w_sym add tbase q
+if ne w long 0
+gi = add gbase q
+put gb gi add get gb gi mul sgn w
+end
+q = add q ulong 1
+end
+ret
+end
+
+fn update_g_row which ulong t ulong r ulong sgn long to void
+gb0 = mul t ulong 68
+tb0 = add mul t ulong 4624 mul r ulong 68
+if eq which ulong 0
+update_g_row_a gb0 tb0 sgn
+else
+update_g_row_b gb0 tb0 sgn
+end
+ret
+end
+
+fn apply_flip_orbit which ulong r ulong to void
+k = get g_k 0
+sgn = long 0
+if eq which ulong 0
+sgn = mul long -2 get xa r
+put xa r neg get xa r
+else
+sgn = mul long -2 get xb r
+put xb r neg get xb r
+end
+dep = long 0
+t = ulong 0
+while lt t k bound 100
+d = get ga add mul t ulong 68 r
+if ne which ulong 0
+d = get gb add mul t ulong 68 r
+end
+d = mul sgn d
+p = get paf_p t
+put paf_p t add p d
+p = mul d add add p p d
+dep = add dep mul get lag_w t p
+update_g_row which t r sgn
+t = add t ulong 1
+end
+
+ep = add get g_epaf 0 dep
+put g_epaf 0 ep
+if eq which ulong 0
+put g_sa 0 add get g_sa 0 mul sgn get orb_sz r
+else
+put g_sb 0 add get g_sb 0 mul sgn get orb_sz r
+end
+pen = mul W_SUM add f_sum get g_sa 0 f_sum get g_sb 0
+put g_obj 0 add ep pen
+ret
+end
+
+fn consider_mv w ulong r ulong d_obj long is_tabu ulong to void
+obj = get g_obj 0
+bobj = get g_best_obj 0
+if eq is_tabu ulong 1
+if ge add obj d_obj bobj
+ret
+end
+end
+cur = get g_bm_do 0
+if lt d_obj cur
+put g_bm_do 0 d_obj
+put g_bm_w 0 w
+put g_bm_r 0 r
+put g_ties 0 ulong 1
+ret
+end
+if eq d_obj cur
+tt = add get g_ties 0 ulong 1
+put g_ties 0 tt
+if eq rem rng_next tt ulong 0
+put g_bm_w 0 w
+put g_bm_r 0 r
+end
+end
+ret
+end
+
+fn do_tabu_step to void
+m = get g_m 0
+st = get g_step 0
+put g_bm_do 0 long 999999999999
+put g_bm_w 0 ulong 9
+put g_ties 0 ulong 0
+
+r = ulong 0
+while lt r m bound 68
+d0 = eval_flip_orbit ulong 0 r
+tb0 = ulong 0
+if gt get tabu_a r st
+tb0 = ulong 1
+end
+consider_mv ulong 0 r d0 tb0
+
+d1 = eval_flip_orbit ulong 1 r
+tb1 = ulong 0
+if gt get tabu_b r st
+tb1 = ulong 1
+end
+consider_mv ulong 1 r d1 tb1
+r = add r ulong 1
+end
+
+w = get g_bm_w 0
+br = get g_bm_r 0
+ten = add ulong 6 rem rng_next ulong 10
+if eq w ulong 0
+apply_flip_orbit ulong 0 br
+put tabu_a br add st ten
+else
+if eq w ulong 1
+apply_flip_orbit ulong 1 br
+put tabu_b br add st ten
+end
+end
+ret
+end
+
+fn kick_best to void
+load_best
+m = get g_m 0
+nk = add ulong 3 rem rng_next ulong 6
+i = ulong 0
+while lt i nk bound 16
+w = and rng_next ulong 1
+r = rem rng_next m
+apply_flip_orbit w r
+i = add i ulong 1
+end
+ret
+end
+
+fn verify_lag s ulong to long
+l = get g_l 0
+tot = long 0
+j = ulong 0
+while lt j l bound 256
+jp = add j s
+if ge jp l
+jp = sub jp l
+end
+ta = mul get arr_a j get arr_a jp
+tb = mul get arr_b j get arr_b jp
+tot = add tot add ta tb
+j = add j ulong 1
+end
+ret tot
+end
+
+fn verify_exact to ulong
+expand_seqs
+l = get g_l 0
+sa = long 0
+sb = long 0
+i = ulong 0
+while lt i l bound 256
+sa = add sa get arr_a i
+sb = add sb get arr_b i
+i = add i ulong 1
+end
+if ne mul sa sa long 1
+ret ulong 0
+end
+if ne mul sb sb long 1
+ret ulong 0
+end
+s = ulong 1
+while lt s l bound 256
+if ne verify_lag s long -2
+ret ulong 0
+end
+s = add s ulong 1
+end
+ret ulong 1
+end
+
+fn print_sol_seq which ulong to void
+l = get g_l 0
+sgn = long 1
+if eq which ulong 0
+if lt get g_sa 0 long 0
+sgn = long -1
+end
+write_str msg_A
+else
+if lt get g_sb 0 long 0
+sgn = long -1
+end
+write_str msg_B
+end
+i = ulong 0
+while lt i l bound 256
+v = long 0
+if eq which ulong 0
+v = mul sgn get arr_a i
+else
+v = mul sgn get arr_b i
+end
+if eq v long 1
+put out_buf 0 uchar 43
+else
+put out_buf 0 uchar 45
+end
+w = write 1 out_buf 0 ulong 1
+i = add i ulong 1
+end
+write_str msg_nl
+ret
+end
+
+fn sub_is_seen h_sz ulong to ulong
+h = ulong 0
+i = ulong 0
+while lt i h_sz bound 256
+e = get sub_elems i
+h = add h mix64 add e ulong 7654321
+i = add i ulong 1
+end
+n = get g_nseen 0
+j = ulong 0
+while lt j n bound 512
+if eq get seen_h j h
+ret ulong 1
+end
+j = add j ulong 1
+end
+if lt n ulong 512
+put seen_h n h
+put g_nseen 0 add n ulong 1
+end
+ret ulong 0
+end
+
+fn maybe_print_sub l ulong g1 ulong g2 ulong h_sz ulong to void
+if eq sub_is_seen h_sz ulong 1
+ret
+end
+m = build_orbits l h_sz
+if lt m ulong 26
+ret
+end
+if gt m ulong 64
+ret
+end
+k = build_lags l h_sz
+write_ulong l
+write_str msg_sp
+write_ulong g1
+write_str msg_sp
+write_ulong g2
+write_str msg_sp
+write_ulong h_sz
+write_str msg_sp
+write_ulong m
+write_str msg_sp
+write_ulong k
+write_str msg_nl
+ret
+end
+
+fn list_subgroups l ulong to void
+put g_l 0 l
+put g_nseen 0 ulong 0
+nu = ulong 0
+u = ulong 2
+while lt u l bound 256
+if eq gcd u l ulong 1
+put units nu u
+nu = add nu ulong 1
+end
+u = add u ulong 1
+end
+
+note 1. Cyclic subgroups <g1>
+i = ulong 0
+while lt i nu bound 256
+g1 = get units i
+h_sz = build_subgroup l g1 ulong 1
+if ge h_sz ulong 2
+maybe_print_sub l g1 ulong 1 h_sz
+end
+i = add i ulong 1
+end
+
+note 2. Two-generator subgroups <g1, g2> with g1 < g2 (cap outer loop for speed)
+i = ulong 0
+while lt i nu bound 256
+g1 = get units i
+j = add i ulong 1
+while lt j nu bound 256
+g2 = get units j
+h_sz = build_subgroup l g1 g2
+if ge h_sz ulong 4
+if le h_sz ulong 16
+maybe_print_sub l g1 g2 h_sz
+end
+end
+j = add j ulong 1
+end
+i = add i ulong 1
+end
+ret
+end
+
+fn parse_u64 n ulong to ulong
+p = get g_pos 0
+while lt p n bound 128
+c = get in_buf p
+if ge c uchar 48
+if le c uchar 57
+break
+end
+end
+p = add p ulong 1
+end
+val = ulong 0
+while lt p n bound 128
+c = get in_buf p
+if lt c uchar 48
+break
+end
+if gt c uchar 57
+break
+end
+val = add mul val ulong 10 ulong sub c uchar 48
+p = add p ulong 1
+end
+put g_pos 0 p
+ret val
+end
+
+fn read_params to void
+n = read 0 in_buf 0 ulong 120
+if le n long 0
+put g_l 0 ulong 115
+put g_g1 0 ulong 0
+ret
+end
+un = ulong n
+put g_pos 0 ulong 0
+l = parse_u64 un
+g1 = parse_u64 un
+g2 = parse_u64 un
+seed = parse_u64 un
+ms = parse_u64 un
+if eq g2 ulong 0
+g2 = ulong 1
+end
+if eq seed ulong 0
+seed = ulong 42
+end
+if eq ms ulong 0
+ms = ulong 500000
+end
+put g_l 0 l
+put g_g1 0 g1
+put g_g2 0 g2
+put g_rng 0 xor seed ulong 0x9e3779b97f4a7c15
+put g_max_steps 0 ms
+ret
+end
+
+fn main to int
+read_params
+l = get g_l 0
+g1 = get g_g1 0
+if eq g1 ulong 0
+list_subgroups l
+ret 0
+end
+g2 = get g_g2 0
+h_sz = build_subgroup l g1 g2
+m = build_orbits l h_sz
+k = build_lags l h_sz
+if ge m MAX_M
+ret 2
+end
+if ge k MAX_K
+ret 3
+end
+build_w_sym
+init_random
+put g_best_obj 0 get g_obj 0
+save_best
+put g_no_imp 0 ulong 0
+put g_rst 0 ulong 0
+
+ms = get g_max_steps 0
+st = ulong 0
+while lt st ms bound 1000000000
+put g_step 0 st
+do_tabu_step
+obj = get g_obj 0
+if lt obj get g_best_obj 0
+put g_best_obj 0 obj
+save_best
+put g_no_imp 0 ulong 0
+if eq obj long 0
+write_str msg_sol
+write_ulong l
+write_str msg_g1
+write_ulong g1
+write_str msg_g2
+write_ulong g2
+write_str msg_m
+write_ulong m
+write_str msg_k
+write_ulong k
+write_str msg_step
+write_ulong st
+write_str msg_nl
+ok = verify_exact
+if eq ok ulong 1
+write_str msg_ver_ok
+else
+write_str msg_ver_bad
+end
+print_sol_seq ulong 0
+print_sol_seq ulong 1
+ret 0
+end
+else
+ni = add get g_no_imp 0 ulong 1
+put g_no_imp 0 ni
+if eq rem ni ulong 8000 ulong 0
+if ge ni ulong 80000
+init_random
+put g_no_imp 0 ulong 0
+put g_rst 0 add get g_rst 0 ulong 1
+else
+kick_best
+end
+end
+end
+st = add st ulong 1
+end
+
+write_str msg_done
+write_ulong l
+write_str msg_g1
+write_ulong g1
+write_str msg_g2
+write_ulong g2
+write_str msg_m
+write_ulong m
+write_str msg_k
+write_ulong k
+write_str msg_obj
+write_long get g_best_obj 0
+write_str msg_rst
+write_ulong get g_rst 0
+write_str msg_nl
+ret 0
+end

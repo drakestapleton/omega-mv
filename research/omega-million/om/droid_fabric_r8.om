@@ -1,0 +1,471 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note omega-million/om/droid_fabric_r8.om: Pure OM-2 Rung 8 OMDW01/OMBG01 Trillion-Droid Omegese Fabric Server
+note   - OMDW01: 16-byte fixed-width non-English Omegese droid frame (T-002 wake trits + 3-digit layered codebook + 32-bit droid_id)
+note   - OMBG01: 88-frame coalesced super-datagram (32 B hdr + 88*16 B = 1,440 B <= 1,472 B MTU-1500 UDP payload)
+note   - Fused live W^X ARMv8-Crypto wx_hmac24 (maps_rwx_count=0, zero data-RAM key reads; midstate fallback on x86_64)
+note   - 1-bit/droid rolling-epoch anti-replay bitmap: 1,073,741,824 (1.07B) distinct droids in 128 MiB RAM (0.125 B/droid, 0 TCP sockets)
+note   - Fail-closed T-002 stop demotion: forged/tampered/replayed 3xx emergency stops NEVER emit stop trit 2
+
+const R8_MAX_DROIDS ulong 1073741824
+const R8_BM_BANK    ulong 4194304
+const R8_MAX_FRAMES ulong 88
+const R8_GOLD_P     ulong 0xffffffff00000001
+
+global g_d8_env    uchar 256
+global g_d8_ip     uchar 4
+global g_d8_port   ulong 1
+global g_d8_wk     ulong 1
+global g_d8_sa     uchar 16
+global g_d8_cli    uchar 16
+global g_d8_one    uchar 4
+global g_d8_rx     uchar 2048
+global g_d8_tx     uchar 64
+global g_d8_brx    uchar 49152
+global g_d8_btx    uchar 1024
+global g_d8_rmeta  uchar 1024
+global g_d8_tmeta  uchar 1024
+global g_d8_sec    uchar 64
+global g_d8_slen   ulong 1
+global g_d8_root   ulong 1
+global g_d8_hw_on  ulong 1
+global g_d8_st     ulong 8
+global g_d8_bm0    ulong 4194304
+global g_d8_bm1    ulong 4194304
+global g_d8_bm2    ulong 4194304
+global g_d8_bm3    ulong 4194304
+
+text t_d8_ehost "ST_HOST="
+text t_d8_eport "ST_PORT="
+text t_d8_ewk   "WORKERS="
+text t_d8_esec  "JWT_SECRET="
+text t_d8_dsec  "million-users-challenge"
+text t_d8_up    "droid-fabric-r8 OMBG01 listening (88-frame MTU-1500 + 1.07B-droid 128MiB bitmap, 0 TCP sockets)\n"
+
+fn d8_rx_u16 off ulong to ulong
+  ret or ulong get g_d8_rx off shl ulong get g_d8_rx add off 1 8
+end
+
+fn d8_rx_u32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get g_d8_rx add off i mul i 8
+  end
+  ret v
+end
+
+fn d8_rx_u64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get g_d8_rx add off i mul i 8
+  end
+  ret v
+end
+
+fn d8_put16_tx off ulong v ulong to void
+  put g_d8_tx off uchar and v 255
+  put g_d8_tx add off 1 uchar and shr v 8 255
+end
+
+fn d8_put32_tx off ulong v ulong to void
+  for i ulong 4
+    put g_d8_tx add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn d8_put64_tx off ulong v ulong to void
+  for i ulong 8
+    put g_d8_tx add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn d8_mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn d8_gold_add a ulong b ulong to ulong
+  bm = rem b R8_GOLD_P
+  am = rem a R8_GOLD_P
+  lim = sub R8_GOLD_P bm
+  if ge am lim
+    ret sub am lim
+  end
+  ret add am bm
+end
+
+fn d8_env_starts pre view uchar * n ulong to bool
+  pl = len pre
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_d8_env i get pre i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn d8_parse_u64 off ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = get g_d8_env add off i
+    if and ge c 48 le c 57
+      v = add mul v 10 ulong sub c 48
+    end
+  end
+  ret v
+end
+
+fn d8_parse_ip off ulong n ulong to void
+  oct = new uchar 4 0
+  idx = ulong 0
+  cur = ulong 0
+  for i ulong n bound 32
+    c = get g_d8_env add off i
+    if eq c 46
+      if lt idx 3
+        put oct idx uchar cur
+        idx = add idx 1
+        cur = 0
+      end
+    else
+      if and ge c 48 le c 57
+        cur = add mul cur 10 ulong sub c 48
+      end
+    end
+  end
+  put oct 3 uchar cur
+  for j ulong 4
+    put g_d8_ip j get oct j
+  end
+end
+
+fn d8_load_env to void
+  put g_d8_ip 0 uchar 0
+  put g_d8_ip 1 uchar 0
+  put g_d8_ip 2 uchar 0
+  put g_d8_ip 3 uchar 0
+  put g_d8_port 0 19280
+  put g_d8_wk 0 1
+  for i ulong len t_d8_dsec bound 64
+    put g_d8_sec i get t_d8_dsec i
+  end
+  put g_d8_slen 0 len t_d8_dsec
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_d8_env 0 256
+    if gt n 0
+      un = ulong n
+      if d8_env_starts t_d8_ehost un
+        pl = len t_d8_ehost
+        d8_parse_ip pl sub un pl
+      end
+      if d8_env_starts t_d8_eport un
+        pl = len t_d8_eport
+        put g_d8_port 0 d8_parse_u64 pl sub un pl
+      end
+      if d8_env_starts t_d8_ewk un
+        pl = len t_d8_ewk
+        v = d8_parse_u64 pl sub un pl
+        if and ge v 1 le v 64
+          put g_d8_wk 0 v
+        end
+      end
+      if d8_env_starts t_d8_esec un
+        pl = len t_d8_esec
+        vl = sub un pl
+        if gt vl 64
+          vl = 64
+        end
+        for k ulong vl bound 64
+          put g_d8_sec k get g_d8_env add pl k
+        end
+        put g_d8_slen 0 vl
+      end
+    end
+  end
+end
+
+note 1-bit/droid rolling-epoch anti-replay bitmap across 1,073,741,824 droids (128 MiB = 0.125 B/droid)
+note Returns true if fresh (bit was 0 -> now set to 1), false if replay (bit already 1)
+fn d8_bm_test_set did ulong to bool
+  if ge did R8_MAX_DROIDS
+    ret false
+  end
+  widx = shr did 6
+  mask = shl ulong 1 and did 63
+  bank = shr widx 22
+  off = and widx 4194303
+  cur = ulong 0
+  if eq bank 0
+    cur = get g_d8_bm0 off
+    if ne and cur mask 0
+      ret false
+    end
+    put g_d8_bm0 off or cur mask
+    ret true
+  end
+  if eq bank 1
+    cur = get g_d8_bm1 off
+    if ne and cur mask 0
+      ret false
+    end
+    put g_d8_bm1 off or cur mask
+    ret true
+  end
+  if eq bank 2
+    cur = get g_d8_bm2 off
+    if ne and cur mask 0
+      ret false
+    end
+    put g_d8_bm2 off or cur mask
+    ret true
+  end
+  cur = get g_d8_bm3 off
+  if ne and cur mask 0
+    ret false
+  end
+  put g_d8_bm3 off or cur mask
+  ret true
+end
+
+fn d8_is_stop_frame off ulong to bool
+  cb = d8_rx_u16 add off 4
+  trit = ulong get g_d8_rx add off 6
+  if eq trit 2
+    ret true
+  end
+  if and ge cb 300 le cb 311
+    ret true
+  end
+  ret false
+end
+
+fn d8_count_stops fc ulong to ulong
+  cnt = ulong 0
+  for k ulong fc bound 88
+    if d8_is_stop_frame add 32 mul k 16
+      cnt = add cnt 1
+    end
+  end
+  ret cnt
+end
+
+fn d8_calc_digest fc ulong to ulong
+  h = ulong 0x4f4d424730310001
+  for k ulong fc bound 88
+    off = add 32 mul k 16
+    w0 = d8_rx_u64 off
+    w1 = d8_rx_u64 add off 8
+    h = d8_mix64 xor h w0 w1
+  end
+  ret h
+end
+
+fn d8_fill_resp code ulong acc ulong bid ulong to void
+  put g_d8_tx 0 uchar 79
+  put g_d8_tx 1 uchar 77
+  put g_d8_tx 2 uchar 66
+  put g_d8_tx 3 uchar 82
+  d8_put16_tx 4 code
+  d8_put16_tx 6 acc
+  d8_put32_tx 8 bid
+  d8_put32_tx 12 get g_d8_st 0
+  d8_put64_tx 16 get g_d8_root 0
+  d8_put32_tx 24 get g_d8_st 1
+  d8_put32_tx 28 get g_d8_st 2
+end
+
+fn d8_process_frames fc ulong to ulong
+  acc = ulong 0
+  em_stops = ulong 0
+  rep = ulong 0
+  dem = ulong 0
+  root = get g_d8_root 0
+  for k ulong fc bound 88
+    off = add 32 mul k 16
+    did = d8_rx_u32 off
+    is_st = d8_is_stop_frame off
+    if d8_bm_test_set did
+      acc = add acc 1
+      w0 = d8_rx_u64 off
+      w1 = d8_rx_u64 add off 8
+      root = d8_gold_add root d8_mix64 w0 w1
+      if is_st
+        em_stops = add em_stops 1
+      end
+    else
+      rep = add rep 1
+      if is_st
+        dem = add dem 1
+      end
+    end
+  end
+  put g_d8_root 0 root
+  put g_d8_st 0 em_stops
+  put g_d8_st 1 rep
+  put g_d8_st 2 dem
+  ret acc
+end
+
+fn d8_handle_pkt nr ulong to bool
+  if or ne get g_d8_rx 0 79 ne get g_d8_rx 1 77
+    ret false
+  end
+  if or ne get g_d8_rx 2 66 ne get g_d8_rx 3 71
+    ret false
+  end
+  fc = d8_rx_u16 6
+  bid = d8_rx_u32 8
+  put g_d8_st 0 0
+  put g_d8_st 1 0
+  put g_d8_st 2 0
+  if or eq fc 0 or gt fc R8_MAX_FRAMES lt nr add 32 mul fc 16
+    d8_fill_resp 400 0 bid
+    ret true
+  end
+  a0 = d8_rx_u64 0
+  a1 = d8_rx_u64 8
+  a2 = d8_rx_u64 16
+  got = d8_rx_u64 24
+  dig = d8_calc_digest fc
+  exp = wxsh_hmac24_exec a0 a1 dig
+  if or ne a2 dig ne exp got
+    note Fail-closed T-002 demotion: forged/tampered batch NEVER emits stop trit 2!
+    put g_d8_st 2 d8_count_stops fc
+    d8_fill_resp 401 0 bid
+    ret true
+  end
+  acc = d8_process_frames fc
+  if eq acc 0
+    d8_fill_resp 409 0 bid
+    ret true
+  end
+  d8_fill_resp 200 acc bid
+  ret true
+end
+
+fn d8_rmeta_len bi ulong to ulong
+  mo = add mul bi 32 16
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get g_d8_rmeta add mo i mul i 8
+  end
+  ret v
+end
+
+fn d8_stage_tx bi ulong ntx ulong to void
+  to_b = mul ntx 32
+  for i ulong 32
+    put g_d8_btx add to_b i get g_d8_tx i
+  end
+  sm = mul bi 32
+  dm = mul ntx 32
+  for i ulong 16
+    put g_d8_tmeta add dm i get g_d8_rmeta add sm i
+  end
+  put g_d8_tmeta add dm 16 uchar 32
+  put g_d8_tmeta add dm 17 uchar 0
+  put g_d8_tmeta add dm 18 uchar 0
+  put g_d8_tmeta add dm 19 uchar 0
+end
+
+fn d8_handle_batch nr_b ulong to ulong
+  ntx = ulong 0
+  for bi ulong nr_b bound 32
+    mlen = d8_rmeta_len bi
+    if and ge mlen 32 le mlen 1536
+      bo = mul bi 1536
+      for i ulong mlen bound 1536
+        put g_d8_rx i get g_d8_brx add bo i
+      end
+      if d8_handle_pkt mlen
+        d8_stage_tx bi ntx
+        ntx = add ntx 1
+      end
+    end
+  end
+  ret ntx
+end
+
+fn d8_pin_cpu wid ulong to void
+  mask = new uchar 16 0
+  bi = div wid 8
+  bt = rem wid 8
+  if lt bi 16
+    put mask bi uchar shl ulong 1 bt
+    r = cpuset 0 mask 0 16
+  end
+end
+
+fn d8_worker wid ulong to int
+  d8_pin_cpu wid
+  sfd = int socknew 2 2 0
+  if lt sfd 0
+    ret 1
+  end
+  put g_d8_one 0 uchar 1
+  r1 = sockopt sfd 1 2 g_d8_one 0 4
+  r2 = sockopt sfd 1 15 g_d8_one 0 4
+  put g_d8_sa 0 uchar 2
+  put g_d8_sa 1 uchar 0
+  pt = get g_d8_port 0
+  put g_d8_sa 2 uchar and shr pt 8 255
+  put g_d8_sa 3 uchar and pt 255
+  for j ulong 4
+    put g_d8_sa add 4 j get g_d8_ip j
+  end
+  if lt bind sfd g_d8_sa 0 16 0
+    ret 2
+  end
+  while true bound 9223372036854775807
+    nr_b = udpbrecv sfd g_d8_brx 0 49152 g_d8_rmeta 0 1024 1536 32 65536
+    if gt nr_b 0
+      ntx = d8_handle_batch ulong nr_b
+      if gt ntx 0
+        ns = udpbsend sfd g_d8_btx 0 1024 g_d8_tmeta 0 1024 32 ntx 0
+      end
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  sh_init
+  d8_load_env
+  sl = get g_d8_slen 0
+  for i ulong sl bound 64
+    put hm_key i get g_d8_sec i
+  end
+  put hm_klen 0 sl
+  hmac_set_key
+  put g_d8_hw_on 0 wxsh_init_hmac24
+  put g_d8_root 0 rem d8_mix64 0x4f4d424730310001 1 R8_GOLD_P
+
+  nw = get g_d8_wk 0
+  if le nw 1
+    w = write 2 t_d8_up 0 len t_d8_up
+    ret d8_worker 0
+  end
+  for i ulong nw bound 64
+    pid = fork
+    if eq pid 0
+      ret d8_worker i
+    end
+  end
+  w = write 2 t_d8_up 0 len t_d8_up
+  st = new uchar 8 0
+  while true bound 9223372036854775807
+    r = waitpid int -1 st 0 4 0
+    if le r 0
+      break
+    end
+  end
+  ret 0
+end

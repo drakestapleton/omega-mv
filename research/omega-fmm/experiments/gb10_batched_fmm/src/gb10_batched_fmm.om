@@ -1,0 +1,1719 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note experiments/gb10_batched_fmm/src/gb10_batched_fmm.om
+note 100% Pure Seeded OM-2 Single-Launch Batched 48-SM Blackwell GB10 SM121 HMMA.16816.F32.BF16 FMM Engine.
+note Zero CUDA, zero cuBLAS, zero C, zero nvidia.ko, zero Python.
+note Runs over /tmp/omega_vfio_kern.shm (healthy VFIO holder untouched) with:
+note   1. Fair high-occupancy 48-SM dense HMMA baseline (gx=384, 8 CTAs/SM, 22-cycle HMMA spacing)
+note   2. GPU-resident 4x-unrolled coalesced Z_T pre-transform (reads exact same row-major A, B^T)
+note   3. Single-launch 48-SM batched HMMA computing all R products in ONE launch (identical micro-kernel)
+note   4. GPU-resident 4x-unrolled coalesced Z_T post-transform (writes exact same row-major C)
+note   5. Exact on-GPU all-element diff checker + 1-bit W tamper negative control + med9 timing.
+note Usage: gb10_batched_fmm <bm> <bn> <bp> <B> <mode> < scheme.fmm
+note   mode=0: exact integer-representable BF16 ({-1,0,+1}, asserts diffs=0)
+note   mode=1: realistic fractional BF16 ({-0.75,-0.5,-0.25,0.25,0.5,0.75}, reports max_abs_err)
+
+const KRN_MAGIC           ulong 5714301938159472177
+const SZ_KSHM             ulong 2097152
+const KRN_OP_PERSIST_INFO ulong 1
+const KRN_OP_PERSIST_UP   ulong 2
+const KRN_OP_PERSIST_DN   ulong 3
+const KRN_OP_PERSIST_RUN  ulong 5
+
+note Silicon-verified SM121 control words (matching spark ~/work/omega-1b-qa/src/emit_gemm.om)
+const C_ALU6  ulong 1043456
+const C_CMP   ulong 1039360
+const C_WALL  ulong 67103744
+const C_LD0   ulong 140288
+const C_ST1   ulong 256000
+const C_W0    ulong 2094080
+const C_W1    ulong 3142656
+const C_HM4   ulong 1042432
+const C_HM10  ulong 1045504
+const C_LDC   ulong 927744
+const C_ULDC  ulong 960512
+
+note Persistent VRAM offsets inside 48 GiB IOVA (256-byte aligned, < 1.6 GB total)
+const OFF_UTBL    ulong 0
+const OFF_VTBL    ulong 32768
+const OFF_WTBL    ulong 65536
+const OFF_A       ulong 1048576
+const OFF_BT      ulong 67108864
+const OFF_C_DENSE ulong 134217728
+const OFF_C_FMM   ulong 268435456
+const OFF_U_ALL   ulong 402653184
+const OFF_V_ALL   ulong 671088640
+const OFF_P_ALL   ulong 939524096
+const OFF_DIFF    ulong 1610612736
+
+note Code buffers for 5 distinct SM121 kernels (each <= 4096 u32s = 16 KB)
+global code_w     uint  4096
+global code_n     ulong 1
+global k_dense_w  uint  4096
+global k_batch_w  uint  4096
+global k_pre_w    uint  4096
+global k_post_w   uint  4096
+global k_diff_w   uint  4096
+global k_sz       ulong 8
+
+global gcfg       ulong 8
+global lres       ulong 4
+global pinfo      ulong 4
+global g_ksh      long  1
+global g_pva      ulong 1
+global g_bm       ulong 1
+global g_bn       ulong 1
+global g_bp       ulong 1
+global g_b        ulong 1
+global g_r        ulong 1
+global g_mode     ulong 1
+global g_nshift   ulong 1
+global g_nmask    ulong 1
+global g_mtshift  ulong 1
+global g_mtmask   ulong 1
+global g_gpu_us   ulong 1
+
+note Scheme bitmasks (up to R=128)
+global sch_up     ulong 128
+global sch_un     ulong 128
+global sch_vp     ulong 128
+global sch_vn     ulong 128
+global sch_wp     ulong 128
+global sch_wn     ulong 128
+
+note Compact VRAM transfer chunk buffer (512 KB = 131072 u32s)
+global u32buf     uint  131072
+global utbl       uint  8192
+global vtbl       uint  8192
+global wtbl       uint  8192
+
+note Timing arrays (8 channels x 16 slots: 0=dense,1=dwall,2=preu,3=prev,4=hmma,5=post,6=ftot,7=fwall)
+global t_all      ulong 128
+
+global ibuf       uchar 65536
+global ilen       ulong 1
+global ipos       ulong 1
+global rng_s      ulong 1
+global obuf       uchar 8192
+global olen       ulong 1
+global argbuf     uchar 64
+global digbuf     ulong 32
+
+text p_kshm   "/tmp/omega_vfio_kern.shm"
+text s_res    "GB10_BATCHED_FMM shape="
+text s_x      "x"
+text s_r      " R="
+text s_b      " B="
+text s_md     " mode="
+text s_dg     " dense_gpu_us="
+text s_dw     " dense_wall_us="
+text s_pu     " pre_u_us="
+text s_pv     " pre_v_us="
+text s_bh     " batch_hmma_us="
+text s_po     " post_us="
+text s_fg     " fmm_gpu_us="
+text s_fw     " fmm_wall_us="
+text s_sp     " speedup_x1000="
+text s_df     " diffs="
+text s_me     " max_err_e6="
+text s_td     " tamper_diffs="
+text s_flt    " fault=0x"
+text s_fail   "GB10_BATCHED_FMM: FAIL code="
+text s_fst    " st="
+text s_fflt   " flt=0x"
+text s_fdt    " dt="
+text s_fcsz   " csz0="
+text s_nl     "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digbuf d
+  end
+end
+
+fn ohex32 v ulong to void
+  for i ulong 8 bound 9
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn parse_arg idx ulong to ulong
+  n = argread idx argbuf 0 64
+  if le n 0
+    ret 0
+  end
+  v = ulong 0
+  for i ulong ulong n bound 32
+    c = ulong get argbuf i
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    end
+  end
+  ret v
+end
+
+fn read_all_stdin to void
+  tot = ulong 0
+  while lt tot 65000 bound 4096
+    n = read 0 ibuf tot sub 65000 tot
+    if le n 0
+      break
+    end
+    tot = add tot ulong n
+  end
+  put ilen 0 tot
+  put ipos 0 0
+end
+
+fn next_u64 to ulong
+  p = get ipos 0
+  n = get ilen 0
+  while lt p n bound 65536
+    c = ulong get ibuf p
+    if and ge c 48 le c 57
+      break
+    end
+    p = add p 1
+  end
+  v = ulong 0
+  while lt p n bound 65536
+    c = ulong get ibuf p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  put ipos 0 p
+  ret v
+end
+
+fn load_fmm_stdin to int
+  read_all_stdin
+  u0 = next_u64
+  nu = next_u64
+  nv = next_u64
+  nw = next_u64
+  r_cnt = next_u64
+  if or eq r_cnt 0 gt r_cnt 128
+    ret 1
+  end
+  put g_r 0 r_cnt
+  for r ulong r_cnt bound 129
+    put sch_up r next_u64
+    put sch_un r next_u64
+    put sch_vp r next_u64
+    put sch_vn r next_u64
+    put sch_wp r next_u64
+    put sch_wn r next_u64
+  end
+  ret 0
+end
+
+fn log2_u64 v ulong to ulong
+  s = ulong 0
+  x = v
+  while gt x 1 bound 64
+    x = shr x 1
+    s = add s 1
+  end
+  ret s
+end
+
+note =========================================================================
+note Silicon-Verified SM121 SASS Instruction Encoders (from emit_gemm.om)
+note =========================================================================
+
+fn ew w0 ulong w1 ulong w2 ulong w3 ulong to void
+  n = get code_n 0
+  b = mul n 4
+  put code_w b uint and w0 4294967295
+  put code_w add b 1 uint and w1 4294967295
+  put code_w add b 2 uint and w2 4294967295
+  put code_w add b 3 uint and w3 4294967295
+  put code_n 0 add n 1
+end
+
+fn e_nop c ulong to void
+  ew 31000 0 0 c
+end
+
+fn e_ldcu64 ur ulong off ulong to void
+  ew or 4278220716 shl ur 16 and shl off 5 16776960 134220288 C_ULDC
+end
+
+fn e_ldc64 rd ulong off ulong to void
+  ew or 4278221698 shl rd 16 and shl off 6 16777215 2560 C_LDC
+end
+
+fn e_s2r rd ulong sr ulong to void
+  ew or 31001 shl rd 16 0 shl sr 8 C_LD0
+end
+
+fn e_mov rd ulong imm ulong to void
+  ew or 30722 shl rd 16 imm 3840 C_ALU6
+end
+
+fn e_movr rd ulong ra ulong to void
+  ew or or 30756 shl rd 16 shl ra 24 1 126747391 C_ALU6
+end
+
+fn e_imad_i rd ulong ra ulong imm ulong rc ulong to void
+  ew or or 30756 shl rd 16 shl ra 24 imm or 126747136 rc C_ALU6
+end
+
+fn e_imad_r rd ulong ra ulong rb ulong rc ulong to void
+  ew or or 29220 shl rd 16 shl ra 24 rb or 126747136 rc C_ALU6
+end
+
+fn e_imadw rd ulong ra ulong imm ulong rc ulong to void
+  ew or or 30757 shl rd 16 shl ra 24 imm or 126746624 rc C_ALU6
+end
+
+fn e_iadd3 rd ulong ra ulong rb ulong to void
+  ew or or 29200 shl rd 16 shl ra 24 rb 134209791 C_ALU6
+end
+
+fn e_shr rd ulong ra ulong sh ulong to void
+  ew or or 30745 shl rd 16 ulong 4278190080 sh or 71168 ra C_ALU6
+end
+
+fn e_and rd ulong ra ulong imm ulong to void
+  ew or or 30738 shl rd 16 shl ra 24 imm 126796031 C_ALU6
+end
+
+fn e_ldg rd ulong ra ulong off ulong to void
+  ew or or 31105 shl rd 16 shl ra 24 or 4 shl and off 16777215 8 203299072 C_LD0
+end
+
+fn e_stg ra ulong rb ulong off ulong to void
+  ew or 31110 shl ra 24 or rb shl and off 16777215 8 202381572 C_ST1
+end
+
+fn e_fadd rd ulong ra ulong rb ulong to void
+  ew or or 29217 shl rd 16 shl ra 24 rb 0 C_ALU6
+end
+
+fn e_fmul rd ulong ra ulong rb ulong to void
+  ew or or 29216 shl rd 16 shl ra 24 rb 4194304 C_ALU6
+end
+
+fn e_f2fp_bf16 rd ulong rhi ulong rlo ulong to void
+  ew or or 29246 shl rd 16 shl rhi 24 rlo 4351 C_ALU6
+end
+
+fn e_isetp_ge ra ulong rb ulong to void
+  ew or 29196 shl ra 24 rb 66084976 C_CMP
+end
+
+fn e_hmma rd ulong ra ulong rb ulong c ulong to void
+  ew or or 29244 shl rd 16 shl ra 24 rb or or rd 6144 262144 c
+end
+
+fn e_bra_np0 target ulong to void
+  pc = get code_n 0
+  rel = and sub sub target pc 1 4294967295
+  s = shr rel 6
+  w2 = ulong 58720256
+  if ge rel 2147483648
+    s = or s 4227858432
+    w2 = 58982399
+  end
+  w0 = or 35143 shl and rel 63 18
+  ew w0 and shl s 2 4294967295 w2 C_ALU6
+end
+
+fn e_bra_p0_ph to ulong
+  pc = get code_n 0
+  ew 0 0 0 0
+  ret pc
+end
+
+fn patch_bra_p0 idx ulong target ulong to void
+  rel = and sub sub target idx 1 4294967295
+  s = shr rel 6
+  w2 = ulong 58720256
+  if ge rel 2147483648
+    s = or s 4227858432
+    w2 = 58982399
+  end
+  w0 = or 2375 shl and rel 63 18
+  b = mul idx 4
+  put code_w b uint and w0 4294967295
+  put code_w add b 1 uint and shl s 2 4294967295
+  put code_w add b 2 uint and w2 4294967295
+  put code_w add b 3 uint and C_ALU6 4294967295
+end
+
+fn e_end to ulong
+  ew 31122 0 45056 C_ALU6
+  e_nop C_WALL
+  ew 31053 0 58720256 C_ALU6
+  while lt get code_n 0 32 bound 33
+    e_nop 1032192
+  end
+  while ne and get code_n 0 7 0 bound 9
+    e_nop 1032192
+  end
+  ret mul get code_n 0 16
+end
+
+fn save_kernel kid ulong csz ulong to void
+  put k_sz kid csz
+  nw = div csz 4
+  for i ulong nw bound 4097
+    v = get code_w i
+    if eq kid 0
+      put k_dense_w i v
+    else
+      if eq kid 1
+        put k_batch_w i v
+      else
+        if eq kid 2
+          put k_pre_w i v
+        else
+          if eq kid 3
+            put k_post_w i v
+          else
+            put k_diff_w i v
+          end
+        end
+      end
+    end
+  end
+end
+
+note =========================================================================
+note Shared HMMA.16816.F32.BF16 Inner Tile Micro-Kernel (IDENTICAL for Dense & Batched FMM!)
+note Expects:
+note   R2..R3=A_ptr, R4..R5=B_ptr, R6..R7=C_ptr
+note   R9=N_out, R10=K2, R16=g(lane>>2), R17=t(lane&3)
+note   R20=mt_local, R21=nt32_idx, R49=8, R50=4
+note Clobbers: R22..R29, R30..R47, R52..R61 (strictly <= R61!)
+note =========================================================================
+
+fn emit_hmma_tile_body to void
+  e_imad_i 23 20 16 16
+  e_iadd3 24 23 49
+  e_imad_r 80 23 10 17
+  e_imad_r 81 24 10 17
+  e_imad_i 25 21 32 16
+  e_imad_r 82 25 10 17
+  e_iadd3 25 25 49
+  e_imad_r 83 25 10 17
+  e_iadd3 25 25 49
+  e_imad_r 84 25 10 17
+  e_iadd3 25 25 49
+  e_imad_r 85 25 10 17
+  for r ulong 16 bound 17
+    e_mov add 32 r 0
+  end
+  e_mov 22 0
+
+  k_loop = get code_n 0
+  e_isetp_ge 22 10
+  br_k_done = e_bra_p0_ph
+
+  e_iadd3 52 80 22
+  e_imadw 68 52 4 2
+  e_ldg 56 68 0
+  e_ldg 58 68 16
+  e_iadd3 53 81 22
+  e_imadw 70 53 4 2
+  e_ldg 57 70 0
+  e_ldg 59 70 16
+  e_iadd3 54 82 22
+  e_imadw 72 54 4 4
+  e_ldg 60 72 0
+  e_ldg 61 72 16
+  e_iadd3 55 83 22
+  e_imadw 74 55 4 4
+  e_ldg 62 74 0
+  e_ldg 63 74 16
+  e_iadd3 86 84 22
+  e_imadw 76 86 4 4
+  e_ldg 64 76 0
+  e_ldg 65 76 16
+  e_iadd3 87 85 22
+  e_imadw 78 87 4 4
+  e_ldg 66 78 0
+  e_ldg 67 78 16
+  e_nop C_W0
+
+  e_hmma 32 56 60 C_HM4
+  e_hmma 36 56 62 C_HM4
+  e_hmma 40 56 64 C_HM4
+  e_hmma 44 56 66 C_HM10
+
+  e_iadd3 22 22 49
+  e_isetp_ge 22 10
+  e_bra_np0 k_loop
+  patch_bra_p0 br_k_done get code_n 0
+
+  for j ulong 4 bound 5
+    e_imad_i 25 21 32 255
+    if gt j 0
+      e_mov 53 mul j 8
+      e_iadd3 25 25 53
+    end
+    e_imad_i 25 17 2 25
+    e_imad_r 52 23 9 25
+    e_imadw 26 52 4 6
+    e_imad_r 54 24 9 25
+    e_imadw 30 54 4 6
+    dr = add 32 mul j 4
+    e_stg 26 dr 0
+    e_stg 26 add dr 1 4
+    e_stg 30 add dr 2 0
+    e_stg 30 add dr 3 4
+    e_nop C_W1
+  end
+end
+
+note =========================================================================
+note Kernel 0: High-Occupancy 48-SM Dense HMMA (gx=384, n_split = 1<<n_shift)
+note Desc at in_va:
+note   0:A, 8:BT, 16:C, 24:mtiles, 28:N, 32:K2, 36:nt32, 40:gx_m, 44:n_stride
+note =========================================================================
+
+fn build_dense_hmma n_shift ulong n_mask ulong to void
+  put code_n 0 0
+  e_ldcu64 4 856
+  e_ldc64 0 896
+  e_s2r 18 37
+  e_s2r 19 33
+  e_nop C_WALL
+
+  e_ldg 2 0 0
+  e_ldg 3 0 4
+  e_ldg 4 0 8
+  e_ldg 5 0 12
+  e_ldg 6 0 16
+  e_ldg 7 0 20
+  e_ldg 8 0 24
+  e_ldg 9 0 28
+  e_ldg 10 0 32
+  e_ldg 11 0 36
+  e_ldg 12 0 40
+  e_ldg 13 0 44
+  e_nop C_W0
+
+  e_shr 14 19 5
+  e_and 15 19 31
+  e_shr 16 15 2
+  e_and 17 15 3
+  e_mov 49 8
+  e_mov 50 4
+
+  note Split ctaid.x (R18) into cta_n = ctaid & n_mask, cta_m = ctaid >> n_shift
+  if gt n_shift 0
+    e_and 51 18 n_mask
+    e_shr 20 18 n_shift
+    note warp_n0 = cta_n * 4 + warp_id (R14)
+    e_imad_i 14 51 4 14
+  else
+    e_movr 20 18
+  end
+
+  m_loop = get code_n 0
+  e_isetp_ge 20 8
+  br_m_done = e_bra_p0_ph
+
+  e_movr 21 14
+  n_loop = get code_n 0
+  e_isetp_ge 21 11
+  br_n_done = e_bra_p0_ph
+
+  emit_hmma_tile_body
+
+  e_iadd3 21 21 13
+  e_isetp_ge 21 11
+  e_bra_np0 n_loop
+  patch_bra_p0 br_n_done get code_n 0
+
+  e_iadd3 20 20 12
+  e_isetp_ge 20 8
+  e_bra_np0 m_loop
+  patch_bra_p0 br_m_done get code_n 0
+
+  csz = e_end
+  save_kernel 0 csz
+end
+
+note =========================================================================
+note Kernel 1: Single-Launch 48-SM Batched HMMA (ALL R products in ONE launch!)
+note Desc at in_va (64 bytes):
+note   0:U_all, 8:V_all, 16:P_all, 24:total_rmt (R*mt_b), 28:B, 32:B2,
+note   36:nt32_b, 40:gx_m, 44:n_stride, 48:stride_uv (B*B2), 52:stride_p (B*B)
+note Uses R0..R1 for saved base ptrs? Reload U/V/P bases from desc R0..R1!
+note Keep R0..R1 = desc_ptr! Wait: R0..R1 live throughout -> compute R2..R7 per work_m!
+note R48 = work_m, R51 = temp (never clobbered by emit_hmma_tile_body!)
+note =========================================================================
+
+fn build_batched_hmma n_shift ulong n_mask ulong mt_shift ulong mt_mask ulong to void
+  put code_n 0 0
+  e_ldcu64 4 856
+  e_ldc64 0 896
+  e_s2r 18 37
+  e_s2r 19 33
+  e_nop C_WALL
+
+  note Load scalar desc fields into R8..R13 (R0..R1 stay desc_va!)
+  e_ldg 8 0 24
+  e_ldg 9 0 28
+  e_ldg 10 0 32
+  e_ldg 11 0 36
+  e_ldg 12 0 40
+  e_ldg 13 0 44
+  e_nop C_W0
+
+  e_shr 14 19 5
+  e_and 15 19 31
+  e_shr 16 15 2
+  e_and 17 15 3
+  e_mov 49 8
+  e_mov 50 4
+
+  if gt n_shift 0
+    e_and 51 18 n_mask
+    e_shr 48 18 n_shift
+    e_imad_i 14 51 4 14
+  else
+    e_movr 48 18
+  end
+
+  wm_loop = get code_n 0
+  e_isetp_ge 48 8
+  br_wm_done = e_bra_p0_ph
+
+  note Decode r = work_m >> mt_shift (R51), mt_local = work_m & mt_mask (R20)
+  e_shr 51 48 mt_shift
+  e_and 20 48 mt_mask
+
+  note Load base ptrs U_all(R2..3), V_all(R4..5), P_all(R6..7) + strides R22, R23
+  e_ldg 2 0 0
+  e_ldg 3 0 4
+  e_ldg 4 0 8
+  e_ldg 5 0 12
+  e_ldg 6 0 16
+  e_ldg 7 0 20
+  e_ldg 22 0 48
+  e_ldg 23 0 52
+  e_nop C_W0
+
+  note Compute U_r = U_all + (r*stride_uv)*4, V_r = V_all + (r*stride_uv)*4, P_r = P_all + (r*stride_p)*4
+  e_imad_r 24 51 22 255
+  e_imadw 2 24 4 2
+  e_imadw 4 24 4 4
+  e_imad_r 25 51 23 255
+  e_imadw 6 25 4 6
+
+  e_movr 21 14
+  n_loop = get code_n 0
+  e_isetp_ge 21 11
+  br_n_done = e_bra_p0_ph
+
+  emit_hmma_tile_body
+
+  e_iadd3 21 21 13
+  e_isetp_ge 21 11
+  e_bra_np0 n_loop
+  patch_bra_p0 br_n_done get code_n 0
+
+  e_iadd3 48 48 12
+  e_isetp_ge 48 8
+  e_bra_np0 wm_loop
+  patch_bra_p0 br_wm_done get code_n 0
+
+  csz = e_end
+  save_kernel 1 csz
+end
+
+note =========================================================================
+note Kernel 2: 4x-Unrolled Coalesced GPU Z_T Pre-Transform (U_all or V_all)
+note Desc at in_va:
+note   0:src_base, 8:dst_base, 16:tbl_base, 24:total_groups (R*B*B2/4),
+note   28:K2_src, 32:B2, 36:stride_dst (B*B2), 40:total_threads (gx*bx)
+note =========================================================================
+
+fn build_fmm_pre rg_shift ulong rg_mask ulong to void
+  put code_n 0 0
+  e_ldcu64 4 856
+  e_ldc64 0 896
+  e_s2r 18 37
+  e_s2r 19 33
+  e_nop C_WALL
+
+  e_ldg 2 0 0
+  e_ldg 3 0 4
+  e_ldg 4 0 8
+  e_ldg 5 0 12
+  e_ldg 6 0 16
+  e_ldg 7 0 20
+  e_ldg 8 0 24
+  e_ldg 9 0 28
+  e_ldg 10 0 32
+  e_ldg 11 0 36
+  e_ldg 12 0 40
+  e_ldg 49 0 44
+  e_nop C_W0
+
+  note L2-pinned warp-coalesced: loc (R14) outer, r (R15)=0..R-1 inner so A/BT stay L2-resident
+  e_imad_i 14 18 128 19
+  e_and 48 19 31
+  e_shr 14 14 5
+  e_mov 13 1
+
+  g_loop = get code_n 0
+  e_isetp_ge 14 8
+  br_g_done = e_bra_p0_ph
+
+  note i (R17) = loc >> rg_shift, j128 (R20) = (loc & rg_mask) * 128 + lane
+  if gt rg_shift 0
+    e_shr 17 14 rg_shift
+    e_and 20 14 rg_mask
+    e_imad_i 20 20 128 48
+  else
+    e_movr 17 14
+    e_movr 20 48
+  end
+  note src_off (R21) = i * K2_src + j128, dst_loc_off (R16) = i * B2 + j128
+  e_imad_r 21 17 9 20
+  e_imad_r 16 17 10 20
+
+  e_mov 15 0
+  r_loop = get code_n 0
+  e_isetp_ge 15 49
+  br_r_done = e_bra_p0_ph
+
+  note tbl_row_u32 (R22) = r * 64
+  e_imad_i 22 15 64 255
+  e_imadw 50 22 4 6
+  e_ldg 23 50 0
+  e_nop C_W0
+
+  note Zero 8 FP32 accumulators: lo=R24..27, hi=R28..31
+  for k ulong 8 bound 9
+    e_mov add 24 k 0
+  end
+  e_mov 32 0
+
+  t_loop = get code_n 0
+  e_isetp_ge 32 23
+  br_t_done = e_bra_p0_ph
+
+  note Load base_t (R34) and sign_t (R35) from tbl[r*64 + 1 + 2*t]
+  e_imad_i 33 32 2 22
+  e_iadd3 33 33 13
+  e_imadw 50 33 4 6
+  e_ldg 34 50 0
+  e_ldg 35 50 4
+  e_nop C_W0
+
+  note ptr = src_base + (base_t + src_off) * 4 -> 4 unit-stride warp-coalesced LDGs (L2-hot!)
+  e_iadd3 36 34 21
+  e_imadw 52 36 4 2
+  e_ldg 38 52 0
+  e_ldg 39 52 128
+  e_ldg 40 52 256
+  e_ldg 41 52 384
+  e_nop C_W0
+
+  for k ulong 4 bound 5
+    wr = add 38 k
+    e_imad_i 42 wr 65536 255
+    e_and 43 wr 4294901760
+    e_fmul 44 42 35
+    e_fmul 45 43 35
+    e_fadd add 24 k add 24 k 44
+    e_fadd add 28 k add 28 k 45
+  end
+
+  e_iadd3 32 32 13
+  e_isetp_ge 32 23
+  e_bra_np0 t_loop
+  patch_bra_p0 br_t_done get code_n 0
+
+  note Pack 4 BF16 pairs and 4 unit-stride warp-coalesced STGs to dst_base + (r*stride_dst + dst_loc_off)*4
+  for k ulong 4 bound 5
+    e_f2fp_bf16 add 38 k add 28 k add 24 k
+  end
+  e_imad_r 46 15 11 16
+  e_imadw 54 46 4 4
+  e_stg 54 38 0
+  e_stg 54 39 128
+  e_stg 54 40 256
+  e_stg 54 41 384
+  e_nop C_W1
+
+  e_iadd3 15 15 13
+  e_isetp_ge 15 49
+  e_bra_np0 r_loop
+  patch_bra_p0 br_r_done get code_n 0
+
+  e_iadd3 14 14 12
+  e_isetp_ge 14 8
+  e_bra_np0 g_loop
+  patch_bra_p0 br_g_done get code_n 0
+
+  csz = e_end
+  save_kernel 2 csz
+end
+
+note =========================================================================
+note Kernel 3: 4x-Unrolled Coalesced GPU Z_T Post-Transform (P_all -> C_fmm)
+note Desc at in_va:
+note   0:P_all, 8:C_fmm, 16:wtbl_base, 24:total_groups (bm*bp*B*B/4),
+note   28:B, 32:N_out, 36:stride_p (B*B), 40:total_threads (gx*bx)
+note wtbl[o * 128]: [0]=c_base_o, [1]=cnt, [2+2*t]=r_t, [3+2*t]=sign_t
+note =========================================================================
+
+fn build_fmm_post rg_shift ulong rg_mask ulong to void
+  put code_n 0 0
+  e_ldcu64 4 856
+  e_ldc64 0 896
+  e_s2r 18 37
+  e_s2r 19 33
+  e_nop C_WALL
+
+  e_ldg 2 0 0
+  e_ldg 3 0 4
+  e_ldg 4 0 8
+  e_ldg 5 0 12
+  e_ldg 6 0 16
+  e_ldg 7 0 20
+  e_ldg 8 0 24
+  e_ldg 9 0 28
+  e_ldg 10 0 32
+  e_ldg 11 0 36
+  e_ldg 12 0 40
+  e_ldg 49 0 44
+  e_nop C_W0
+
+  note L2-pinned warp-coalesced: loc (R14) outer, o (R15)=0..nw-1 inner so P_all stays L2-resident
+  e_imad_i 14 18 128 19
+  e_and 48 19 31
+  e_shr 14 14 5
+  e_mov 13 1
+  e_mov 47 2
+
+  g_loop = get code_n 0
+  e_isetp_ge 14 8
+  br_g_done = e_bra_p0_ph
+
+  if gt rg_shift 0
+    e_shr 17 14 rg_shift
+    e_and 20 14 rg_mask
+    e_imad_i 20 20 128 48
+  else
+    e_movr 17 14
+    e_movr 20 48
+  end
+
+  note loc_p_off (R21) = i * B + j128, c_loc_off (R16) = i * N_out + j128
+  e_imad_r 21 17 9 20
+  e_imad_r 16 17 10 20
+
+  e_mov 15 0
+  o_loop = get code_n 0
+  e_isetp_ge 15 49
+  br_o_done = e_bra_p0_ph
+
+  note wtbl_row (R22) = o * 256
+  e_imad_i 22 15 256 255
+  e_imadw 50 22 4 6
+  e_ldg 28 50 0
+  e_ldg 23 50 4
+  e_nop C_W0
+
+  for k ulong 4 bound 5
+    e_mov add 24 k 0
+  end
+  e_mov 32 0
+
+  t_loop = get code_n 0
+  e_isetp_ge 32 23
+  br_t_done = e_bra_p0_ph
+
+  e_imad_i 33 32 2 22
+  e_iadd3 33 33 47
+  e_imadw 50 33 4 6
+  e_ldg 34 50 0
+  e_ldg 35 50 4
+  e_nop C_W0
+
+  e_imad_r 36 34 11 21
+  e_imadw 52 36 4 2
+  e_ldg 38 52 0
+  e_ldg 39 52 128
+  e_ldg 40 52 256
+  e_ldg 41 52 384
+  e_nop C_W0
+
+  for k ulong 4 bound 5
+    e_fmul 44 add 38 k 35
+    e_fadd add 24 k add 24 k 44
+  end
+
+  e_iadd3 32 32 13
+  e_isetp_ge 32 23
+  e_bra_np0 t_loop
+  patch_bra_p0 br_t_done get code_n 0
+
+  note Store 4 unit-stride warp-coalesced FP32 stripes to C_fmm + (c_base_o + c_loc_off) * 4
+  e_iadd3 46 16 28
+  e_imadw 54 46 4 4
+  e_stg 54 24 0
+  e_stg 54 25 128
+  e_stg 54 26 256
+  e_stg 54 27 384
+  e_nop C_W1
+
+  e_iadd3 15 15 13
+  e_isetp_ge 15 49
+  e_bra_np0 o_loop
+  patch_bra_p0 br_o_done get code_n 0
+
+  e_iadd3 14 14 12
+  e_isetp_ge 14 8
+  e_bra_np0 g_loop
+  patch_bra_p0 br_g_done get code_n 0
+
+  csz = e_end
+  save_kernel 3 csz
+end
+
+note =========================================================================
+note Kernel 4: Exact All-Element On-GPU Diff Checker (zero atomics!)
+note Desc at in_va:
+note   0:C_dense, 8:C_fmm, 16:diff_out (u32[8192]), 24:n_el, 28:total_threads
+note =========================================================================
+
+fn build_diff_check_clean to void
+  put code_n 0 0
+  e_ldcu64 4 856
+  e_ldc64 0 896
+  e_s2r 18 37
+  e_s2r 19 33
+  e_nop C_WALL
+
+  e_ldg 2 0 0
+  e_ldg 3 0 4
+  e_ldg 4 0 8
+  e_ldg 5 0 12
+  e_ldg 6 0 16
+  e_ldg 7 0 20
+  e_ldg 8 0 24
+  e_ldg 9 0 28
+  e_nop C_W0
+
+  e_imad_i 14 18 128 19
+  e_movr 15 14
+  e_mov 16 0
+  e_mov 17 1
+  e_mov 28 0
+
+  d_loop = get code_n 0
+  e_isetp_ge 14 8
+  br_d_done = e_bra_p0_ph
+
+  e_imadw 20 14 4 2
+  e_imadw 22 14 4 4
+  e_ldg 24 20 0
+  e_ldg 25 22 0
+  e_nop C_W0
+  note Canonicalize -0.0f -> +0.0f via FADD v, v, +0.0f before exact bit compare
+  e_fadd 24 24 28
+  e_fadd 25 25 28
+  e_isetp_ge 24 25
+  br_ge = e_bra_p0_ph
+  e_iadd3 16 16 17
+  e_isetp_ge 17 28
+  br_done1 = e_bra_p0_ph
+  patch_bra_p0 br_ge get code_n 0
+  e_isetp_ge 25 24
+  br_eq = e_bra_p0_ph
+  e_iadd3 16 16 17
+  patch_bra_p0 br_done1 get code_n 0
+  patch_bra_p0 br_eq get code_n 0
+
+  e_iadd3 14 14 9
+  e_isetp_ge 14 8
+  e_bra_np0 d_loop
+  patch_bra_p0 br_d_done get code_n 0
+
+  e_imadw 26 15 4 6
+  e_stg 26 16 0
+  e_nop C_W1
+
+  csz = e_end
+  save_kernel 4 csz
+end
+
+note =========================================================================
+note VFIO SHM Transport & Table Builders
+note =========================================================================
+
+fn vfio_send pop ulong poff ulong plen ulong to long
+  ksh = get g_ksh 0
+  cur = mapget ksh 8 8
+  nxt = add cur 1
+  rk = mapset ksh 24 8 get gcfg 0
+  rk = mapset ksh 32 8 get gcfg 1
+  rk = mapset ksh 40 8 get gcfg 2
+  rk = mapset ksh 48 8 get gcfg 3
+  rk = mapset ksh 56 8 get gcfg 4
+  rk = mapset ksh 64 8 get gcfg 5
+  rk = mapset ksh 96 8 pop
+  rk = mapset ksh 104 8 poff
+  rk = mapset ksh 112 8 plen
+  cpufence
+  rk = mapset ksh 8 8 nxt
+  cpufence
+  for p ulong 500000000 bound 500000001
+    if ge mapget ksh 16 8 nxt
+      put lres 0 mapget ksh 72 8
+      put lres 1 mapget ksh 80 8
+      put lres 2 mapget ksh 88 8
+      put pinfo 0 mapget ksh 120 8
+      put pinfo 1 mapget ksh 128 8
+      ret long get lres 0
+    end
+    cpurelax
+  end
+  ret neg long 1
+end
+
+fn upload_kernel kid ulong to void
+  ksh = get g_ksh 0
+  nw = div get k_sz kid 4
+  for i ulong nw bound 4097
+    v = ulong 0
+    if eq kid 0
+      v = ulong get k_dense_w i
+    else
+      if eq kid 1
+        v = ulong get k_batch_w i
+      else
+        if eq kid 2
+          v = ulong get k_pre_w i
+        else
+          if eq kid 3
+            v = ulong get k_post_w i
+          else
+            v = ulong get k_diff_w i
+          end
+        end
+      end
+    end
+    rk = mapset ksh add 4096 mul i 4 4 v
+  end
+end
+
+fn upload_u32_chunk poff ulong nu32 ulong to int
+  ksh = get g_ksh 0
+  for i ulong nu32 bound 131073
+    rk = mapset ksh add 65536 mul i 4 4 ulong get u32buf i
+  end
+  dt = vfio_send KRN_OP_PERSIST_UP poff mul nu32 4
+  if lt dt 0
+    ret 1
+  end
+  if ne get lres 1 0
+    ret 1
+  end
+  ret 0
+end
+
+fn download_u32_chunk poff ulong nu32 ulong to int
+  dt = vfio_send KRN_OP_PERSIST_DN poff mul nu32 4
+  if lt dt 0
+    ret 1
+  end
+  if ne get lres 1 0
+    ret 1
+  end
+  ksh = get g_ksh 0
+  for i ulong nu32 bound 131073
+    put u32buf i uint mapget ksh add 589824 mul i 4 4
+  end
+  ret 0
+end
+
+fn u_base_off i ulong bn ulong b ulong k2 ulong to ulong
+  a = div i bn
+  bi = rem i bn
+  ret add mul mul a b k2 mul bi div b 2
+end
+
+fn v_base_off j ulong bp ulong b ulong k2 ulong to ulong
+  c = rem j bp
+  bi = div j bp
+  ret add mul mul c b k2 mul bi div b 2
+end
+
+fn put_utbl_entry rb ulong cnt ulong base_u ulong sgn ulong to void
+  idx = add rb add 1 mul cnt 2
+  put utbl idx uint base_u
+  put utbl add idx 1 uint sgn
+end
+
+fn put_vtbl_entry rb ulong cnt ulong base_v ulong sgn ulong to void
+  idx = add rb add 1 mul cnt 2
+  put vtbl idx uint base_v
+  put vtbl add idx 1 uint sgn
+end
+
+fn put_wtbl_entry ob ulong cnt ulong r ulong sgn ulong to void
+  idx = add ob add 2 mul cnt 2
+  put wtbl idx uint r
+  put wtbl add idx 1 uint sgn
+end
+
+fn build_utbl_one r ulong to void
+  bn = get g_bn 0
+  b = get g_b 0
+  k2 = mul bn div b 2
+  nu = mul get g_bm 0 bn
+  cnt = ulong 0
+  rb = mul r 64
+  for i ulong nu bound 32
+    bit = shl ulong 1 i
+    if ne and get sch_up r bit 0
+      put_utbl_entry rb cnt u_base_off i bn b k2 1065353216
+      cnt = add cnt 1
+    end
+    if ne and get sch_un r bit 0
+      put_utbl_entry rb cnt u_base_off i bn b k2 3212836864
+      cnt = add cnt 1
+    end
+  end
+  put utbl rb uint cnt
+end
+
+fn build_vtbl_one r ulong to void
+  bp = get g_bp 0
+  b = get g_b 0
+  k2 = mul get g_bn 0 div b 2
+  nv = mul get g_bn 0 bp
+  vcnt = ulong 0
+  rb = mul r 64
+  for j ulong nv bound 32
+    bit = shl ulong 1 j
+    if ne and get sch_vp r bit 0
+      put_vtbl_entry rb vcnt v_base_off j bp b k2 1065353216
+      vcnt = add vcnt 1
+    end
+    if ne and get sch_vn r bit 0
+      put_vtbl_entry rb vcnt v_base_off j bp b k2 3212836864
+      vcnt = add vcnt 1
+    end
+  end
+  put vtbl rb uint vcnt
+end
+
+fn build_wtbl_one o ulong tamper ulong to void
+  bp = get g_bp 0
+  b = get g_b 0
+  ob = mul o 256
+  put wtbl ob uint add mul mul div o bp b mul bp b mul rem o bp b
+  wcnt = ulong 0
+  bit = shl ulong 1 o
+  for r ulong get g_r 0 bound 129
+    wp = get sch_wp r
+    if eq r 0
+      if ne tamper 0
+        wp = xor wp 1
+      end
+    end
+    if ne and wp bit 0
+      put_wtbl_entry ob wcnt r 1065353216
+      wcnt = add wcnt 1
+    end
+    if ne and get sch_wn r bit 0
+      put_wtbl_entry ob wcnt r 3212836864
+      wcnt = add wcnt 1
+    end
+  end
+  put wtbl add ob 1 uint wcnt
+end
+
+fn build_and_upload_tables tamper ulong to int
+  for i ulong 8192 bound 8193
+    put utbl i uint 0
+    put vtbl i uint 0
+    put wtbl i uint 0
+  end
+  for r ulong get g_r 0 bound 129
+    build_utbl_one r
+    build_vtbl_one r
+  end
+  nw = mul get g_bm 0 get g_bp 0
+  for o ulong nw bound 32
+    build_wtbl_one o tamper
+  end
+  for i ulong 8192 bound 8193
+    put u32buf i get utbl i
+  end
+  if ne upload_u32_chunk OFF_UTBL 8192 0
+    ret 11
+  end
+  for i ulong 8192 bound 8193
+    put u32buf i get vtbl i
+  end
+  if ne upload_u32_chunk OFF_VTBL 8192 0
+    ret 12
+  end
+  for i ulong 8192 bound 8193
+    put u32buf i get wtbl i
+  end
+  if ne upload_u32_chunk OFF_WTBL 8192 0
+    ret 13
+  end
+  ret 0
+end
+
+fn next_bf16_u16 mode ulong to ulong
+  x = get rng_s 0
+  x = xor x shr x 12
+  x = xor x shl x 25
+  x = xor x shr x 27
+  put rng_s 0 x
+  h = mul x 2685821657736338717
+  if eq mode 0
+    r = rem h 3
+    if eq r 0
+      ret 49024
+    end
+    if eq r 1
+      ret 0
+    end
+    ret 16256
+  end
+  r = rem h 6
+  if eq r 0
+    ret 48960
+  end
+  if eq r 1
+    ret 48896
+  end
+  if eq r 2
+    ret 48768
+  end
+  if eq r 3
+    ret 16000
+  end
+  if eq r 4
+    ret 16128
+  end
+  ret 16192
+end
+
+fn upload_random_bf16 poff ulong nu32 ulong mode ulong to int
+  done = ulong 0
+  while lt done nu32 bound 1024
+    chunk = sub nu32 done
+    if gt chunk 131072
+      chunk = ulong 131072
+    end
+    for i ulong chunk bound 131073
+      v0 = next_bf16_u16 mode
+      v1 = next_bf16_u16 mode
+      put u32buf i uint or v0 shl v1 16
+    end
+    if ne upload_u32_chunk add poff mul done 4 chunk 0
+      ret 1
+    end
+    done = add done chunk
+  end
+  ret 0
+end
+
+fn set_gcfg_std kid ulong tot_thr ulong to void
+  put gcfg 0 get k_sz kid
+  put gcfg 1 tot_thr
+  put gcfg 2 128
+  put gcfg 3 128
+  put gcfg 4 64
+  put gcfg 5 64
+end
+
+fn launch_dense to long
+  ksh = get g_ksh 0
+  pva = get g_pva 0
+  b = get g_b 0
+  ns = shl ulong 1 get g_nshift 0
+  upload_kernel 0
+  rk = mapset ksh 65536 8 add pva OFF_A
+  rk = mapset ksh 65544 8 add pva OFF_BT
+  rk = mapset ksh 65552 8 add pva OFF_C_DENSE
+  rk = mapset ksh 65560 4 div mul get g_bm 0 b 16
+  rk = mapset ksh 65564 4 mul get g_bp 0 b
+  rk = mapset ksh 65568 4 div mul get g_bn 0 b 2
+  rk = mapset ksh 65572 4 div mul get g_bp 0 b 32
+  rk = mapset ksh 65576 4 div ulong 192 ns
+  rk = mapset ksh 65580 4 mul ns 4
+  set_gcfg_std 0 24576
+  dt = vfio_send KRN_OP_PERSIST_RUN 0 2147483648
+  if ge dt 0
+    put g_gpu_us 0 div ulong dt 1000
+  end
+  ret dt
+end
+
+fn launch_pre which ulong to long
+  ksh = get g_ksh 0
+  pva = get g_pva 0
+  b = get g_b 0
+  b2 = div b 2
+  stride_d = mul b b2
+  upload_kernel 2
+  if eq which 0
+    rk = mapset ksh 65536 8 add pva OFF_A
+    rk = mapset ksh 65544 8 add pva OFF_U_ALL
+    rk = mapset ksh 65552 8 add pva OFF_UTBL
+  else
+    rk = mapset ksh 65536 8 add pva OFF_BT
+    rk = mapset ksh 65544 8 add pva OFF_V_ALL
+    rk = mapset ksh 65552 8 add pva OFF_VTBL
+  end
+  rk = mapset ksh 65560 4 div stride_d 128
+  rk = mapset ksh 65564 4 mul get g_bn 0 b2
+  rk = mapset ksh 65568 4 b2
+  rk = mapset ksh 65572 4 stride_d
+  rk = mapset ksh 65576 4 768
+  rk = mapset ksh 65580 4 get g_r 0
+  set_gcfg_std 2 24576
+  dt = vfio_send KRN_OP_PERSIST_RUN 0 2147483648
+  if ge dt 0
+    put g_gpu_us 0 div ulong dt 1000
+  end
+  ret dt
+end
+
+fn launch_batched_hmma to long
+  ksh = get g_ksh 0
+  pva = get g_pva 0
+  b = get g_b 0
+  b2 = div b 2
+  ns = shl ulong 1 get g_nshift 0
+  upload_kernel 1
+  rk = mapset ksh 65536 8 add pva OFF_U_ALL
+  rk = mapset ksh 65544 8 add pva OFF_V_ALL
+  rk = mapset ksh 65552 8 add pva OFF_P_ALL
+  rk = mapset ksh 65560 4 mul get g_r 0 div b 16
+  rk = mapset ksh 65564 4 b
+  rk = mapset ksh 65568 4 b2
+  rk = mapset ksh 65572 4 div b 32
+  rk = mapset ksh 65576 4 div ulong 192 ns
+  rk = mapset ksh 65580 4 mul ns 4
+  rk = mapset ksh 65584 4 mul b b2
+  rk = mapset ksh 65588 4 mul b b
+  set_gcfg_std 1 24576
+  dt = vfio_send KRN_OP_PERSIST_RUN 0 2147483648
+  if ge dt 0
+    put g_gpu_us 0 div ulong dt 1000
+  end
+  ret dt
+end
+
+fn launch_post to long
+  ksh = get g_ksh 0
+  pva = get g_pva 0
+  b = get g_b 0
+  nw = mul get g_bm 0 get g_bp 0
+  stride_p = mul b b
+  upload_kernel 3
+  rk = mapset ksh 65536 8 add pva OFF_P_ALL
+  rk = mapset ksh 65544 8 add pva OFF_C_FMM
+  rk = mapset ksh 65552 8 add pva OFF_WTBL
+  rk = mapset ksh 65560 4 div stride_p 128
+  rk = mapset ksh 65564 4 b
+  rk = mapset ksh 65568 4 mul get g_bp 0 b
+  rk = mapset ksh 65572 4 stride_p
+  rk = mapset ksh 65576 4 384
+  rk = mapset ksh 65580 4 nw
+  set_gcfg_std 3 12288
+  dt = vfio_send KRN_OP_PERSIST_RUN 0 2147483648
+  if ge dt 0
+    put g_gpu_us 0 div ulong dt 1000
+  end
+  ret dt
+end
+
+fn run_gpu_diff_count n_el ulong to ulong
+  ksh = get g_ksh 0
+  pva = get g_pva 0
+  upload_kernel 4
+  rk = mapset ksh 65536 8 add pva OFF_C_DENSE
+  rk = mapset ksh 65544 8 add pva OFF_C_FMM
+  rk = mapset ksh 65552 8 add pva OFF_DIFF
+  rk = mapset ksh 65560 4 n_el
+  rk = mapset ksh 65564 4 8192
+  put gcfg 0 get k_sz 4
+  put gcfg 1 8192
+  put gcfg 2 128
+  put gcfg 3 128
+  put gcfg 4 64
+  put gcfg 5 64
+  dt = vfio_send KRN_OP_PERSIST_RUN 0 2147483648
+  if lt dt 0
+    ret 999999999
+  end
+  if ne download_u32_chunk OFF_DIFF 8192 0
+    ret 999999998
+  end
+  tot = ulong 0
+  for i ulong 8192 bound 8193
+    tot = add tot ulong get u32buf i
+  end
+  ret tot
+end
+
+fn measure_sample_max_err n_el ulong to ulong
+  cnt = n_el
+  if gt cnt 8192
+    cnt = ulong 8192
+  end
+  if ne download_u32_chunk OFF_C_DENSE cnt 0
+    ret 999999999
+  end
+  for i ulong cnt bound 8193
+    put utbl i get u32buf i
+  end
+  if ne download_u32_chunk OFF_C_FMM cnt 0
+    ret 999999998
+  end
+  max_e = f32 0
+  for i ulong cnt bound 8193
+    vd = bitcast f32 get utbl i
+    vf = bitcast f32 get u32buf i
+    df = sub vd vf
+    if lt df f32 0
+      df = sub f32 0 df
+    end
+    if gt df max_e
+      max_e = df
+    end
+  end
+  ret ulong mul max_e f32 1000000
+end
+
+fn sort9_ch ch ulong to void
+  base = mul ch 16
+  for i ulong 9 bound 10
+    for j ulong sub 8 i bound 10
+      a = get t_all add base j
+      b = get t_all add base add j 1
+      if gt a b
+        put t_all add base j b
+        put t_all add base add j 1 a
+      end
+    end
+  end
+end
+
+fn open_vfio to int
+  kfd = int fopen p_kshm 0 len p_kshm 2 0
+  if lt kfd 0
+    ret 1
+  end
+  ksh = mapnew kfd 0 SZ_KSHM 3 1
+  sc = fclose kfd
+  if le ksh 0
+    ret 2
+  end
+  if ne mapget ksh 0 8 KRN_MAGIC
+    md = mapdrop ksh
+    ret 3
+  end
+  put g_ksh 0 ksh
+  dt = vfio_send KRN_OP_PERSIST_INFO 0 0
+  if eq get pinfo 1 0
+    md = mapdrop ksh
+    ret 4
+  end
+  put g_pva 0 get pinfo 0
+  ret 0
+end
+
+fn setup_pre_post_kernels b ulong to void
+  b2 = div b 2
+  pre_rg = div b2 128
+  build_fmm_pre log2_u64 pre_rg sub pre_rg 1
+  post_rg = div b 128
+  build_fmm_post log2_u64 post_rg sub post_rg 1
+  build_diff_check_clean
+end
+
+fn setup_all_kernels b ulong to void
+  nt_chunks_b = div div b 32 4
+  ns = ulong 1
+  if ge nt_chunks_b 4
+    ns = ulong 4
+  else
+    if ge nt_chunks_b 2
+      ns = ulong 2
+    end
+  end
+  n_shift = log2_u64 ns
+  n_mask = sub ns 1
+  mt_b = div b 16
+  mt_shift = log2_u64 mt_b
+  mt_mask = sub mt_b 1
+  put g_nshift 0 n_shift
+  put g_nmask 0 n_mask
+  put g_mtshift 0 mt_shift
+  put g_mtmask 0 mt_mask
+  build_dense_hmma n_shift n_mask
+  build_batched_hmma n_shift n_mask mt_shift mt_mask
+  setup_pre_post_kernels b
+end
+
+fn run_one_dense_iter it ulong to int
+  t0 = monons
+  d1 = launch_dense
+  t1 = monons
+  if lt d1 0
+    ret 96
+  end
+  if ne get lres 1 0
+    ret 96
+  end
+  if gt it 0
+    idx = sub it 1
+    put t_all idx get g_gpu_us 0
+    put t_all add 16 idx div ulong sub t1 t0 1000
+  end
+  ret 0
+end
+
+fn run_one_fmm_iter it ulong to int
+  t2 = monons
+  if lt launch_pre 0 0
+    ret 97
+  end
+  pu = get g_gpu_us 0
+  if lt launch_pre 1 0
+    ret 97
+  end
+  pv = get g_gpu_us 0
+  if lt launch_batched_hmma 0
+    ret 97
+  end
+  bh = get g_gpu_us 0
+  if lt launch_post 0
+    ret 97
+  end
+  po = get g_gpu_us 0
+  t3 = monons
+  if ne get lres 1 0
+    ret 98
+  end
+  if gt it 0
+    idx = sub it 1
+    put t_all add 32 idx pu
+    put t_all add 48 idx pv
+    put t_all add 64 idx bh
+    put t_all add 80 idx po
+    put t_all add 96 idx add add pu pv add bh po
+    put t_all add 112 idx div ulong sub t3 t2 1000
+  end
+  ret 0
+end
+
+fn run_one_iter it ulong to int
+  rc = run_one_dense_iter it
+  if ne rc 0
+    ret rc
+  end
+  ret run_one_fmm_iter it
+end
+
+fn emit_summary diffs ulong max_e6 ulong tdiffs ulong to void
+  b = get g_b 0
+  m = mul get g_bm 0 b
+  k = mul get g_bn 0 b
+  n = mul get g_bp 0 b
+  dg_m = get t_all 4
+  fg_m = get t_all 100
+  sp_x1000 = div mul dg_m 1000 fg_m
+
+  ostr s_res
+  odec m
+  ostr s_x
+  odec k
+  ostr s_x
+  odec n
+  ostr s_r
+  odec get g_r 0
+  ostr s_b
+  odec b
+  ostr s_md
+  odec get g_mode 0
+  ostr s_dg
+  odec dg_m
+  ostr s_dw
+  odec get t_all 20
+  ostr s_pu
+  odec get t_all 36
+  ostr s_pv
+  odec get t_all 52
+  ostr s_bh
+  odec get t_all 68
+  ostr s_po
+  odec get t_all 84
+  ostr s_fg
+  odec fg_m
+  ostr s_fw
+  odec get t_all 116
+  ostr s_sp
+  odec sp_x1000
+  ostr s_df
+  odec diffs
+  ostr s_me
+  odec max_e6
+  ostr s_td
+  odec tdiffs
+  ostr s_flt
+  ohex32 get lres 1
+  ostr s_nl
+  oflush
+end
+
+fn fail_out code ulong drop_ksh ulong to int
+  if ne drop_ksh 0
+    md = mapdrop get g_ksh 0
+  end
+  ostr s_fail
+  odec code
+  ostr s_fst
+  odec get lres 1
+  ostr s_fflt
+  ohex32 get lres 2
+  ostr s_fdt
+  odec get lres 0
+  ostr s_fcsz
+  odec get k_sz 0
+  ostr s_nl
+  oflush
+  ret int code
+end
+
+fn run_bench_and_verify to int
+  b = get g_b 0
+  m = mul get g_bm 0 b
+  k = mul get g_bn 0 b
+  n = mul get g_bp 0 b
+  mode = get g_mode 0
+  put rng_s 0 11400714819323198485
+  if ne upload_random_bf16 OFF_A mul m div k 2 mode 0
+    ret 94
+  end
+  if ne upload_random_bf16 OFF_BT mul n div k 2 mode 0
+    ret 95
+  end
+  for it ulong 10 bound 11
+    rc = run_one_iter it
+    if ne rc 0
+      ret rc
+    end
+  end
+  for ch ulong 8 bound 9
+    sort9_ch ch
+  end
+  ret 0
+end
+
+fn main to int
+  put g_bm 0 parse_arg 1
+  put g_bn 0 parse_arg 2
+  put g_bp 0 parse_arg 3
+  put g_b 0 parse_arg 4
+  put g_mode 0 parse_arg 5
+  if eq get g_bm 0 0
+    ret fail_out 90 0
+  end
+  if eq get g_b 0 0
+    ret fail_out 90 0
+  end
+  if ne load_fmm_stdin 0
+    ret fail_out 91 0
+  end
+  if ne open_vfio 0
+    ret fail_out 92 0
+  end
+  setup_all_kernels get g_b 0
+  if ne build_and_upload_tables 0 0
+    ret fail_out 93 1
+  end
+  rc = run_bench_and_verify
+  if ne rc 0
+    ret fail_out ulong rc 1
+  end
+  n_el = mul mul get g_bm 0 get g_b 0 mul get g_bp 0 get g_b 0
+  diffs = run_gpu_diff_count n_el
+  max_e6 = ulong 0
+  if ne get g_mode 0 0
+    max_e6 = measure_sample_max_err n_el
+  end
+  if ne build_and_upload_tables 1 0
+    ret fail_out 99 1
+  end
+  dt_t = launch_post
+  tdiffs = run_gpu_diff_count n_el
+  emit_summary diffs max_e6 tdiffs
+  md = mapdrop get g_ksh 0
+  if eq get g_mode 0 0
+    if ne diffs 0
+      ret 41
+    end
+  end
+  if eq tdiffs 0
+    ret 42
+  end
+  ret 0
+end

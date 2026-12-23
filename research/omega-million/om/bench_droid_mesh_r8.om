@@ -1,0 +1,481 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Rung 8: Pure OM-2 OMBG01 (88-Frame Coalesced 1,440 B MTU-1500) Droid Load Generator
+note   - Sends N authenticated OMBG01 batches (each carrying 88 x 16-byte OMDW01 non-English frames)
+note   - Runs forged-3xx-emergency-stop negative controls (must receive 401 & never emit stop)
+note   - Runs replay-3xx-emergency-stop negative controls (must receive 409 & never emit stop)
+
+const B8_GF_P       ulong 0xffffffff00000001
+const B8_GF_EPS     ulong 0xffffffff
+const B8_FRAMES     ulong 88
+const B8_HDR_SZ     ulong 32
+const B8_PKT_SZ     ulong 1440
+
+global g_b_env      uchar 256
+global g_b_ip       uchar 4
+global g_b_port     ulong 1
+global g_b_batches  ulong 1
+global g_b_seq0     ulong 1
+global g_b_neg      ulong 1
+global g_b_rep      ulong 1
+global g_b_sec      uchar 64
+global g_b_slen     ulong 1
+global g_b_sa       uchar 16
+global g_b_src      uchar 16
+global g_b_pkt      uchar 1500
+global g_b_rx       uchar 128
+global g_b_epfd     int 1
+global g_b_ev       uchar 16
+global g_b_hist     ulong 2000
+global g_b_ok       ulong 1
+global g_b_errs     ulong 1
+global g_b_fok      ulong 1
+global g_b_obuf     uchar 1024
+global g_b_olen     ulong 1
+
+text t_b_ehost  "ST_HOST="
+text t_b_eport  "ST_PORT="
+text t_b_ebat   "D8_BATCHES="
+text t_b_eseq   "D8_SEQ0="
+text t_b_eneg   "D8_NEG="
+text t_b_erep   "D8_REP="
+text t_b_esec   "JWT_SECRET="
+text t_b_dsec   "million-users-challenge"
+
+text s_b_1  "{\"batches\":"
+text s_b_2  ",\"ok\":"
+text s_b_3  ",\"frames\":"
+text s_b_4  ",\"errs\":"
+text s_b_5  ",\"forged_3xx_tested\":"
+text s_b_6  ",\"forged_3xx_401\":"
+text s_b_7  ",\"replay_3xx_tested\":"
+text s_b_8  ",\"replay_3xx_409\":"
+text s_b_9  ",\"dur_ms\":"
+text s_b_10 ",\"frames_per_s\":"
+text s_b_11 ",\"p50_us\":"
+text s_b_12 ",\"p95_us\":"
+text s_b_13 ",\"p99_us\":"
+text s_b_14 "}\n"
+
+fn b_gf_norm x ulong to ulong
+  if ge x B8_GF_P
+    ret sub x B8_GF_P
+  end
+  ret x
+end
+
+fn b_gf_add a ulong b ulong to ulong
+  aa = b_gf_norm a
+  bb = b_gf_norm b
+  s = add aa bb
+  if lt s aa
+    ret b_gf_norm add s B8_GF_EPS
+  end
+  ret b_gf_norm s
+end
+
+fn b_mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn b_oput c uchar to void
+  n = get g_b_olen 0
+  if lt n 1000
+    put g_b_obuf n c
+    put g_b_olen 0 add n 1
+  end
+end
+
+fn b_ostr s view uchar * to void
+  for i ulong len s bound 128
+    b_oput get s i
+  end
+end
+
+fn b_odec v ulong to void
+  if eq v 0
+    b_oput uchar 48
+    ret
+  end
+  d = ulong 1
+  while le mul d 10 v bound 24
+    if gt d 1000000000000000000
+      break
+    end
+    d = mul d 10
+  end
+  rv = v
+  while gt d 0 bound 24
+    q = div rv d
+    b_oput uchar add 48 q
+    rv = sub rv mul q d
+    d = div d 10
+  end
+end
+
+fn b_env_starts pre view uchar * n ulong to bool
+  pl = len pre
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_b_env i get pre i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn b_parse_u64 off ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = get g_b_env add off i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 ulong sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn b_parse_ip off ulong n ulong to void
+  oct = new uchar 4 0
+  idx = ulong 0
+  cur = ulong 0
+  for i ulong n bound 32
+    c = get g_b_env add off i
+    if eq c 46
+      if lt idx 3
+        put oct idx uchar cur
+        idx = add idx 1
+        cur = 0
+      end
+    else
+      if ge c 48
+        if le c 57
+          cur = add mul cur 10 ulong sub c 48
+        end
+      end
+    end
+  end
+  put oct 3 uchar cur
+  for j ulong 4
+    put g_b_ip j get oct j
+  end
+end
+
+fn b_apply_env un ulong to void
+  if b_env_starts t_b_ehost un
+    pl = len t_b_ehost
+    b_parse_ip pl sub un pl
+    ret
+  end
+  if b_env_starts t_b_eport un
+    pl = len t_b_eport
+    put g_b_port 0 b_parse_u64 pl sub un pl
+    ret
+  end
+  if b_env_starts t_b_ebat un
+    pl = len t_b_ebat
+    put g_b_batches 0 b_parse_u64 pl sub un pl
+    ret
+  end
+  if b_env_starts t_b_eseq un
+    pl = len t_b_eseq
+    put g_b_seq0 0 b_parse_u64 pl sub un pl
+    ret
+  end
+  if b_env_starts t_b_eneg un
+    pl = len t_b_eneg
+    put g_b_neg 0 b_parse_u64 pl sub un pl
+    ret
+  end
+  if b_env_starts t_b_erep un
+    pl = len t_b_erep
+    put g_b_rep 0 b_parse_u64 pl sub un pl
+    ret
+  end
+  if b_env_starts t_b_esec un
+    pl = len t_b_esec
+    vl = sub un pl
+    if gt vl 64
+      vl = 64
+    end
+    for k ulong vl bound 64
+      put g_b_sec k get g_b_env add pl k
+    end
+    put g_b_slen 0 vl
+  end
+end
+
+fn b_load_env to void
+  put g_b_ip 0 uchar 127
+  put g_b_ip 1 uchar 0
+  put g_b_ip 2 uchar 0
+  put g_b_ip 3 uchar 1
+  put g_b_port 0 19120
+  put g_b_batches 0 500
+  put g_b_seq0 0 1
+  put g_b_neg 0 50
+  put g_b_rep 0 20
+  for i ulong len t_b_dsec bound 64
+    put g_b_sec i get t_b_dsec i
+  end
+  put g_b_slen 0 len t_b_dsec
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_b_env 0 256
+    if gt n 0
+      b_apply_env ulong n
+    end
+  end
+end
+
+fn b_put16 off ulong v ulong to void
+  put g_b_pkt off uchar and v 255
+  put g_b_pkt add off 1 uchar and shr v 8 255
+end
+
+fn b_put32 off ulong v ulong to void
+  for i ulong 4
+    put g_b_pkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn b_put64 off ulong v ulong to void
+  for i ulong 8
+    put g_b_pkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn b_get64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get g_b_pkt add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn b_build_batch seq ulong is_emerg ulong tamper ulong to void
+  put g_b_pkt 0 uchar 79
+  put g_b_pkt 1 uchar 77
+  put g_b_pkt 2 uchar 66
+  put g_b_pkt 3 uchar 71
+  put g_b_pkt 4 uchar 1
+  put g_b_pkt 5 uchar 0
+  b_put16 6 B8_FRAMES
+  b_put32 8 seq
+  b_put32 12 1
+  acc = ulong 0
+  for i ulong B8_FRAMES
+    off = add B8_HDR_SZ mul i 16
+    code = add rem i 40 1
+    trit = ulong 1
+    if ne is_emerg 0
+      if eq i 0
+        code = 301
+        trit = 2
+      end
+    end
+    b_put16 off code
+    put g_b_pkt add off 2 uchar trit
+    put g_b_pkt add off 3 uchar 0
+    did = add mul seq 88 add i 1
+    b_put32 add off 4 did
+    b_put16 add off 8 and seq 65535
+    b_put16 add off 10 and i 63
+    b_put32 add off 12 xor did 0x13572468
+    w0 = b_get64 off
+    w1 = b_get64 add off 8
+    h = b_gf_norm b_mix64 w0 w1
+    acc = b_gf_add acc h
+  end
+  b_put64 16 acc
+  for i ulong 24
+    put hm_msg i get g_b_pkt i
+  end
+  put hm_mlen 0 24
+  hmac_run
+  for i ulong 8
+    mb = get hm_mac i
+    if ne tamper 0
+      if eq i 0
+        mb = xor mb uchar 255
+      end
+    end
+    put g_b_pkt add 24 i mb
+  end
+end
+
+fn b_recv_to sfd int to long
+  epfd = get g_b_epfd 0
+  n = epwait epfd g_b_ev 0 16 500
+  if le n 0
+    ret neg long 1
+  end
+  ret recvfrom sfd g_b_rx 0 128 0 g_b_src 0 16
+end
+
+fn b_rx_code to ulong
+  b0 = ulong get g_b_rx 4
+  b1 = ulong get g_b_rx 5
+  ret or b0 shl b1 8
+end
+
+fn b_send_recv_code sfd int to ulong
+  for tr ulong 3
+    ks = sendto sfd g_b_pkt 0 B8_PKT_SZ 0 g_b_sa 0 16
+    if eq ks 1440
+      kr = b_recv_to sfd
+      if ge kr 28
+        ret b_rx_code
+      end
+    end
+  end
+  ret 0
+end
+
+fn b_run_ctrl sfd int cnt ulong seq_base ulong is_rep ulong want ulong to ulong
+  hits = ulong 0
+  tamp = ulong 1
+  if ne is_rep 0
+    tamp = 0
+  end
+  for i ulong cnt bound 10000
+    b_build_batch add seq_base i 1 tamp
+    if eq b_send_recv_code sfd want
+      hits = add hits 1
+    end
+  end
+  ret hits
+end
+
+fn b_do_batch sfd int seq ulong to void
+  b_build_batch seq 0 0
+  t0 = ulong monons
+  code = b_send_recv_code sfd
+  t1 = ulong monons
+  if eq code 200
+    put g_b_ok 0 add get g_b_ok 0 1
+    put g_b_fok 0 add get g_b_fok 0 B8_FRAMES
+    us = div sub t1 t0 1000
+    bkt = div us 10
+    if ge bkt 2000
+      bkt = 1999
+    end
+    put g_b_hist bkt add get g_b_hist bkt 1
+  else
+    put g_b_errs 0 add get g_b_errs 0 1
+  end
+end
+
+fn b_pct total ulong num ulong den ulong to ulong
+  if eq total 0
+    ret 0
+  end
+  tgt = div mul total num den
+  acc = ulong 0
+  for i ulong 2000
+    acc = add acc get g_b_hist i
+    if ge acc tgt
+      ret mul i 10
+    end
+  end
+  ret 20000
+end
+
+fn b_emit_json f401 ulong r409 ulong dms ulong to void
+  ok = get g_b_ok 0
+  fok = get g_b_fok 0
+  fps = ulong 0
+  if gt dms 0
+    fps = div mul fok 1000 dms
+  end
+  put g_b_olen 0 0
+  b_ostr s_b_1
+  b_odec get g_b_batches 0
+  b_ostr s_b_2
+  b_odec ok
+  b_ostr s_b_3
+  b_odec fok
+  b_ostr s_b_4
+  b_odec get g_b_errs 0
+  b_ostr s_b_5
+  b_odec get g_b_neg 0
+  b_ostr s_b_6
+  b_odec f401
+  b_ostr s_b_7
+  b_odec get g_b_rep 0
+  b_ostr s_b_8
+  b_odec r409
+  b_ostr s_b_9
+  b_odec dms
+  b_ostr s_b_10
+  b_odec fps
+  b_ostr s_b_11
+  b_odec b_pct ok 50 100
+  b_ostr s_b_12
+  b_odec b_pct ok 95 100
+  b_ostr s_b_13
+  b_odec b_pct ok 99 100
+  b_ostr s_b_14
+  w = write 1 g_b_obuf 0 get g_b_olen 0
+end
+
+fn main to int
+  sh_init
+  b_load_env
+  sl = get g_b_slen 0
+  for i ulong sl bound 64
+    put hm_key i get g_b_sec i
+  end
+  put hm_klen 0 sl
+  hmac_set_key
+
+  sfd = int socknew 2 2 0
+  if lt sfd 0
+    ret 1
+  end
+  ep = int epcreate 524288
+  if lt ep 0
+    ret 2
+  end
+  put g_b_epfd 0 ep
+  r = epctl ep 1 sfd uint 1 1
+
+  put g_b_sa 0 uchar 2
+  put g_b_sa 1 uchar 0
+  pt = get g_b_port 0
+  put g_b_sa 2 uchar and shr pt 8 255
+  put g_b_sa 3 uchar and pt 255
+  for j ulong 4
+    put g_b_sa add 4 j get g_b_ip j
+  end
+
+  nb = get g_b_batches 0
+  s0 = get g_b_seq0 0
+  t0 = ulong monons
+  for i ulong nb bound 100000
+    b_do_batch sfd add s0 i
+  end
+  t1 = ulong monons
+  dms = div sub t1 t0 1000000
+  if eq dms 0
+    dms = 1
+  end
+
+  f401 = b_run_ctrl sfd get g_b_neg 0 add s0 nb 0 401
+  r409 = b_run_ctrl sfd get g_b_rep 0 s0 1 409
+  b_emit_json f401 r409 dms
+  if gt get g_b_errs 0 0
+    ret 3
+  end
+  ret 0
+end

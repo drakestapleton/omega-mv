@@ -1,0 +1,2110 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note Pure Seeded OM-2 Arbitrary-Prime F_p Flip-Graph Structured FMM Collider.
+note Supports primes p in 3..251, all 20 ISSAC 2026 signed tensor formats (op_id 0..19),
+note O(1) projective bitmask+hash matching, multi-worker Grace pinning (cores 12..15),
+note exact F_p Brent verification, tamper check, and centered-Z lift check.
+note Usage: om_fp_flip_collider <p> <op> <n> <nw> <ms> <tgt_r> <seed> [gens] [core_base]
+
+const MAXR   ulong 128
+const MAXDIM ulong 25
+const MAXSZ  ulong 3200
+const POOLSZ ulong 16
+const POOLTOT ulong 51200
+const NW_MAX ulong 16
+
+global g_p     ulong 1
+global g_op    ulong 1
+global g_n     ulong 1
+global g_da    ulong 1
+global g_db    ulong 1
+global g_dc    ulong 1
+global g_tgt   ulong 1
+global g_ms    ulong 1
+global g_gens  ulong 1
+global g_cbase ulong 1
+global g_cur_r ulong 1
+global g_best_r ulong 1
+global sv_i_u  uchar 25
+global sv_i_v  uchar 25
+global sv_i_w  uchar 25
+global sv_j_u  uchar 25
+global sv_j_v  uchar 25
+global sv_j_w  uchar 25
+global g_nflips ulong 1
+global g_nplus ulong 1
+global g_nred  ulong 1
+global g_rng   ulong 1
+global g_rsg   long 1
+global g_smod  ulong 1
+global g_cool  ulong 1
+global g_stcy  ulong 1
+global g_flam  ulong 1
+global g_warm  ulong 1
+global g_wom   ulong 1
+global w_inbuf uchar 65536
+global w_inlen ulong 1
+global w_inpos ulong 1
+global w_du    long 1
+global w_dv    long 1
+global w_dw    long 1
+global wu_v    uchar 3200
+global wv_v    uchar 3200
+global ww_v    uchar 3200
+global g_wr    ulong 1
+
+global fp_inv  ulong 256
+global fp_neg  ulong 256
+
+global t_a     ulong 256
+global t_b     ulong 256
+global t_c     ulong 256
+global t_sgn   long 256
+global t_nnz   ulong 1
+global t_dense long 5700
+
+note Active scheme u,v,w and canonicalized cu,cv,cw (128 * 25 = 3200)
+global u_v     uchar 3200
+global v_v     uchar 3200
+global w_v     uchar 3200
+global cu_v    uchar 3200
+global cv_v    uchar 3200
+global cw_v    uchar 3200
+global su_m    ulong 128
+global sv_m    ulong 128
+global sw_m    ulong 128
+global su_h    ulong 128
+global sv_h    ulong 128
+global sw_h    ulong 128
+global su_s    ulong 128
+global sv_s    ulong 128
+global sw_s    ulong 128
+
+note Best scheme
+global bu_v    uchar 3200
+global bv_v    uchar 3200
+global bw_v    uchar 3200
+
+note Elite pool (16 * 3200 = 51200)
+global pool_n  ulong 1
+global pool_r  ulong 16
+global pu_v    uchar 51200
+global pv_v    uchar 51200
+global pw_v    uchar 51200
+
+note Flip candidates
+global cand_a  ulong 4096
+global cand_i  ulong 4096
+global cand_j  ulong 4096
+global cand_n  ulong 1
+
+note IPC & I/O
+global p_rfd   int   16
+global pids    int   16
+global ptmp    uchar 8
+global cpum    uchar 8
+global msgb    uchar 16384
+global argb    uchar 128
+global obuf    uchar 16384
+global olen    ulong 1
+global digb    ulong 32
+
+text s_hdr     "FP_FLIP_COLLIDER p="
+text s_op      " op="
+text s_n       " n="
+text s_dims    " dims="
+text s_x       "x"
+text s_nnz     " nnz="
+text s_best    " best_r="
+text s_flips   " total_flips="
+text s_ms      " ms="
+text s_berr    " brent_err="
+text s_terr    " tamper_err="
+text s_zerr    " centered_z_err="
+text s_term    "FP_TERM "
+text s_sp      " "
+text s_comma   ","
+text s_nl      "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 16000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digb d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digb d
+  end
+end
+
+fn parse_u64 idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argb 0 60
+  if le nr 0
+    ret defv
+  end
+  v = ulong 0
+  for i ulong ulong nr bound 64
+    c = ulong get argb i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn xrand to ulong
+  x = get g_rng 0
+  x = xor x shr x 12
+  x = xor x shl x 25
+  x = xor x shr x 27
+  put g_rng 0 x
+  ret mul x 2685821657736338717
+end
+
+fn init_fp_tables p ulong to void
+  put fp_inv 0 0
+  put fp_neg 0 0
+  for a ulong p bound 256
+    if gt a 0
+      put fp_neg a sub p a
+      for b ulong p bound 256
+        if eq rem mul a b p 1
+          put fp_inv a b
+        end
+      end
+    end
+  end
+end
+
+fn fp_m a ulong b ulong p ulong to ulong
+  ret rem mul a b p
+end
+
+fn fp_a a ulong b ulong p ulong to ulong
+  s = add a b
+  if ge s p
+    ret sub s p
+  end
+  ret s
+end
+
+fn fp_sub a ulong b ulong p ulong to ulong
+  if ge a b
+    ret sub a b
+  end
+  ret sub add a p b
+end
+
+fn sym_pack i ulong j ulong n ulong to ulong
+  p = i
+  q = j
+  if gt p q
+    p = j
+    q = i
+  end
+  t = mul p sub sub mul 2 n p 1
+  ret add div t 2 q
+end
+
+fn skew_pack i ulong j ulong n ulong to ulong
+  p = i
+  q = j
+  if gt p q
+    p = j
+    q = i
+  end
+  t = mul p sub sub mul 2 n p 1
+  ret add div t 2 sub sub q p 1
+end
+
+fn struct_dim st ulong n ulong to ulong
+  if eq st 0
+    ret mul n n
+  end
+  if eq st 4
+    ret div mul n sub n 1 2
+  end
+  ret div mul n add n 1 2
+end
+
+fn left_idx st ulong i ulong j ulong n ulong to ulong
+  put g_rsg 0 long 1
+  if eq st 0
+    ret add mul i n j
+  end
+  if eq st 1
+    if lt j i
+      ret 999
+    end
+    ret sym_pack i j n
+  end
+  if eq st 2
+    if gt j i
+      ret 999
+    end
+    ret sym_pack i j n
+  end
+  if eq st 3
+    ret sym_pack i j n
+  end
+  if eq st 4
+    if eq i j
+      ret 999
+    end
+    if gt i j
+      put g_rsg 0 long -1
+    end
+    ret skew_pack i j n
+  end
+  if gt i j
+    put g_rsg 0 long -1
+  end
+  ret sym_pack i j n
+end
+
+fn add_coo a ulong b ulong c ulong sg long to void
+  k = get t_nnz 0
+  put t_a k a
+  put t_b k b
+  put t_c k c
+  put t_sgn k sg
+  put t_nnz 0 add k 1
+end
+
+fn build_mul_k sb ulong gmode ulong i ulong j ulong al ulong sga long to void
+  n = get g_n 0
+  for k ulong n bound 9
+    be = left_idx sb j k n
+    sgb = get g_rsg 0
+    if lt be 999
+      sg = mul sga sgb
+      if eq gmode 1
+        if le i k
+          add_coo al be sym_pack i k n sg
+        end
+      else
+        add_coo al be add mul i n k sg
+      end
+    end
+  end
+end
+
+fn build_mul_tensor sa ulong sb ulong gmode ulong n ulong to void
+  put g_da 0 struct_dim sa n
+  put g_db 0 struct_dim sb n
+  if eq gmode 1
+    put g_dc 0 div mul n add n 1 2
+  else
+    put g_dc 0 mul n n
+  end
+  put t_nnz 0 0
+  for i ulong n bound 9
+    for j ulong n bound 9
+      al = left_idx sa i j n
+      sga = get g_rsg 0
+      if lt al 999
+        build_mul_k sb gmode i j al sga
+      end
+    end
+  end
+end
+
+fn build_t_tensor st ulong n ulong to void
+  d = struct_dim st n
+  put g_da 0 d
+  put g_db 0 d
+  put g_dc 0 div mul n add n 1 2
+  put t_nnz 0 0
+  for i ulong n bound 9
+    for k ulong n bound 9
+      if le i k
+        ga = sym_pack i k n
+        for j ulong n bound 9
+          al = left_idx st i j n
+          sga = get g_rsg 0
+          be = left_idx st k j n
+          sgb = get g_rsg 0
+          if lt al 999
+            if lt be 999
+              add_coo al be ga mul sga sgb
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn add_dense_coo k ulong db ulong dc ulong to void
+  a = get t_a k
+  b = get t_b k
+  c = get t_c k
+  e = add mul add mul a db b dc c
+  v = add get t_dense e get t_sgn k
+  put t_dense e v
+end
+
+fn build_dense_target to void
+  db = get g_db 0
+  dc = get g_dc 0
+  neq = mul mul get g_da 0 db dc
+  for idx ulong neq bound 5700
+    put t_dense idx long 0
+  end
+  nnz = get t_nnz 0
+  for k ulong nnz bound 256
+    add_dense_coo k db dc
+  end
+end
+
+fn dispatch_tensor op ulong n ulong to void
+  if eq op 0
+    build_mul_tensor 3 3 0 n
+    ret
+  end
+  if eq op 1
+    build_t_tensor 3 n
+    ret
+  end
+  if eq op 2
+    build_mul_tensor 4 0 0 n
+    ret
+  end
+  if eq op 3
+    build_mul_tensor 1 4 0 n
+    ret
+  end
+  if eq op 4
+    build_mul_tensor 4 4 0 n
+    ret
+  end
+  if eq op 5
+    build_mul_tensor 3 0 0 n
+    ret
+  end
+  if eq op 6
+    build_mul_tensor 3 4 0 n
+    ret
+  end
+  if eq op 7
+    build_mul_tensor 1 3 0 n
+    ret
+  end
+  if eq op 8
+    build_mul_tensor 1 2 0 n
+    ret
+  end
+  if eq op 9
+    build_mul_tensor 1 1 1 n
+    ret
+  end
+  if eq op 10
+    build_mul_tensor 1 0 0 n
+    ret
+  end
+  if eq op 11
+    build_t_tensor 0 n
+    ret
+  end
+  if eq op 12
+    build_t_tensor 1 n
+    ret
+  end
+  if eq op 13
+    build_t_tensor 4 n
+    ret
+  end
+  if eq op 14
+    build_mul_tensor 3 5 0 n
+    ret
+  end
+  if eq op 15
+    build_mul_tensor 5 5 0 n
+    ret
+  end
+  if eq op 16
+    build_mul_tensor 0 0 0 n
+    ret
+  end
+  if eq op 17
+    build_mul_tensor 5 0 0 n
+    ret
+  end
+  if eq op 18
+    build_mul_tensor 1 5 0 n
+    ret
+  end
+  build_t_tensor 5 n
+end
+
+fn build_tensor op ulong n ulong to void
+  dispatch_tensor op n
+  build_dense_target
+end
+
+fn canon_u r ulong to void
+  da = get g_da 0
+  p = get g_p 0
+  base = mul r MAXDIM
+  mask = ulong 0
+  lead = ulong 0
+  for i ulong da bound 25
+    v = ulong get u_v add base i
+    if ne v 0
+      mask = or mask shl ulong 1 i
+      if eq lead 0
+        lead = v
+      end
+    end
+  end
+  put su_m r mask
+  put su_s r lead
+  if eq lead 0
+    put su_h r 0
+    ret
+  end
+  inv = get fp_inv lead
+  h = ulong 14695981039346656037
+  for i ulong da bound 25
+    v = rem mul ulong get u_v add base i inv p
+    put cu_v add base i uchar v
+    h = mul xor h v 1099511628211
+  end
+  put su_h r h
+end
+
+fn canon_v r ulong to void
+  db = get g_db 0
+  p = get g_p 0
+  base = mul r MAXDIM
+  mask = ulong 0
+  lead = ulong 0
+  for i ulong db bound 25
+    v = ulong get v_v add base i
+    if ne v 0
+      mask = or mask shl ulong 1 i
+      if eq lead 0
+        lead = v
+      end
+    end
+  end
+  put sv_m r mask
+  put sv_s r lead
+  if eq lead 0
+    put sv_h r 0
+    ret
+  end
+  inv = get fp_inv lead
+  h = ulong 14695981039346656037
+  for i ulong db bound 25
+    v = rem mul ulong get v_v add base i inv p
+    put cv_v add base i uchar v
+    h = mul xor h v 1099511628211
+  end
+  put sv_h r h
+end
+
+fn canon_w r ulong to void
+  dc = get g_dc 0
+  p = get g_p 0
+  base = mul r MAXDIM
+  mask = ulong 0
+  lead = ulong 0
+  for i ulong dc bound 25
+    v = ulong get w_v add base i
+    if ne v 0
+      mask = or mask shl ulong 1 i
+      if eq lead 0
+        lead = v
+      end
+    end
+  end
+  put sw_m r mask
+  put sw_s r lead
+  if eq lead 0
+    put sw_h r 0
+    ret
+  end
+  inv = get fp_inv lead
+  h = ulong 14695981039346656037
+  for i ulong dc bound 25
+    v = rem mul ulong get w_v add base i inv p
+    put cw_v add base i uchar v
+    h = mul xor h v 1099511628211
+  end
+  put sw_h r h
+end
+
+fn canon_term r ulong to void
+  canon_u r
+  canon_v r
+  canon_w r
+end
+
+fn init_trivial_scheme to void
+  nnz = get t_nnz 0
+  p = get g_p 0
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  put g_cur_r 0 nnz
+  for k ulong nnz bound 128
+    base = mul k MAXDIM
+    for i ulong da bound 25
+      put u_v add base i uchar 0
+    end
+    for i ulong db bound 25
+      put v_v add base i uchar 0
+    end
+    for i ulong dc bound 25
+      put w_v add base i uchar 0
+    end
+    put u_v add base get t_a k uchar 1
+    put v_v add base get t_b k uchar 1
+    sgn = get t_sgn k
+    wv = ulong 1
+    if lt sgn 0
+      wv = sub p 1
+    end
+    put w_v add base get t_c k uchar wv
+    canon_term k
+  end
+end
+
+fn copy_u dst_b ulong src_b ulong d ulong to void
+  for i ulong d bound 25
+    put u_v add dst_b i get u_v add src_b i
+  end
+end
+
+fn copy_v dst_b ulong src_b ulong d ulong to void
+  for i ulong d bound 25
+    put v_v add dst_b i get v_v add src_b i
+  end
+end
+
+fn copy_w dst_b ulong src_b ulong d ulong to void
+  for i ulong d bound 25
+    put w_v add dst_b i get w_v add src_b i
+  end
+end
+
+fn copy_cu dst_b ulong src_b ulong d ulong to void
+  for i ulong d bound 25
+    put cu_v add dst_b i get cu_v add src_b i
+  end
+end
+
+fn copy_cv dst_b ulong src_b ulong d ulong to void
+  for i ulong d bound 25
+    put cv_v add dst_b i get cv_v add src_b i
+  end
+end
+
+fn copy_cw dst_b ulong src_b ulong d ulong to void
+  for i ulong d bound 25
+    put cw_v add dst_b i get cw_v add src_b i
+  end
+end
+
+fn delete_term idx ulong to void
+  r = sub get g_cur_r 0 1
+  if lt idx r
+    db = mul idx MAXDIM
+    sb = mul r MAXDIM
+    copy_u db sb get g_da 0
+    copy_v db sb get g_db 0
+    copy_w db sb get g_dc 0
+    copy_cu db sb get g_da 0
+    copy_cv db sb get g_db 0
+    copy_cw db sb get g_dc 0
+    put su_m idx get su_m r
+    put su_h idx get su_h r
+    put su_s idx get su_s r
+    put sv_m idx get sv_m r
+    put sv_h idx get sv_h r
+    put sv_s idx get sv_s r
+    put sw_m idx get sw_m r
+    put sw_h idx get sw_h r
+    put sw_s idx get sw_s r
+  end
+  put g_cur_r 0 r
+end
+
+fn eq_u i ulong j ulong to ulong
+  if ne get su_m i get su_m j
+    ret 0
+  end
+  if ne get su_h i get su_h j
+    ret 0
+  end
+  da = get g_da 0
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  for k ulong da bound 25
+    if ne get cu_v add bi k get cu_v add bj k
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn eq_v i ulong j ulong to ulong
+  if ne get sv_m i get sv_m j
+    ret 0
+  end
+  if ne get sv_h i get sv_h j
+    ret 0
+  end
+  db = get g_db 0
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  for k ulong db bound 25
+    if ne get cv_v add bi k get cv_v add bj k
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn eq_w i ulong j ulong to ulong
+  if ne get sw_m i get sw_m j
+    ret 0
+  end
+  if ne get sw_h i get sw_h j
+    ret 0
+  end
+  dc = get g_dc 0
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  for k ulong dc bound 25
+    if ne get cw_v add bi k get cw_v add bj k
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn add_scaled_u bi ulong bj ulong c ulong to void
+  p = get g_p 0
+  da = get g_da 0
+  for k ulong da bound 25
+    a = ulong get u_v add bi k
+    b = ulong get u_v add bj k
+    put u_v add bi k uchar rem add a mul c b p
+  end
+end
+
+fn add_scaled_v bi ulong bj ulong c ulong to void
+  p = get g_p 0
+  db = get g_db 0
+  for k ulong db bound 25
+    a = ulong get v_v add bi k
+    b = ulong get v_v add bj k
+    put v_v add bi k uchar rem add a mul c b p
+  end
+end
+
+fn add_scaled_w bi ulong bj ulong c ulong to void
+  p = get g_p 0
+  dc = get g_dc 0
+  for k ulong dc bound 25
+    a = ulong get w_v add bi k
+    b = ulong get w_v add bj k
+    put w_v add bi k uchar rem add a mul c b p
+  end
+end
+
+fn remove_zeros to ulong
+  dropped = ulong 0
+  i = ulong 0
+  while lt i get g_cur_r 0 bound 130
+    z = ulong 0
+    if eq get su_s i 0
+      z = 1
+    end
+    if eq get sv_s i 0
+      z = 1
+    end
+    if eq get sw_s i 0
+      z = 1
+    end
+    if eq z 1
+      delete_term i
+      dropped = add dropped 1
+    else
+      i = add i 1
+    end
+  end
+  ret dropped
+end
+
+fn merge_ratio s1a ulong s1b ulong s2a ulong s2b ulong to ulong
+  p = get g_p 0
+  num = rem mul s1a s1b p
+  den = rem mul s2a s2b p
+  ret rem mul num get fp_inv den p
+end
+
+fn try_merge_pair i ulong j ulong to ulong
+  eu = eq_u i j
+  ev = eq_v i j
+  ew = eq_w i j
+  if eq add eu ev 2
+    c = merge_ratio get su_s i get sv_s i get su_s j get sv_s j
+    add_scaled_w mul j MAXDIM mul i MAXDIM c
+    canon_w j
+    delete_term i
+    ret 1
+  end
+  if eq add eu ew 2
+    c = merge_ratio get su_s i get sw_s i get su_s j get sw_s j
+    add_scaled_v mul j MAXDIM mul i MAXDIM c
+    canon_v j
+    delete_term i
+    ret 1
+  end
+  if eq add ev ew 2
+    c = merge_ratio get sv_s i get sw_s i get sv_s j get sw_s j
+    add_scaled_u mul j MAXDIM mul i MAXDIM c
+    canon_u j
+    delete_term i
+    ret 1
+  end
+  ret 0
+end
+
+fn reduce_around idx ulong to ulong
+  tot = ulong 0
+  if eq get su_s idx 0
+    delete_term idx
+    ret 1
+  end
+  if eq get sv_s idx 0
+    delete_term idx
+    ret 1
+  end
+  if eq get sw_s idx 0
+    delete_term idx
+    ret 1
+  end
+  r = get g_cur_r 0
+  j = ulong 0
+  while lt j r bound 130
+    if ne j idx
+      if ne try_merge_pair idx j 0
+        tot = add tot 1
+        ret add tot 1
+      end
+    end
+    j = add j 1
+  end
+  ret tot
+end
+
+fn reduce_all to ulong
+  tot = ulong 0
+  done = ulong 0
+  while eq done 0 bound 130
+    dz = remove_zeros
+    tot = add tot dz
+    found = ulong 0
+    r = get g_cur_r 0
+    i = ulong 0
+    while lt i r bound 130
+      j = add i 1
+      while lt j r bound 130
+        if ne try_merge_pair i j 0
+          tot = add tot 1
+          found = 1
+          j = r
+          i = r
+        else
+          j = add j 1
+        end
+      end
+      i = add i 1
+    end
+    if eq found 0
+      if eq dz 0
+        done = 1
+      end
+    end
+  end
+  ret tot
+end
+
+fn add_cand ax ulong i ulong j ulong to void
+  n = get cand_n 0
+  if lt n 4096
+    put cand_a n ax
+    put cand_i n i
+    put cand_j n j
+    put cand_n 0 add n 1
+  end
+end
+
+fn gather_flips to ulong
+  put cand_n 0 0
+  r = get g_cur_r 0
+  for i ulong r bound 128
+    j = add i 1
+    while lt j r bound 128
+      if ne eq_u i j 0
+        add_cand 0 i j
+      end
+      if ne eq_v i j 0
+        add_cand 1 i j
+      end
+      if ne eq_w i j 0
+        add_cand 2 i j
+      end
+      j = add j 1
+    end
+  end
+  ret get cand_n 0
+end
+
+fn flip_u i ulong j ulong lam ulong to void
+  p = get g_p 0
+  c = rem mul get su_s i get fp_inv get su_s j p
+  neg_clam = get fp_neg rem mul c lam p
+  if eq rem xrand 2 0
+    add_scaled_v mul i MAXDIM mul j MAXDIM lam
+    add_scaled_w mul j MAXDIM mul i MAXDIM neg_clam
+  else
+    add_scaled_w mul i MAXDIM mul j MAXDIM lam
+    add_scaled_v mul j MAXDIM mul i MAXDIM neg_clam
+  end
+end
+
+fn flip_v i ulong j ulong lam ulong to void
+  p = get g_p 0
+  c = rem mul get sv_s i get fp_inv get sv_s j p
+  neg_clam = get fp_neg rem mul c lam p
+  if eq rem xrand 2 0
+    add_scaled_u mul i MAXDIM mul j MAXDIM lam
+    add_scaled_w mul j MAXDIM mul i MAXDIM neg_clam
+  else
+    add_scaled_w mul i MAXDIM mul j MAXDIM lam
+    add_scaled_u mul j MAXDIM mul i MAXDIM neg_clam
+  end
+end
+
+fn flip_w i ulong j ulong lam ulong to void
+  p = get g_p 0
+  c = rem mul get sw_s i get fp_inv get sw_s j p
+  neg_clam = get fp_neg rem mul c lam p
+  if eq rem xrand 2 0
+    add_scaled_u mul i MAXDIM mul j MAXDIM lam
+    add_scaled_v mul j MAXDIM mul i MAXDIM neg_clam
+  else
+    add_scaled_v mul i MAXDIM mul j MAXDIM lam
+    add_scaled_u mul j MAXDIM mul i MAXDIM neg_clam
+  end
+end
+
+fn popcnt64 x ulong to ulong
+  c = ulong 0
+  v = x
+  while ne v 0 bound 65
+    v = and v sub v 1
+    c = add c 1
+  end
+  ret c
+end
+
+fn smart_lam_u i ulong j ulong p ulong to ulong
+  db = get g_db 0
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  if ne rem xrand 4 0
+    for k ulong db bound 25
+      a = ulong get v_v add bi k
+      b = ulong get v_v add bj k
+      if ne a 0
+        if ne b 0
+          q = rem mul a get fp_inv b p
+          ret get fp_neg q
+        end
+      end
+    end
+  end
+  ret add 1 rem xrand sub p 1
+end
+
+fn smart_lam_v i ulong j ulong p ulong to ulong
+  da = get g_da 0
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  if ne rem xrand 4 0
+    for k ulong da bound 25
+      a = ulong get u_v add bi k
+      b = ulong get u_v add bj k
+      if ne a 0
+        if ne b 0
+          q = rem mul a get fp_inv b p
+          ret get fp_neg q
+        end
+      end
+    end
+  end
+  ret add 1 rem xrand sub p 1
+end
+
+fn smart_lam_w i ulong j ulong p ulong to ulong
+  da = get g_da 0
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  if ne rem xrand 4 0
+    for k ulong da bound 25
+      a = ulong get u_v add bi k
+      b = ulong get u_v add bj k
+      if ne a 0
+        if ne b 0
+          q = rem mul a get fp_inv b p
+          ret get fp_neg q
+        end
+      end
+    end
+  end
+  ret add 1 rem xrand sub p 1
+end
+
+fn nnz_sum_u bi ulong bj ulong lam ulong to ulong
+  d = get g_da 0
+  p = get g_p 0
+  cnt = ulong 0
+  for k ulong d bound 25
+    a = ulong get u_v add bi k
+    b = ulong get u_v add bj k
+    if ne rem add a mul lam b p 0
+      cnt = add cnt 1
+    end
+  end
+  ret cnt
+end
+
+fn nnz_sum_v bi ulong bj ulong lam ulong to ulong
+  d = get g_db 0
+  p = get g_p 0
+  cnt = ulong 0
+  for k ulong d bound 25
+    a = ulong get v_v add bi k
+    b = ulong get v_v add bj k
+    if ne rem add a mul lam b p 0
+      cnt = add cnt 1
+    end
+  end
+  ret cnt
+end
+
+fn nnz_sum_w bi ulong bj ulong lam ulong to ulong
+  d = get g_dc 0
+  p = get g_p 0
+  cnt = ulong 0
+  for k ulong d bound 25
+    a = ulong get w_v add bi k
+    b = ulong get w_v add bj k
+    if ne rem add a mul lam b p 0
+      cnt = add cnt 1
+    end
+  end
+  ret cnt
+end
+
+fn fw_ax0 i ulong j ulong lam ulong to ulong
+  p = get g_p 0
+  c = rem mul get su_s i get fp_inv get su_s j p
+  ncl = get fp_neg rem mul c lam p
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  w1 = nnz_sum_v bi bj lam
+  w2 = nnz_sum_w bj bi ncl
+  ret add w1 w2
+end
+
+fn fw_ax1 i ulong j ulong lam ulong to ulong
+  p = get g_p 0
+  c = rem mul get sv_s i get fp_inv get sv_s j p
+  ncl = get fp_neg rem mul c lam p
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  w1 = nnz_sum_u bi bj lam
+  w2 = nnz_sum_w bj bi ncl
+  ret add w1 w2
+end
+
+fn fw_ax2 i ulong j ulong lam ulong to ulong
+  p = get g_p 0
+  c = rem mul get sw_s i get fp_inv get sw_s j p
+  ncl = get fp_neg rem mul c lam p
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  w1 = nnz_sum_u bi bj lam
+  w2 = nnz_sum_v bj bi ncl
+  ret add w1 w2
+end
+
+fn flip_weight idx ulong lam ulong dir ulong to ulong
+  ax = get cand_a idx
+  i = get cand_i idx
+  j = get cand_j idx
+  if ne dir 0
+    t = i
+    i = j
+    j = t
+  end
+  if eq ax 0
+    ret fw_ax0 i j lam
+  end
+  if eq ax 1
+    ret fw_ax1 i j lam
+  end
+  ret fw_ax2 i j lam
+end
+
+fn pick_lam_for_cand idx ulong dir ulong to ulong
+  ax = get cand_a idx
+  i = get cand_i idx
+  j = get cand_j idx
+  if ne dir 0
+    t = i
+    i = j
+    j = t
+  end
+  p = get g_p 0
+  if eq ax 0
+    ret smart_lam_u i j p
+  end
+  if eq ax 1
+    ret smart_lam_v i j p
+  end
+  ret smart_lam_w i j p
+end
+
+fn choose_sparse_flip nc ulong to ulong
+  bp = rem xrand nc
+  bd = rem xrand 2
+  bl = pick_lam_for_cand bp bd
+  if lt rem xrand 100 15
+    put g_flam 0 bl
+    put g_smod 0 bd
+    ret bp
+  end
+  bw = flip_weight bp bl bd
+  for t ulong 4 bound 5
+    cp = rem xrand nc
+    cd = rem xrand 2
+    cl = pick_lam_for_cand cp cd
+    cw = flip_weight cp cl cd
+    if lt cw bw
+      bw = cw
+      bp = cp
+      bl = cl
+      bd = cd
+    end
+  end
+  put g_flam 0 bl
+  put g_smod 0 bd
+  ret bp
+end
+
+fn do_flip idx ulong lam ulong dir ulong to void
+  ax = get cand_a idx
+  i = get cand_i idx
+  j = get cand_j idx
+  if ne dir 0
+    t = i
+    i = j
+    j = t
+  end
+  if eq ax 0
+    flip_u i j lam
+  else
+    if eq ax 1
+      flip_v i j lam
+    else
+      flip_w i j lam
+    end
+  end
+  canon_term i
+  canon_term j
+end
+
+fn mix_w_row br ulong bi ulong bj ulong al ulong be ulong to void
+  p = get g_p 0
+  dc = get g_dc 0
+  for k ulong dc bound 25
+    t = mul al ulong get w_v add bi k
+    s = add t mul be ulong get w_v add bj k
+    put w_v add br k uchar rem s p
+  end
+end
+
+fn mix_u_row br ulong bi ulong bj ulong al ulong be ulong to void
+  p = get g_p 0
+  da = get g_da 0
+  for k ulong da bound 25
+    t = mul al ulong get u_v add bi k
+    s = add t mul be ulong get u_v add bj k
+    put u_v add br k uchar rem s p
+  end
+end
+
+fn mix_v_row br ulong bi ulong bj ulong al ulong be ulong to void
+  p = get g_p 0
+  db = get g_db 0
+  for k ulong db bound 25
+    t = mul al ulong get v_v add bi k
+    s = add t mul be ulong get v_v add bj k
+    put v_v add br k uchar rem s p
+  end
+end
+
+fn do_plus_uvw i ulong j ulong al ulong be ulong to void
+  r = get g_cur_r 0
+  if ge r MAXR
+    ret
+  end
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  br = mul r MAXDIM
+  copy_u br bj get g_da 0
+  copy_v br bi get g_db 0
+  mix_w_row br bi bj al be
+  add_scaled_u bi bj get fp_neg al
+  add_scaled_v bj bi get fp_neg be
+  put g_cur_r 0 add r 1
+  canon_term i
+  canon_term j
+  canon_term r
+end
+
+fn do_plus_vwu i ulong j ulong al ulong be ulong to void
+  r = get g_cur_r 0
+  if ge r MAXR
+    ret
+  end
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  br = mul r MAXDIM
+  copy_v br bj get g_db 0
+  copy_w br bi get g_dc 0
+  mix_u_row br bi bj al be
+  add_scaled_v bi bj get fp_neg al
+  add_scaled_w bj bi get fp_neg be
+  put g_cur_r 0 add r 1
+  canon_term i
+  canon_term j
+  canon_term r
+end
+
+fn do_plus_wuv i ulong j ulong al ulong be ulong to void
+  r = get g_cur_r 0
+  if ge r MAXR
+    ret
+  end
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  br = mul r MAXDIM
+  copy_w br bj get g_dc 0
+  copy_u br bi get g_da 0
+  mix_v_row br bi bj al be
+  add_scaled_w bi bj get fp_neg al
+  add_scaled_u bj bi get fp_neg be
+  put g_cur_r 0 add r 1
+  canon_term i
+  canon_term j
+  canon_term r
+end
+
+fn do_plus to ulong
+  r = get g_cur_r 0
+  if lt r 2
+    ret 0
+  end
+  if ge r MAXR
+    ret 0
+  end
+  i = rem xrand r
+  j = rem xrand sub r 1
+  if ge j i
+    j = add j 1
+  end
+  p = get g_p 0
+  al = add 1 rem xrand sub p 1
+  be = add 1 rem xrand sub p 1
+  ax = rem xrand 3
+  if eq ax 0
+    do_plus_uvw i j al be
+  else
+    if eq ax 1
+      do_plus_vwu i j al be
+    else
+      do_plus_wuv i j al be
+    end
+  end
+  put g_nplus 0 add get g_nplus 0 1
+  rd = reduce_all
+  put g_nred 0 add get g_nred 0 rd
+  ret 1
+end
+
+fn copy_cur_to_best to void
+  r = get g_cur_r 0
+  put g_best_r 0 r
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for q ulong r bound 128
+    base = mul q MAXDIM
+    for i ulong da bound 25
+      put bu_v add base i get u_v add base i
+    end
+    for i ulong db bound 25
+      put bv_v add base i get v_v add base i
+    end
+    for i ulong dc bound 25
+      put bw_v add base i get w_v add base i
+    end
+  end
+end
+
+fn save_to_pool_q pbase ulong q ulong to void
+  sb = mul q MAXDIM
+  dbase = add pbase sb
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for i ulong da bound 25
+    put pu_v add dbase i get u_v add sb i
+  end
+  for i ulong db bound 25
+    put pv_v add dbase i get v_v add sb i
+  end
+  for i ulong dc bound 25
+    put pw_v add dbase i get w_v add sb i
+  end
+end
+
+fn save_to_pool slot ulong to void
+  r = get g_cur_r 0
+  put pool_r slot r
+  pbase = mul slot MAXSZ
+  for q ulong r bound 128
+    save_to_pool_q pbase q
+  end
+end
+
+fn load_from_pool_q pbase ulong q ulong to void
+  dbase = mul q MAXDIM
+  sb = add pbase dbase
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for i ulong da bound 25
+    put u_v add dbase i get pu_v add sb i
+  end
+  for i ulong db bound 25
+    put v_v add dbase i get pv_v add sb i
+  end
+  for i ulong dc bound 25
+    put w_v add dbase i get pw_v add sb i
+  end
+  canon_term q
+end
+
+fn load_from_pool slot ulong to void
+  r = get pool_r slot
+  put g_cur_r 0 r
+  pbase = mul slot MAXSZ
+  for q ulong r bound 128
+    load_from_pool_q pbase q
+  end
+end
+
+fn record_cur_pool to void
+  r = get g_cur_r 0
+  br = get g_best_r 0
+  if lt r br
+    copy_cur_to_best
+    put pool_n 0 1
+    save_to_pool 0
+    ret
+  end
+  if eq r br
+    pn = get pool_n 0
+    if lt pn POOLSZ
+      save_to_pool pn
+      put pool_n 0 add pn 1
+    else
+      if eq rem xrand 3 0
+        save_to_pool rem xrand POOLSZ
+      end
+    end
+  end
+end
+
+fn handle_stall to void
+  st = add get g_stcy 0 1
+  put g_stcy 0 st
+  pn = get pool_n 0
+  if gt pn 0
+    if ne rem st 3 0
+      load_from_pool rem xrand pn
+    end
+  end
+  p1 = do_plus
+  if eq rem st 5 0
+    p2 = do_plus
+  end
+  put g_cool 0 add 8 rem xrand 12
+end
+
+fn save_ij_pair i ulong j ulong to void
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  for k ulong 25 bound 26
+    put sv_i_u k get u_v add bi k
+    put sv_i_v k get v_v add bi k
+    put sv_i_w k get w_v add bi k
+    put sv_j_u k get u_v add bj k
+    put sv_j_v k get v_v add bj k
+    put sv_j_w k get w_v add bj k
+  end
+end
+
+fn restore_ij_pair i ulong j ulong to void
+  bi = mul i MAXDIM
+  bj = mul j MAXDIM
+  for k ulong 25 bound 26
+    put u_v add bi k get sv_i_u k
+    put v_v add bi k get sv_i_v k
+    put w_v add bi k get sv_i_w k
+    put u_v add bj k get sv_j_u k
+    put v_v add bj k get sv_j_v k
+    put w_v add bj k get sv_j_w k
+  end
+  canon_term i
+  canon_term j
+end
+
+fn can_drop_term idx ulong to ulong
+  if eq get su_s idx 0
+    ret 1
+  end
+  if eq get sv_s idx 0
+    ret 1
+  end
+  if eq get sw_s idx 0
+    ret 1
+  end
+  r = get g_cur_r 0
+  for k ulong r bound 128
+    if ne k idx
+      eu = eq_u idx k
+      ev = eq_v idx k
+      ew = eq_w idx k
+      if ge add add eu ev ew 2
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn try_cand_lam_drop idx ulong lam ulong dir ulong to ulong
+  i = get cand_i idx
+  j = get cand_j idx
+  save_ij_pair i j
+  do_flip idx lam dir
+  ok = ulong 0
+  if ne can_drop_term i 0
+    ok = 1
+  else
+    if ne can_drop_term j 0
+      ok = 1
+    end
+  end
+  if ne ok 0
+    put g_nflips 0 add get g_nflips 0 1
+    rd = reduce_all
+    put g_nred 0 add get g_nred 0 rd
+    ret 1
+  end
+  restore_ij_pair i j
+  ret 0
+end
+
+fn try_lookahead_step nc ulong to ulong
+  p = get g_p 0
+  lim = sub p 1
+  if gt lim 6
+    lim = 6
+  end
+  for k ulong nc bound 4096
+    for dir ulong 2 bound 3
+      sl = pick_lam_for_cand k dir
+      if ne try_cand_lam_drop k sl dir 0
+        ret 1
+      end
+      for l ulong lim bound 7
+        lv = add l 1
+        if ne lv sl
+          if ne try_cand_lam_drop k lv dir 0
+            ret 1
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn worker_step stall ulong to ulong
+  nc = gather_flips
+  if eq nc 0
+    ok = do_plus
+    put g_cool 0 add 6 rem xrand 10
+    ret 0
+  end
+  cl = get g_cool 0
+  if gt cl 0
+    put g_cool 0 sub cl 1
+    idx = choose_sparse_flip nc
+    do_flip idx get g_flam 0 get g_smod 0
+    put g_nflips 0 add get g_nflips 0 1
+    ret 0
+  end
+  if eq and get g_nflips 0 31 0
+    if ne try_lookahead_step nc 0
+      record_cur_pool
+      ret 0
+    end
+  end
+  idx = choose_sparse_flip nc
+  do_flip idx get g_flam 0 get g_smod 0
+  put g_nflips 0 add get g_nflips 0 1
+  rd = reduce_all
+  put g_nred 0 add get g_nred 0 rd
+  if gt rd 0
+    record_cur_pool
+    ret 0
+  end
+  r = get g_cur_r 0
+  br = get g_best_r 0
+  if gt r add br 3
+    pn = get pool_n 0
+    if gt pn 0
+      load_from_pool rem xrand pn
+    end
+    ret 0
+  end
+  ns = add stall 1
+  lim = mul r 200
+  if lt lim 2500
+    lim = 2500
+  end
+  if ge ns lim
+    handle_stall
+    ret 0
+  end
+  ret ns
+end
+
+fn best_to_cur to void
+  r = get g_best_r 0
+  put g_cur_r 0 r
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for q ulong r bound 128
+    base = mul q MAXDIM
+    for i ulong da bound 25
+      put u_v add base i get bu_v add base i
+    end
+    for i ulong db bound 25
+      put v_v add base i get bv_v add base i
+    end
+    for i ulong dc bound 25
+      put w_v add base i get bw_v add base i
+    end
+    canon_term q
+  end
+end
+
+fn copy_warm_to_cur to void
+  r = get g_wr 0
+  put g_cur_r 0 r
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for q ulong r bound 128
+    base = mul q MAXDIM
+    for i ulong da bound 25
+      put u_v add base i get wu_v add base i
+    end
+    for i ulong db bound 25
+      put v_v add base i get wv_v add base i
+    end
+    for i ulong dc bound 25
+      put w_v add base i get ww_v add base i
+    end
+    canon_term q
+  end
+end
+
+fn run_worker wid ulong seed ulong to void
+  put g_rng 0 xor seed add 1 mul wid 2654435761
+  if eq get g_rng 0 0
+    put g_rng 0 987654321
+  end
+  put g_nflips 0 0
+  if ne get g_warm 0 0
+    copy_warm_to_cur
+    if gt wid 0
+      npl = add 1 rem wid 3
+      for k ulong npl bound 4
+        p1 = do_plus
+      end
+    end
+    rd0 = reduce_all
+    if lt get g_cur_r 0 get g_best_r 0
+      copy_cur_to_best
+    end
+  else
+    if eq wid 0
+      init_trivial_scheme
+      rd0 = reduce_all
+      copy_cur_to_best
+    else
+      if eq rem wid 2 1
+        best_to_cur
+        p1 = do_plus
+        p2 = do_plus
+      else
+        init_trivial_scheme
+        rd0 = reduce_all
+        if lt get g_cur_r 0 get g_best_r 0
+          copy_cur_to_best
+        end
+      end
+    end
+  end
+  put pool_n 0 1
+  save_to_pool 0
+  t0 = monons
+  lim_ns = mul get g_ms 0 1000000
+  tgt = get g_tgt 0
+  stall = ulong 0
+  done = ulong 0
+  while eq done 0 bound 50000000
+    if eq and get g_nflips 0 1023 0
+      el = ulong sub monons t0
+      if ge el lim_ns
+        done = 1
+      end
+    end
+    if eq done 0
+      if gt tgt 0
+        if le get g_best_r 0 tgt
+          done = 1
+        end
+      end
+    end
+    if eq done 0
+      stall = worker_step stall
+    end
+  end
+end
+
+fn fp_sum_entry a ulong b ulong c ulong p ulong to ulong
+  r = get g_best_r 0
+  acc = ulong 0
+  for q ulong r bound 128
+    base = mul q MAXDIM
+    uv = ulong get bu_v add base a
+    vv = ulong get bv_v add base b
+    wv = ulong get bw_v add base c
+    pr = rem mul uv mul vv wv p
+    acc = rem add acc pr p
+  end
+  ret acc
+end
+
+fn eval_fp_entry e ulong to ulong
+  p = get g_p 0
+  db = get g_db 0
+  dc = get g_dc 0
+  a = div e mul db dc
+  rem_bc = rem e mul db dc
+  b = div rem_bc dc
+  c = rem rem_bc dc
+  acc = fp_sum_entry a b c p
+  tv = get t_dense e
+  exp = ulong 0
+  if ge tv 0
+    exp = rem ulong tv p
+  else
+    exp = sub p rem ulong neg tv p
+  end
+  if ne acc exp
+    ret 1
+  end
+  ret 0
+end
+
+fn verify_fp_best tamper ulong to ulong
+  orig = get bu_v 0
+  if eq tamper 1
+    p = get g_p 0
+    put bu_v 0 uchar rem add ulong orig 1 p
+  end
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  neq = mul mul da db dc
+  errs = ulong 0
+  for e ulong neq bound 5700
+    errs = add errs eval_fp_entry e
+  end
+  if eq tamper 1
+    put bu_v 0 orig
+  end
+  ret errs
+end
+
+fn centered_s x ulong to long
+  p = get g_p 0
+  half = div p 2
+  if gt x half
+    ret sub long x long p
+  end
+  ret long x
+end
+
+fn cz_sum_entry a ulong b ulong c ulong to long
+  r = get g_best_r 0
+  acc = long 0
+  for q ulong r bound 128
+    base = mul q MAXDIM
+    uv = centered_s ulong get bu_v add base a
+    vv = centered_s ulong get bv_v add base b
+    wv = centered_s ulong get bw_v add base c
+    acc = add acc mul uv mul vv wv
+  end
+  ret acc
+end
+
+fn eval_cz_entry e ulong to ulong
+  db = get g_db 0
+  dc = get g_dc 0
+  a = div e mul db dc
+  rem_bc = rem e mul db dc
+  b = div rem_bc dc
+  c = rem rem_bc dc
+  acc = cz_sum_entry a b c
+  if ne acc get t_dense e
+    ret 1
+  end
+  ret 0
+end
+
+fn verify_cz_best to ulong
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  neq = mul mul da db dc
+  errs = ulong 0
+  for e ulong neq bound 5700
+    errs = add errs eval_cz_entry e
+  end
+  ret errs
+end
+
+fn w_skip_ws to void
+  n = get w_inlen 0
+  p = get w_inpos 0
+  while lt p n bound 65536
+    c = ulong get w_inbuf p
+    if or eq c 32 eq c 9
+      p = add p 1
+    else
+      put w_inpos 0 p
+      ret
+    end
+  end
+  put w_inpos 0 p
+end
+
+fn w_skip_eol to void
+  n = get w_inlen 0
+  p = get w_inpos 0
+  while lt p n bound 65536
+    c = ulong get w_inbuf p
+    p = add p 1
+    if eq c 10
+      put w_inpos 0 p
+      ret
+    end
+  end
+  put w_inpos 0 p
+end
+
+fn w_read_s64 to long
+  w_skip_ws
+  n = get w_inlen 0
+  p = get w_inpos 0
+  sg = long 1
+  if lt p n
+    if eq ulong get w_inbuf p 45
+      sg = long -1
+      p = add p 1
+    end
+  end
+  v = long 0
+  while lt p n bound 32
+    c = ulong get w_inbuf p
+    if and ge c 48 le c 57
+      v = add mul v 10 long sub c 48
+      p = add p 1
+    else
+      put w_inpos 0 p
+      ret mul sg v
+    end
+  end
+  put w_inpos 0 p
+  ret mul sg v
+end
+
+fn w_skip_sep to void
+  n = get w_inlen 0
+  p = get w_inpos 0
+  while lt p n bound 16
+    c = ulong get w_inbuf p
+    if or eq c 43 or eq c 119 or eq c 42 eq c 44
+      p = add p 1
+    else
+      put w_inpos 0 p
+      ret
+    end
+  end
+  put w_inpos 0 p
+end
+
+fn w_mod_s x long p ulong to ulong
+  if ge x 0
+    ret rem ulong x p
+  end
+  r = rem ulong neg x p
+  if eq r 0
+    ret 0
+  end
+  ret sub p r
+end
+
+fn w_is_prefix p ulong n ulong is_qw ulong to ulong
+  if gt add p 8 n
+    ret 0
+  end
+  a = ulong 70
+  b = ulong 80
+  if eq is_qw 1
+    a = 81
+    b = 87
+  end
+  if ne ulong get w_inbuf p a
+    ret 0
+  end
+  if ne ulong get w_inbuf add p 1 b
+    ret 0
+  end
+  if ne ulong get w_inbuf add p 2 95
+    ret 0
+  end
+  if ne ulong get w_inbuf add p 7 32
+    ret 0
+  end
+  ret 1
+end
+
+fn w_read_elem dinv ulong p ulong is_qw ulong to ulong
+  re = w_read_s64
+  val = w_mod_s re p
+  if eq is_qw 1
+    w_skip_sep
+    im = w_read_s64
+    iv = w_mod_s im p
+    val = rem add val mul iv get g_wom 0 p
+  end
+  w_skip_sep
+  ret rem mul val dinv p
+end
+
+fn w_parse_axis_u q ulong d ulong dinv ulong is_qw ulong to void
+  w_skip_ws
+  p = get g_p 0
+  for i ulong d bound 25
+    v = w_read_elem dinv p is_qw
+    put wu_v add mul q MAXDIM i uchar v
+  end
+end
+
+fn w_parse_axis_v q ulong d ulong dinv ulong is_qw ulong to void
+  w_skip_ws
+  p = get g_p 0
+  for i ulong d bound 25
+    v = w_read_elem dinv p is_qw
+    put wv_v add mul q MAXDIM i uchar v
+  end
+end
+
+fn w_parse_axis_w q ulong d ulong dinv ulong is_qw ulong to void
+  w_skip_ws
+  p = get g_p 0
+  for i ulong d bound 25
+    v = w_read_elem dinv p is_qw
+    put ww_v add mul q MAXDIM i uchar v
+  end
+end
+
+fn w_find_omega p ulong to ulong
+  for w ulong p bound 256
+    if gt w 1
+      if eq rem add add mul w w w 1 p 0
+        ret w
+      end
+    end
+  end
+  ret 0
+end
+
+fn load_warm_stdin to ulong
+  tot = ulong 0
+  while lt tot 65520 bound 128
+    r = read 0 w_inbuf tot sub 65520 tot
+    if le r 0
+      put w_inlen 0 tot
+      tot = 65520
+    else
+      tot = add tot ulong r
+      put w_inlen 0 tot
+    end
+  end
+  n = get w_inlen 0
+  if eq n 0
+    ret 0
+  end
+  p = get g_p 0
+  put g_wom 0 w_find_omega p
+  put w_inpos 0 0
+  cnt = ulong 0
+  while lt get w_inpos 0 n bound 4096
+    pos = get w_inpos 0
+    is_qw = w_is_prefix pos n 1
+    is_fp = w_is_prefix pos n 0
+    if or eq is_qw 1 eq is_fp 1
+      put w_inpos 0 add pos 8
+      idx = w_read_s64
+      du = ulong 1
+      dv = ulong 1
+      dw = ulong 1
+      if eq is_qw 1
+        du = get fp_inv w_mod_s w_read_s64 p
+        dv = get fp_inv w_mod_s w_read_s64 p
+        dw = get fp_inv w_mod_s w_read_s64 p
+      end
+      w_parse_axis_u cnt get g_da 0 du is_qw
+      w_parse_axis_v cnt get g_db 0 dv is_qw
+      w_parse_axis_w cnt get g_dc 0 dw is_qw
+      cnt = add cnt 1
+    end
+    w_skip_eol
+  end
+  put g_wr 0 cnt
+  ret cnt
+end
+
+fn run_multi_seeds gens ulong seed ulong to ulong
+  if eq get g_warm 0 0
+    put g_best_r 0 9999
+  else
+    copy_warm_to_cur
+    copy_cur_to_best
+  end
+  tot = ulong 0
+  tgt = get g_tgt 0
+  for g ulong gens bound 32
+    gseed = xor seed mul add g 1 1000003
+    run_worker g gseed
+    tot = add tot get g_nflips 0
+    if gt tgt 0
+      if le get g_best_r 0 tgt
+        ret tot
+      end
+    end
+  end
+  ret tot
+end
+
+fn print_axis_u q ulong d ulong to void
+  base = mul q MAXDIM
+  for i ulong d bound 25
+    odec ulong get bu_v add base i
+    if lt add i 1 d
+      ostr s_comma
+    end
+  end
+end
+
+fn print_axis_v q ulong d ulong to void
+  base = mul q MAXDIM
+  for i ulong d bound 25
+    odec ulong get bv_v add base i
+    if lt add i 1 d
+      ostr s_comma
+    end
+  end
+end
+
+fn print_axis_w q ulong d ulong to void
+  base = mul q MAXDIM
+  for i ulong d bound 25
+    odec ulong get bw_v add base i
+    if lt add i 1 d
+      ostr s_comma
+    end
+  end
+end
+
+fn print_scheme to void
+  r = get g_best_r 0
+  da = get g_da 0
+  db = get g_db 0
+  dc = get g_dc 0
+  for q ulong r bound 128
+    ostr s_term
+    odec q
+    ostr s_sp
+    print_axis_u q da
+    ostr s_sp
+    print_axis_v q db
+    ostr s_sp
+    print_axis_w q dc
+    ostr s_nl
+  end
+end
+
+fn print_summary tot_flips ulong el_ms ulong berr ulong terr ulong zerr ulong to void
+  ostr s_hdr
+  odec get g_p 0
+  ostr s_op
+  odec get g_op 0
+  ostr s_n
+  odec get g_n 0
+  ostr s_dims
+  odec get g_da 0
+  ostr s_x
+  odec get g_db 0
+  ostr s_x
+  odec get g_dc 0
+  ostr s_nnz
+  odec get t_nnz 0
+  ostr s_best
+  odec get g_best_r 0
+  ostr s_flips
+  odec tot_flips
+  ostr s_ms
+  odec el_ms
+  ostr s_berr
+  odec berr
+  ostr s_terr
+  odec terr
+  ostr s_zerr
+  odec zerr
+  ostr s_nl
+  print_scheme
+  oflush
+end
+
+fn main to int
+  p = parse_u64 1 5
+  op = parse_u64 2 1
+  n = parse_u64 3 4
+  gens = parse_u64 4 1
+  ms = parse_u64 5 4000
+  tgt = parse_u64 6 0
+  seed = parse_u64 7 1234567
+  cbase = parse_u64 8 12
+  warm = parse_u64 9 0
+  if eq gens 0
+    gens = 1
+  end
+  put g_p 0 p
+  put g_op 0 op
+  put g_n 0 n
+  put g_tgt 0 tgt
+  put g_ms 0 div ms gens
+  put g_cbase 0 cbase
+  init_fp_tables p
+  build_tensor op n
+  put g_warm 0 0
+  if ne warm 0
+    if gt load_warm_stdin 0
+      put g_warm 0 1
+    end
+  end
+  t0 = monons
+  tot_flips = run_multi_seeds gens seed
+  el_ms = div ulong sub monons t0 1000000
+  berr = verify_fp_best 0
+  terr = verify_fp_best 1
+  zerr = verify_cz_best
+  print_summary tot_flips el_ms berr terr zerr
+  if ne berr 0
+    ret 1
+  end
+  if eq terr 0
+    ret 2
+  end
+  ret 0
+end

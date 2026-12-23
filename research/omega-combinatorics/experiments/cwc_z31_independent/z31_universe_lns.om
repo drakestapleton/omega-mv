@@ -1,0 +1,812 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/cwc_z31_independent/z31_universe_lns.om
+note Pure Seeded OM-2 Full-Universe Z_31 + fixed-bit Exact Tomita MCQ LNS solver for A(32,12,15).
+note Zero dense whole-pool graph, zero pool cap: drops d in [0..4] families from current K-family
+note packing, streams millions of fresh SplitMix64 Z_31 orbits directly from the 18.25M universe
+note with early-exit pruning against the K-d retained families, then solves exact Tomita MCQ B&B
+note on the surviving common neighbors (<= 512) to climb K -> K+1 -> ... -> 21 (M = 651).
+note Can start completely from scratch (in_witness = "-") or refine a full-orbit witness produced
+note by this same independent experiment.
+note Usage: z31_universe_lns <in_witness|-> <seed> <lns_iters> <stream_per_iter> <out_witness>
+
+const MAX_K     ulong 32
+const RING_MASK ulong 0x7fffffff
+const FIX_BIT   ulong 0x80000000
+const MAX_F     ulong 512
+const F_WORDS   ulong 8
+
+global g_seed0   ulong 1
+global g_rng     ulong 1
+global g_iters   ulong 1
+global g_stream  ulong 1
+global g_t0      long  1
+global g_screened ulong 1
+global g_plat    ulong 1
+global g_imp     ulong 1
+
+global pop16     uchar 65536
+global debruijn  ulong 64
+global shuf_arr  ulong 32
+global num_dig   ulong 32
+global argbuf    uchar 64
+
+note Current and best K-family Z_31 packings (each stored as canonical rep + precomputed 31 rotations)
+global cur_rep   uint  32
+global cur_k     ulong 1
+global best_rep  uint  32
+global best_k    ulong 1
+global keep_rot  uint  1024
+global keep_k    ulong 1
+
+note Focused Tomita MCQ subgraph (<= 512 common neighbors from full universe stream)
+global free_rep  uint  512
+global free_rem  uchar 512
+global free_n    ulong 1
+global adj       ulong 4096
+global stk_p     ulong 256
+global stk_ord   ushort 16384
+global stk_col   ushort 16384
+global stk_len   ulong 32
+global mcq_cur   ushort 32
+global mcq_best  ushort 32
+global mcq_bk    ulong 1
+global mcq_new   ulong 1
+global mcq_nodes ulong 1
+global mcq_lim   ulong 1
+global mcq_dep   ulong 1
+global mcq_run   ulong 1
+global col_p     ulong 8
+global col_q     ulong 8
+global nxt_p     ulong 8
+
+global inpath    uchar 256
+global inplen    ulong 1
+global outpath   uchar 256
+global outplen   ulong 1
+global fbuf      uchar 131072
+global wbuf      uchar 131072
+global wpos      ulong 1
+global obuf      uchar 8192
+global opos      ulong 1
+
+text s_init "UNIV_LNS_INIT K="
+text s_hit  "UNIV_LNS_CHECKPOINT K="
+text s_prog "UNIV_LNS_PROG iter="
+text s_fin  "FINAL_UNIV_LNS best_K="
+text s_m    " M="
+text s_ca   " clsA="
+text s_cb   " clsB="
+text s_it   " iter="
+text s_pl   " plat="
+text s_imp  " imp="
+text s_scr  " screened="
+text s_ms   " ms="
+text s_nl   "\n"
+
+fn oflush to void
+  p = get opos 0
+  if gt p 0
+    w = write 1 obuf 0 p
+    put opos 0 0
+  end
+end
+
+fn oput c uchar to void
+  p = get opos 0
+  if ge p 8000
+    oflush
+    p = ulong 0
+  end
+  put obuf p c
+  put opos 0 add p 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  tmp = v
+  d = ulong 0
+  while gt tmp 0 bound 32
+    put num_dig d rem tmp 10
+    tmp = div tmp 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get num_dig d
+  end
+end
+
+fn wput c uchar to void
+  p = get wpos 0
+  if lt p 131000
+    put wbuf p c
+    put wpos 0 add p 1
+  end
+end
+
+fn parse_u64_arg idx ulong defv ulong to ulong
+  if le ulong argcnt idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  acc = ulong 0
+  for i ulong ulong nr bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        acc = add mul acc 10 sub c 48
+      end
+    end
+  end
+  ret acc
+end
+
+fn read_inpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx inpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn read_outpath idx ulong to ulong
+  if le ulong argcnt idx
+    ret 0
+  end
+  nr = argread idx outpath 0 240
+  if le nr 0
+    ret 0
+  end
+  ret ulong nr
+end
+
+fn rng_next to ulong
+  x = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 x
+  z = x
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn init_pop16 to void
+  put pop16 0 uchar 0
+  for i ulong 65536 bound 65537
+    if gt i 0
+      p = ulong get pop16 shr i 1
+      put pop16 i uchar add p and i 1
+    end
+  end
+end
+
+fn init_debruijn to void
+  m = ulong 0x03f79d71b4cb0a89
+  for i ulong 64 bound 65
+    put debruijn shr mul shl ulong 1 i m 58 i
+  end
+end
+
+fn ctz64 x ulong to ulong
+  lsb = and x sub ulong 0 x
+  ret get debruijn shr mul lsb 0x03f79d71b4cb0a89 58
+end
+
+fn popcnt32 x ulong to ulong
+  lo = and x 65535
+  hi = and shr x 16 65535
+  ret add ulong get pop16 lo ulong get pop16 hi
+end
+
+fn rot31 r ulong s ulong to ulong
+  if eq s 0
+    ret and r RING_MASK
+  end
+  a = and shl r s RING_MASK
+  b = shr r sub 31 s
+  ret or a b
+end
+
+fn canon_rep w ulong to ulong
+  ring = and w RING_MASK
+  fix = and w FIX_BIT
+  best = ring
+  for s ulong 31 bound 32
+    if gt s 0
+      r = rot31 ring s
+      if lt r best
+        best = r
+      end
+    end
+  end
+  ret or best fix
+end
+
+fn self_screen w ulong to ulong
+  ring = and w RING_MASK
+  for s ulong 15 bound 16
+    r = rot31 ring add s 1
+    if lt popcnt32 xor ring r 12
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn pair_compat a ulong b ulong to ulong
+  rb = and b RING_MASK
+  fb = and b FIX_BIT
+  for s ulong 31 bound 32
+    wb = or rot31 rb s fb
+    if lt popcnt32 xor a wb 12
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn rand_gen cls_b ulong to ulong
+  for i ulong 31 bound 32
+    put shuf_arr i i
+  end
+  k = ulong 15
+  if ne cls_b 0
+    k = ulong 14
+  end
+  for i ulong k bound 16
+    j = add i rem rng_next sub 31 i
+    ti = get shuf_arr i
+    put shuf_arr i get shuf_arr j
+    put shuf_arr j ti
+  end
+  w = ulong 0
+  for i ulong k bound 16
+    w = or w shl ulong 1 get shuf_arr i
+  end
+  if ne cls_b 0
+    w = or w FIX_BIT
+  end
+  ret w
+end
+
+fn add_seed_line cur ulong line_i ulong to void
+  if eq rem line_i 31 0
+    ck = get cur_k 0
+    if lt ck MAX_K
+      cr = canon_rep cur
+      put cur_rep ck uint and cr 0xffffffff
+      put cur_k 0 add ck 1
+    end
+  end
+end
+
+fn load_seed_orbits to void
+  pl = get inplen 0
+  if eq pl 0
+    ret
+  end
+  if eq pl 1
+    if eq ulong get inpath 0 45
+      ret
+    end
+  end
+  fd = int fopen inpath 0 pl 0 0
+  if lt fd 0
+    ret
+  end
+  nr = read fd fbuf 0 131000
+  sc = fclose fd
+  if le nr 0
+    ret
+  end
+  cur = ulong 0
+  bc = ulong 0
+  line_i = ulong 0
+  put cur_k 0 0
+  for pos ulong ulong nr bound 131073
+    ch = ulong get fbuf pos
+    if eq ch 10
+      if eq bc 32
+        add_seed_line cur line_i
+        line_i = add line_i 1
+      end
+      cur = ulong 0
+      bc = ulong 0
+    else
+      if eq ch 48
+        cur = shl cur 1
+        bc = add bc 1
+      else
+        if eq ch 49
+          cur = or shl cur 1 1
+          bc = add bc 1
+        end
+      end
+    end
+  end
+end
+
+fn build_keep_rots keep ulong to void
+  put keep_k 0 keep
+  for i ulong keep bound 33
+    w = ulong get cur_rep i
+    ring = and w RING_MASK
+    fix = and w FIX_BIT
+    base = mul i 31
+    for s ulong 31 bound 32
+      rw = or rot31 ring s fix
+      put keep_rot add base s uint and rw 0xffffffff
+    end
+  end
+end
+
+fn compat_with_keep w ulong to ulong
+  kk = get keep_k 0
+  for i ulong kk bound 33
+    base = mul i 31
+    for s ulong 31 bound 32
+      rw = ulong get keep_rot add base s
+      if lt popcnt32 xor w rw 12
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn in_free_reps cr ulong fn_n ulong to ulong
+  for i ulong fn_n bound 513
+    if eq ulong get free_rep i cr
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn write_word_32 w ulong to void
+  for b ulong 32 bound 33
+    bit = and shr w sub 31 b 1
+    wput uchar add 48 bit
+  end
+  wput uchar 10
+end
+
+fn write_best_witness to void
+  pl = get outplen 0
+  if eq pl 0
+    ret
+  end
+  put wpos 0 0
+  bk = get best_k 0
+  for i ulong bk bound 33
+    rep = ulong get best_rep i
+    ring = and rep RING_MASK
+    fix = and rep FIX_BIT
+    for s ulong 31 bound 32
+      write_word_32 or rot31 ring s fix
+    end
+  end
+  fd = int fopen outpath 0 pl 577 420
+  if ge fd 0
+    nw = write fd wbuf 0 get wpos 0
+    sc = fclose fd
+  end
+end
+
+fn count_best_a to ulong
+  bk = get best_k 0
+  ca = ulong 0
+  for i ulong bk bound 33
+    if eq and ulong get best_rep i FIX_BIT 0
+      ca = add ca 1
+    end
+  end
+  ret ca
+end
+
+fn adopt_if_best it ulong to void
+  ck = get cur_k 0
+  if gt ck get best_k 0
+    put best_k 0 ck
+    for i ulong ck bound 33
+      put best_rep i get cur_rep i
+    end
+    write_best_witness
+    dt = sub monons get g_t0 0
+    if lt dt 0
+      dt = long 0
+    end
+    ca = count_best_a
+    ostr s_hit
+    odec ck
+    ostr s_m
+    odec mul ck 31
+    ostr s_ca
+    odec ca
+    ostr s_cb
+    odec sub ck ca
+    ostr s_it
+    odec it
+    ostr s_scr
+    odec get g_screened 0
+    ostr s_ms
+    odec div ulong dt 1000000
+    ostr s_nl
+    oflush
+  end
+end
+
+note Exact Tomita MCQ B&B on <= 512 streamed common-neighbor Z_31 orbits
+
+fn col_first_q to ulong
+  for w ulong F_WORDS bound 9
+    qw = get col_q w
+    if ne qw 0
+      ret add mul w 64 ctz64 qw
+    end
+  end
+  ret MAX_F
+end
+
+fn col_remove_v fv ulong to void
+  wi = shr fv 6
+  nm = xor shl ulong 1 and fv 63 0xffffffffffffffff
+  put col_p wi and get col_p wi nm
+  put col_q wi and get col_q wi nm
+  abase = mul fv F_WORDS
+  for w ulong F_WORDS bound 9
+    put col_q w and get col_q w xor get adj add abase w 0xffffffffffffffff
+  end
+end
+
+fn mcq_color_frame dep ulong to void
+  for w ulong F_WORDS bound 9
+    put col_p w get stk_p add mul dep F_WORDS w
+  end
+  base = mul dep MAX_F
+  cnt = ulong 0
+  col = ulong 0
+  done = ulong 0
+  while eq done 0 bound 513
+    any = ulong 0
+    for w ulong F_WORDS bound 9
+      v = get col_p w
+      put col_q w v
+      any = or any v
+    end
+    if eq any 0
+      done = ulong 1
+    else
+      col = add col 1
+      fv = col_first_q
+      while lt fv MAX_F bound 513
+        col_remove_v fv
+        put stk_ord add base cnt ushort and fv 65535
+        put stk_col add base cnt ushort and col 65535
+        cnt = add cnt 1
+        fv = col_first_q
+      end
+    end
+  end
+  put stk_len dep cnt
+end
+
+fn set_adj_edge i ulong j ulong to void
+  bi = add mul i F_WORDS shr j 6
+  put adj bi or get adj bi shl ulong 1 and j 63
+  bj = add mul j F_WORDS shr i 6
+  put adj bj or get adj bj shl ulong 1 and i 63
+end
+
+fn build_free_adj to void
+  fn_n = get free_n 0
+  for i ulong fn_n bound 513
+    base = mul i F_WORDS
+    for w ulong F_WORDS bound 9
+      put adj add base w 0
+    end
+  end
+  for i ulong fn_n bound 513
+    ri = ulong get free_rep i
+    j = add i 1
+    while lt j fn_n bound 513
+      if eq pair_compat ri ulong get free_rep j 1
+        set_adj_edge i j
+      end
+      j = add j 1
+    end
+  end
+end
+
+fn mcq_has_new nd ulong to ulong
+  for i ulong nd bound 33
+    if eq ulong get free_rem ulong get mcq_cur i 0
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn clear_stk_bit dep ulong v ulong to void
+  idx = add mul dep F_WORDS shr v 6
+  nm = xor shl ulong 1 and v 63 0xffffffffffffffff
+  put stk_p idx and get stk_p idx nm
+end
+
+fn intersect_stk_adj dep ulong v ulong to ulong
+  pbase = mul dep F_WORDS
+  abase = mul v F_WORDS
+  any = ulong 0
+  for w ulong F_WORDS bound 9
+    nv = and get stk_p add pbase w get adj add abase w
+    put nxt_p w nv
+    any = or any nv
+  end
+  ret any
+end
+
+fn record_mcq_best nd ulong is_new ulong to void
+  put mcq_bk 0 nd
+  put mcq_new 0 is_new
+  for i ulong nd bound 33
+    put mcq_best i get mcq_cur i
+  end
+end
+
+fn mcq_step to void
+  dep = get mcq_dep 0
+  ln = get stk_len dep
+  if eq ln 0
+    if eq dep 0
+      put mcq_run 0 0
+      ret
+    end
+    put mcq_dep 0 sub dep 1
+    ret
+  end
+  nl = sub ln 1
+  put stk_len dep nl
+  pos = add mul dep MAX_F nl
+  col = ulong get stk_col pos
+  bk = get mcq_bk 0
+  if lt add dep col bk
+    put stk_len dep 0
+    ret
+  end
+  if eq add dep col bk
+    if eq get mcq_new 0 1
+      put stk_len dep 0
+      ret
+    end
+  end
+  v = ulong get stk_ord pos
+  clear_stk_bit dep v
+  put mcq_nodes 0 add get mcq_nodes 0 1
+  if gt get mcq_nodes 0 get mcq_lim 0
+    put mcq_run 0 0
+    ret
+  end
+  any = intersect_stk_adj dep v
+  put mcq_cur dep ushort and v 65535
+  nd = add dep 1
+  if eq any 0
+    if gt nd bk
+      record_mcq_best nd mcq_has_new nd
+    else
+      if eq nd bk
+        if eq get mcq_new 0 0
+          if eq mcq_has_new nd 1
+            record_mcq_best nd 1
+          end
+        end
+      end
+    end
+    ret
+  end
+  if lt nd 31
+    nbase = mul nd F_WORDS
+    for w ulong F_WORDS bound 9
+      put stk_p add nbase w get nxt_p w
+    end
+    put mcq_dep 0 nd
+    mcq_color_frame nd
+  end
+end
+
+fn solve_free_mcq init_bk ulong lim ulong to void
+  fn_n = get free_n 0
+  if eq fn_n 0
+    put mcq_bk 0 0
+    ret
+  end
+  for w ulong F_WORDS bound 9
+    put stk_p w 0
+  end
+  for i ulong fn_n bound 513
+    wi = shr i 6
+    put stk_p wi or get stk_p wi shl ulong 1 and i 63
+  end
+  put mcq_bk 0 init_bk
+  put mcq_new 0 0
+  put mcq_nodes 0 0
+  put mcq_lim 0 lim
+  put mcq_dep 0 0
+  put mcq_run 0 1
+  mcq_color_frame 0
+  while eq get mcq_run 0 1 bound 500001
+    mcq_step
+  end
+end
+
+fn stream_candidates fn_n ulong ns ulong to ulong
+  for t ulong ns bound 20000001
+    if ge fn_n MAX_F
+      break
+    end
+    w = rand_gen rem rng_next 2
+    put g_screened 0 add get g_screened 0 1
+    if eq compat_with_keep w 1
+      if eq self_screen w 1
+        cr = canon_rep w
+        if eq in_free_reps cr fn_n 0
+          put free_rep fn_n uint and cr 0xffffffff
+          put free_rem fn_n uchar 0
+          fn_n = add fn_n 1
+        end
+      end
+    end
+  end
+  ret fn_n
+end
+
+fn run_one_lns_iter it ulong to void
+  ck = get cur_k 0
+  drop = ulong 0
+  if gt ck 0
+    r = rem rng_next 10
+    if eq r 0
+      drop = ulong 0
+    else
+      if lt r 4
+        drop = ulong 1
+      else
+        if lt r 8
+          drop = ulong 2
+        else
+          drop = add 3 rem rng_next 3
+        end
+      end
+    end
+    if gt drop ck
+      drop = ck
+    end
+  end
+  for i ulong ck bound 33
+    j = add i rem rng_next sub ck i
+    ti = get cur_rep i
+    put cur_rep i get cur_rep j
+    put cur_rep j ti
+  end
+  keep = sub ck drop
+  build_keep_rots keep
+  fn_n = ulong 0
+  for r ulong drop bound 33
+    put free_rep fn_n get cur_rep add keep r
+    put free_rem fn_n uchar 1
+    fn_n = add fn_n 1
+  end
+  fn_n = stream_candidates fn_n get g_stream 0
+  put free_n 0 fn_n
+  if le fn_n drop
+    ret
+  end
+  build_free_adj
+  solve_free_mcq drop 100000
+  bk = get mcq_bk 0
+  if gt bk drop
+    for c ulong bk bound 33
+      put cur_rep add keep c get free_rep ulong get mcq_best c
+    end
+    put cur_k 0 add keep bk
+    put g_imp 0 add get g_imp 0 1
+    adopt_if_best it
+    ret
+  end
+  if eq bk drop
+    if eq get mcq_new 0 1
+      for c ulong bk bound 33
+        put cur_rep add keep c get free_rep ulong get mcq_best c
+      end
+      put g_plat 0 add get g_plat 0 1
+    end
+  end
+end
+
+fn main to int
+  init_pop16
+  init_debruijn
+  put g_t0 0 monons
+  put inplen 0 read_inpath 1
+  put g_seed0 0 parse_u64_arg 2 20261270
+  put g_rng 0 get g_seed0 0
+  put g_iters 0 parse_u64_arg 3 200
+  put g_stream 0 parse_u64_arg 4 400000
+  put outplen 0 read_outpath 5
+
+  load_seed_orbits
+  if gt get cur_k 0 0
+    adopt_if_best 0
+  end
+  ostr s_init
+  odec get cur_k 0
+  ostr s_nl
+  oflush
+
+  nit = get g_iters 0
+  for it ulong nit bound 100001
+    run_one_lns_iter add it 1
+    if ge get best_k 0 21
+      break
+    end
+    if eq rem add it 1 25 0
+      dt = sub monons get g_t0 0
+      if lt dt 0
+        dt = long 0
+      end
+      ostr s_prog
+      odec add it 1
+      ostr s_m
+      odec mul get best_k 0 31
+      ostr s_pl
+      odec get g_plat 0
+      ostr s_imp
+      odec get g_imp 0
+      ostr s_scr
+      odec get g_screened 0
+      ostr s_ms
+      odec div ulong dt 1000000
+      ostr s_nl
+      oflush
+    end
+  end
+
+  dt = sub monons get g_t0 0
+  if lt dt 0
+    dt = long 0
+  end
+  ca = count_best_a
+  ostr s_fin
+  odec get best_k 0
+  ostr s_m
+  odec mul get best_k 0 31
+  ostr s_ca
+  odec ca
+  ostr s_cb
+  odec sub get best_k 0 ca
+  ostr s_pl
+  odec get g_plat 0
+  ostr s_imp
+  odec get g_imp 0
+  ostr s_scr
+  odec get g_screened 0
+  ostr s_ms
+  odec div ulong dt 1000000
+  ostr s_nl
+  oflush
+  ret 0
+end

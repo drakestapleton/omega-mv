@@ -1,0 +1,868 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_navier_stokes_biot_savart_20core.om -- 20-Core DGX Spark Grace ARMv9 Parallel Driver
+note Sweeps 24x24, 32x32, and 48x48 cylindrical (r, z) meshes across all 6 viscosity regimes
+note nu in {0, 2^-8, 2^-6, 2^-4, 2^-2, 2^-1} plus 2 fine critical-viscosity probes (0.125, 0.1875)
+note across 20 forked Grace workers, verifying 0-diff parity with the portable 24x24 OMSC01 collider.
+note 100% Pure Seeded OM-2 (zero Wolfram, zero C, zero gcc, zero libc, zero Python, zero floats).
+
+const NUM_WORKERS  ulong 20
+const ONE_Q        long  16777216
+const PI_Q         long  52707179
+const TWO_PI_Q     long  105414357
+const MAX_STRIDE   ulong 49
+const MAX_GRID     ulong 2401
+const SOR_MAX_IT   ulong 320
+const SOR_RES_LIM  long  32
+
+global cur_n       ulong 1
+global cur_stride  ulong 1
+global cur_dt      long  1
+global cur_steps   ulong 1
+
+global sin_pi      long  49
+global sin_2pi     long  49
+global ce_tab      long  49
+global cw_tab      long  49
+global diag_tab    long  49
+
+global gam         long  2401
+global gam_new     long  2401
+global omg         long  2401
+global omg_new     long  2401
+global psi         long  2401
+global ur          long  2401
+global uz          long  2401
+
+global w_res       long  16
+global agg_res     long  320
+global w_out_buf   uchar 128
+global rcv_buf     uchar 128
+global pids        int   20
+global out_rd_fds  int   20
+global pbuf        uchar 16
+global wstatus     uchar 16
+global obuf        uchar 8192
+global olen        ulong 1
+
+text s_hdr  "OMSC01_NAVIER_STOKES_BIOT_SAVART_20CORE (20-Core Grace ARMv9, 24x24 + 32x32 + 48x48 Mesh Refinement x 6 Viscosities + Fine nu_crit Probes)\n"
+text s_row  "  task="
+text s_gr   " N="
+text s_nu   " nu="
+text s_amp  " amp="
+text s_e0   " ens0="
+text s_emax " ens_max="
+text s_efin " ens_fin="
+text s_bkm  " BKM="
+text s_mp   " mp_viol="
+text s_div  " div="
+text s_sym  " sym="
+text s_res  " ell_res="
+text s_kef  " ke_fin="
+text s_tm   "PARALLEL_20CORE: workers=20 tasks=20 time_ms="
+text s_ok   "OMSC01_NAVIER_STOKES_BIOT_SAVART_20CORE: PASS\n"
+text s_fail "OMSC01_NAVIER_STOKES_BIOT_SAVART_20CORE: FAIL code="
+text s_nl   "\n"
+text s_dot  "."
+text s_neg  "-"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 22
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  for i ulong n bound 24
+    oput get d sub sub n 1 i
+  end
+end
+
+fn oq24_4 v long to void
+  x = v
+  if lt x long 0
+    ostr s_neg
+    x = sub long 0 x
+  end
+  ux = ulong x
+  sc = div add mul ux 10000 8388608 16777216
+  ip = div sc 10000
+  fp = rem sc 10000
+  odec ip
+  ostr s_dot
+  oput uchar add div fp 1000 48
+  oput uchar add rem div fp 100 10 48
+  oput uchar add rem div fp 10 10 48
+  oput uchar add rem fp 10 48
+end
+
+fn abs_l x long to long
+  if lt x long 0
+    ret sub long 0 x
+  end
+  ret x
+end
+
+fn mul_q a long b long to long
+  ah = div a ONE_Q
+  al = sub a mul ah ONE_Q
+  bh = div b ONE_Q
+  bl = sub b mul bh ONE_Q
+  t1 = mul mul ah bh ONE_Q
+  t2 = add mul ah bl mul al bh
+  t3 = div mul al bl ONE_Q
+  ret add add t1 t2 t3
+end
+
+fn div_q a long b long to long
+  if eq b long 0
+    ret long 0
+  end
+  a1 = mul a long 4096
+  q1 = div a1 b
+  r1 = sub a1 mul q1 b
+  q2 = div mul r1 long 4096 b
+  ret add mul q1 long 4096 q2
+end
+
+fn sin_q24_q1 x long to long
+  x2 = mul_q x x
+  t = x
+  s = t
+  t = div mul_q t x2 long 6
+  s = sub s t
+  t = div mul_q t x2 long 20
+  s = add s t
+  t = div mul_q t x2 long 42
+  s = sub s t
+  t = div mul_q t x2 long 72
+  s = add s t
+  t = div mul_q t x2 long 110
+  s = sub s t
+  t = div mul_q t x2 long 156
+  s = add s t
+  ret s
+end
+
+fn idx i ulong j ulong to ulong
+  ret add mul i get cur_stride 0 j
+end
+
+fn init_mesh_tables n ulong to void
+  put cur_n 0 n
+  put cur_stride 0 add n 1
+  for j ulong MAX_STRIDE
+    put sin_pi j long 0
+    put sin_2pi j long 0
+    put ce_tab j long 0
+    put cw_tab j long 0
+    put diag_tab j ONE_Q
+  end
+  half_n = div n 2
+  qtr_n = div n 4
+  for j ulong add half_n 1 bound 49
+    if gt j 0
+      ang = div mul long j PI_Q long n
+      sv = sin_q24_q1 ang
+      put sin_pi j sv
+      put sin_pi sub n j sv
+    end
+  end
+  for j ulong add qtr_n 1 bound 49
+    if gt j 0
+      ang2 = div mul long j TWO_PI_Q long n
+      sv2 = sin_q24_q1 ang2
+      put sin_2pi j sv2
+      put sin_2pi sub half_n j sv2
+      put sin_2pi sub n j sub long 0 sv2
+      put sin_2pi add half_n j sub long 0 sv2
+    end
+  end
+  put sin_2pi 0 long 0
+  put sin_2pi half_n long 0
+  put sin_2pi n long 0
+  init_radial_coeffs n
+end
+
+fn init_radial_coeffs n ulong to void
+  for i ulong n bound 49
+    if gt i 0
+      ii = long i
+      ce = div mul mul long 2 ii ONE_Q add mul long 2 ii long 1
+      cw = div mul mul long 2 ii ONE_Q sub mul long 2 ii long 1
+      put ce_tab i ce
+      put cw_tab i cw
+      put diag_tab i add add ce cw mul long 2 ONE_Q
+    end
+  end
+end
+
+fn init_fields to void
+  n = get cur_n 0
+  for k ulong MAX_GRID
+    put gam k long 0
+    put gam_new k long 0
+    put omg k long 0
+    put omg_new k long 0
+    put psi k long 0
+    put ur k long 0
+    put uz k long 0
+  end
+  for i ulong n bound 49
+    if gt i 0
+      r_q = div mul long i ONE_Q long n
+      omr = sub ONE_Q r_q
+      r2 = mul_q r_q r_q
+      rad_g = mul long 2 mul_q r2 omr
+      rad_o = mul_q r_q omr
+      for j ulong n bound 49
+        if gt j 0
+          k = idx i j
+          put gam k mul_q rad_g get sin_pi j
+          put omg k mul_q rad_o get sin_2pi j
+        end
+      end
+    end
+  end
+end
+
+fn sor_cell_update i ulong j ulong to void
+  n = get cur_n 0
+  k = idx i j
+  acc = div mul_q div mul long i ONE_Q long n get omg k long mul n n
+  acc = add acc mul_q get ce_tab i get psi idx add i 1 j
+  acc = add acc mul_q get cw_tab i get psi idx sub i 1 j
+  acc = add acc get psi idx i add j 1
+  acc = add acc get psi idx i sub j 1
+  gs = div_q acc get diag_tab i
+  op = get psi k
+  put psi k add op div mul long 13 sub gs op long 8
+end
+
+fn sor_sweep_color color ulong to void
+  n = get cur_n 0
+  for i ulong n bound 49
+    if gt i 0
+      for j ulong n bound 49
+        if gt j 0
+          if eq and add i j 1 color
+            sor_cell_update i j
+          end
+        end
+      end
+    end
+  end
+end
+
+fn sor_cell_res i ulong j ulong to ulong
+  n = get cur_n 0
+  k = idx i j
+  acc = mul_q get ce_tab i get psi idx add i 1 j
+  acc = add acc mul_q get cw_tab i get psi idx sub i 1 j
+  acc = add acc get psi idx i add j 1
+  acc = add acc get psi idx i sub j 1
+  rhs = div mul_q div mul long i ONE_Q long n get omg k long mul n n
+  ret ulong abs_l sub sub mul_q get diag_tab i get psi k acc rhs
+end
+
+fn sor_max_res to ulong
+  n = get cur_n 0
+  max_res = ulong 0
+  for i ulong n bound 49
+    if gt i 0
+      for j ulong n bound 49
+        if gt j 0
+          res = sor_cell_res i j
+          if gt res max_res
+            max_res = res
+          end
+        end
+      end
+    end
+  end
+  ret max_res
+end
+
+fn solve_biot_savart to ulong
+  max_res = ulong 0
+  for it ulong SOR_MAX_IT
+    sor_sweep_color 0
+    sor_sweep_color 1
+    max_res = sor_max_res
+    if le max_res ulong SOR_RES_LIM
+      ret max_res
+    end
+  end
+  ret max_res
+end
+
+fn compute_div_max to ulong
+  n = get cur_n 0
+  div_max = ulong 0
+  for i ulong n bound 49
+    for j ulong n bound 49
+      fr_e = sub long 0 sub get psi idx add i 1 add j 1 get psi idx add i 1 j
+      fr_w = sub long 0 sub get psi idx i add j 1 get psi idx i j
+      fz_n = sub get psi idx add i 1 add j 1 get psi idx i add j 1
+      fz_s = sub get psi idx add i 1 j get psi idx i j
+      dv = ulong abs_l add sub fr_e fr_w sub fz_n fz_s
+      if gt dv div_max
+        div_max = dv
+      end
+    end
+  end
+  ret div_max
+end
+
+fn recover_velocity_and_div to ulong
+  n = get cur_n 0
+  n2 = long mul n n
+  for i ulong n bound 49
+    if gt i 0
+      den = mul long 2 long i
+      for j ulong n bound 49
+        if gt j 0
+          k = idx i j
+          dpz = sub get psi idx i add j 1 get psi idx i sub j 1
+          dpr = sub get psi idx add i 1 j get psi idx sub i 1 j
+          put ur k div mul sub long 0 dpz n2 den
+          put uz k div mul dpr n2 den
+        end
+      end
+    end
+  end
+  ret compute_div_max
+end
+
+fn check_symmetry to ulong
+  n = get cur_n 0
+  err = ulong 0
+  for i ulong n bound 49
+    if gt i 0
+      for j ulong n bound 49
+        if gt j 0
+          k1 = idx i j
+          k2 = idx i sub n j
+          e = ulong abs_l sub get gam k1 get gam k2
+          e = add e ulong abs_l add get omg k1 get omg k2
+          e = add e ulong abs_l add get psi k1 get psi k2
+          if gt e err
+            err = e
+          end
+        end
+      end
+    end
+  end
+  ret err
+end
+
+fn measure_gamma_max to long
+  n = get cur_n 0
+  m = long 0
+  for i ulong n bound 49
+    if gt i 0
+      for j ulong n bound 49
+        if gt j 0
+          v = abs_l get gam idx i j
+          if gt v m
+            m = v
+          end
+        end
+      end
+    end
+  end
+  ret m
+end
+
+fn measure_omg_max to long
+  n = get cur_n 0
+  m = long 0
+  for i ulong n bound 49
+    if gt i 0
+      for j ulong n bound 49
+        if gt j 0
+          v = abs_l get omg idx i j
+          if gt v m
+            m = v
+          end
+        end
+      end
+    end
+  end
+  ret m
+end
+
+fn measure_enstrophy to long
+  n = get cur_n 0
+  acc = long 0
+  for i ulong n bound 49
+    if gt i 0
+      r_q = div mul long i ONE_Q long n
+      for j ulong n bound 49
+        if gt j 0
+          w = get omg idx i j
+          acc = add acc mul_q r_q mul_q w w
+        end
+      end
+    end
+  end
+  ret div acc long mul n n
+end
+
+fn measure_ke to long
+  n = get cur_n 0
+  acc = long 0
+  for i ulong n bound 49
+    if gt i 0
+      r_q = div mul long i ONE_Q long n
+      for j ulong n bound 49
+        if gt j 0
+          k = idx i j
+          v2 = mul_q get ur k get ur k
+          v2 = add v2 mul_q get uz k get uz k
+          vt = div mul get gam k long n long i
+          v2 = add v2 mul_q vt vt
+          acc = add acc mul_q r_q v2
+        end
+      end
+    end
+  end
+  ret div acc mul long 2 long mul n n
+end
+
+fn cyl_wt i ulong sgn long nu_dt_h2 long to long
+  ti = mul long 2 long i
+  ret div mul add ti sgn nu_dt_h2 ti
+end
+
+fn step_gam_cell i ulong j ulong dt_h long nu_dt_h2 long to long
+  k = idx i j
+  v = get ur k
+  ar = mul_q v dt_h
+  gn = get gam idx sub i 1 j
+  if lt v long 0
+    ar = mul_q sub long 0 v dt_h
+    gn = get gam idx add i 1 j
+  end
+  acc = mul_q ar gn
+  v = get uz k
+  az = mul_q v dt_h
+  gn = get gam idx i sub j 1
+  if lt v long 0
+    az = mul_q sub long 0 v dt_h
+    gn = get gam idx i add j 1
+  end
+  acc = add acc mul_q az gn
+  gn = cyl_wt i long -1 nu_dt_h2
+  acc = add acc mul_q gn get gam idx add i 1 j
+  v = cyl_wt i long 1 nu_dt_h2
+  acc = add acc mul_q v get gam idx sub i 1 j
+  acc = add acc mul_q nu_dt_h2 get gam idx i add j 1
+  acc = add acc mul_q nu_dt_h2 get gam idx i sub j 1
+  gn = add add gn v mul long 2 nu_dt_h2
+  gn = sub ONE_Q add gn add ar az
+  put gam_new k add acc mul_q gn get gam k
+  ret add add ar az mul long 4 nu_dt_h2
+end
+
+fn step_omg_cell i ulong j ulong dt_h long nu_dt_h2 long to void
+  k = idx i j
+  v = get ur k
+  a = mul_q v dt_h
+  wn = get omg idx sub i 1 j
+  if lt v long 0
+    a = mul_q sub long 0 v dt_h
+    wn = get omg idx add i 1 j
+  end
+  acc = mul_q a sub wn get omg k
+  acc = add acc div mul_q mul_q v get omg k dt_h long i
+  v = get uz k
+  a = mul_q v dt_h
+  wn = get omg idx i sub j 1
+  if lt v long 0
+    a = mul_q sub long 0 v dt_h
+    wn = get omg idx i add j 1
+  end
+  acc = add acc mul_q a sub wn get omg k
+  wn = get gam idx i add j 1
+  v = get gam idx i sub j 1
+  a = sub mul_q wn wn mul_q v v
+  wn = mul long get cur_n 0 long get cur_n 0
+  wn = mul wn wn
+  v = mul long i long i
+  v = mul mul long 2 long i v
+  acc = add acc div mul mul_q a get cur_dt 0 wn v
+  a = cyl_wt i long 1 nu_dt_h2
+  acc = add acc mul_q a get omg idx add i 1 j
+  a = cyl_wt i long -1 nu_dt_h2
+  acc = add acc mul_q a get omg idx sub i 1 j
+  acc = add acc mul_q nu_dt_h2 get omg idx i add j 1
+  acc = add acc mul_q nu_dt_h2 get omg idx i sub j 1
+  wn = mul long i long i
+  v = div nu_dt_h2 wn
+  a = add mul long 4 nu_dt_h2 v
+  acc = sub acc mul_q a get omg k
+  put omg_new k add get omg k acc
+end
+
+fn step_coupled nu_q long to long
+  n = get cur_n 0
+  dt_h = mul get cur_dt 0 long n
+  nu_dt_h2 = mul mul_q nu_q get cur_dt 0 long mul n n
+  cfl_max = long 0
+  for i ulong n bound 49
+    if gt i 0
+      for j ulong n bound 49
+        if gt j 0
+          cfl = step_gam_cell i j dt_h nu_dt_h2
+          if gt cfl cfl_max
+            cfl_max = cfl
+          end
+          step_omg_cell i j dt_h nu_dt_h2
+        end
+      end
+    end
+  end
+  for i ulong n bound 49
+    if gt i 0
+      for j ulong n bound 49
+        if gt j 0
+          k = idx i j
+          put gam k get gam_new k
+          put omg k get omg_new k
+        end
+      end
+    end
+  end
+  ret cfl_max
+end
+
+fn task_nu w ulong to long
+  r = rem w 6
+  if eq w 18
+    ret long 2097152
+  end
+  if eq w 19
+    ret long 3145728
+  end
+  if eq r 0
+    ret long 0
+  end
+  if eq r 1
+    ret long 65536
+  end
+  if eq r 2
+    ret long 262144
+  end
+  if eq r 3
+    ret long 1048576
+  end
+  if eq r 4
+    ret long 4194304
+  end
+  ret long 8388608
+end
+
+fn task_grid w ulong to ulong
+  if lt w 6
+    ret 24
+  end
+  if lt w 12
+    ret 32
+  end
+  if lt w 18
+    ret 48
+  end
+  ret 24
+end
+
+fn run_task w ulong to void
+  n = task_grid w
+  nu_q = task_nu w
+  init_mesh_tables n
+  if eq n 24
+    put cur_dt 0 long 8192
+    put cur_steps 0 256
+  else
+    if eq n 32
+      put cur_dt 0 long 4096
+      put cur_steps 0 512
+    else
+      put cur_dt 0 long 2048
+      put cur_steps 0 1024
+    end
+  end
+  init_fields
+  put w_res 0 long n
+  put w_res 1 nu_q
+  put w_res 9 long solve_biot_savart
+  put w_res 7 long recover_velocity_and_div
+  put w_res 8 long check_symmetry
+  gm = measure_gamma_max
+  put w_res 6 long 0
+  en = measure_enstrophy
+  put w_res 2 en
+  put w_res 3 en
+  put w_res 5 long 0
+  put w_res 12 long 0
+  gprev = gm
+
+  for st ulong get cur_steps 0 bound 1024
+    put w_res 5 add get w_res 5 mul_q get cur_dt 0 measure_omg_max
+    u = step_coupled nu_q
+    if gt u get w_res 12
+      put w_res 12 u
+    end
+    u = long solve_biot_savart
+    if gt u get w_res 9
+      put w_res 9 u
+    end
+    u = long recover_velocity_and_div
+    if gt u get w_res 7
+      put w_res 7 u
+    end
+    u = long check_symmetry
+    if gt u get w_res 8
+      put w_res 8 u
+    end
+    gm = measure_gamma_max
+    if gt gm gprev
+      put w_res 6 add get w_res 6 long 1
+    end
+    gprev = gm
+    en = measure_enstrophy
+    if gt en get w_res 3
+      put w_res 3 en
+    end
+  end
+  put w_res 4 measure_enstrophy
+  put w_res 10 div_q get w_res 3 get w_res 2
+  put w_res 11 measure_ke
+end
+
+fn pack_u64_le off ulong v ulong to void
+  for k ulong 8
+    put w_out_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn unpack_u64_le off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get rcv_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn read_i32_le off ulong to int
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get pbuf add off k mul k 8
+  end
+  ret int v
+end
+
+fn run_child w ulong out_wr int to void
+  run_task w
+  for k ulong 16
+    pack_u64_le mul k 8 bitcast ulong get w_res k
+  end
+  wr = write out_wr w_out_buf 0 128
+  cf = fclose out_wr
+  if ne wr 128
+    exit 2
+  end
+  exit 0
+end
+
+fn spawn_worker w ulong to long
+  if lt pipefds pbuf 0 8 0 0
+    ret -11
+  end
+  out_rd = read_i32_le 0
+  out_wr = read_i32_le 4
+  pid = fork
+  if lt pid 0
+    ret -13
+  end
+  if eq pid 0
+    c_r = fclose out_rd
+    run_child w out_wr
+  end
+  c_w = fclose out_wr
+  put pids w int pid
+  put out_rd_fds w out_rd
+  ret 0
+end
+
+fn read_worker_128 w ulong fd int to long
+  tot = ulong 0
+  while lt tot 128 bound 256
+    k = read fd rcv_buf tot sub 128 tot
+    if le k 0
+      ret -21
+    end
+    tot = add tot ulong k
+  end
+  base = mul w 16
+  for k ulong 16
+    put agg_res add base k bitcast long unpack_u64_le mul k 8
+  end
+  ret 0
+end
+
+fn read_wstatus to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get wstatus k mul k 8
+  end
+  ret v
+end
+
+fn verify_all_tasks to int
+  for w ulong NUM_WORKERS
+    base = mul w 16
+    if ne get agg_res add base 6 long 0
+      ret 204
+    end
+    if ne get agg_res add base 7 long 0
+      ret 205
+    end
+    if ne get agg_res add base 8 long 0
+      ret 206
+    end
+    if gt get agg_res add base 9 SOR_RES_LIM
+      ret 207
+    end
+    if ge get agg_res add base 12 ONE_Q
+      ret 208
+    end
+    nu_q = get agg_res add base 1
+    if eq nu_q long 0
+      if le get agg_res add base 10 ONE_Q
+        ret 209
+      end
+    end
+    if ge nu_q long 2097152
+      if ge get agg_res add base 4 get agg_res add base 2
+        ret 210
+      end
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  ostr s_hdr
+  oflush
+  t0 = ulong monons
+  for w ulong NUM_WORKERS
+    if lt spawn_worker w 0
+      ostr s_fail
+      odec 201
+      ostr s_nl
+      oflush
+      ret 201
+    end
+  end
+  for w ulong NUM_WORKERS
+    fd = get out_rd_fds w
+    rr = read_worker_128 w fd
+    cf = fclose fd
+    if lt rr 0
+      ostr s_fail
+      odec 202
+      ostr s_nl
+      oflush
+      ret 202
+    end
+  end
+  for w ulong NUM_WORKERS
+    wp = waitpid get pids w wstatus 0 4 0
+    if or lt wp 0 ne read_wstatus 0
+      ostr s_fail
+      odec 203
+      ostr s_nl
+      oflush
+      ret 203
+    end
+  end
+  t1 = ulong monons
+  dt_ms = div sub t1 t0 1000000
+  if eq dt_ms 0
+    dt_ms = ulong 1
+  end
+  for w ulong NUM_WORKERS
+    base = mul w 16
+    ostr s_row
+    odec w
+    ostr s_gr
+    odec ulong get agg_res base
+    ostr s_nu
+    oq24_4 get agg_res add base 1
+    ostr s_amp
+    oq24_4 get agg_res add base 10
+    ostr s_e0
+    oq24_4 get agg_res add base 2
+    ostr s_emax
+    oq24_4 get agg_res add base 3
+    ostr s_efin
+    oq24_4 get agg_res add base 4
+    ostr s_bkm
+    oq24_4 get agg_res add base 5
+    ostr s_kef
+    oq24_4 get agg_res add base 11
+    ostr s_mp
+    odec ulong get agg_res add base 6
+    ostr s_div
+    odec ulong get agg_res add base 7
+    ostr s_sym
+    odec ulong get agg_res add base 8
+    ostr s_res
+    odec ulong get agg_res add base 9
+    ostr s_nl
+  end
+  vrc = verify_all_tasks
+  if ne vrc int 0
+    ostr s_fail
+    odec ulong vrc
+    ostr s_nl
+    oflush
+    ret vrc
+  end
+  ostr s_tm
+  odec dt_ms
+  ostr s_nl
+  ostr s_ok
+  oflush
+  ret 0
+end

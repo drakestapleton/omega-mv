@@ -1,0 +1,861 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omsci_pnp_m8_20core.om -- 72-Quadrillion-Graph (m=8, 2^56) Burnside-Orbit + Bilateral Collider
+note Pure seeded OM-2 (zero C, zero gcc, zero libc, zero Python). Target: Linux AArch64 (DGX Spark 20-core Grace).
+note
+note Exact 22,609,920x analytic reduction of all 2^56 = 72,057,594,037,927,936 digraphs of K_8:
+note   1. Bilateral Vertex Marginalization on vertex 7 (16,384x -> 2^42 base digraphs of K_7)
+note   2. S_6 x Z_2 Burnside Core-Orbit Compression on K_6 (1,380x -> 778,084 canonical orbits via 128 MiB sieve)
+note   3. Held-Karp path-split + 64-lane Rademacher bilateral DP across 20 zero-execve Grace ARMv9 cores
+note   4. Dual-oracle verification: Pass 1 on canonical H*, Pass 2 on permuted+transposed sigma_999(H*).
+
+const PARITY64      ulong 0x6996966996696996
+const NUM_WORKERS   ulong 20
+const K6_ORBITS     ulong 778084
+const K6_GRAPHS     ulong 1073741824
+
+global vis_bmap     ulong 16777216
+global sym_lut      ulong 460800
+global orb_rep      ulong 780000
+global orb_sz       ulong 780000
+
+global perm_k       ulong 720
+global cur_perm     ulong 8
+global used_p       ulong 8
+global pcnt         ulong 1
+global eidx_tbl     ulong 64
+global sym_ctx      ulong 4
+global sym_e        ulong 43200
+
+global lsb7         ulong 128
+global sgn7         long 128
+global rad_any      ulong 64
+
+global adj_k        ulong 8
+global reach_end    ulong 512
+global reach_st     ulong 512
+global hp_end       ulong 8
+global hp_st        ulong 8
+global split_w      ulong 256
+global req_w        ulong 2560
+global pmat7        ulong 64
+global col_any      ulong 8
+global row_any      ulong 8
+global dp_u7        ulong 1024
+
+global w_off        ulong 20
+global w_cnt        ulong 20
+global pids         int 20
+global out_rd_fds   int 20
+global pbuf         uchar 16
+global cmask        uchar 16
+global slice_out    uchar 32
+global rcv_buf      uchar 32
+global wstatus      uchar 16
+global tot_acc      long 4
+global obuf         uchar 4096
+global olen         ulong 1
+
+text s_hdr      "OMSC01_PNP_M8_20CORE_QUADRILLION_COLLIDER\n"
+text s_st5      "  self_test_m5 PASS K3_orbits=13 sum=64 c_K5=-6\n"
+text s_st6      "  self_test_m6 PASS K4_orbits=144 sum=4096 c_K6=-456\n"
+text s_st7      "  self_test_m7 PASS K5_orbits=5158 sum=1048576 c_K7=-15240\n"
+text s_sv1      "  k6_sieve PASS orbits="
+text s_sv2      " sum_sizes="
+text s_sv3      " sieve_ms="
+text s_p1       "  pass1_canon   c_K8="
+text s_p2       "  pass2_sym999  c_K8="
+text s_ms       " time_ms="
+text s_tgps     " T_graphs_per_sec="
+text s_dual     "  dual_oracle_parity PASS (canon == sym999_permuted_transposed across 72,057,594,037,927,936 digraphs)\n"
+text s_ok       "OMSC01_PNP_M8_20CORE: PASS\n"
+text s_fail     "OMSC01_PNP_M8_20CORE: FAIL code="
+text s_nl       "\n"
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+w = write 1 obuf 0 n
+put olen 0 0
+end
+end
+
+fn oput c uchar to void
+n = get olen 0
+if lt n 4096
+put obuf n c
+put olen 0 add n 1
+end
+end
+
+fn ostr s view uchar * to void
+for i ulong len s
+oput get s i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+n = ulong 0
+x = v
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+while gt x 0 bound 24
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+end
+while gt n 0 bound 24
+n = sub n 1
+oput get d n
+end
+end
+
+fn osig v long to void
+if lt v 0
+oput uchar 45
+odec bitcast ulong neg v
+else
+odec bitcast ulong v
+end
+end
+
+fn popcnt64 x ulong to ulong
+v = sub x and shr x 1 0x5555555555555555
+v = add and v 0x3333333333333333 and shr v 2 0x3333333333333333
+v = and add v shr v 4 0x0f0f0f0f0f0f0f0f
+ret shr mul v 0x0101010101010101 56
+end
+
+fn init_common to void
+for m ulong 128
+if eq m 0
+put lsb7 m 0
+put sgn7 m long 1
+else
+b = ulong 0
+while eq and shr m b 1 0 bound 16
+b = add b 1
+end
+put lsb7 m b
+if eq and popcnt64 m 1 0
+put sgn7 m long 1
+else
+put sgn7 m long -1
+end
+end
+end
+for m ulong 64
+acc = ulong 0
+for a ulong 64
+if gt a 0
+if ne and a m 0
+acc = or acc shl ulong 1 a
+end
+end
+end
+put rad_any m acc
+end
+end
+
+note --- Generic S_k x Z_2 Symmetry Generator & 5-Chunk Lookup Table ---
+
+fn gen_perms_rec depth ulong kv ulong to void
+if eq depth kv
+idx = get pcnt 0
+packed = ulong 0
+for i ulong kv
+packed = or packed shl get cur_perm i mul i 4
+end
+put perm_k idx packed
+put pcnt 0 add idx 1
+ret
+end
+for v ulong kv
+if eq get used_p v 0
+put used_p v 1
+put cur_perm depth v
+gen_perms_rec add depth 1 kv
+put used_p v 0
+end
+end
+end
+
+fn build_eidx kv ulong to ulong
+idx = ulong 0
+for u ulong kv
+for v ulong kv
+if ne u v
+put eidx_tbl add mul u 8 v idx
+idx = add idx 1
+end
+end
+end
+ret idx
+end
+
+fn fill_sym_row u ulong to void
+pk = get sym_ctx 0
+kv = get sym_ctx 1
+pu = and shr pk mul u 4 15
+for v ulong kv
+if ne u v
+pv = and shr pk mul v 4 15
+ei = get eidx_tbl add mul u 8 v
+en = get eidx_tbl add mul pu 8 pv
+er = get eidx_tbl add mul pv 8 pu
+put sym_e add get sym_ctx 2 ei en
+put sym_e add get sym_ctx 3 ei er
+end
+end
+end
+
+fn fill_sym_for_perm p ulong np ulong kv ulong to void
+put sym_ctx 0 get perm_k p
+put sym_ctx 1 kv
+put sym_ctx 2 mul p 30
+put sym_ctx 3 mul add p np 30
+for u ulong kv
+fill_sym_row u
+end
+end
+
+fn fill_lut_chunk sbase ulong cbase ulong e0 ulong n_edges ulong to void
+for val ulong 64
+img = ulong 0
+for b ulong 6
+if ne and shr val b 1 0
+eb = add e0 b
+if lt eb n_edges
+img = or img shl ulong 1 get sym_e add sbase eb
+end
+end
+end
+put sym_lut add cbase val img
+end
+end
+
+fn fill_lut_for_sym s ulong n_edges ulong to void
+sbase = mul s 30
+lbase = mul s 320
+for ch ulong 5
+fill_lut_chunk sbase add lbase mul ch 64 mul ch 6 n_edges
+end
+end
+
+fn build_sym_for_k kv ulong n_edges ulong to ulong
+put pcnt 0 0
+for i ulong 8
+put used_p i 0
+end
+gen_perms_rec 0 kv
+np = get pcnt 0
+nsym = mul np 2
+for p ulong np
+fill_sym_for_perm p np kv
+end
+for s ulong nsym
+fill_lut_for_sym s n_edges
+end
+ret nsym
+end
+
+fn apply_sym h ulong s ulong to ulong
+lbase = mul s 320
+r = get sym_lut add lbase and h 63
+r = or r get sym_lut add add lbase 64 and shr h 6 63
+r = or r get sym_lut add add lbase 128 and shr h 12 63
+r = or r get sym_lut add add lbase 192 and shr h 18 63
+r = or r get sym_lut add add lbase 256 and shr h 24 63
+ret r
+end
+
+fn mark_orbit_sz h ulong nsym ulong to ulong
+sz = ulong 0
+for s ulong nsym
+img = apply_sym h s
+iw = shr img 6
+ib = shl ulong 1 and img 63
+curw = get vis_bmap iw
+if eq and curw ib 0
+put vis_bmap iw or curw ib
+sz = add sz 1
+end
+end
+ret sz
+end
+
+fn sieve_word w ulong n_graphs ulong nsym ulong n_orb ulong to ulong
+cur_orb = n_orb
+while ne get vis_bmap w 0xffffffffffffffff bound 65
+inv = not get vis_bmap w
+bit = ulong 0
+while eq and shr inv bit 1 0 bound 65
+bit = add bit 1
+end
+h = or shl w 6 bit
+if ge h n_graphs
+break
+end
+sz = mark_orbit_sz h nsym
+put orb_rep cur_orb h
+put orb_sz cur_orb sz
+cur_orb = add cur_orb 1
+end
+ret cur_orb
+end
+
+fn sieve_orbits n_edges ulong nsym ulong to ulong
+n_graphs = shl ulong 1 n_edges
+n_words = shr n_graphs 6
+if eq n_words 0
+n_words = ulong 1
+end
+n_chunks = add div n_words 65536 1
+for ch ulong n_chunks
+base = shl ch 16
+for lo ulong 65536
+w = add base lo
+if ge w n_words
+break
+end
+put vis_bmap w 0
+end
+end
+n_orb = ulong 0
+for ch ulong n_chunks
+base = shl ch 16
+for lo ulong 65536
+w = add base lo
+if ge w n_words
+break
+end
+n_orb = sieve_word w n_graphs nsym n_orb
+end
+end
+ret n_orb
+end
+
+note --- Held-Karp Path-Split & Bilateral Core Evaluator Phi(H*) for any k in {3, 4, 5, 6} ---
+
+fn hk_step_m m ulong kv ulong to void
+for st ulong kv
+if ne and m shl ulong 1 st 0
+remm = xor m shl ulong 1 st
+if ne remm 0
+cand = and remm get adj_k st
+acc = ulong 0
+rbase = mul remm 8
+for nxt ulong kv
+if ne and cand shl ulong 1 nxt 0
+acc = or acc get reach_end add rbase nxt
+end
+end
+put reach_end add mul m 8 st acc
+end
+end
+end
+end
+
+fn hk_fill_st_m m ulong kv ulong to void
+mbase = mul m 8
+for st ulong kv
+em = get reach_end add mbase st
+if ne em 0
+stbit = shl ulong 1 st
+for en ulong kv
+if ne and em shl ulong 1 en 0
+cur = get reach_st add mbase en
+put reach_st add mbase en or cur stbit
+end
+end
+end
+end
+end
+
+fn build_adj_and_hk h ulong kv ulong to void
+for u ulong kv
+am = ulong 0
+for v ulong kv
+if ne u v
+ei = get eidx_tbl add mul u 8 v
+if ne and shr h ei 1 0
+am = or am shl ulong 1 v
+end
+end
+end
+put adj_k u am
+end
+nmask = shl ulong 1 kv
+tot_st = mul nmask 8
+for i ulong tot_st
+put reach_end i 0
+put reach_st i 0
+end
+for v ulong kv
+bit = shl ulong 1 v
+put reach_end add mul bit 8 v bit
+put reach_st add mul bit 8 v bit
+end
+for m ulong nmask
+if gt m 0
+hk_step_m m kv
+end
+end
+for m ulong nmask
+if gt m 0
+hk_fill_st_m m kv
+end
+end
+fullm = sub nmask 1
+fbase = mul fullm 8
+for v ulong kv
+put hp_end v get reach_end add fbase v
+put hp_st v get reach_st add fbase v
+end
+end
+
+fn add_split_pair v ulong zm ulong u ulong wm ulong to void
+base = add mul v 36 mul u 6
+for z ulong 6
+if ne and zm shl ulong 1 z 0
+idx = add base z
+put split_w idx or get split_w idx wm
+end
+end
+end
+
+fn build_split_w kv ulong to void
+for i ulong 216
+put split_w i 0
+end
+fullm = sub shl ulong 1 kv 1
+for m1 ulong fullm
+if gt m1 0
+m2 = xor fullm m1
+b1 = mul m1 8
+b2 = mul m2 8
+for v ulong kv
+zm = get reach_end add b1 v
+if ne zm 0
+for u ulong kv
+wm = get reach_st add b2 u
+if ne wm 0
+add_split_pair v zm u wm
+end
+end
+end
+end
+end
+end
+end
+
+fn req_step_row v ulong kv ulong to void
+for u ulong kv
+if ne v u
+vu = add mul v 6 u
+pw = get req_w add get sym_ctx 1 vu
+sidx = add mul v 36 mul u 6
+sw = get split_w add sidx get sym_ctx 2
+put req_w add get sym_ctx 0 vu or pw sw
+end
+end
+end
+
+fn req_step_bm bm ulong kv ulong to void
+lb = get lsb7 bm
+prev = xor bm shl ulong 1 lb
+put sym_ctx 0 mul bm 36
+put sym_ctx 1 mul prev 36
+put sym_ctx 2 lb
+for v ulong kv
+req_step_row v kv
+end
+end
+
+fn build_req_w kv ulong to void
+for i ulong 36
+put req_w i 0
+end
+nb = shl ulong 1 kv
+for bm ulong nb
+if gt bm 0
+req_step_bm bm kv
+end
+end
+end
+
+fn fill_pmat_entries kv ulong bm ulong amask_all ulong to void
+dbase = mul bm 36
+for i ulong 64
+put pmat7 i 0
+end
+for v ulong kv
+v7 = mul v 7
+v6 = mul v 6
+for u ulong kv
+if ne v u
+wm = get req_w add dbase add v6 u
+put pmat7 add v7 u and get rad_any wm amask_all
+end
+end
+if ne and get hp_end v bm 0
+put pmat7 add v7 kv amask_all
+end
+end
+k7 = mul kv 7
+for u ulong kv
+put pmat7 add k7 u and get rad_any get hp_st u amask_all
+end
+end
+
+fn fill_pmat_for_b kv ulong bm ulong to ulong
+kp1 = add kv 1
+amask_all = ulong 0xfffffffffffffffe
+if lt kv 6
+amask_all = sub shl ulong 1 shl ulong 1 kv 2
+end
+fill_pmat_entries kv bm amask_all
+for i ulong kp1
+put col_any i 0
+put row_any i 0
+end
+for v ulong kp1
+rv = ulong 0
+v7 = mul v 7
+for u ulong kp1
+p = get pmat7 add v7 u
+rv = or rv p
+put col_any u or get col_any u p
+end
+put row_any v rv
+end
+valid = amask_all
+for i ulong kp1
+valid = and valid and get col_any i get row_any i
+end
+ret valid
+end
+
+fn step_dp_kp1 kp1 ulong mOut ulong valid ulong to long
+lb = get lsb7 mOut
+prv = mul xor mOut shl ulong 1 lb 8
+cov = valid
+for u ulong kp1
+val = get dp_u7 add prv u
+val = or val get pmat7 add mul lb 7 u
+put dp_u7 add mul mOut 8 u val
+cov = and cov val
+end
+if eq cov 0
+ret 0
+end
+t1 = popcnt64 cov
+o1 = popcnt64 and cov PARITY64
+d = sub long t1 mul long 2 long o1
+ret mul get sgn7 mOut d
+end
+
+fn eval_phi_h h ulong kv ulong to long
+build_adj_and_hk h kv
+build_split_w kv
+build_req_w kv
+kp1 = add kv 1
+nb = shl ulong 1 kv
+ns = shl ulong 1 kp1
+h_par = and popcnt64 h 1
+phi = long 0
+for bm ulong nb
+if gt bm 0
+valid = fill_pmat_for_b kv bm
+if ne valid 0
+for u ulong kp1
+put dp_u7 u 0
+end
+s_tot = long 0
+for mOut ulong ns
+if gt mOut 0
+s_tot = add s_tot step_dp_kp1 kp1 mOut valid
+end
+end
+b_par = and popcnt64 bm 1
+if eq xor h_par b_par 0
+phi = add phi s_tot
+else
+phi = sub phi s_tot
+end
+end
+end
+end
+ret phi
+end
+
+fn self_test_k kv ulong exp_orbs ulong exp_ck long to ulong
+nedg = build_eidx kv
+nsym = build_sym_for_k kv nedg
+norb = sieve_orbits nedg nsym
+if ne norb exp_orbs
+ret 1
+end
+sum_sz = ulong 0
+ck = long 0
+for i ulong norb
+sz = get orb_sz i
+sum_sz = add sum_sz sz
+phi = eval_phi_h get orb_rep i kv
+ck = sub ck mul long sz phi
+end
+if ne sum_sz shl ulong 1 nedg
+ret 2
+end
+if ne ck exp_ck
+ret 3
+end
+ret 0
+end
+
+note --- 20-Core Zero-Execve Fork + Cpuset Orchestration for m=8 (778,084 K_6 Orbits) ---
+
+fn init_m8_schedule to void
+cur = ulong 0
+base_cnt = div K6_ORBITS NUM_WORKERS
+rem_cnt = rem K6_ORBITS NUM_WORKERS
+for w ulong NUM_WORKERS
+cnt = base_cnt
+if lt w rem_cnt
+cnt = add cnt 1
+end
+put w_off w cur
+put w_cnt w cnt
+cur = add cur cnt
+end
+end
+
+fn read_i32_le off ulong to int
+u = ulong get pbuf off
+u = or u shl ulong get pbuf add off 1 8
+u = or u shl ulong get pbuf add off 2 16
+u = or u shl ulong get pbuf add off 3 24
+ret int u
+end
+
+fn pin_self to void
+for i ulong 16
+put cmask i uchar 0
+end
+put cmask 0 uchar 255
+put cmask 1 uchar 255
+put cmask 2 uchar 15
+r = cpuset 0 cmask 0 16
+end
+
+fn run_child_m8 w ulong mode ulong out_wr int to void
+for j ulong w
+c_old = fclose get out_rd_fds j
+end
+pin_self
+os = get w_off w
+oe = add os get w_cnt w
+ck = long 0
+i = os
+while lt i oe bound 800000
+h = get orb_rep i
+if eq mode 1
+h = apply_sym h 999
+end
+sz = get orb_sz i
+phi = eval_phi_h h 6
+ck = sub ck mul long sz phi
+i = add i 1
+end
+v = bitcast ulong ck
+for b ulong 8
+put slice_out b uchar and shr v mul b 8 255
+end
+wr = write out_wr slice_out 0 8
+cf = fclose out_wr
+if ne wr 8
+exit 2
+end
+exit 0
+end
+
+fn spawn_worker_m8 w ulong mode ulong to long
+if lt pipefds pbuf 0 8 0 0
+ret -11
+end
+out_rd = read_i32_le 0
+out_wr = read_i32_le 4
+pid = fork
+if lt pid 0
+ret -13
+end
+if eq pid 0
+c_r = fclose out_rd
+run_child_m8 w mode out_wr
+end
+c_w = fclose out_wr
+put pids w int pid
+put out_rd_fds w out_rd
+ret 0
+end
+
+fn read_worker_8 fd int to long
+tot = ulong 0
+while lt tot 8 bound 16
+k = read fd rcv_buf tot sub 8 tot
+if le k 0
+ret -21
+end
+tot = add tot ulong k
+end
+u = ulong 0
+for b ulong 8
+u = or u shl ulong get rcv_buf b mul b 8
+end
+put tot_acc 0 add get tot_acc 0 bitcast long u
+ret 0
+end
+
+fn run_m8_pass mode ulong to ulong
+put tot_acc 0 long 0
+for w ulong NUM_WORKERS
+if lt spawn_worker_m8 w mode 0
+ret 201
+end
+end
+for w ulong NUM_WORKERS
+fd = get out_rd_fds w
+rr = read_worker_8 fd
+cf = fclose fd
+if lt rr 0
+ret 202
+end
+end
+for w ulong NUM_WORKERS
+wp = waitpid get pids w wstatus 0 4 0
+end
+ret 0
+end
+
+fn report_m8_pass mode ulong to ulong
+t0 = ulong monons
+rc = run_m8_pass mode
+t1 = ulong monons
+if ne rc 0
+ostr s_fail
+odec rc
+ostr s_nl
+oflush
+ret rc
+end
+dt_ns = sub t1 t0
+if eq dt_ns 0
+dt_ns = ulong 1
+end
+dt_ms = div dt_ns 1000000
+if eq dt_ms 0
+dt_ms = ulong 1
+end
+tgps = div 72057594 dt_ms
+if eq mode 0
+ostr s_p1
+else
+ostr s_p2
+end
+osig get tot_acc 0
+ostr s_ms
+odec dt_ms
+ostr s_tgps
+odec tgps
+ostr s_nl
+oflush
+ret 0
+end
+
+fn main to int
+init_common
+ostr s_hdr
+oflush
+if ne self_test_k 3 13 long -6 0
+ostr s_fail
+odec 11
+ostr s_nl
+oflush
+ret 11
+end
+ostr s_st5
+if ne self_test_k 4 144 long -456 0
+ostr s_fail
+odec 12
+ostr s_nl
+oflush
+ret 12
+end
+ostr s_st6
+if ne self_test_k 5 5158 long -15240 0
+ostr s_fail
+odec 13
+ostr s_nl
+oflush
+ret 13
+end
+ostr s_st7
+oflush
+
+ts0 = ulong monons
+ne6 = build_eidx 6
+nsym6 = build_sym_for_k 6 ne6
+norb6 = sieve_orbits ne6 nsym6
+ts1 = ulong monons
+sum6 = ulong 0
+for i ulong norb6
+sum6 = add sum6 get orb_sz i
+end
+if ne norb6 K6_ORBITS
+ostr s_fail
+odec 21
+ostr s_nl
+oflush
+ret 21
+end
+if ne sum6 K6_GRAPHS
+ostr s_fail
+odec 22
+ostr s_nl
+oflush
+ret 22
+end
+ostr s_sv1
+odec norb6
+ostr s_sv2
+odec sum6
+ostr s_sv3
+odec div sub ts1 ts0 1000000
+ostr s_nl
+oflush
+
+init_m8_schedule
+rc1 = report_m8_pass 0
+if ne rc1 0
+ret int rc1
+end
+c8_p1 = get tot_acc 0
+rc2 = report_m8_pass 1
+if ne rc2 0
+ret int rc2
+end
+c8_p2 = get tot_acc 0
+if ne c8_p1 c8_p2
+ostr s_fail
+odec 250
+ostr s_nl
+oflush
+ret 250
+end
+ostr s_dual
+ostr s_ok
+oflush
+ret 0
+end

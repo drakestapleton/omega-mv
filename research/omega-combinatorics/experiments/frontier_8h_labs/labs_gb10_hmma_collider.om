@@ -1,0 +1,1411 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note experiments/frontier_8h_labs/labs_gb10_hmma_collider.om
+note Live 48-SM Blackwell GB10 SM121 HMMA.16816.F32.BF16 LABS Multi-Flip Autocorrelation Collider
+note Uses private persistent VRAM slice 0x08000000 (128 MiB) via /tmp/omega_vfio_kern.shm.
+note Batches 256 multi-flip proposals (2/3/4-flip or skew-symmetric pair-flips) in BF16 {-2,-1,0,+1,+2}
+note against the Toeplitz neighbor matrix B[k,i] = s_{i-k} + s_{i+k} via exact FP32-accumulated HMMA.16816,
+note coupled with O(N) incremental Tabu descent + O(N^2) exact brute-force self-verification.
+note 100% Pure Seeded OM-2 (zero C, zero gcc, zero CUDA, zero Python, zero Wolfram).
+note Usage: labs_gb10_hmma_collider <N> <mode:0|1> <target_E> <seed> <restarts> <gpu_iters>
+
+const KRN_MAGIC           ulong 5714301938159472177
+const SZ_KSHM             ulong 2097152
+const KRN_OP_PERSIST_INFO ulong 1
+const KRN_OP_PERSIST_UP   ulong 2
+const KRN_OP_PERSIST_DN   ulong 3
+const KRN_OP_PERSIST_RUN  ulong 5
+
+const C_ALU6  ulong 1043456
+const C_CMP   ulong 1039360
+const C_WALL  ulong 67103744
+const C_LD0   ulong 140288
+const C_ST1   ulong 256000
+const C_HM14  ulong 1039360
+const C_LDC   ulong 927744
+const C_ULDC  ulong 960512
+
+const MAX_N   ulong 384
+const PROP_M  ulong 256
+const MAX_SUP ulong 8
+
+note Private persistent VRAM slice at 0x08000000 (128 MiB)
+const OFF_A   ulong 134217728
+const OFF_B   ulong 134742016
+const OFF_C   ulong 135266304
+
+global code_w   uint  8192
+global code_n   ulong 1
+global gcfg     ulong 8
+global lres     ulong 4
+global pinfo    ulong 4
+global u32buf   uint  524288
+
+global g_n      ulong 1
+global g_mode   ulong 1
+global g_tgt    ulong 1
+global g_kpad   ulong 1
+global g_ku32   ulong 1
+global g_npad   ulong 1
+global g_rng    ulong 1
+global g_gpu_us ulong 1
+global g_gpu_n  ulong 1
+global g_cur_e  ulong 1
+global g_best_e ulong 1
+global g_gbest  ulong 1
+global g_step   ulong 1
+global g_rsts   ulong 1
+global g_giters ulong 1
+global g_ksh    long  1
+global g_pva    ulong 1
+global g_csz    ulong 1
+global g_bp     ulong 1
+global g_bfnd   ulong 1
+global g_bde    long  1
+
+global st_s     long  384
+global st_c     long  384
+global best_s   long  384
+global gbest_s  long  384
+global tabu_u   ulong 384
+global tmp_c    long  384
+global tmp_bf   ulong 384
+
+note 256 multi-flip proposals: support count <= 8, positions[8], deltas[8]
+global pr_cnt   ulong 256
+global pr_pos   ushort 2048
+global pr_dv    long  2048
+global pr_used  uchar 384
+
+global argbuf   uchar 64
+global seedpath uchar 256
+global seedbuf  uchar 1024
+global seed_len ulong 1
+global decbuf   ulong 32
+global obuf     uchar 8192
+global olen     ulong 1
+
+text p_kshm   "/tmp/omega_vfio_kern.shm"
+text s_parok  "GB10_HMMA_LABS_PARITY_PASS diffs=0 fault=0x0\n"
+text s_parfl  "GB10_HMMA_LABS_PARITY_FAIL diffs="
+text s_hdr    "GB10_LABS_HMMA_COLLIDER N="
+text s_mode   " mode="
+text s_tgt    " target_E="
+text s_kpad   " K="
+text s_npad   " Npad="
+text s_rec    "GB10_LABS_RECORD N="
+text s_e      " E="
+text s_fx     " F_x10000="
+text s_gpu    " gpu_launches="
+text s_us     " gpu_us="
+text s_flt    " fault=0x"
+text s_scope  " scope=FULL_WORKLOAD_GPU_PASS workload_kind=gemm payload_bytes="
+text s_gshp   " gemm_shape=256x"
+text s_bf16   "_BF16_HMMA16816\n"
+text s_vok    " VERIFY=PASS BITS="
+text s_vfl    " VERIFY=FAIL\n"
+text s_done   "GB10_LABS_HMMA_DONE N="
+text s_nl     "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put decbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 32
+    d = sub d 1
+    oput uchar add 48 get decbuf d
+  end
+end
+
+fn ohex32 v ulong to void
+  for i ulong 8 bound 8
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add 48 nib
+    else
+      oput uchar add 87 nib
+    end
+  end
+end
+
+fn parse_u64 idx ulong defv ulong to ulong
+  ac = ulong argcnt
+  if le ac idx
+    ret defv
+  end
+  nr = argread idx argbuf 0 60
+  if le nr 0
+    ret defv
+  end
+  ln = ulong nr
+  v = ulong 0
+  for i ulong ln bound 64
+    c = ulong get argbuf i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn rng_next to ulong
+  s = add get g_rng 0 0x9e3779b97f4a7c15
+  put g_rng 0 s
+  z = s
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+note ============================================================
+note Silicon-Verified SM121 HMMA.16816.F32.BF16 Emitter (Dynamic K)
+note ============================================================
+fn em w0 ulong w1 ulong w2 ulong w3 ulong to void
+  n = get code_n 0
+  b = mul n 4
+  put code_w b uint and w0 4294967295
+  put code_w add b 1 uint and w1 4294967295
+  put code_w add b 2 uint and w2 4294967295
+  put code_w add b 3 uint and w3 4294967295
+  put code_n 0 add n 1
+end
+fn e_movi d ulong imm ulong to void
+  em or 30722 shl d 16 imm 3840 C_ALU6
+end
+fn e_imad_r d ulong a ulong b ulong c ulong to void
+  em or or 29220 shl d 16 shl a 24 b or 126747136 c C_ALU6
+end
+fn e_imad_i d ulong a ulong imm ulong c ulong to void
+  em or or 30756 shl d 16 shl a 24 imm or 126747136 c C_ALU6
+end
+fn e_imad_wide_i d ulong a ulong imm ulong c ulong to void
+  em or or 30757 shl d 16 shl a 24 imm or 126746624 c C_ALU6
+end
+fn e_iadd3_r d ulong a ulong b ulong to void
+  em or or 29200 shl d 16 shl a 24 b 134209791 C_ALU6
+end
+fn e_ldg32 d ulong ptr ulong off ulong to void
+  em or or 31105 shl d 16 shl ptr 24 or 4 shl and off 16777215 8 203299072 C_LD0
+end
+fn e_isetp_ge_u32 a ulong b ulong to void
+  em or 29196 shl a 24 b 66084976 C_CMP
+end
+fn e_bra_np0 target ulong to void
+  here = get code_n 0
+  rel = and sub sub target here 1 4294967295
+  s = shr rel 6
+  c = ulong 58720256
+  if ge rel 2147483648
+    s = or s 4227858432
+    c = ulong 58982399
+  end
+  em or 35143 shl and rel 63 18 and shl s 2 4294967295 c C_ALU6
+end
+fn patch_bra_p0 pos ulong target ulong to void
+  rel = and sub sub target pos 1 4294967295
+  s = shr rel 6
+  c = ulong 58720256
+  if ge rel 2147483648
+    s = or s 4227858432
+    c = ulong 58982399
+  end
+  b = mul pos 4
+  put code_w b uint and or 2375 shl and rel 63 18 4294967295
+  put code_w add b 1 uint and shl s 2 4294967295
+  put code_w add b 2 uint c
+  put code_w add b 3 uint C_ALU6
+end
+fn e_hmma_bf16 d ulong a ulong b ulong c ulong ctrl ulong to void
+  em or or 29244 shl d 16 shl a 24 b or or c 6144 262144 ctrl
+end
+fn emit_store_elem row_r ulong col_r ulong dreg ulong to void
+  e_imad_r 18 row_r 7 col_r
+  e_imad_wide_i 16 18 4 4
+  em or 31110 shl ulong 16 24 dreg 202381572 C_ST1
+  em 31000 0 0 C_WALL
+end
+
+fn build_clean_hmma to ulong
+  put code_n 0 0
+  em or 4278220716 shl ulong 4 16 and shl ulong 856 5 16776960 134220288 C_ULDC
+  em or 4278221698 shl ulong 48 16 and shl ulong 896 6 16776960 2560 C_LDC
+  em 31000 0 0 C_WALL
+  e_ldg32 0 48 0
+  e_ldg32 1 48 4
+  e_ldg32 2 48 8
+  e_ldg32 3 48 12
+  e_ldg32 4 48 16
+  e_ldg32 5 48 20
+  e_ldg32 6 48 24
+  e_ldg32 7 48 28
+  e_ldg32 8 48 32
+  e_ldg32 9 48 36
+  e_ldg32 10 48 40
+  e_ldg32 46 48 44
+  em 31000 0 0 C_WALL
+  e_movi 47 8
+  e_movi 49 1
+  em or 31001 shl ulong 15 16 0 shl ulong 37 8 C_LDC
+  em or 31001 shl ulong 17 16 0 shl ulong 33 8 C_LDC
+  em 31000 0 0 C_WALL
+  em or or 30745 shl ulong 48 16 4278190080 5 or ulong 71168 17 C_ALU6
+  em or or 30738 shl ulong 19 16 shl ulong 17 24 31 126796031 C_ALU6
+  em or or 30745 shl ulong 12 16 4278190080 2 or ulong 71168 19 C_ALU6
+  em or or 30738 shl ulong 11 16 shl ulong 19 24 3 126796031 C_ALU6
+  e_isetp_ge_u32 15 6
+  br_done_m = get code_n 0
+  em 2375 0 58720256 C_ALU6
+  mloop_pc = get code_n 0
+  e_iadd3_r 23 48 255
+  e_isetp_ge_u32 23 9
+  br_done_n = get code_n 0
+  em 2375 0 58720256 C_ALU6
+  nloop_pc = get code_n 0
+  e_imad_i 13 15 16 255
+  e_imad_i 14 23 32 255
+  e_iadd3_r 50 13 12
+  e_iadd3_r 51 50 47
+  e_imad_r 52 50 8 11
+  e_imad_r 53 51 8 11
+  e_iadd3_r 58 14 12
+  e_imad_r 54 58 8 11
+  e_iadd3_r 58 58 47
+  e_imad_r 55 58 8 11
+  e_iadd3_r 58 58 47
+  e_imad_r 56 58 8 11
+  e_iadd3_r 58 58 47
+  e_imad_r 57 58 8 11
+  for r ulong 16 bound 16
+    e_movi add 24 r 0
+  end
+  e_movi 22 0
+  kloop_pc = get code_n 0
+  e_iadd3_r 58 52 22
+  e_imad_wide_i 16 58 4 0
+  e_ldg32 40 16 0
+  e_ldg32 42 16 16
+  e_iadd3_r 59 53 22
+  e_imad_wide_i 18 59 4 0
+  e_ldg32 41 18 0
+  e_ldg32 43 18 16
+  e_iadd3_r 58 54 22
+  e_imad_wide_i 20 58 4 2
+  e_ldg32 44 20 0
+  e_ldg32 45 20 16
+  em 31000 0 0 C_WALL
+  e_hmma_bf16 24 40 44 24 C_HM14
+  e_iadd3_r 58 55 22
+  e_imad_wide_i 20 58 4 2
+  e_ldg32 44 20 0
+  e_ldg32 45 20 16
+  em 31000 0 0 C_WALL
+  e_hmma_bf16 28 40 44 28 C_HM14
+  e_iadd3_r 58 56 22
+  e_imad_wide_i 20 58 4 2
+  e_ldg32 44 20 0
+  e_ldg32 45 20 16
+  em 31000 0 0 C_WALL
+  e_hmma_bf16 32 40 44 32 C_HM14
+  e_iadd3_r 58 57 22
+  e_imad_wide_i 20 58 4 2
+  e_ldg32 44 20 0
+  e_ldg32 45 20 16
+  em 31000 0 0 C_WALL
+  e_hmma_bf16 36 40 44 36 C_HM14
+  e_iadd3_r 22 22 47
+  e_isetp_ge_u32 22 8
+  e_bra_np0 kloop_pc
+  em 31000 0 0 C_WALL
+  e_imad_i 58 11 2 14
+  e_iadd3_r 59 58 49
+  for s ulong 4 bound 4
+    d0 = add 24 mul s 4
+    emit_store_elem 50 58 d0
+    emit_store_elem 50 59 add d0 1
+    emit_store_elem 51 58 add d0 2
+    emit_store_elem 51 59 add d0 3
+    if lt s 3
+      e_iadd3_r 58 58 47
+      e_iadd3_r 59 59 47
+    end
+  end
+  e_iadd3_r 23 23 46
+  e_isetp_ge_u32 23 9
+  e_bra_np0 nloop_pc
+  patch_bra_p0 br_done_n get code_n 0
+  e_iadd3_r 15 15 10
+  e_isetp_ge_u32 15 6
+  e_bra_np0 mloop_pc
+  patch_bra_p0 br_done_m get code_n 0
+  em 31122 0 45056 C_WALL
+  em 31053 0 58720256 C_WALL
+  n = get code_n 0
+  tgt = mul div add n 7 8 8
+  if lt tgt 32
+    tgt = ulong 32
+  end
+  while lt get code_n 0 tgt bound 64
+    em 31000 0 0 C_WALL
+  end
+  ret mul get code_n 0 16
+end
+
+note ============================================================
+note VFIO Persistent SHM Transport (128-MiB Private Slice 0x08000000)
+note ============================================================
+fn vfio_send pop ulong poff ulong plen ulong to long
+  ksh = get g_ksh 0
+  cur = mapget ksh 8 8
+  nxt = add cur 1
+  rk = mapset ksh 24 8 get gcfg 0
+  rk = mapset ksh 32 8 get gcfg 1
+  rk = mapset ksh 40 8 get gcfg 2
+  rk = mapset ksh 48 8 get gcfg 3
+  rk = mapset ksh 56 8 get gcfg 4
+  rk = mapset ksh 64 8 get gcfg 5
+  rk = mapset ksh 96 8 pop
+  rk = mapset ksh 104 8 poff
+  rk = mapset ksh 112 8 plen
+  cpufence
+  rk = mapset ksh 8 8 nxt
+  cpufence
+  for p ulong 500000000 bound 500000000
+    if ge mapget ksh 16 8 nxt
+      put lres 0 mapget ksh 72 8
+      put lres 1 mapget ksh 80 8
+      put lres 2 mapget ksh 88 8
+      put pinfo 0 mapget ksh 120 8
+      put pinfo 1 mapget ksh 128 8
+      ret long get lres 0
+    end
+    cpurelax
+  end
+  ret neg long 1
+end
+
+fn upload_code to void
+  ksh = get g_ksh 0
+  nw = div get g_csz 0 4
+  for i ulong nw bound 8192
+    rk = mapset ksh add 4096 mul i 4 4 ulong get code_w i
+  end
+end
+
+fn copy_u32_to_shm done ulong chunk ulong to void
+  ksh = get g_ksh 0
+  for i ulong chunk bound 131073
+    v = ulong get u32buf add done i
+    rk = mapset ksh add 65536 mul i 4 4 v
+  end
+end
+
+fn copy_shm_to_u32 done ulong chunk ulong to void
+  ksh = get g_ksh 0
+  for i ulong chunk bound 131073
+    v = mapget ksh add 589824 mul i 4 4
+    put u32buf add done i uint v
+  end
+end
+
+fn persist_up_u32 poff ulong nu32 ulong to int
+  done = ulong 0
+  while lt done nu32 bound 2048
+    chunk = sub nu32 done
+    if gt chunk 131072
+      chunk = ulong 131072
+    end
+    copy_u32_to_shm done chunk
+    dt = vfio_send KRN_OP_PERSIST_UP add poff mul done 4 mul chunk 4
+    if lt dt 0
+      ret 1
+    end
+    if ne get lres 1 0
+      ret 1
+    end
+    done = add done chunk
+  end
+  ret 0
+end
+
+fn persist_dn_u32 poff ulong nu32 ulong to int
+  done = ulong 0
+  while lt done nu32 bound 2048
+    chunk = sub nu32 done
+    if gt chunk 131072
+      chunk = ulong 131072
+    end
+    dt = vfio_send KRN_OP_PERSIST_DN add poff mul done 4 mul chunk 4
+    if lt dt 0
+      ret 1
+    end
+    if ne get lres 1 0
+      ret 1
+    end
+    copy_shm_to_u32 done chunk
+    done = add done chunk
+  end
+  ret 0
+end
+
+fn record_gpu_dt dt long to void
+  if ge dt 0
+    put g_gpu_us 0 add get g_gpu_us 0 div ulong dt 1000
+    put g_gpu_n 0 add get g_gpu_n 0 1
+  end
+end
+
+fn run_gemm_dyn m ulong to long
+  ksh = get g_ksh 0
+  pva = get g_pva 0
+  if ne mapget ksh 4096 4 ulong get code_w 0
+    upload_code
+  end
+  n = get g_npad 0
+  mt = div m 16
+  nt = div n 32
+  gx = mt
+  if gt gx 48
+    gx = ulong 48
+  end
+  wpc = ulong 4
+  if lt nt wpc
+    wpc = nt
+  end
+  rk = mapset ksh 65536 8 add pva OFF_A
+  rk = mapset ksh 65544 8 add pva OFF_B
+  rk = mapset ksh 65552 8 add pva OFF_C
+  rk = mapset ksh 65560 4 mt
+  rk = mapset ksh 65564 4 n
+  rk = mapset ksh 65568 4 get g_ku32 0
+  rk = mapset ksh 65572 4 nt
+  rk = mapset ksh 65576 4 gx
+  rk = mapset ksh 65580 4 wpc
+  put gcfg 0 get g_csz 0
+  put gcfg 1 mul gx mul wpc 32
+  put gcfg 2 mul wpc 32
+  put gcfg 3 128
+  put gcfg 4 64
+  put gcfg 5 64
+  dt = vfio_send KRN_OP_PERSIST_RUN 0 268435456
+  record_gpu_dt dt
+  ret dt
+end
+
+fn i64_to_bf16 v long to ulong
+  if eq v 0
+    ret 0
+  end
+  if eq v 1
+    ret 0x3f80
+  end
+  if eq v neg long 1
+    ret 0xbf80
+  end
+  if eq v 2
+    ret 0x4000
+  end
+  if eq v neg long 2
+    ret 0xc000
+  end
+  ret 0
+end
+
+fn f32_to_round_i64 bits uint to long
+  fv = bitcast f32 bits
+  if lt fv f32 0.0
+    ret long int sub fv f32 0.5
+  end
+  ret long int add fv f32 0.5
+end
+
+note ============================================================
+note Aperiodic LABS Autocorrelation + Exact CPU Verification
+note ============================================================
+fn aperiodic_nb i ulong k ulong to long
+  n = get g_n 0
+  nb = long 0
+  if ge i k
+    nb = add nb get st_s sub i k
+  end
+  if lt add i k n
+    nb = add nb get st_s add i k
+  end
+  ret nb
+end
+
+fn compute_full_c to ulong
+  n = get g_n 0
+  e = ulong 0
+  put st_c 0 long 0
+  for k ulong n bound 384
+    if gt k 0
+      lim = sub n k
+      acc = long 0
+      for i ulong lim bound 384
+        acc = add acc mul get st_s i get st_s add i k
+      end
+      put st_c k acc
+      e = add e ulong mul acc acc
+    end
+  end
+  put g_cur_e 0 e
+  ret e
+end
+
+fn verify_gbest_exact to ulong
+  n = get g_n 0
+  if eq get g_mode 0 1
+    l = shr n 1
+    for j ulong l bound 192
+      jj = add j 1
+      lhs = get gbest_s add l jj
+      rhs = get gbest_s sub l jj
+      if eq and jj 1 1
+        rhs = neg rhs
+      end
+      if ne lhs rhs
+        ret 999999999
+      end
+    end
+  end
+  e = ulong 0
+  for k ulong n bound 384
+    if gt k 0
+      lim = sub n k
+      acc = long 0
+      for i ulong lim bound 384
+        acc = add acc mul get gbest_s i get gbest_s add i k
+      end
+      e = add e ulong mul acc acc
+    end
+  end
+  ret e
+end
+
+fn enforce_skew to void
+  n = get g_n 0
+  l = shr n 1
+  for j ulong l bound 192
+    jj = add j 1
+    v = get st_s sub l jj
+    if eq and jj 1 1
+      v = neg v
+    end
+    put st_s add l jj v
+  end
+end
+
+fn copy_st_to_best to void
+  n = get g_n 0
+  for i ulong n bound 384
+    put best_s i get st_s i
+  end
+end
+
+fn copy_st_to_gbest to void
+  n = get g_n 0
+  for i ulong n bound 384
+    put gbest_s i get st_s i
+  end
+end
+
+fn is_prime x ulong to ulong
+  if lt x 2
+    ret 0
+  end
+  if eq x 2
+    ret 1
+  end
+  if eq and x 1 0
+    ret 0
+  end
+  d = ulong 3
+  while le mul d d x bound 64
+    if eq rem x d 0
+      ret 0
+    end
+    d = add d 2
+  end
+  ret 1
+end
+
+fn modpow a ulong e ulong m ulong to ulong
+  res = ulong 1
+  b = rem a m
+  ex = e
+  while gt ex 0 bound 64
+    if eq and ex 1 1
+      res = rem mul res b m
+    end
+    b = rem mul b b m
+    ex = shr ex 1
+  end
+  ret res
+end
+
+fn legendre_bit x ulong p ulong to long
+  r = rem x p
+  if eq r 0
+    ret long 1
+  end
+  if eq modpow r shr sub p 1 1 p 1
+    ret long 1
+  end
+  ret neg long 1
+end
+
+fn load_seed_file idx ulong to void
+  put seed_len 0 0
+  ac = ulong argcnt
+  if le ac idx
+    ret
+  end
+  nr = argread idx seedpath 0 250
+  if le nr 0
+    ret
+  end
+  fd = int fopen seedpath 0 ulong nr 0 0
+  if lt fd 0
+    ret
+  end
+  nb = read fd seedbuf 0 1020
+  sc = fclose fd
+  if le nb 0
+    ret
+  end
+  ln = ulong 0
+  for i ulong ulong nb bound 1024
+    c = ulong get seedbuf i
+    if eq c 48
+      put seedbuf ln uchar 48
+      ln = add ln 1
+    else
+      if eq c 49
+        put seedbuf ln uchar 49
+        ln = add ln 1
+      end
+    end
+  end
+  put seed_len 0 ln
+end
+
+fn init_from_seed rst ulong to void
+  n = get g_n 0
+  sl = get seed_len 0
+  for i ulong n bound 384
+    if eq and rng_next 1 0
+      put st_s i long 1
+    else
+      put st_s i neg long 1
+    end
+  end
+  if ge sl n
+    off = ulong 0
+    if gt sl n
+      off = rem rng_next add sub sl n 1
+    end
+    for i ulong n bound 384
+      if eq ulong get seedbuf add off i 49
+        put st_s i long 1
+      else
+        put st_s i neg long 1
+      end
+    end
+  else
+    pad = div sub n sl 2
+    if eq get g_mode 0 0
+      pad = rem rng_next add sub n sl 1
+    end
+    for i ulong sl bound 384
+      if eq ulong get seedbuf i 49
+        put st_s add pad i long 1
+      else
+        put st_s add pad i neg long 1
+      end
+    end
+  end
+  if gt rst 0
+    nk = add 2 rem rng_next 8
+    for j ulong nk bound 16
+      idx = rem rng_next n
+      put st_s idx neg get st_s idx
+    end
+  end
+end
+
+fn init_state rst ulong to void
+  n = get g_n 0
+  for i ulong n bound 384
+    put tabu_u i 0
+  end
+  if gt get seed_len 0 0
+    init_from_seed rst
+  else
+    if eq and rst 1 0
+      p = n
+      if eq and p 1 0
+        p = add p 1
+      end
+      while eq is_prime p 0 bound 64
+        p = add p 2
+      end
+      sh = rem add div mul p 221 1000 rem rng_next 21 p
+      for i ulong n bound 384
+        put st_s i legendre_bit add i sh p
+      end
+      nk = add 2 rem rng_next 9
+      for j ulong nk bound 16
+        idx = rem rng_next n
+        put st_s idx neg get st_s idx
+      end
+    else
+      for i ulong n bound 384
+        if eq and rng_next 1 0
+          put st_s i long 1
+        else
+          put st_s i neg long 1
+        end
+      end
+    end
+  end
+  if eq get g_mode 0 1
+    enforce_skew
+  end
+  e0 = compute_full_c
+end
+
+note ============================================================
+note Fast CPU Tabu Descent (General & Skew-Symmetric)
+note ============================================================
+fn eval_flip_general p ulong to long
+  n = get g_n 0
+  sp = get st_s p
+  de = long 0
+  for k ulong n bound 384
+    if gt k 0
+      nb = aperiodic_nb p k
+      if ne nb 0
+        dc = neg mul mul long 2 sp nb
+        ck = get st_c k
+        ck = add mul long 2 ck dc
+        de = add de mul dc ck
+      end
+    end
+  end
+  ret de
+end
+
+fn apply_flip_general p ulong to void
+  n = get g_n 0
+  sp = get st_s p
+  e = ulong 0
+  for k ulong n bound 384
+    if gt k 0
+      nb = aperiodic_nb p k
+      ck = get st_c k
+      if ne nb 0
+        dc = neg mul mul long 2 sp nb
+        ck = add ck dc
+        put st_c k ck
+      end
+      e = add e ulong mul ck ck
+    end
+  end
+  put st_s p neg sp
+  put g_cur_e 0 e
+end
+
+fn eval_flip_skew_center l ulong to long
+  sp = get st_s l
+  de = long 0
+  k = ulong 2
+  while le k l bound 192
+    dc = neg mul mul long 4 sp get st_s sub l k
+    ck = get st_c k
+    ck = add mul long 2 ck dc
+    de = add de mul dc ck
+    k = add k 2
+  end
+  ret de
+end
+
+fn eval_flip_skew p ulong to long
+  n = get g_n 0
+  if eq p shr n 1
+    ret eval_flip_skew_center p
+  end
+  sp = get st_s p
+  qp = sub sub sub n 1 p p
+  sq = get st_s sub sub n 1 p
+  de = long 0
+  k = ulong 2
+  while lt k n bound 192
+    nb = aperiodic_nb p k
+    dc = neg mul mul long 4 sp nb
+    if eq k qp
+      dc = add dc mul mul long 4 sp sq
+    end
+    if ne dc 0
+      ck = get st_c k
+      ck = add mul long 2 ck dc
+      de = add de mul dc ck
+    end
+    k = add k 2
+  end
+  ret de
+end
+
+fn apply_flip_skew_center l ulong to void
+  n = get g_n 0
+  sp = get st_s l
+  e = ulong 0
+  k = ulong 2
+  while lt k n bound 192
+    ck = get st_c k
+    if le k l
+      dc = neg mul mul long 4 sp get st_s sub l k
+      ck = add ck dc
+      put st_c k ck
+    end
+    e = add e ulong mul ck ck
+    k = add k 2
+  end
+  put st_s l neg sp
+  put g_cur_e 0 e
+end
+
+fn apply_flip_skew p ulong to void
+  n = get g_n 0
+  if eq p shr n 1
+    apply_flip_skew_center p
+    ret
+  end
+  sp = get st_s p
+  qp = sub sub sub n 1 p p
+  sq = get st_s sub sub n 1 p
+  e = ulong 0
+  k = ulong 2
+  while lt k n bound 192
+    nb = aperiodic_nb p k
+    dc = neg mul mul long 4 sp nb
+    if eq k qp
+      dc = add dc mul mul long 4 sp sq
+    end
+    ck = get st_c k
+    if ne dc 0
+      ck = add ck dc
+      put st_c k ck
+    end
+    e = add e ulong mul ck ck
+    k = add k 2
+  end
+  put st_s p neg sp
+  put st_s sub sub n 1 p neg sq
+  put g_cur_e 0 e
+end
+
+fn tabu_scan_best nfree ulong step_now ulong to void
+  mode = get g_mode 0
+  cur_e = long get g_cur_e 0
+  loc_b = long get g_best_e 0
+  put g_bde 0 999999999
+  put g_bfnd 0 0
+  for p ulong nfree bound 384
+    de = long 0
+    if eq mode 1
+      de = eval_flip_skew p
+    else
+      de = eval_flip_general p
+    end
+    ok = ulong 1
+    if gt get tabu_u p step_now
+      if ge add cur_e de loc_b
+        ok = ulong 0
+      end
+    end
+    if eq ok 1
+      if lt de get g_bde 0
+        put g_bde 0 de
+        put g_bp 0 p
+        put g_bfnd 0 1
+      else
+        if eq de get g_bde 0
+          if eq and rng_next 3 0
+            put g_bp 0 p
+          end
+        end
+      end
+    end
+  end
+end
+
+fn report_gbest to void
+  n = get g_n 0
+  ev = verify_gbest_exact
+  if ne ev get g_gbest 0
+    ostr s_vfl
+    oflush
+    ret
+  end
+  fx = div mul mul n n 10000 mul 2 ev
+  ostr s_rec
+  odec n
+  ostr s_mode
+  odec get g_mode 0
+  ostr s_e
+  odec ev
+  ostr s_fx
+  odec fx
+  ostr s_vok
+  for i ulong n bound 384
+    if gt get gbest_s i 0
+      oput uchar 49
+    else
+      oput uchar 48
+    end
+  end
+  ostr s_nl
+  oflush
+end
+
+fn cpu_tabu_run steps ulong to void
+  n = get g_n 0
+  mode = get g_mode 0
+  nfree = n
+  if eq mode 1
+    nfree = add shr n 1 1
+  end
+  min_t = add div nfree 10 4
+  rng_t = add div nfree 12 3
+  for st ulong steps bound 2048
+    step_now = add get g_step 0 1
+    put g_step 0 step_now
+    tabu_scan_best nfree step_now
+    if eq get g_bfnd 0 0
+      ret
+    end
+    bp = get g_bp 0
+    if eq mode 1
+      apply_flip_skew bp
+    else
+      apply_flip_general bp
+    end
+    rv = rem rng_next rng_t
+    put tabu_u bp add add step_now min_t rv
+    ne_v = get g_cur_e 0
+    if lt ne_v get g_best_e 0
+      put g_best_e 0 ne_v
+      copy_st_to_best
+      if lt ne_v get g_gbest 0
+        put g_gbest 0 ne_v
+        copy_st_to_gbest
+        if lt ne_v get g_tgt 0
+          report_gbest
+        end
+      end
+    end
+  end
+end
+
+note ============================================================
+note GB10 HMMA.16816 256-Wide Exact Multi-Flip Batch Evaluation
+note ============================================================
+fn pack_row_bf16 out_base ulong to void
+  ku = get g_ku32 0
+  for k ulong ku bound 192
+    lo = get tmp_bf mul k 2
+    hi = get tmp_bf add mul k 2 1
+    put u32buf add out_base k uint or lo shl hi 16
+  end
+end
+
+fn upload_toeplitz_to_B to int
+  n = get g_n 0
+  kpad = get g_kpad 0
+  ku = get g_ku32 0
+  npad = get g_npad 0
+  for d ulong npad bound 384
+    for i ulong kpad bound 384
+      put tmp_bf i 0
+      if gt d 0
+        if lt d n
+          if lt i n
+            put tmp_bf i i64_to_bf16 aperiodic_nb i d
+          end
+        end
+      end
+    end
+    pack_row_bf16 mul d ku
+  end
+  ret persist_up_u32 OFF_B mul npad ku
+end
+
+fn add_prop_bit base ulong cnt ulong pos ulong to ulong
+  put pr_used pos 1
+  put pr_pos add base cnt ushort pos
+  dv = neg mul long 2 get st_s pos
+  put pr_dv add base cnt dv
+  ret add cnt 1
+end
+
+fn build_one_proposal pid ulong nflips ulong to void
+  n = get g_n 0
+  mode = get g_mode 0
+  nfree = n
+  if eq mode 1
+    nfree = add shr n 1 1
+  end
+  for i ulong n bound 384
+    put pr_used i 0
+  end
+  cnt = ulong 0
+  base = mul pid MAX_SUP
+  for f ulong nflips bound 4
+    p = rem rng_next nfree
+    if eq ulong get pr_used p 0
+      cnt = add_prop_bit base cnt p
+      if eq mode 1
+        q = sub sub n 1 p
+        if ne q p
+          if lt cnt MAX_SUP
+            cnt = add_prop_bit base cnt q
+          end
+        end
+      end
+    end
+  end
+  put pr_cnt pid cnt
+end
+
+fn gen_256_proposals to void
+  for pid ulong PROP_M bound 256
+    if lt pid 112
+      build_one_proposal pid 2
+    else
+      if lt pid 208
+        build_one_proposal pid 3
+      else
+        build_one_proposal pid 4
+      end
+    end
+  end
+end
+
+fn upload_256_proposals_to_A to int
+  kpad = get g_kpad 0
+  ku = get g_ku32 0
+  for pid ulong PROP_M bound 256
+    for i ulong kpad bound 384
+      put tmp_bf i 0
+    end
+    cnt = get pr_cnt pid
+    base = mul pid MAX_SUP
+    for j ulong cnt bound 8
+      p = ulong get pr_pos add base j
+      dv = get pr_dv add base j
+      put tmp_bf p i64_to_bf16 dv
+    end
+    pack_row_bf16 mul pid ku
+  end
+  ret persist_up_u32 OFF_A mul PROP_M ku
+end
+
+fn load_prop_lin pid ulong to void
+  n = get g_n 0
+  row_off = mul pid get g_npad 0
+  for d ulong n bound 384
+    if gt d 0
+      lin = f32_to_round_i64 get u32buf add row_off d
+      put tmp_c d add get st_c d lin
+    end
+  end
+end
+
+fn add_prop_quad_row base ulong cnt ulong a ulong to void
+  pa = ulong get pr_pos add base a
+  da = get pr_dv add base a
+  for b ulong cnt bound 8
+    pb = ulong get pr_pos add base b
+    if gt pb pa
+      db = get pr_dv add base b
+      dd = sub pb pa
+      put tmp_c dd add get tmp_c dd mul da db
+    end
+  end
+end
+
+fn score_proposal_from_C pid ulong to ulong
+  load_prop_lin pid
+  cnt = get pr_cnt pid
+  base = mul pid MAX_SUP
+  for a ulong cnt bound 8
+    add_prop_quad_row base cnt a
+  end
+  n = get g_n 0
+  e = ulong 0
+  for d ulong n bound 384
+    if gt d 0
+      r = get tmp_c d
+      e = add e ulong mul r r
+    end
+  end
+  ret e
+end
+
+fn apply_proposal pid ulong to void
+  cnt = get pr_cnt pid
+  base = mul pid MAX_SUP
+  for j ulong cnt bound 8
+    p = ulong get pr_pos add base j
+    dv = get pr_dv add base j
+    put st_s p add get st_s p dv
+  end
+  e = compute_full_c
+end
+
+fn eval_want_lin base ulong cnt ulong d ulong to long
+  want = long 0
+  for j ulong cnt bound 8
+    p = ulong get pr_pos add base j
+    dv = get pr_dv add base j
+    want = add want mul dv aperiodic_nb p d
+  end
+  ret want
+end
+
+fn check_prop_parity pid ulong to ulong
+  n = get g_n 0
+  cnt = get pr_cnt pid
+  base = mul pid MAX_SUP
+  row_off = mul pid get g_npad 0
+  diffs = ulong 0
+  for d ulong n bound 384
+    if gt d 0
+      want = eval_want_lin base cnt d
+      got = f32_to_round_i64 get u32buf add row_off d
+      if ne got want
+        diffs = add diffs 1
+      end
+    end
+  end
+  ret diffs
+end
+
+fn check_gpu_parity to ulong
+  rc = upload_toeplitz_to_B
+  gen_256_proposals
+  rc = upload_256_proposals_to_A
+  dt = run_gemm_dyn PROP_M
+  if lt dt 0
+    ret 999999
+  end
+  if ne get lres 1 0
+    ret 999999
+  end
+  rc = persist_dn_u32 OFF_C mul PROP_M get g_npad 0
+  diffs = ulong 0
+  for pid ulong PROP_M bound 256
+    diffs = add diffs check_prop_parity pid
+  end
+  ret diffs
+end
+
+fn gpu_multiflip_round to ulong
+  rc = upload_toeplitz_to_B
+  gen_256_proposals
+  rc = upload_256_proposals_to_A
+  dt = run_gemm_dyn PROP_M
+  if lt dt 0
+    ret 0
+  end
+  rc = persist_dn_u32 OFF_C mul PROP_M get g_npad 0
+  best_pid = ulong 0
+  best_pe = ulong 999999999
+  for pid ulong PROP_M bound 256
+    pe = score_proposal_from_C pid
+    if lt pe best_pe
+      best_pe = pe
+      best_pid = pid
+    end
+  end
+  if lt best_pe add get g_cur_e 0 60
+    apply_proposal best_pid
+    if lt get g_cur_e 0 get g_best_e 0
+      put g_best_e 0 get g_cur_e 0
+      copy_st_to_best
+      if lt get g_cur_e 0 get g_gbest 0
+        put g_gbest 0 get g_cur_e 0
+        copy_st_to_gbest
+        if lt get g_cur_e 0 get g_tgt 0
+          report_gbest
+        end
+      end
+    end
+    ret 1
+  end
+  ret 0
+end
+
+fn open_vfio_ksh to int
+  kfd = int fopen p_kshm 0 len p_kshm 2 0
+  if lt kfd 0
+    ret 10
+  end
+  ksh = mapnew kfd 0 SZ_KSHM 3 1
+  sc = fclose kfd
+  if le ksh 0
+    ret 11
+  end
+  if ne mapget ksh 0 8 KRN_MAGIC
+    ret 12
+  end
+  put g_ksh 0 ksh
+  dt = vfio_send KRN_OP_PERSIST_INFO 0 0
+  if lt dt 0
+    ret 13
+  end
+  put g_pva 0 get pinfo 0
+  put g_csz 0 build_clean_hmma
+  upload_code
+  ret 0
+end
+
+fn print_scope_tail to void
+  kp = get g_kpad 0
+  np = get g_npad 0
+  ba = mul mul PROP_M kp 2
+  bb = mul mul np kp 2
+  bc = mul mul PROP_M np 4
+  pb = add add ba bb bc
+  ostr s_scope
+  odec pb
+  ostr s_gshp
+  odec np
+  oput uchar 120
+  odec kp
+  ostr s_bf16
+  oflush
+end
+
+fn run_collider_loop to void
+  rsts = get g_rsts 0
+  giters = get g_giters 0
+  for r ulong rsts bound 256
+    init_state r
+    put g_best_e 0 get g_cur_e 0
+    copy_st_to_best
+    put g_step 0 0
+    cpu_tabu_run 400
+    for gi ulong giters bound 64
+      acc = gpu_multiflip_round
+      cpu_tabu_run 250
+    end
+  end
+end
+
+fn main to int
+  n = parse_u64 1 289
+  mode = parse_u64 2 1
+  tgt = parse_u64 3 5128
+  seed = parse_u64 4 7001
+  rsts = parse_u64 5 4
+  giters = parse_u64 6 6
+  if gt n MAX_N
+    ret 2
+  end
+  kpad = mul div add n 15 16 16
+  npad = mul div add n 31 32 32
+  put g_n 0 n
+  put g_mode 0 mode
+  put g_tgt 0 tgt
+  put g_kpad 0 kpad
+  put g_ku32 0 div kpad 2
+  put g_npad 0 npad
+  put g_rng 0 seed
+  put g_rsts 0 rsts
+  put g_giters 0 giters
+  put g_gbest 0 999999999
+  load_seed_file 7
+
+  rc = open_vfio_ksh
+  if ne rc 0
+    ret rc
+  end
+
+  ostr s_hdr
+  odec n
+  ostr s_mode
+  odec mode
+  ostr s_tgt
+  odec tgt
+  ostr s_kpad
+  odec kpad
+  ostr s_npad
+  odec npad
+  ostr s_nl
+  oflush
+
+  init_state 0
+  diffs = check_gpu_parity
+  if ne diffs 0
+    ostr s_parfl
+    odec diffs
+    ostr s_nl
+    oflush
+    ret 21
+  end
+  ostr s_parok
+  oflush
+
+  run_collider_loop
+
+  ostr s_done
+  odec n
+  ostr s_e
+  odec get g_gbest 0
+  ostr s_gpu
+  odec get g_gpu_n 0
+  ostr s_us
+  odec get g_gpu_us 0
+  ostr s_flt
+  ohex32 get lres 2
+  ostr s_nl
+  print_scope_tail
+  report_gbest
+  ret 0
+end

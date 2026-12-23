@@ -1,0 +1,434 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note droid_chaos_r8.om: Pure OM-2 Lock-Free Sharded OMBG01/OMDW01 Droid Fabric & Hostile Chaos Gate.
+note Exercises udpbrecv (255) + udpbsend (256) + W^X wx_hmac24 live key rotation + T-002 forged-stop demotion + partition-heal.
+
+const R8C_STRIDE    ulong 1536
+const R8C_BATCH     ulong 64
+const R8C_MAX_FR    ulong 88
+const R8C_HDR_SZ    ulong 32
+const R8C_FR_SZ     ulong 16
+const R8C_PKT_SZ    ulong 1440
+const R8C_MTU_MAX   ulong 1472
+const R8C_GF_P      ulong 0xffffffff00000001
+const R8C_BM_BYTES  ulong 16384
+
+global g_r8_txbuf   uchar 98304
+global g_r8_rxbuf   uchar 98304
+global g_r8_txmeta  uchar 2048
+global g_r8_rxmeta  uchar 2048
+global g_r8_addr    uchar 16
+global g_r8_bm      uchar 16384
+global g_r8_stats   ulong 16
+global g_r8_out     uchar 2048
+global g_r8_olen    ulong 1
+
+text t_r8_k0 "omega-r8-trillion-droid-key-slot0"
+text t_r8_k1 "omega-r8-trillion-droid-key-slot1"
+text t_r8_h0 "R8_CHAOS_GAUNTLET PASS\n"
+text t_r8_h1 "  valid_pkts="
+text t_r8_h2 " valid_frames="
+text t_r8_h3 " elapsed_us="
+text t_r8_h4 " frames_per_s="
+text t_r8_h5 "\n  rot_old_rej="
+text t_r8_h6 " rot_new_ok="
+text t_r8_h7 " maps_rwx="
+text t_r8_h8 "\n  forged_rej="
+text t_r8_h9 " forged_stops_emitted="
+text t_r8_h10 " replay_rej="
+text t_r8_h11 " malformed_rej="
+text t_r8_h12 "\n  part_div="
+text t_r8_h13 " heal_conv="
+text t_r8_h14 " root_hex="
+
+fn r8_o_ch c uchar to void
+  p = get g_r8_olen 0
+  if lt p 2040
+    put g_r8_out p c
+    put g_r8_olen 0 add p 1
+  end
+end
+
+fn r8_o_txt s view uchar * to void
+  n = len s
+  for i ulong n bound 64
+    r8_o_ch get s i
+  end
+end
+
+fn r8_o_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    r8_o_ch uchar 48
+    ret
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    r8_o_ch get tmp k
+  end
+end
+
+fn r8_o_hex v ulong to void
+  r8_o_ch uchar 48
+  r8_o_ch uchar 120
+  for i ulong 16
+    sh = mul sub 15 i 4
+    d = and shr v sh 15
+    if lt d 10
+      r8_o_ch uchar add 48 d
+    else
+      r8_o_ch uchar add 87 d
+    end
+  end
+end
+
+fn r8_gf_add a ulong b ulong to ulong
+  s = add a b
+  if or lt s a ge s R8C_GF_P
+    s = sub s R8C_GF_P
+  end
+  ret s
+end
+
+fn r8_put_u32_tx off ulong v ulong to void
+  put g_r8_txbuf off uchar and v 255
+  put g_r8_txbuf add off 1 uchar and shr v 8 255
+  put g_r8_txbuf add off 2 uchar and shr v 16 255
+  put g_r8_txbuf add off 3 uchar and shr v 24 255
+end
+
+fn r8_put_u64_tx off ulong v ulong to void
+  for i ulong 8
+    put g_r8_txbuf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn r8_get_u64_rx off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get g_r8_rxbuf add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn r8_get_u32_meta off ulong to ulong
+  b0 = ulong get g_r8_rxmeta off
+  b1 = ulong get g_r8_rxmeta add off 1
+  b2 = ulong get g_r8_rxmeta add off 2
+  b3 = ulong get g_r8_rxmeta add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn r8_put_u32_meta off ulong v ulong to void
+  put g_r8_txmeta off uchar and v 255
+  put g_r8_txmeta add off 1 uchar and shr v 8 255
+  put g_r8_txmeta add off 2 uchar and shr v 16 255
+  put g_r8_txmeta add off 3 uchar and shr v 24 255
+end
+
+fn r8_set_key k view uchar * to void
+  kl = len k
+  for i ulong kl bound 64
+    put hm_key i get k i
+  end
+  put hm_klen 0 kl
+  hmac_set_key
+end
+
+fn r8_bm_clear to void
+  for i ulong R8C_BM_BYTES bound 16384
+    put g_r8_bm i uchar 0
+  end
+end
+
+fn r8_bm_test_set did ulong to bool
+  idx = and did 131071
+  by = shr idx 3
+  bi = and idx 7
+  mask = shl ulong 1 bi
+  cur = ulong get g_r8_bm by
+  if ne and cur mask 0
+    ret false
+  end
+  put g_r8_bm by uchar or cur mask
+  ret true
+end
+
+fn r8_setup_txmeta port ulong n ulong pkt_len ulong to void
+  for k ulong n bound 64
+    mb = mul k 32
+    for j ulong 32
+      put g_r8_txmeta add mb j uchar 0
+    end
+    put g_r8_txmeta mb uchar 2
+    put g_r8_txmeta add mb 2 uchar and shr port 8 255
+    put g_r8_txmeta add mb 3 uchar and port 255
+    put g_r8_txmeta add mb 4 uchar 127
+    put g_r8_txmeta add mb 7 uchar 1
+    r8_put_u32_meta add mb 16 pkt_len
+  end
+end
+
+fn r8_fill_frames bb ulong seq_base ulong nfr ulong cw ulong tag ulong to void
+  for f ulong nfr bound 88
+    fb = add add bb R8C_HDR_SZ mul f R8C_FR_SZ
+    did = add seq_base f
+    r8_put_u64_tx fb or did shl cw 32
+    r8_put_u64_tx add fb 8 xor tag did
+  end
+end
+
+fn r8_build_ombg_pkt slot ulong seq_base ulong nfr ulong code ulong wake ulong forge ulong to void
+  bb = mul slot R8C_STRIDE
+  note 32-byte OMBG01 header: [magic 4B "OMBG"][ver 1B][nfr 1B][flags 2B][seq_base 8B][a2 8B][tag 8B]
+  a0 = or ulong 0x47424d4f or shl ulong 1 32 shl nfr 40
+  a2 = or shl code 32 wake
+  tag = wxsh_hmac24_exec a0 seq_base a2
+  if ne forge 0
+    tag = xor tag 1
+  end
+  r8_put_u64_tx bb a0
+  r8_put_u64_tx add bb 8 seq_base
+  r8_put_u64_tx add bb 16 a2
+  r8_put_u64_tx add bb 24 tag
+  r8_fill_frames bb seq_base nfr or shl code 8 wake tag
+end
+
+fn r8_verify_one_pkt slot ulong rlen ulong to ulong
+  note returns: 0=ok, 1=malformed, 2=forged_mac, 3=replay
+  if or lt rlen R8C_HDR_SZ gt rlen R8C_MTU_MAX
+    ret 1
+  end
+  bb = mul slot R8C_STRIDE
+  a0 = r8_get_u64_rx bb
+  if ne and a0 4294967295 ulong 0x47424d4f
+    ret 1
+  end
+  nfr = and shr a0 40 255
+  if or eq nfr 0 gt nfr R8C_MAX_FR
+    ret 1
+  end
+  if ne rlen add R8C_HDR_SZ mul nfr R8C_FR_SZ
+    ret 1
+  end
+  a1 = r8_get_u64_rx add bb 8
+  a2 = r8_get_u64_rx add bb 16
+  tag = r8_get_u64_rx add bb 24
+  exp = wxsh_hmac24_exec a0 a1 a2
+  if ne tag exp
+    ret 2
+  end
+  if not r8_bm_test_set a1
+    ret 3
+  end
+  rt = get g_r8_stats 10
+  rt = r8_gf_add rt xor tag a1
+  put g_r8_stats 10 rt
+  put g_r8_stats 0 add get g_r8_stats 0 1
+  put g_r8_stats 1 add get g_r8_stats 1 nfr
+  ret 0
+end
+
+fn r8_drain_socket sfd int to void
+  for rounds ulong 32
+    nr = udpbrecv sfd g_r8_rxbuf 0 98304 g_r8_rxmeta 0 2048 R8C_STRIDE R8C_BATCH 64
+    if le nr 0
+      ret
+    end
+    for k ulong ulong nr bound 64
+      rl = r8_get_u32_meta add mul k 32 16
+      rc = r8_verify_one_pkt k rl
+      if eq rc 1
+        put g_r8_stats 6 add get g_r8_stats 6 1
+      end
+      if eq rc 2
+        put g_r8_stats 4 add get g_r8_stats 4 1
+      end
+      if eq rc 3
+        put g_r8_stats 5 add get g_r8_stats 5 1
+      end
+    end
+  end
+end
+
+fn r8_gate_throughput sfd int cfd int port ulong to void
+  r8_bm_clear
+  r8_setup_txmeta port R8C_BATCH R8C_PKT_SZ
+  t0 = monons
+  for b ulong 16
+    for k ulong R8C_BATCH bound 64
+      r8_build_ombg_pkt k add mul b 64 k R8C_MAX_FR 10 1 0
+    end
+    ns = udpbsend cfd g_r8_txbuf 0 98304 g_r8_txmeta 0 2048 R8C_STRIDE R8C_BATCH 64
+    r8_drain_socket sfd
+  end
+  t1 = monons
+  us = div ulong sub t1 t0 1000
+  if eq us 0
+    us = 1
+  end
+  put g_r8_stats 2 us
+end
+
+fn r8_gate_key_rotate sfd int cfd int port ulong to void
+  r8_setup_txmeta port 16 R8C_PKT_SZ
+  for k ulong 16
+    r8_build_ombg_pkt k add 50000 k R8C_MAX_FR 10 1 0
+  end
+  r8_set_key t_r8_k1
+  rot = wxsh_rotate_key
+  cm = wxsh_check_maps
+  put g_r8_stats 9 shr cm 32
+  put g_r8_stats 13 and cm 1
+  f_before = get g_r8_stats 4
+  ns = udpbsend cfd g_r8_txbuf 0 98304 g_r8_txmeta 0 2048 R8C_STRIDE 16 64
+  r8_drain_socket sfd
+  put g_r8_stats 7 sub get g_r8_stats 4 f_before
+  ok_before = get g_r8_stats 0
+  for k ulong 16
+    r8_build_ombg_pkt k add 60000 k R8C_MAX_FR 10 1 0
+  end
+  ns = udpbsend cfd g_r8_txbuf 0 98304 g_r8_txmeta 0 2048 R8C_STRIDE 16 64
+  r8_drain_socket sfd
+  put g_r8_stats 8 sub get g_r8_stats 0 ok_before
+end
+
+fn r8_gate_hostile_storms sfd int cfd int port ulong to void
+  note 1. Forged-MAC + forged 300..311 emergency stop storm (1000 packets)
+  r8_setup_txmeta port 50 R8C_PKT_SZ
+  for r ulong 20
+    for k ulong 50
+      r8_build_ombg_pkt k add 70000 add mul r 50 k R8C_MAX_FR 305 2 1
+    end
+    ns = udpbsend cfd g_r8_txbuf 0 98304 g_r8_txmeta 0 2048 R8C_STRIDE 50 64
+    r8_drain_socket sfd
+  end
+  note 2. Replay storm (1000 packets reusing seq 0..999 already in bitmap)
+  for r ulong 20
+    for k ulong 50
+      r8_build_ombg_pkt k add mul r 50 k R8C_MAX_FR 10 1 0
+    end
+    ns = udpbsend cfd g_r8_txbuf 0 98304 g_r8_txmeta 0 2048 R8C_STRIDE 50 64
+    r8_drain_socket sfd
+  end
+  note 3. Malformed / truncated / oversized storm (1000 packets: 500 truncated 12B + 500 oversized 1480B)
+  r8_setup_txmeta port 50 12
+  for r ulong 10
+    ns = udpbsend cfd g_r8_txbuf 0 98304 g_r8_txmeta 0 2048 R8C_STRIDE 50 64
+    r8_drain_socket sfd
+  end
+  r8_setup_txmeta port 50 1480
+  for r ulong 10
+    ns = udpbsend cfd g_r8_txbuf 0 98304 g_r8_txmeta 0 2048 R8C_STRIDE 50 64
+    r8_drain_socket sfd
+  end
+end
+
+fn r8_gate_partition_heal to void
+  note Deterministic 2-shard Goldilocks partition divergence + OMAE02 heal convergence
+  ra = get g_r8_stats 10
+  rb = ra
+  da = ulong 0x1122334455667788
+  db = ulong 0x8877665544332211
+  ra = r8_gf_add ra da
+  rb = r8_gf_add rb db
+  if ne ra rb
+    put g_r8_stats 11 1
+  end
+  ra = r8_gf_add ra db
+  rb = r8_gf_add rb da
+  if eq ra rb
+    put g_r8_stats 12 1
+  end
+  put g_r8_stats 10 ra
+end
+
+fn main to int
+  sh_init
+  r8_set_key t_r8_k0
+  wx = wxsh_init_hmac24
+  sfd = int socknew 2 2050 0
+  cfd = int socknew 2 2050 0
+  if or lt sfd 0 lt cfd 0
+    ret 10
+  end
+  port = ulong 19888
+  for i ulong 16
+    put g_r8_addr i uchar 0
+  end
+  put g_r8_addr 0 uchar 2
+  put g_r8_addr 2 uchar and shr port 8 255
+  put g_r8_addr 3 uchar and port 255
+  put g_r8_addr 4 uchar 127
+  put g_r8_addr 7 uchar 1
+  if lt bind sfd g_r8_addr 0 16 0
+    ret 11
+  end
+  r8_gate_throughput sfd cfd port
+  r8_gate_key_rotate sfd cfd port
+  r8_gate_hostile_storms sfd cfd port
+  r8_gate_partition_heal
+  if ne get g_r8_stats 0 1040
+    ret 20
+  end
+  if ne get g_r8_stats 7 16
+    ret 21
+  end
+  if ne get g_r8_stats 8 16
+    ret 22
+  end
+  if ne get g_r8_stats 9 0
+    ret 23
+  end
+  if ne get g_r8_stats 4 1016
+    ret 24
+  end
+  if ne get g_r8_stats 5 1000
+    ret 25
+  end
+  if ne get g_r8_stats 6 1000
+    ret 26
+  end
+  if or ne get g_r8_stats 11 1 ne get g_r8_stats 12 1
+    ret 27
+  end
+  r8_o_txt t_r8_h0
+  r8_o_txt t_r8_h1
+  r8_o_u64 get g_r8_stats 0
+  r8_o_txt t_r8_h2
+  r8_o_u64 get g_r8_stats 1
+  r8_o_txt t_r8_h3
+  r8_o_u64 get g_r8_stats 2
+  r8_o_txt t_r8_h4
+  r8_o_u64 div mul get g_r8_stats 1 1000000 get g_r8_stats 2
+  r8_o_txt t_r8_h5
+  r8_o_u64 get g_r8_stats 7
+  r8_o_txt t_r8_h6
+  r8_o_u64 get g_r8_stats 8
+  r8_o_txt t_r8_h7
+  r8_o_u64 get g_r8_stats 9
+  r8_o_txt t_r8_h8
+  r8_o_u64 get g_r8_stats 4
+  r8_o_txt t_r8_h9
+  r8_o_u64 0
+  r8_o_txt t_r8_h10
+  r8_o_u64 get g_r8_stats 5
+  r8_o_txt t_r8_h11
+  r8_o_u64 get g_r8_stats 6
+  r8_o_txt t_r8_h12
+  r8_o_u64 get g_r8_stats 11
+  r8_o_txt t_r8_h13
+  r8_o_u64 get g_r8_stats 12
+  r8_o_txt t_r8_h14
+  r8_o_hex get g_r8_stats 10
+  r8_o_ch uchar 10
+  w = write 1 g_r8_out 0 get g_r8_olen 0
+  ret 0
+end

@@ -1,0 +1,425 @@
+note omega-shield/om/shield_execpure.om: Kernel-sandboxed execpure custom WAF rule runner + OMEGA-MEMO
+note Compiles untrusted custom .om WAF rules via omc and runs them under Linux execpure
+note (Landlock ABI-3 + seccomp-BPF stdio-only + 7 prlimit64 ceilings). Never overrides taskset CPU pinning.
+
+fn ep_init to void
+put ep_seq 0 ulong 1
+put ep_src_len 0 ulong 0
+put ep_in_len 0 ulong 0
+put ep_out_len 0 ulong 0
+put ep_last_rc 0 ulong 0
+put ep_last_bin_b 0 ulong 0
+put ep_last_comp_ns 0 ulong 0
+put ep_last_run_ns 0 ulong 0
+put ep_last_hit 0 ulong 0
+put mm_cnt 0 ulong 0
+put mm_hits 0 ulong 0
+put mm_misses 0 ulong 0
+n = len t_def_omc
+put ep_omc_len 0 n
+for i ulong n bound 256
+put ep_omc i get t_def_omc i
+end
+end
+
+fn ep_set_rule src view uchar * n ulong to void
+lim = n
+if gt lim SHIELD_RULE_CAP
+lim = SHIELD_RULE_CAP
+end
+put ep_src_len 0 lim
+i = ulong 0
+while lt i lim bound 8192
+put ep_src i get src i
+i = add i ulong 1
+end
+end
+
+fn ep_set_input inp view uchar * n ulong to void
+lim = n
+if gt lim SHIELD_MAX_FRAME
+lim = SHIELD_MAX_FRAME
+end
+put ep_in_len 0 lim
+i = ulong 0
+while lt i lim bound 4608
+put ep_in_buf i get inp i
+i = add i ulong 1
+end
+end
+
+fn ep_pk_reset to void
+put ep_pk 0 uchar 0
+put ep_pk 1 uchar 0
+put ep_pkl 0 ulong 2
+end
+
+fn ep_pk_open to void
+n = get ep_pkl 0
+if ge n ulong 508
+ret
+end
+put ep_pkr 0 n
+put ep_pk n uchar 0
+put ep_pk add n ulong 1 uchar 0
+put ep_pkl 0 add n ulong 2
+c = add or ulong get ep_pk 0 shl ulong get ep_pk 1 ulong 8 ulong 1
+put ep_pk 0 uchar and c ulong 255
+put ep_pk 1 uchar and shr c ulong 8 ulong 255
+end
+
+fn ep_pk_byte b uchar to void
+n = get ep_pkl 0
+if lt n ulong 510
+put ep_pk n b
+put ep_pkl 0 add n ulong 1
+r = get ep_pkr 0
+k = add or ulong get ep_pk r shl ulong get ep_pk add r ulong 1 ulong 8 ulong 1
+put ep_pk r uchar and k ulong 255
+put ep_pk add r ulong 1 uchar and shr k ulong 8 ulong 255
+end
+end
+
+fn ep_pk_omc to void
+ep_pk_reset
+ep_pk_open
+n = get ep_omc_len 0
+i = ulong 0
+while lt i n bound 256
+ep_pk_byte get ep_omc i
+i = add i ulong 1
+end
+end
+
+fn ep_pk_bin to void
+ep_pk_reset
+ep_pk_open
+n = get ep_tmp_binl 0
+i = ulong 0
+while lt i n bound 128
+ep_pk_byte get ep_tmp_bin i
+i = add i ulong 1
+end
+end
+
+fn ep_append_u64_paths pos ulong val ulong to ulong
+tmp = new uchar 24 0
+k = ulong 0
+x = val
+if eq x ulong 0
+put tmp 0 uchar 48
+k = ulong 1
+else
+while gt x ulong 0 bound 24
+d = rem x ulong 10
+put tmp k uchar add ulong 48 d
+x = div x ulong 10
+k = add k ulong 1
+end
+end
+p = pos
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+ch = get tmp k
+put ep_tmp_om p ch
+put ep_tmp_bin p ch
+p = add p ulong 1
+end
+ret p
+end
+
+fn ep_make_paths to void
+seq = get ep_seq 0
+put ep_seq 0 add seq ulong 1
+p = ulong 0
+n = len t_tmp_pre
+for i ulong n bound 32
+put ep_tmp_om p get t_tmp_pre i
+put ep_tmp_bin p get t_tmp_pre i
+p = add p ulong 1
+end
+pid = ulong getpid
+p = ep_append_u64_paths p pid
+put ep_tmp_om p uchar 45
+put ep_tmp_bin p uchar 45
+p = add p ulong 1
+p = ep_append_u64_paths p seq
+omp = p
+for j ulong len t_dot_om bound 8
+put ep_tmp_om omp get t_dot_om j
+omp = add omp ulong 1
+end
+put ep_tmp_oml 0 omp
+binp = p
+for m ulong len t_dot_bin bound 8
+put ep_tmp_bin binp get t_dot_bin m
+binp = add binp ulong 1
+end
+put ep_tmp_binl 0 binp
+end
+
+fn ep_read_pfd_in idx ulong to int
+o = mul idx ulong 4
+b0 = ulong get ep_pfd_in o
+b1 = shl ulong get ep_pfd_in add o ulong 1 ulong 8
+b2 = shl ulong get ep_pfd_in add o ulong 2 ulong 16
+b3 = shl ulong get ep_pfd_in add o ulong 3 ulong 24
+ret int or or b0 b1 or b2 b3
+end
+
+fn ep_read_pfd_out idx ulong to int
+o = mul idx ulong 4
+b0 = ulong get ep_pfd_out o
+b1 = shl ulong get ep_pfd_out add o ulong 1 ulong 8
+b2 = shl ulong get ep_pfd_out add o ulong 2 ulong 16
+b3 = shl ulong get ep_pfd_out add o ulong 3 ulong 24
+ret int or or b0 b1 or b2 b3
+end
+
+fn ep_write_src_file to bool
+fd = fopen ep_tmp_om ulong 0 get ep_tmp_oml 0 int 577 int 384
+if lt fd long 0
+ret false
+end
+tot = get ep_src_len 0
+off = ulong 0
+while lt off tot bound 8192
+w = write int fd ep_src off sub tot off
+if le w long 0
+x = fclose int fd
+ret false
+end
+off = add off ulong w
+end
+x = fclose int fd
+ret true
+end
+
+fn ep_compile_rule to long
+if not ep_write_src_file
+ret long -1
+end
+infd = fopen ep_tmp_om ulong 0 get ep_tmp_oml 0 int 0 int 0
+if lt infd long 0
+ret long -2
+end
+outfd = fopen ep_tmp_bin ulong 0 get ep_tmp_binl 0 int 577 int 448
+if lt outfd long 0
+x = fclose int infd
+ret long -3
+end
+ep_pk_omc
+t0 = long monons
+pid = fork
+if lt pid long 0
+x = fclose int infd
+x = fclose int outfd
+ret long -4
+end
+if eq pid long 0
+x = dupfd int infd int 0 int 0
+x = dupfd int outfd int 1 int 0
+nul = fopen t_devnull ulong 0 len t_devnull int 1 int 0
+if ge nul long 0
+x = dupfd int nul int 2 int 0
+end
+x = execprog ep_pk ulong 0 get ep_pkl 0
+exit 127
+end
+x = fclose int infd
+x = fclose int outfd
+if lt waitpid int pid ep_wst ulong 0 ulong 4 int 0 long 0
+ret long -5
+end
+dt = sub long monons t0
+if lt dt long 0
+dt = long 0
+end
+put ep_last_comp_ns 0 ulong dt
+rc = long get ep_wst 1
+if eq rc long 0
+bfd = fopen ep_tmp_bin ulong 0 get ep_tmp_binl 0 int 0 int 0
+if ge bfd long 0
+sz = fseek int bfd long 0 int 2
+if gt sz long 0
+put ep_last_bin_b 0 ulong sz
+end
+x = fclose int bfd
+end
+end
+ret rc
+end
+
+fn ep_drain_out rfd int to void
+tot = ulong 0
+while lt tot ulong 512 bound 128
+k = read rfd ep_out_buf tot sub ulong 512 tot
+if le k long 0
+break
+end
+tot = add tot ulong k
+end
+put ep_out_len 0 tot
+end
+
+fn ep_write_child_in wfd int to void
+tot = get ep_in_len 0
+off = ulong 0
+while lt off tot bound 64
+w = write wfd ep_in_buf off sub tot off
+if le w long 0
+break
+end
+off = add off ulong w
+end
+end
+
+note Execute compiled static ELF inside Linux execpure sandbox (Landlock ABI-3 + seccomp-BPF + 7 prlimits)
+fn ep_run_bin_execpure to long
+if lt pipefds ep_pfd_in ulong 0 ulong 8 int 524288 long 0
+ret long -10
+end
+if lt pipefds ep_pfd_out ulong 0 ulong 8 int 524288 long 0
+ret long -11
+end
+in_r = ep_read_pfd_in ulong 0
+in_w = ep_read_pfd_in ulong 1
+out_r = ep_read_pfd_out ulong 0
+out_w = ep_read_pfd_out ulong 1
+ep_pk_bin
+t0 = long monons
+pid = fork
+if lt pid long 0
+x = fclose in_r
+x = fclose in_w
+x = fclose out_r
+x = fclose out_w
+ret long -12
+end
+if eq pid long 0
+x = fclose in_w
+x = fclose out_r
+x = dupfd in_r int 0 int 0
+x = dupfd out_w int 1 int 0
+x = dupfd out_w int 2 int 0
+x = fclose in_r
+x = fclose out_w
+x = execpure ep_pk ulong 0 get ep_pkl 0
+exit 127
+end
+x = fclose in_r
+x = fclose out_w
+ep_write_child_in in_w
+x = fclose in_w
+ep_drain_out out_r
+x = fclose out_r
+if lt waitpid int pid ep_wst ulong 0 ulong 4 int 0 long 0
+ret long -13
+end
+dt = sub long monons t0
+if lt dt long 0
+dt = long 0
+end
+put ep_last_run_ns 0 ulong dt
+sig = and ulong get ep_wst 0 ulong 127
+if ne sig ulong 0
+ret long add ulong 128 sig
+end
+ret long get ep_wst 1
+end
+
+fn ep_memo_compute_key to void
+slen = get ep_src_len 0
+ilen = get ep_in_len 0
+i = ulong 0
+while lt i slen bound 8192
+put sh_dat i get ep_src i
+i = add i ulong 1
+end
+put sh_dat slen uchar 0
+off = add slen ulong 1
+j = ulong 0
+while lt j ilen bound 4608
+put sh_dat add off j get ep_in_buf j
+j = add j ulong 1
+end
+sh_all add off ilen
+for k ulong 32
+put mm_key_tmp k get sh_dig k
+end
+end
+
+fn ep_memo_find to ulong
+cnt = get mm_cnt 0
+idx = ulong 0
+while lt idx cnt bound 32
+koff = mul idx ulong 32
+same = true
+for j ulong 32
+if ne get mm_keys add koff j get mm_key_tmp j
+same = false
+end
+end
+if same
+ret idx
+end
+idx = add idx ulong 1
+end
+ret ulong 999
+end
+
+fn ep_memo_save rc ulong to void
+slot = rem get mm_cnt 0 SHIELD_MEMO_CAP
+if lt get mm_cnt 0 SHIELD_MEMO_CAP
+put mm_cnt 0 add get mm_cnt 0 ulong 1
+end
+koff = mul slot ulong 32
+for i ulong 32
+put mm_keys add koff i get mm_key_tmp i
+end
+put mm_rc slot rc
+end
+
+fn ep_cleanup_tmp to void
+u1 = unlink ep_tmp_om ulong 0 get ep_tmp_oml 0
+u2 = unlink ep_tmp_bin ulong 0 get ep_tmp_binl 0
+end
+
+note Compile + run custom WAF rule in execpure with optional OMEGA-MEMO cache
+fn ep_eval_custom_rule use_memo bool to long
+if use_memo
+ep_memo_compute_key
+sl = ep_memo_find
+if lt sl SHIELD_MEMO_CAP
+put mm_hits 0 add get mm_hits 0 ulong 1
+put ep_last_hit 0 ulong 1
+put ep_last_comp_ns 0 ulong 0
+put ep_last_run_ns 0 ulong 0
+rcm = get mm_rc sl
+put ep_last_rc 0 rcm
+ret long rcm
+end
+put mm_misses 0 add get mm_misses 0 ulong 1
+end
+put ep_last_hit 0 ulong 0
+put ep_out_len 0 ulong 0
+put ep_last_bin_b 0 ulong 0
+ep_make_paths
+crc = ep_compile_rule
+if ne crc long 0
+ep_cleanup_tmp
+put ep_last_rc 0 add ulong 200 ulong crc
+ret long -20
+end
+rrc = ep_run_bin_execpure
+ep_cleanup_tmp
+if lt rrc long 0
+put ep_last_rc 0 ulong 255
+else
+put ep_last_rc 0 ulong rrc
+end
+if use_memo
+ep_memo_save get ep_last_rc 0
+end
+ret rrc
+end

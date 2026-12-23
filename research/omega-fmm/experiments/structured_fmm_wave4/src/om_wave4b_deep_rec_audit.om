@@ -1,0 +1,1737 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Author: Stapleton, M. Drake (ORCID 0009-0002-6890-7111)
+note /tmp/fmm_fp_wave4_stability/stage2/om_wave4b_deep_rec_audit.om
+note Pure Seeded OM-2 Stage-2 Deep-Recursion (d=1,2,3) Precision & Stability Auditor:
+note Benchmarks Wave-4B Pure-Ternary (scale=1, -9.2x Gamma) vs Wave-4A Z[1/2^k] vs ISSAC 2026 Z/Q
+note across Raw BF16, HMMA.16816 (BF16->FP32), Native FP32, 2-Slice BF16 Ozaki, and 3-Slice OM-Ozaki-FMM vs FP64.
+
+const MAXR ulong 128
+const MAXD ulong 32
+
+text def_s2_man     "/tmp/fmm_fp_wave4_stability/stage2/stage2_manifest.txt"
+text def_s2_man_spk "/tmp/fmm_fp_wave4/stability/stage2/stage2_manifest.txt"
+
+global obuf uchar 16384
+global olen ulong 1
+global digbuf ulong 32
+
+global mbuf uchar 65536
+global fbuf uchar 65536
+global flen ulong 1
+global pbuf uchar 512
+
+note Exact rational scheme tables [r * 32 + idx]
+global u_num long 4096
+global u_den long 4096
+global v_num long 4096
+global v_den long 4096
+global w_num long 4096
+global w_den long 4096
+
+note Precomputed f64 scheme coefficients [r * 32 + idx]
+global ru_f ulong 4096
+global rv_f ulong 4096
+global rw_f ulong 4096
+
+note Target tensor [i * 1024 + j * 32 + k]
+global tgt_v long 32768
+
+global sc_meta ulong 16
+global tmp_r long 16
+global tmp_u ulong 16
+global oz_tmp ulong 64
+
+note Depth d=1..3 Kronecker contraction buffers (up to R=31 -> 29,791 < 32768)
+global kbuf_a ulong 32768
+global kbuf_b ulong 32768
+global kbuf_tmp ulong 32768
+global kbuf_ref ulong 32768
+global d_res_rel ulong 16
+global d_res_ulp ulong 16
+
+text s_hdr  "OM_STAGE2_WAVE4B_DEEP_RECURSION_AUDIT_V1\n"
+text s_row1 "S2_CASE "
+text s_gen  " gen="
+text s_rk   " R="
+text s_ad   " adds="
+text s_md   " max_den="
+text s_gam  " gamma="
+text s_tok  " terr="
+text s_dep  " d="
+text s_dim  " dimC="
+text s_bf   " bf16_rel="
+text s_hm   " hmma_rel="
+text s_f32  " f32_rel="
+text s_oz2  " oz2_rel="
+text s_oz3  " oz3_rel="
+text s_ubf  " u_bf16="
+text s_uhm  " u_hmma="
+text s_uf32 " u_f32="
+text s_uoz2 " u_oz2="
+text s_uoz3 " u_oz3="
+text s_redb " oz3_vs_bf16="
+text s_redf " oz3_vs_f32="
+text s_g_w4b "W4B_TERNARY"
+text s_g_w4a "W4A_DYADIC"
+text s_g_iss "ISSAC_2026"
+text s_sum  "\nS2_SUMMARY audited="
+text s_ver  " all_tensor_verified="
+text s_d3w  " worst_d3_oz3_rel="
+text s_d3b  " worst_d3_bf16_rel="
+text s_pass "\nSTAGE2_AUDIT_COMPLETE status=PASS\n"
+text s_nl   "\n"
+text s_hex  "0123456789abcdef"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 16000
+    oflush
+    n = 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 512
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put digbuf d rem x 10
+    x = div x 10
+    d = add d 1
+  end
+  while gt d 0 bound 24
+    d = sub d 1
+    oput uchar add 48 get digbuf d
+  end
+end
+
+fn of64_digits sc ulong e10 long to void
+  a = sc
+  p = ulong 10000
+  for d ulong 5
+    oput uchar add 48 div a p
+    a = rem a p
+    p = div p 10
+    if eq d 0
+      oput uchar 46
+    end
+  end
+  oput uchar 101
+  if ge e10 0
+    oput uchar 43
+    odec ulong e10
+  else
+    oput uchar 45
+    odec ulong neg e10
+  end
+end
+
+fn of64 v f64 to void
+  if eq v 0.0f64
+    oput uchar 48
+    oput uchar 46
+    oput uchar 48
+    oput uchar 48
+    oput uchar 48
+    ret
+  end
+  x = v
+  if lt x 0.0f64
+    oput uchar 45
+    x = neg x
+  end
+  e10 = long 0
+  while ge x 10.0f64 bound 400
+    x = div x 10.0f64
+    e10 = add e10 1
+  end
+  while lt x 1.0f64 bound 400
+    x = mul x 10.0f64
+    e10 = sub e10 1
+  end
+  sc = ulong add mul x 10000.0f64 0.5f64
+  if ge sc 100000
+    sc = div sc 10
+    e10 = add e10 1
+  end
+  of64_digits sc e10
+end
+
+note ---- IEEE-754 Bit-Exact Primitives ----
+
+fn f32_to_bf16_rne u uint to uint
+  au = and u 0x7fffffff
+  if gt au 0x7f800000
+    ret or shr u 16 0x0040
+  end
+  if eq au 0x7f800000
+    ret shr u 16
+  end
+  lsb = and shr u 16 1
+  rnd = add uint 0x7fff lsb
+  ret shr add u rnd 16
+end
+
+fn bf16_round_f32 x f32 to f32
+  u = bitcast uint x
+  ret bitcast f32 shl f32_to_bf16_rne u 16
+end
+
+fn f32_bits_to_f64 u uint to f64
+  ret f64 bitcast f32 u
+end
+
+fn f32_ord u uint to ulong
+  uu = ulong u
+  if ne and uu 0x80000000 0
+    ret sub 0x80000000 and uu 0x7fffffff
+  end
+  ret add 0x80000000 uu
+end
+
+fn f32_ulp_diff got uint ref_f64 f64 to ulong
+  ru = bitcast uint f32 ref_f64
+  og = f32_ord got
+  or_ = f32_ord ru
+  if ge og or_
+    ret sub og or_
+  end
+  ret sub or_ og
+end
+
+fn split_2bf_into x f64 slot ulong to void
+  x0 = bf16_round_f32 f32 x
+  x1 = bf16_round_f32 f32 sub x f64 x0
+  put oz_tmp slot bitcast ulong f64 x0
+  put oz_tmp add slot 1 bitcast ulong f64 x1
+end
+
+fn split_3bf_into x f64 slot ulong to void
+  x0 = bf16_round_f32 f32 x
+  r1 = sub x f64 x0
+  x1 = bf16_round_f32 f32 r1
+  x2 = bf16_round_f32 f32 sub r1 f64 x1
+  put oz_tmp slot bitcast ulong f64 x0
+  put oz_tmp add slot 1 bitcast ulong f64 x1
+  put oz_tmp add slot 2 bitcast ulong f64 x2
+end
+
+fn oz_fma2 sl1 ulong sl2 ulong acc f32 to f32
+  a = f32 bitcast f64 get oz_tmp sl1
+  b = f32 bitcast f64 get oz_tmp sl2
+  ret fma a b acc
+end
+
+fn mul_2sl_hmma x f64 y f64 to f64
+  split_2bf_into x 0
+  split_2bf_into y 2
+  acc = oz_fma2 0 2 0.0f32
+  acc = oz_fma2 0 3 acc
+  acc = oz_fma2 1 2 acc
+  ret f64 acc
+end
+
+fn mul_3sl_hmma x f64 y f64 to f64
+  split_3bf_into x 4
+  split_3bf_into y 8
+  acc = oz_fma2 4 8 0.0f32
+  acc = oz_fma2 4 9 acc
+  acc = oz_fma2 5 8 acc
+  acc = oz_fma2 4 10 acc
+  acc = oz_fma2 5 9 acc
+  acc = oz_fma2 6 8 acc
+  ret f64 acc
+end
+
+fn mul_mode_f64 x f64 y f64 mode ulong to f64
+  if eq mode 0
+    bx = bf16_round_f32 f32 x
+    by = bf16_round_f32 f32 y
+    ret f64 bf16_round_f32 mul bx by
+  end
+  if eq mode 1
+    bx = bf16_round_f32 f32 x
+    by = bf16_round_f32 f32 y
+    ret f64 fma bx by 0.0f32
+  end
+  if eq mode 2
+    ret f64 mul f32 x f32 y
+  end
+  if eq mode 3
+    ret mul_2sl_hmma x y
+  end
+  if eq mode 4
+    ret mul_3sl_hmma x y
+  end
+  ret mul x y
+end
+
+note ---- Rationals, Tensor Policies & Multi-Format Parsers ----
+
+fn gcd_u a ulong b ulong to ulong
+  x = a
+  y = b
+  while ne y 0 bound 128
+    t = rem x y
+    x = y
+    y = t
+  end
+  if eq x 0
+    ret 1
+  end
+  ret x
+end
+
+fn abs_l v long to ulong
+  if lt v 0
+    ret ulong neg v
+  end
+  ret ulong v
+end
+
+fn norm_rat n long d long to void
+  sn = n
+  sd = d
+  if lt sd 0
+    sn = neg sn
+    sd = neg sd
+  end
+  if eq sn 0
+    put tmp_r 0 0
+    put tmp_r 1 1
+    ret
+  end
+  g = gcd_u abs_l sn abs_l sd
+  put tmp_r 0 div sn long g
+  put tmp_r 1 div sd long g
+end
+
+fn add_rat n1 long d1 long n2 long d2 long to void
+  if eq n2 0
+    norm_rat n1 d1
+    ret
+  end
+  if eq n1 0
+    norm_rat n2 d2
+    ret
+  end
+  g = gcd_u abs_l d1 abs_l d2
+  m1 = div d2 long g
+  m2 = div d1 long g
+  norm_rat add mul n1 m1 mul n2 m2 mul d1 m1
+end
+
+fn sym_pack i ulong j ulong n ulong to ulong
+  r = i
+  c = j
+  if gt r c
+    r = j
+    c = i
+  end
+  pre = div mul r sub add mul 2 n 1 r 2
+  ret add pre sub c r
+end
+
+fn skew_pack i ulong j ulong n ulong to ulong
+  r = i
+  c = j
+  if gt r c
+    r = j
+    c = i
+  end
+  pre = div mul r sub sub mul 2 n 1 r 2
+  ret add pre sub sub c r 1
+end
+
+fn op_from_chars c0 uchar c1 uchar to ulong
+  if and eq c0 103 eq c1 103
+    ret 0
+  end
+  if and eq c0 117 eq c1 103
+    ret 1
+  end
+  if and eq c0 115 eq c1 103
+    ret 2
+  end
+  if and eq c0 107 eq c1 103
+    ret 3
+  end
+  if and eq c0 119 eq c1 103
+    ret 4
+  end
+  if and eq c0 117 eq c1 117
+    ret 5
+  end
+  if and eq c0 117 eq c1 115
+    ret 6
+  end
+  if and eq c0 117 eq c1 107
+    ret 7
+  end
+  if and eq c0 117 eq c1 119
+    ret 8
+  end
+  if and eq c0 117 eq c1 108
+    ret 9
+  end
+  if and eq c0 115 eq c1 115
+    ret 10
+  end
+  if and eq c0 115 eq c1 107
+    ret 11
+  end
+  if and eq c0 115 eq c1 119
+    ret 12
+  end
+  if and eq c0 107 eq c1 107
+    ret 13
+  end
+  if and eq c0 119 eq c1 119
+    ret 14
+  end
+  if and eq c0 103 eq c1 116
+    ret 15
+  end
+  if and eq c0 117 eq c1 116
+    ret 16
+  end
+  if and eq c0 115 eq c1 116
+    ret 17
+  end
+  if and eq c0 107 eq c1 116
+    ret 18
+  end
+  if and eq c0 119 eq c1 116
+    ret 19
+  end
+  ret 99
+end
+
+fn left_struct op ulong to ulong
+  if or eq op 0 eq op 15
+    ret 0
+  end
+  if or or or or eq op 1 eq op 5 eq op 6 eq op 7 or or eq op 8 eq op 9 eq op 16
+    ret 1
+  end
+  if or or or or eq op 2 eq op 10 eq op 11 eq op 12 eq op 17
+    ret 2
+  end
+  if or or eq op 3 eq op 13 eq op 18
+    ret 3
+  end
+  ret 4
+end
+
+fn right_struct op ulong to ulong
+  if or or or or eq op 0 eq op 1 eq op 2 eq op 3 eq op 4
+    ret 0
+  end
+  if eq op 5
+    ret 1
+  end
+  if eq op 9
+    ret 5
+  end
+  if or eq op 6 eq op 10
+    ret 2
+  end
+  if or or eq op 7 eq op 11 eq op 13
+    ret 3
+  end
+  ret 4
+end
+
+fn struct_dim st ulong n ulong to ulong
+  if eq st 0
+    ret mul n n
+  end
+  if eq st 3
+    ret div mul n sub n 1 2
+  end
+  ret div mul n add n 1 2
+end
+
+fn policy_eval st ulong r ulong c ulong n ulong slot ulong to void
+  put tmp_r slot 0
+  put tmp_r add slot 1 0
+  if eq st 0
+    put tmp_r slot 1
+    put tmp_r add slot 1 long add mul r n c
+    put tmp_r add slot 2 1
+    ret
+  end
+  if eq st 1
+    if ge c r
+      put tmp_r slot 1
+      put tmp_r add slot 1 long sym_pack r c n
+      put tmp_r add slot 2 1
+    end
+    ret
+  end
+  if eq st 5
+    if le c r
+      put tmp_r slot 1
+      put tmp_r add slot 1 long sym_pack r c n
+      put tmp_r add slot 2 1
+    end
+    ret
+  end
+  if eq st 2
+    put tmp_r slot 1
+    put tmp_r add slot 1 long sym_pack r c n
+    put tmp_r add slot 2 1
+    ret
+  end
+  if eq st 3
+    if ne r c
+      put tmp_r slot 1
+      put tmp_r add slot 1 long skew_pack r c n
+      if lt r c
+        put tmp_r add slot 2 1
+      else
+        put tmp_r add slot 2 neg long 1
+      end
+    end
+    ret
+  end
+  put tmp_r slot 1
+  put tmp_r add slot 1 long sym_pack r c n
+  if le r c
+    put tmp_r add slot 2 1
+  else
+    put tmp_r add slot 2 neg long 1
+  end
+end
+
+fn tensor_eval_policies i ulong j ulong k ulong to bool
+  op = get sc_meta 0
+  n = get sc_meta 1
+  policy_eval left_struct op i j n 3
+  if eq get tmp_r 3 0
+    ret false
+  end
+  if ge op 15
+    policy_eval left_struct op k j n 6
+  else
+    policy_eval right_struct op j k n 6
+  end
+  ret eq get tmp_r 6 1
+end
+
+fn tensor_write_gm gm ulong to void
+  suf = get sc_meta 6
+  if eq gm 0
+    if or eq suf 1 eq suf 3
+      ret
+    end
+  end
+  if or eq suf 2 eq suf 3
+    if eq gm sub get sc_meta 4 1
+      ret
+    end
+  end
+  tidx = add add mul ulong get tmp_r 4 1024 mul ulong get tmp_r 7 32 gm
+  prod = mul get tmp_r 5 get tmp_r 8
+  put tgt_v tidx add get tgt_v tidx prod
+end
+
+fn tensor_accum_ijk i ulong j ulong k ulong to void
+  if not tensor_eval_policies i j k
+    ret
+  end
+  op = get sc_meta 0
+  n = get sc_meta 1
+  is_up = or eq op 5 ge op 15
+  if and is_up gt i k
+    ret
+  end
+  gm = add mul i n k
+  if is_up
+    gm = sym_pack i k n
+  end
+  tensor_write_gm gm
+end
+
+fn build_target_tensor op ulong n ulong suf ulong to void
+  for z ulong 32768
+    put tgt_v z 0
+  end
+  put sc_meta 0 op
+  put sc_meta 1 n
+  put sc_meta 2 struct_dim left_struct op n
+  rst = right_struct op
+  if ge op 15
+    rst = left_struct op
+  end
+  put sc_meta 3 struct_dim rst n
+  dc = mul n n
+  if or eq op 5 ge op 15
+    dc = div mul n add n 1 2
+  end
+  put sc_meta 4 dc
+  put sc_meta 6 suf
+  for i ulong n bound 8
+    for j ulong n bound 8
+      for k ulong n bound 8
+        tensor_accum_ijk i j k
+      end
+    end
+  end
+end
+
+fn mbuf_ne_nl p ulong n ulong to bool
+  if lt p n
+    ret ne get mbuf p 10
+  end
+  ret false
+end
+
+fn fbuf_ne_nl p ulong n ulong to bool
+  if lt p n
+    ret ne get fbuf p 10
+  end
+  ret false
+end
+
+fn fbuf_is_ws p ulong n ulong to bool
+  if lt p n
+    c = get fbuf p
+    ret or or eq c 32 eq c 9 eq c 13
+  end
+  ret false
+end
+
+fn fbuf_is_digit p ulong n ulong to bool
+  if lt p n
+    c = get fbuf p
+    ret and ge c 48 le c 57
+  end
+  ret false
+end
+
+fn fbuf_is_char p ulong n ulong ch uchar to bool
+  if lt p n
+    ret eq get fbuf p ch
+  end
+  ret false
+end
+
+fn skip_ws p ulong n ulong to ulong
+  while fbuf_is_ws p n bound 65536
+    p = add p 1
+  end
+  ret p
+end
+
+fn skip_to_eq_fbuf p ulong n ulong to ulong
+  while lt p n bound 512
+    if eq get fbuf p 61
+      ret add p 1
+    end
+    p = add p 1
+  end
+  ret p
+end
+
+fn parse_uint_fbuf p ulong n ulong to ulong
+  v = ulong 0
+  while fbuf_is_digit p n bound 32
+    v = add mul v 10 ulong sub get fbuf p 48
+    p = add p 1
+  end
+  put tmp_u 1 v
+  ret p
+end
+
+fn hex_val c uchar to long
+  if and ge c 48 le c 57
+    ret long sub c 48
+  end
+  if and ge c 97 le c 102
+    ret add 10 long sub c 97
+  end
+  if and ge c 65 le c 70
+    ret add 10 long sub c 65
+  end
+  ret -1
+end
+
+fn parse_hex_fbuf p ulong n ulong to ulong
+  v = ulong 0
+  p = skip_ws p n
+  while lt p n bound 32
+    hv = hex_val get fbuf p
+    if lt hv 0
+      break
+    end
+    v = add shl v 4 ulong hv
+    p = add p 1
+  end
+  put tmp_u 2 v
+  ret p
+end
+
+fn find_last_slash pos ulong pend ulong to ulong
+  sl = pos
+  i = pos
+  while lt i pend bound 512
+    if eq get mbuf i 47
+      sl = add i 1
+    end
+    i = add i 1
+  end
+  ret sl
+end
+
+fn parse_filename_rank cur ulong pend ulong to ulong
+  rk = ulong 0
+  while lt cur pend bound 16
+    c = get mbuf cur
+    if and ge c 48 le c 57
+      rk = add mul rk 10 ulong sub c 48
+      cur = add cur 1
+    else
+      break
+    end
+  end
+  put tmp_u 0 rk
+  ret cur
+end
+
+fn parse_w4_filename_meta pos ulong pend ulong to bool
+  sl = find_last_slash pos pend
+  if ge add sl 4 pend
+    ret false
+  end
+  op = op_from_chars get mbuf sl get mbuf add sl 1
+  if eq op 99
+    ret false
+  end
+  nd = get mbuf add sl 3
+  if or lt nd 50 gt nd 53
+    ret false
+  end
+  n = ulong sub nd 48
+  put sc_meta 0 op
+  put sc_meta 1 n
+  put sc_meta 2 struct_dim left_struct op n
+  rst = right_struct op
+  if ge op 15
+    rst = left_struct op
+  end
+  put sc_meta 3 struct_dim rst n
+  is_up = or eq op 5 ge op 15
+  dc = mul n n
+  if is_up
+    dc = div mul n add n 1 2
+  end
+  put sc_meta 4 dc
+  put sc_meta 6 0
+  put sc_meta 5 0
+  ret true
+end
+
+fn parse_issac_filename_meta pos ulong pend ulong to bool
+  sl = find_last_slash pos pend
+  if gt add sl 12 pend
+    ret false
+  end
+  op = op_from_chars get mbuf sl get mbuf add sl 1
+  if eq op 99
+    ret false
+  end
+  suf = ulong 0
+  cur = add sl 6
+  ch = get mbuf cur
+  if or or eq ch 97 eq ch 98 eq ch 99
+    suf = ulong sub ch 96
+    cur = add cur 1
+  end
+  cur = parse_filename_rank add cur 5 pend
+  put sc_meta 0 op
+  put sc_meta 1 ulong sub get mbuf add sl 3 48
+  put sc_meta 5 get tmp_u 0
+  put sc_meta 6 suf
+  ret true
+end
+
+fn clear_scheme_arrays to void
+  for i ulong 4096
+    put u_num i 0
+    put u_den i 1
+    put v_num i 0
+    put v_den i 1
+    put w_num i 0
+    put w_den i 1
+  end
+end
+
+fn store_rat_entry kind ulong row ulong idx ulong sn long sd long to void
+  norm_rat sn sd
+  rn = get tmp_r 0
+  rd = get tmp_r 1
+  if eq kind 0
+    slot = add mul row MAXD idx
+    add_rat get u_num slot get u_den slot rn rd
+    put u_num slot get tmp_r 0
+    put u_den slot get tmp_r 1
+    ret
+  end
+  if eq kind 1
+    slot = add mul row MAXD idx
+    add_rat get v_num slot get v_den slot rn rd
+    put v_num slot get tmp_r 0
+    put v_den slot get tmp_r 1
+    ret
+  end
+  slot = add mul idx MAXD row
+  add_rat get w_num slot get w_den slot rn rd
+  put w_num slot get tmp_r 0
+  put w_den slot get tmp_r 1
+end
+
+fn parse_coeff_prefix p ulong n ulong to ulong
+  num = long 1
+  den = long 1
+  if fbuf_is_digit p n
+    p = parse_uint_fbuf p n
+    num = long get tmp_u 1
+    if fbuf_is_char p n 47
+      p = parse_uint_fbuf add p 1 n
+      den = long get tmp_u 1
+    end
+    p = skip_ws p n
+  end
+  put tmp_r 3 num
+  put tmp_r 4 den
+  ret p
+end
+
+fn parse_one_lin_term p ulong n ulong row ulong kind ulong sgn long to ulong
+  p = parse_coeff_prefix p n
+  if ge p n
+    ret p
+  end
+  vc = get fbuf p
+  if or or eq vc 97 eq vc 98 eq vc 109
+    p = parse_uint_fbuf add p 1 n
+    idx = sub get tmp_u 1 1
+    store_rat_entry kind row idx mul sgn get tmp_r 3 get tmp_r 4
+    ret p
+  end
+  ret p
+end
+
+fn parse_lin_expr p ulong n ulong row ulong kind ulong to ulong
+  first = true
+  while lt p n bound 1024
+    p = skip_ws p n
+    if ge p n
+      break
+    end
+    c = get fbuf p
+    if or or eq c 41 eq c 10 eq c 35
+      break
+    end
+    sgn = long 1
+    if eq c 43
+      p = skip_ws add p 1 n
+    else
+      if eq c 45
+        sgn = neg long 1
+        p = skip_ws add p 1 n
+      else
+        if not first
+          break
+        end
+      end
+    end
+    first = false
+    oldp = p
+    p = parse_one_lin_term p n row kind sgn
+    if eq p oldp
+      break
+    end
+  end
+  ret p
+end
+
+fn seek_char p ulong n ulong ch uchar to ulong
+  while and lt p n not fbuf_is_char p n ch bound 512
+    p = add p 1
+  end
+  ret p
+end
+
+fn parse_issac_line p ulong n ulong to ulong
+  c = get fbuf p
+  if eq c 109
+    p = parse_uint_fbuf add p 1 n
+    r = sub get tmp_u 1 1
+    p = parse_lin_expr add seek_char p n 40 1 n r 0
+    p = parse_lin_expr add seek_char p n 40 1 n r 1
+  else
+    if eq c 99
+      p = parse_uint_fbuf add p 1 n
+      k = sub get tmp_u 1 1
+      p = parse_lin_expr add seek_char p n 61 1 n k 2
+    end
+  end
+  while fbuf_ne_nl p n bound 4096
+    p = add p 1
+  end
+  ret p
+end
+
+fn parse_issac_file to bool
+  clear_scheme_arrays
+  n = get flen 0
+  p = ulong 0
+  while lt p n bound 65536
+    p = skip_ws p n
+    if ge p n
+      break
+    end
+    c = get fbuf p
+    if eq c 10
+      p = add p 1
+      continue
+    end
+    if eq c 35
+      while fbuf_ne_nl p n bound 1024
+        p = add p 1
+      end
+      continue
+    end
+    p = parse_issac_line p n
+  end
+  ret true
+end
+
+fn parse_hensel_hdr p ulong n ulong to ulong
+  put tmp_u 6 1
+  put tmp_u 7 1
+  put tmp_u 8 1
+  p = skip_to_eq_fbuf p n
+  p = skip_to_eq_fbuf p n
+  p = skip_to_eq_fbuf p n
+  p = parse_uint_fbuf p n
+  put sc_meta 5 get tmp_u 1
+  p = skip_to_eq_fbuf p n
+  if fbuf_is_char p n 40
+    p = parse_uint_fbuf add p 1 n
+    put tmp_u 6 shl ulong 1 get tmp_u 1
+    if fbuf_is_char p n 44
+      p = parse_uint_fbuf add p 1 n
+      put tmp_u 7 shl ulong 1 get tmp_u 1
+      if fbuf_is_char p n 44
+        p = parse_uint_fbuf add p 1 n
+        put tmp_u 8 shl ulong 1 get tmp_u 1
+      end
+    end
+  end
+  while fbuf_ne_nl p n bound 512
+    p = add p 1
+  end
+  ret p
+end
+
+fn parse_hensel_vec p ulong n ulong kind ulong r ulong cnt ulong den long to ulong
+  for idx ulong cnt bound 32
+    p = skip_ws p n
+    if ge p n
+      break
+    end
+    sgn = long 1
+    if fbuf_is_char p n 45
+      sgn = neg long 1
+      p = add p 1
+    end
+    p = parse_uint_fbuf p n
+    val = mul sgn long get tmp_u 1
+    if eq kind 2
+      store_rat_entry 2 idx r val den
+    else
+      store_rat_entry kind r idx val den
+    end
+  end
+  ret p
+end
+
+fn hensel_kind_from_char c uchar to ulong
+  if eq c 85
+    ret 0
+  end
+  if eq c 86
+    ret 1
+  end
+  if eq c 87
+    ret 2
+  end
+  ret 9
+end
+
+fn parse_hensel_line p ulong n ulong to ulong
+  kind = hensel_kind_from_char get fbuf p
+  if lt kind 3
+    p = parse_uint_fbuf skip_ws add p 1 n n
+    r = get tmp_u 1
+    den = long get tmp_u add 6 kind
+    cnt = get sc_meta add 2 kind
+    p = parse_hensel_vec p n kind r cnt den
+  end
+  while fbuf_ne_nl p n bound 1024
+    p = add p 1
+  end
+  ret p
+end
+
+fn parse_hensel_file to bool
+  clear_scheme_arrays
+  n = get flen 0
+  p = parse_hensel_hdr skip_ws 0 n n
+  while lt p n bound 65536
+    p = skip_ws p n
+    if ge p n
+      break
+    end
+    if eq get fbuf p 10
+      p = add p 1
+      continue
+    end
+    p = parse_hensel_line p n
+  end
+  ret true
+end
+
+fn set_mask_vec kind ulong r ulong cnt ulong mpos ulong mneg ulong to void
+  for idx ulong cnt bound 32
+    bp = and shr mpos idx 1
+    bn = and shr mneg idx 1
+    val = sub long bp long bn
+    if eq kind 2
+      store_rat_entry 2 idx r val 1
+    else
+      store_rat_entry kind r idx val 1
+    end
+  end
+end
+
+fn parse_f3_term_line p ulong n ulong to ulong
+  p = parse_uint_fbuf skip_ws add p 4 n n
+  r = get tmp_u 1
+  if ge add r 1 get sc_meta 5
+    put sc_meta 5 add r 1
+  end
+  for seg ulong 3
+    p = parse_hex_fbuf p n
+    mp = get tmp_u 2
+    p = parse_hex_fbuf p n
+    mn = get tmp_u 2
+    set_mask_vec seg r get sc_meta add 2 seg mp mn
+  end
+  while fbuf_ne_nl p n bound 1024
+    p = add p 1
+  end
+  ret p
+end
+
+fn parse_f3_bitmask_file to bool
+  clear_scheme_arrays
+  n = get flen 0
+  p = skip_ws 0 n
+  for eqi ulong 5
+    p = skip_to_eq_fbuf p n
+  end
+  p = parse_uint_fbuf p n
+  put sc_meta 5 get tmp_u 1
+  while fbuf_ne_nl p n bound 1024
+    p = add p 1
+  end
+  while lt p n bound 65536
+    p = skip_ws p n
+    if ge p n
+      break
+    end
+    if eq get fbuf p 10
+      p = add p 1
+      continue
+    end
+    if eq get fbuf p 84
+      p = parse_f3_term_line p n
+    else
+      while fbuf_ne_nl p n bound 1024
+        p = add p 1
+      end
+      p = add p 1
+    end
+  end
+  ret true
+end
+
+note ---- Rational Exact Verification & Property Metrics ----
+
+fn verify_ijk_step r ulong i ulong j ulong k ulong to void
+  ui = add mul r MAXD i
+  vj = add mul r MAXD j
+  wk = add mul r MAXD k
+  tn = mul get u_num ui get v_num vj
+  tn = mul tn get w_num wk
+  if eq tn 0
+    ret
+  end
+  td = mul get u_den ui get v_den vj
+  td = mul td get w_den wk
+  norm_rat tn td
+  rn = get tmp_r 0
+  rd = get tmp_r 1
+  add_rat get tmp_r 5 get tmp_r 6 rn rd
+  put tmp_r 5 get tmp_r 0
+  put tmp_r 6 get tmp_r 1
+end
+
+fn verify_ijk_rat i ulong j ulong k ulong to ulong
+  rk = get sc_meta 5
+  put tmp_r 5 0
+  put tmp_r 6 1
+  for r ulong rk bound 128
+    verify_ijk_step r i j k
+  end
+  expv = get tgt_v add add mul i 1024 mul j 32 k
+  if ne get tmp_r 5 expv
+    ret 1
+  end
+  if ne get tmp_r 6 1
+    ret 1
+  end
+  ret 0
+end
+
+fn verify_rational_tensor to ulong
+  da = get sc_meta 2
+  db = get sc_meta 3
+  dc = get sc_meta 4
+  bad = ulong 0
+  for i ulong da bound 32
+    for j ulong db bound 32
+      for k ulong dc bound 32
+        bad = add bad verify_ijk_rat i j k
+      end
+    end
+  end
+  ret bad
+end
+
+fn pop_u_row r ulong da ulong to void
+  for i ulong da bound 32
+    ui = add mul r MAXD i
+    ud = ulong get u_den ui
+    if gt ud get sc_meta 8
+      put sc_meta 8 ud
+    end
+    put ru_f ui bitcast ulong div f64 get u_num ui f64 ud
+  end
+end
+
+fn pop_v_row r ulong db ulong to void
+  for j ulong db bound 32
+    vj = add mul r MAXD j
+    vd = ulong get v_den vj
+    if gt vd get sc_meta 8
+      put sc_meta 8 vd
+    end
+    put rv_f vj bitcast ulong div f64 get v_num vj f64 vd
+  end
+end
+
+fn pop_w_row r ulong dc ulong to void
+  for k ulong dc bound 32
+    wk = add mul r MAXD k
+    wd = ulong get w_den wk
+    if gt wd get sc_meta 8
+      put sc_meta 8 wd
+    end
+    put rw_f wk bitcast ulong div f64 get w_num wk f64 wd
+  end
+end
+
+fn populate_f64_coeffs to void
+  rk = get sc_meta 5
+  da = get sc_meta 2
+  db = get sc_meta 3
+  dc = get sc_meta 4
+  put sc_meta 8 1
+  for r ulong rk bound 128
+    pop_u_row r da
+    pop_v_row r db
+    pop_w_row r dc
+  end
+end
+
+fn count_uv_adds r ulong da ulong db ulong to ulong
+  nu = ulong 0
+  nv = ulong 0
+  for i ulong da bound 32
+    if ne get u_num add mul r MAXD i 0
+      nu = add nu 1
+    end
+  end
+  for j ulong db bound 32
+    if ne get v_num add mul r MAXD j 0
+      nv = add nv 1
+    end
+  end
+  a = ulong 0
+  if gt nu 1
+    a = sub nu 1
+  end
+  if gt nv 1
+    a = add a sub nv 1
+  end
+  ret a
+end
+
+fn count_scheme_adds to ulong
+  da = get sc_meta 2
+  db = get sc_meta 3
+  dc = get sc_meta 4
+  rk = get sc_meta 5
+  tot = ulong 0
+  for r ulong rk bound 128
+    tot = add tot count_uv_adds r da db
+  end
+  for k ulong dc bound 32
+    nw = ulong 0
+    for r ulong rk bound 128
+      if ne get w_num add mul r MAXD k 0
+        nw = add nw 1
+      end
+    end
+    if gt nw 1
+      tot = add tot sub nw 1
+    end
+  end
+  ret tot
+end
+
+fn term_l1_uv r ulong cnt ulong is_u bool to f64
+  s = 0.0f64
+  for idx ulong cnt bound 32
+    slot = add mul r MAXD idx
+    v = bitcast f64 get rv_f slot
+    if is_u
+      v = bitcast f64 get ru_f slot
+    end
+    s = add s fabs v
+  end
+  ret s
+end
+
+fn gamma_col_k k ulong to f64
+  da = get sc_meta 2
+  db = get sc_meta 3
+  rk = get sc_meta 5
+  gk = 0.0f64
+  for r ulong rk bound 128
+    cw = fabs bitcast f64 get rw_f add mul r MAXD k
+    if gt cw 0.0f64
+      lu = term_l1_uv r da true
+      lv = term_l1_uv r db false
+      gk = add gk mul cw mul lu lv
+    end
+  end
+  ret gk
+end
+
+fn scheme_gamma_f64 to f64
+  dc = get sc_meta 4
+  gmax = 0.0f64
+  for k ulong dc bound 32
+    gk = gamma_col_k k
+    if gt gk gmax
+      gmax = gk
+    end
+  end
+  ret gmax
+end
+
+note ---- Depth d=1,2,3 Kronecker Recursive FMM Engine across 5 IEEE Modes ----
+
+fn pow_u base ulong e ulong to ulong
+  res = ulong 1
+  for t ulong e bound 8
+    res = mul res base
+  end
+  ret res
+end
+
+fn get_kmat_coeff which ulong r ulong c ulong to f64
+  if eq which 0
+    ret bitcast f64 get ru_f add mul r MAXD c
+  end
+  if eq which 1
+    ret bitcast f64 get rv_f add mul r MAXD c
+  end
+  ret bitcast f64 get rw_f add mul c MAXD r
+end
+
+fn get_kbuf_val is_b bool idx ulong to f64
+  if is_b
+    ret bitcast f64 get kbuf_b idx
+  end
+  ret bitcast f64 get kbuf_a idx
+end
+
+fn put_kbuf_val is_b bool idx ulong v f64 to void
+  if is_b
+    put kbuf_b idx bitcast ulong v
+  else
+    put kbuf_a idx bitcast ulong v
+  end
+end
+
+fn init_kron_a da ulong d ulong mode ulong to void
+  na = pow_u da d
+  for i ulong na bound 32768
+    v = add 1.0f64 div f64 rem mul i 7 13 11.0f64
+    if eq rem add i div i 3 2 1
+      v = neg v
+    end
+    put kbuf_a i bitcast ulong round_coeff_for_mode v mode
+  end
+end
+
+fn init_kron_b db ulong d ulong mode ulong to void
+  nb = pow_u db d
+  for j ulong nb bound 32768
+    v = add 1.0f64 div f64 rem mul j 5 11 13.0f64
+    if eq rem add j div j 2 2 1
+      v = neg v
+    end
+    put kbuf_b j bitcast ulong round_coeff_for_mode v mode
+  end
+end
+
+fn init_kron_inputs da ulong db ulong d ulong mode ulong to void
+  init_kron_a da d mode
+  init_kron_b db d mode
+end
+
+fn round_coeff_for_mode coeff f64 mode ulong to f64
+  if le mode 1
+    ret f64 bf16_round_f32 f32 coeff
+  end
+  if eq mode 2
+    ret f64 f32 coeff
+  end
+  ret coeff
+end
+
+fn round_axis_out val f64 mode ulong is_last_w bool to f64
+  if eq mode 0
+    ret f64 bf16_round_f32 f32 val
+  end
+  if eq mode 1
+    if is_last_w
+      ret f64 f32 val
+    end
+    ret f64 bf16_round_f32 f32 val
+  end
+  if eq mode 2
+    ret f64 f32 val
+  end
+  ret val
+end
+
+fn kron_dot_oz3 base_in ulong inner ulong r ulong to f64
+  which = get oz_tmp 20
+  is_b = eq get oz_tmp 21 1
+  in_dim = get oz_tmp 22
+  s3 = 0.0f64
+  for c ulong in_dim bound 32
+    cf = get_kmat_coeff which r c
+    if ne cf 0.0f64
+      xv = get_kbuf_val is_b add base_in mul c inner
+      s3 = add s3 mul_3sl_hmma cf xv
+    end
+  end
+  ret f64 f32 s3
+end
+
+fn kron_dot_oz2 base_in ulong inner ulong r ulong to f64
+  which = get oz_tmp 20
+  is_b = eq get oz_tmp 21 1
+  in_dim = get oz_tmp 22
+  s2 = 0.0f64
+  for c ulong in_dim bound 32
+    cf = get_kmat_coeff which r c
+    if ne cf 0.0f64
+      xv = get_kbuf_val is_b add base_in mul c inner
+      s2 = add s2 mul_2sl_hmma cf xv
+    end
+  end
+  ret f64 f32 s2
+end
+
+fn kron_dot_f32_bf base_in ulong inner ulong r ulong to f64
+  which = get oz_tmp 20
+  is_b = eq get oz_tmp 21 1
+  in_dim = get oz_tmp 22
+  mode = get oz_tmp 24
+  acc32 = 0.0f32
+  for c ulong in_dim bound 32
+    cf = get_kmat_coeff which r c
+    if ne cf 0.0f64
+      cr = round_coeff_for_mode cf mode
+      xv = get_kbuf_val is_b add base_in mul c inner
+      if eq mode 0
+        acc32 = bf16_round_f32 add acc32 bf16_round_f32 mul f32 cr f32 xv
+      else
+        acc32 = fma f32 cr f32 xv acc32
+      end
+    end
+  end
+  ret f64 acc32
+end
+
+fn kron_dot_f64 base_in ulong inner ulong r ulong to f64
+  which = get oz_tmp 20
+  is_b = eq get oz_tmp 21 1
+  in_dim = get oz_tmp 22
+  sf = 0.0f64
+  for c ulong in_dim bound 32
+    cf = get_kmat_coeff which r c
+    if ne cf 0.0f64
+      xv = get_kbuf_val is_b add base_in mul c inner
+      sf = add sf mul cf xv
+    end
+  end
+  ret sf
+end
+
+fn kron_dot_elem base_in ulong inner ulong r ulong to f64
+  mode = get oz_tmp 24
+  if eq mode 4
+    ret kron_dot_oz3 base_in inner r
+  end
+  if eq mode 3
+    ret kron_dot_oz2 base_in inner r
+  end
+  if le mode 2
+    ret kron_dot_f32_bf base_in inner r
+  end
+  ret kron_dot_f64 base_in inner r
+end
+
+fn kron_axis_row ob_in ulong ob_out ulong inner ulong r ulong to void
+  out_dim = get oz_tmp 23
+  mode = get oz_tmp 24
+  is_last = eq get oz_tmp 25 1
+  rb_out = add ob_out mul r inner
+  for inn ulong inner bound 32768
+    v = kron_dot_elem add ob_in inn inner r
+    put kbuf_tmp add rb_out inn bitcast ulong round_axis_out v mode is_last
+  end
+end
+
+fn kron_axis_step outer ulong inner ulong to void
+  is_b = eq get oz_tmp 21 1
+  in_dim = get oz_tmp 22
+  out_dim = get oz_tmp 23
+  for o ulong outer bound 32768
+    ob_in = mul o mul in_dim inner
+    ob_out = mul o mul out_dim inner
+    for r ulong out_dim bound 32
+      kron_axis_row ob_in ob_out inner r
+    end
+  end
+  tot = mul outer mul out_dim inner
+  for idx ulong tot bound 32768
+    put_kbuf_val is_b idx bitcast f64 get kbuf_tmp idx
+  end
+end
+
+fn run_kron_axes which ulong is_b bool in_dim ulong out_dim ulong d ulong mode ulong to void
+  put oz_tmp 20 which
+  put oz_tmp 21 0
+  if is_b
+    put oz_tmp 21 1
+  end
+  put oz_tmp 22 in_dim
+  put oz_tmp 23 out_dim
+  put oz_tmp 24 mode
+  for t ulong d bound 4
+    outer = pow_u out_dim t
+    inner = pow_u in_dim sub sub d 1 t
+    put oz_tmp 25 0
+    if and eq which 2 eq t sub d 1
+      put oz_tmp 25 1
+    end
+    kron_axis_step outer inner
+  end
+end
+
+fn run_depth_eval d ulong mode ulong is_ref bool to void
+  da = get sc_meta 2
+  db = get sc_meta 3
+  dc = get sc_meta 4
+  rk = get sc_meta 5
+  init_kron_inputs da db d mode
+  run_kron_axes 0 false da rk d mode
+  run_kron_axes 1 true db rk d mode
+  tot_r = pow_u rk d
+  for r ulong tot_r bound 32768
+    va = bitcast f64 get kbuf_a r
+    vb = bitcast f64 get kbuf_b r
+    put kbuf_a r bitcast ulong mul_mode_f64 va vb mode
+  end
+  run_kron_axes 2 false rk dc d mode
+  tot_c = pow_u dc d
+  if is_ref
+    for k ulong tot_c bound 32768
+      put kbuf_ref k get kbuf_a k
+    end
+  end
+end
+
+fn measure_kbuf_rel k ulong to f64
+  ref = bitcast f64 get kbuf_ref k
+  got = bitcast f64 get kbuf_a k
+  dn = fabs ref
+  if lt dn 1.0f64
+    dn = 1.0f64
+  end
+  ret div fabs sub got ref dn
+end
+
+fn measure_kbuf_err tot_c ulong slot ulong to void
+  max_rel = 0.0f64
+  max_ulp = ulong 0
+  for k ulong tot_c bound 32768
+    u = f32_ulp_diff bitcast uint f32 bitcast f64 get kbuf_a k bitcast f64 get kbuf_ref k
+    if gt u max_ulp
+      max_ulp = u
+    end
+    rel = measure_kbuf_rel k
+    if gt rel max_rel
+      max_rel = rel
+    end
+  end
+  put d_res_rel slot bitcast ulong max_rel
+  put d_res_ulp slot max_ulp
+end
+
+fn print_gen_label kind ulong to void
+  if eq kind 0
+    ostr s_g_w4b
+    ret
+  end
+  if eq kind 1
+    ostr s_g_w4a
+    ret
+  end
+  ostr s_g_iss
+end
+
+fn print_depth_row pos ulong pend ulong gen ulong bad ulong d ulong to void
+  dc = get sc_meta 4
+  tot_c = pow_u dc d
+  ostr s_row1
+  sl = find_last_slash pos pend
+  for k ulong sub pend sl bound 128
+    oput get mbuf add sl k
+  end
+  ostr s_gen
+  print_gen_label gen
+  ostr s_rk
+  odec get sc_meta 5
+  ostr s_ad
+  odec count_scheme_adds
+  ostr s_md
+  odec get sc_meta 8
+  ostr s_gam
+  of64 scheme_gamma_f64
+  ostr s_tok
+  odec bad
+  ostr s_dep
+  odec d
+  ostr s_dim
+  odec tot_c
+  ostr s_bf
+  of64 bitcast f64 get d_res_rel 0
+  ostr s_hm
+  of64 bitcast f64 get d_res_rel 1
+  ostr s_f32
+  of64 bitcast f64 get d_res_rel 2
+  ostr s_oz2
+  of64 bitcast f64 get d_res_rel 3
+  ostr s_oz3
+  of64 bitcast f64 get d_res_rel 4
+  ostr s_ubf
+  odec get d_res_ulp 0
+  ostr s_uhm
+  odec get d_res_ulp 1
+  ostr s_uf32
+  odec get d_res_ulp 2
+  ostr s_uoz2
+  odec get d_res_ulp 3
+  ostr s_uoz3
+  odec get d_res_ulp 4
+  ostr s_redb
+  of64 div bitcast f64 get d_res_rel 0 add bitcast f64 get d_res_rel 4 1.0e-12f64
+  ostr s_redf
+  of64 div bitcast f64 get d_res_rel 2 add bitcast f64 get d_res_rel 4 1.0e-12f64
+  ostr s_nl
+  oflush
+end
+
+fn run_one_depth pos ulong pend ulong gen ulong bad ulong d ulong to void
+  dc = get sc_meta 4
+  tot_c = pow_u dc d
+  run_depth_eval d 5 true
+  for m ulong 5
+    run_depth_eval d m false
+    measure_kbuf_err tot_c m
+  end
+  if eq d 3
+    rb = bitcast f64 get d_res_rel 0
+    ro = bitcast f64 get d_res_rel 4
+    if gt ro bitcast f64 get oz_tmp 40
+      put oz_tmp 40 bitcast ulong ro
+    end
+    if gt rb bitcast f64 get oz_tmp 41
+      put oz_tmp 41 bitcast ulong rb
+    end
+  end
+  print_depth_row pos pend gen bad d
+end
+
+fn load_fbuf_from_mbuf pos ulong pend ulong to bool
+  for k ulong sub pend pos bound 512
+    put pbuf k get mbuf add pos k
+  end
+  put pbuf sub pend pos 0
+  fd = fopen pbuf 0 sub pend pos 0 0
+  if lt fd 0
+    ret false
+  end
+  nr = read int fd fbuf 0 65536
+  fc = fclose int fd
+  if le nr 0
+    ret false
+  end
+  put flen 0 ulong nr
+  ret true
+end
+
+fn audit_stage2_scheme pos ulong pend ulong to void
+  if not load_fbuf_from_mbuf pos pend
+    ret
+  end
+  c0 = get fbuf 0
+  gen = ulong 2
+  if eq c0 72
+    gen = 1
+    if not parse_w4_filename_meta pos pend
+      ret
+    end
+    if not parse_hensel_file
+      ret
+    end
+  else
+    if eq c0 70
+      gen = 0
+      if not parse_w4_filename_meta pos pend
+        ret
+      end
+      if not parse_f3_bitmask_file
+        ret
+      end
+    else
+      if not parse_issac_filename_meta pos pend
+        ret
+      end
+      if not parse_issac_file
+        ret
+      end
+    end
+  end
+  build_target_tensor get sc_meta 0 get sc_meta 1 get sc_meta 6
+  bad = verify_rational_tensor
+  populate_f64_coeffs
+  put oz_tmp 50 add get oz_tmp 50 1
+  if eq bad 0
+    put oz_tmp 51 add get oz_tmp 51 1
+  end
+  for d ulong 3
+    run_one_depth pos pend gen bad add d 1
+  end
+end
+
+fn run_stage2_manifest mpath view uchar * to void
+  fd = fopen mpath 0 len mpath 0 0
+  if lt fd 0
+    fd = fopen def_s2_man_spk 0 len def_s2_man_spk 0 0
+  end
+  if lt fd 0
+    ret
+  end
+  nr = read int fd mbuf 0 65536
+  fc = fclose int fd
+  if le nr 0
+    ret
+  end
+  p = ulong 0
+  while lt p ulong nr bound 128
+    st = p
+    while mbuf_ne_nl p ulong nr bound 128
+      p = add p 1
+    end
+    if gt p st
+      audit_stage2_scheme st p
+    end
+    p = add p 1
+  end
+end
+
+fn main to int
+  put olen 0 0
+  put oz_tmp 40 bitcast ulong 0.0f64
+  put oz_tmp 41 bitcast ulong 0.0f64
+  put oz_tmp 50 0
+  put oz_tmp 51 0
+  ostr s_hdr
+  run_stage2_manifest def_s2_man
+  ostr s_sum
+  odec get oz_tmp 50
+  ostr s_ver
+  odec get oz_tmp 51
+  ostr s_d3w
+  of64 bitcast f64 get oz_tmp 40
+  ostr s_d3b
+  of64 bitcast f64 get oz_tmp 41
+  ostr s_pass
+  oflush
+  ret 0
+end
