@@ -1,0 +1,741 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Pure Seeded-OM-2 static hazard & register-guard scanner for qwen4_nvrm_unified.om.
+note Checks:
+note   1. Zero op 49 (LDS) dst == addr WAR hazards
+note   2. Zero non-zero imm on op 49 (LDS) / op 50 (STS)
+note   3. Zero bare register literals >= 62 (except QZ=255) in qic*/q* SASS emitters
+note   4. Zero op 50 (STS) without subsequent qW1/qBar/qWall/qSafe before LDS or fn end
+
+global ns_path uchar 512
+global ns_buf uchar 65536
+global ns_line uchar 4096
+global ns_line_len ulong 1
+global ns_line_no ulong 1
+
+global ns_tok_off ulong 128
+global ns_tok_len ulong 128
+global ns_tok_cnt ulong 1
+
+global ns_in_fn ulong 1
+global ns_depth ulong 1
+global ns_fn uchar 128
+global ns_fn_len ulong 1
+global ns_fn_skip ulong 1
+global ns_has_sts ulong 1
+global ns_sts_line ulong 1
+global ns_errs ulong 1
+
+text ns_dflt_path "om/gpu/engine/qwen4_nvrm_unified.om"
+text ns_ok_msg "NOSYNC_GATE_OK\n"
+text ns_fail_pfx "NOSYNC_GATE_FAIL errs="
+text ns_open_err "NOSYNC_GATE_FAIL cannot_open\n"
+text ns_e_war "HAZARD op49_dst_eq_addr"
+text ns_e_imm "HAZARD op49_50_nonzero_imm"
+text ns_e_reg "HAZARD reg_ge_62"
+text ns_e_sts "HAZARD sts_without_sync"
+text ns_e_raw "HAZARD raw_op49_emit"
+text ns_sp_line " line="
+text ns_sp_fn " fn="
+text ns_sp_col ": "
+text ns_nl "\n"
+
+text w_fn "fn"
+text w_if "if"
+text w_for "for"
+text w_while "while"
+text w_end "end"
+text w_note "note"
+text w_put "put"
+text w_o "o"
+text w_0 "0"
+text w_49 "49"
+text w_50 "50"
+text w_qic "qic"
+text w_qic4 "qic4"
+text w_qicImm "qicImm"
+text w_qLit "qLit"
+text w_qNum "qNum"
+text w_qMad "qMad"
+text w_qMadReg "qMadReg"
+text w_qIadd "qIadd"
+text w_qParam "qParam"
+text w_qExp "qExp"
+text w_qSig "qSig"
+text w_qWRS "qWarpRedSum"
+text w_qWBS "qWarpBflySum"
+text w_qWBM "qWarpBflyMax"
+text w_qW1 "qW1"
+text w_qBar "qBar"
+text w_qWall "qWall"
+text w_qSafe "qSafe"
+text w_qEmitRaw "qEmitRaw"
+text w_qBraFwd "qBraFwd"
+text w_qPatch "qPatch"
+text w_qBssy "qBssy"
+text w_qBsync "qBsync"
+text w_qStart "qStart"
+text w_q36Done "q36Done"
+text w_enc_a "enc_a"
+text w_enc_b "enc_b"
+text w_enc_c "enc_c"
+text w_enc_d "enc_d"
+text w_enc_e "enc_e"
+text w_enc_bra "enc_bra"
+text w_encraw "encraw"
+text w_enc1 "enc1"
+
+text op_add "add"
+text op_sub "sub"
+text op_mul "mul"
+text op_div "div"
+text op_rem "rem"
+text op_and "and"
+text op_or "or"
+text op_xor "xor"
+text op_shl "shl"
+text op_shr "shr"
+text op_ulong "ulong"
+text op_uint "uint"
+text op_int "int"
+text op_long "long"
+text op_f32 "f32"
+text op_f64 "f64"
+text op_bitcast "bitcast"
+text op_neg "neg"
+text op_not "not"
+text op_len "len"
+text op_get "get"
+text op_qcw "qcw"
+
+fn ns_write msg view uchar * to void
+  n = len msg
+  pos = ulong 0
+  while lt pos n bound 4096
+    k = write 1 msg pos sub n pos
+    if le k 0
+      ret
+    end
+    pos = add pos ulong k
+  end
+end
+
+fn ns_write_err msg view uchar * to void
+  n = len msg
+  pos = ulong 0
+  while lt pos n bound 4096
+    k = write 2 msg pos sub n pos
+    if le k 0
+      ret
+    end
+    pos = add pos ulong k
+  end
+end
+
+fn ns_write_err_line to void
+  n = get ns_line_len 0
+  pos = ulong 0
+  while lt pos n bound 4096
+    k = write 2 ns_line pos sub n pos
+    if le k 0
+      ret
+    end
+    pos = add pos ulong k
+  end
+end
+
+fn ns_write_err_fn to void
+  n = get ns_fn_len 0
+  pos = ulong 0
+  while lt pos n bound 256
+    k = write 2 ns_fn pos sub n pos
+    if le k 0
+      ret
+    end
+    pos = add pos ulong k
+  end
+end
+
+fn ns_print_err_u64 v ulong to void
+  buf = new uchar 24 0
+  if eq v 0
+    put buf 0 uchar 48
+    ns_write_err part buf 0 1
+    ret
+  end
+  x = v
+  i = ulong 24
+  while gt x 0 bound 24
+    i = sub i 1
+    d = rem x 10
+    put buf i uchar add 48 d
+    x = div x 10
+  end
+  ns_write_err part buf i sub 24 i
+end
+
+fn ns_tok_eq idx ulong s view uchar * to bool
+  if ge idx get ns_tok_cnt 0
+    ret false
+  end
+  tlen = get ns_tok_len idx
+  if ne tlen len s
+    ret false
+  end
+  off = get ns_tok_off idx
+  for i ulong tlen bound 128
+    if ne get ns_line add off i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ns_tok_pair_eq a ulong b ulong to bool
+  la = get ns_tok_len a
+  if ne la get ns_tok_len b
+    ret false
+  end
+  oa = get ns_tok_off a
+  ob = get ns_tok_off b
+  for i ulong la bound 256
+    if ne get ns_line add oa i get ns_line add ob i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ns_expr_eq s1 ulong e1 ulong s2 ulong e2 ulong to bool
+  c = sub e1 s1
+  if ne c sub e2 s2
+    ret false
+  end
+  for i ulong c bound 64
+    if not ns_tok_pair_eq add s1 i add s2 i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ns_tok_parse_u64 idx ulong dst edit ulong 1 to bool
+  if ge idx get ns_tok_cnt 0
+    ret false
+  end
+  tlen = get ns_tok_len idx
+  if or eq tlen 0 gt tlen 18
+    ret false
+  end
+  off = get ns_tok_off idx
+  acc = ulong 0
+  for i ulong tlen bound 24
+    c = get ns_line add off i
+    if or lt c uchar 48 gt c uchar 57
+      ret false
+    end
+    acc = add mul acc 10 ulong sub c uchar 48
+  end
+  put dst 0 acc
+  ret true
+end
+
+fn ns_is_binop idx ulong to bool
+  if ns_tok_eq idx op_add
+    ret true
+  end
+  if ns_tok_eq idx op_sub
+    ret true
+  end
+  if ns_tok_eq idx op_mul
+    ret true
+  end
+  if ns_tok_eq idx op_div
+    ret true
+  end
+  if ns_tok_eq idx op_rem
+    ret true
+  end
+  if ns_tok_eq idx op_and
+    ret true
+  end
+  if ns_tok_eq idx op_or
+    ret true
+  end
+  if ns_tok_eq idx op_xor
+    ret true
+  end
+  if ns_tok_eq idx op_shl
+    ret true
+  end
+  ret ns_tok_eq idx op_shr
+end
+
+fn ns_is_unop idx ulong to bool
+  if ns_tok_eq idx op_ulong
+    ret true
+  end
+  if ns_tok_eq idx op_uint
+    ret true
+  end
+  if ns_tok_eq idx op_int
+    ret true
+  end
+  if ns_tok_eq idx op_long
+    ret true
+  end
+  if ns_tok_eq idx op_f32
+    ret true
+  end
+  if ns_tok_eq idx op_f64
+    ret true
+  end
+  if ns_tok_eq idx op_bitcast
+    ret true
+  end
+  if ns_tok_eq idx op_neg
+    ret true
+  end
+  if ns_tok_eq idx op_not
+    ret true
+  end
+  ret ns_tok_eq idx op_len
+end
+
+fn ns_skip_expr idx ulong depth ulong to ulong
+  cnt = get ns_tok_cnt 0
+  if or ge idx cnt ge depth 24
+    ret idx
+  end
+  if ns_is_binop idx
+    nxt = ns_skip_expr add idx 1 add depth 1
+    ret ns_skip_expr nxt add depth 1
+  end
+  if ns_is_unop idx
+    ret ns_skip_expr add idx 1 add depth 1
+  end
+  if ns_tok_eq idx op_get
+    ret ns_skip_expr add idx 2 add depth 1
+  end
+  if ns_tok_eq idx op_qcw
+    cur = add idx 1
+    for j ulong 5
+      cur = ns_skip_expr cur add depth 1
+    end
+    ret cur
+  end
+  ret add idx 1
+end
+
+fn ns_report kind view uchar * lno ulong to void
+  put ns_errs 0 add get ns_errs 0 1
+  ns_write_err kind
+  ns_write_err ns_sp_line
+  ns_print_err_u64 lno
+  ns_write_err ns_sp_fn
+  ns_write_err_fn
+  ns_write_err ns_sp_col
+  ns_write_err_line
+  ns_write_err ns_nl
+end
+
+fn ns_is_skip_fn to bool
+  if ns_tok_eq 1 w_qEmitRaw
+    ret true
+  end
+  if ns_tok_eq 1 w_qic
+    ret true
+  end
+  if ns_tok_eq 1 w_qic4
+    ret true
+  end
+  if ns_tok_eq 1 w_qicImm
+    ret true
+  end
+  if ns_tok_eq 1 w_qBraFwd
+    ret true
+  end
+  if ns_tok_eq 1 w_qPatch
+    ret true
+  end
+  if ns_tok_eq 1 w_qBssy
+    ret true
+  end
+  if ns_tok_eq 1 w_qBsync
+    ret true
+  end
+  if ns_tok_eq 1 w_qLit
+    ret true
+  end
+  if ns_tok_eq 1 w_qNum
+    ret true
+  end
+  if ns_tok_eq 1 w_qMad
+    ret true
+  end
+  if ns_tok_eq 1 w_qMadReg
+    ret true
+  end
+  if ns_tok_eq 1 w_qIadd
+    ret true
+  end
+  if ns_tok_eq 1 w_qParam
+    ret true
+  end
+  if ns_tok_eq 1 w_qStart
+    ret true
+  end
+  if ns_tok_eq 1 w_qBar
+    ret true
+  end
+  if ns_tok_eq 1 w_qWRS
+    ret true
+  end
+  if ns_tok_eq 1 w_qWBS
+    ret true
+  end
+  if ns_tok_eq 1 w_qWBM
+    ret true
+  end
+  if ns_tok_eq 1 w_qExp
+    ret true
+  end
+  if ns_tok_eq 1 w_qSig
+    ret true
+  end
+  if ns_tok_eq 1 w_q36Done
+    ret true
+  end
+  if ns_tok_eq 1 w_enc_a
+    ret true
+  end
+  if ns_tok_eq 1 w_enc_b
+    ret true
+  end
+  if ns_tok_eq 1 w_enc_c
+    ret true
+  end
+  if ns_tok_eq 1 w_enc_d
+    ret true
+  end
+  if ns_tok_eq 1 w_enc_e
+    ret true
+  end
+  if ns_tok_eq 1 w_enc_bra
+    ret true
+  end
+  if ns_tok_eq 1 w_encraw
+    ret true
+  end
+  ret ns_tok_eq 1 w_enc1
+end
+
+fn ns_set_fn_name to void
+  if lt get ns_tok_cnt 0 2
+    put ns_fn_len 0 0
+    ret
+  end
+  off = get ns_tok_off 1
+  tlen = get ns_tok_len 1
+  if gt tlen 128
+    tlen = ulong 128
+  end
+  for i ulong tlen bound 128
+    put ns_fn i get ns_line add off i
+  end
+  put ns_fn_len 0 tlen
+end
+
+fn ns_tokenize to void
+  n = get ns_line_len 0
+  cnt = ulong 0
+  i = ulong 0
+  while and lt i n lt cnt 128 bound 4096
+    c = get ns_line i
+    if and ne c uchar 32 ne c uchar 9
+      st = i
+      while and lt i n and ne get ns_line i uchar 32 ne get ns_line i uchar 9 bound 4096
+        i = add i 1
+      end
+      put ns_tok_off cnt st
+      put ns_tok_len cnt sub i st
+      cnt = add cnt 1
+    else
+      i = add i 1
+    end
+  end
+  put ns_tok_cnt 0 cnt
+end
+
+fn ns_has_sync_tok to bool
+  cnt = get ns_tok_cnt 0
+  for i ulong cnt bound 128
+    if ns_tok_eq i w_qW1
+      ret true
+    end
+    if ns_tok_eq i w_qBar
+      ret true
+    end
+    if ns_tok_eq i w_qWall
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ns_check_reg_arg s ulong e ulong to void
+  val = new ulong 1 0
+  if ne sub e s 1
+    ret
+  end
+  if not ns_tok_parse_u64 s edit val
+    ret
+  end
+  v = get val 0
+  if and ge v 62 ne v 255
+    ns_report ns_e_reg get ns_line_no 0
+  end
+end
+
+fn ns_check_qic_family mode ulong to void
+  note mode: 0=qic, 1=qic4, 2=qicImm
+  cnt = get ns_tok_cnt 0
+  is49 = ns_tok_eq 1 w_49
+  is50 = ns_tok_eq 1 w_50
+  s1 = ulong 2
+  e1 = ns_skip_expr s1 0
+  s2 = e1
+  e2 = ns_skip_expr s2 0
+  s3 = e2
+  e3 = ns_skip_expr s3 0
+  s4 = e3
+  e4 = ns_skip_expr s4 0
+
+  note Rule 3: register bounds on arg2..arg4 (and arg5 for qic4)
+  if lt s1 e1
+    ns_check_reg_arg s1 e1
+  end
+  if lt s2 e2
+    ns_check_reg_arg s2 e2
+  end
+  if lt s3 e3
+    ns_check_reg_arg s3 e3
+  end
+  if and eq mode 1 lt s4 e4
+    ns_check_reg_arg s4 e4
+  end
+
+  note Rule 1: op 49 dst == addr
+  if and is49 and lt s1 e1 lt s2 e2
+    if ns_expr_eq s1 e1 s2 e2
+      ns_report ns_e_war get ns_line_no 0
+    end
+  end
+
+  note Rule 2: op 49 / op 50 literal non-zero imm (qic & qicImm)
+  if and ne mode 1 or is49 is50
+    if ge s4 cnt
+      ns_report ns_e_imm get ns_line_no 0
+    else
+      if or ne sub e4 s4 1 not ns_tok_eq s4 w_0
+        ns_report ns_e_imm get ns_line_no 0
+      end
+    end
+  end
+
+  note Rule 4: STS sync discipline
+  if is49
+    if eq get ns_has_sts 0 1
+      ns_report ns_e_sts get ns_sts_line 0
+      put ns_has_sts 0 0
+    end
+  end
+  if is50
+    put ns_has_sts 0 1
+    put ns_sts_line 0 get ns_line_no 0
+  end
+end
+
+fn ns_check_helper_regs mask ulong nargs ulong to void
+  cur = ulong 1
+  for a ulong nargs bound 8
+    nxt = ns_skip_expr cur 0
+    bit = and shr mask a 1
+    if and eq bit 1 lt cur nxt
+      ns_check_reg_arg cur nxt
+    end
+    cur = nxt
+  end
+end
+
+fn ns_scan_body_line to void
+  if ns_tok_eq 0 w_note
+    ret
+  end
+  if eq get ns_fn_skip 0 1
+    ret
+  end
+  if ns_has_sync_tok
+    put ns_has_sts 0 0
+  end
+
+  if ns_tok_eq 0 w_qic
+    ns_check_qic_family 0
+    ret
+  end
+  if ns_tok_eq 0 w_qic4
+    ns_check_qic_family 1
+    ret
+  end
+  if ns_tok_eq 0 w_qicImm
+    ns_check_qic_family 2
+    ret
+  end
+
+  if ns_tok_eq 0 w_put
+    if and ns_tok_eq 1 w_o and ns_tok_eq 2 w_0 ns_tok_eq 3 w_49
+      ns_report ns_e_raw get ns_line_no 0
+    end
+    ret
+  end
+
+  if or ns_tok_eq 0 w_qLit or ns_tok_eq 0 w_qNum ns_tok_eq 0 w_qParam
+    ns_check_helper_regs 1 2
+    ret
+  end
+  if ns_tok_eq 0 w_qMad
+    ns_check_helper_regs 11 4
+    ret
+  end
+  if ns_tok_eq 0 w_qMadReg
+    ns_check_helper_regs 15 4
+    ret
+  end
+  if or ns_tok_eq 0 w_qIadd ns_tok_eq 0 w_qExp
+    ns_check_helper_regs 7 3
+    ret
+  end
+  if ns_tok_eq 0 w_qSig
+    ns_check_helper_regs 15 4
+    ret
+  end
+  if or ns_tok_eq 0 w_qWRS or ns_tok_eq 0 w_qWBS ns_tok_eq 0 w_qWBM
+    ns_check_helper_regs 3 2
+    ret
+  end
+end
+
+fn ns_process_line to void
+  ns_tokenize
+  cnt = get ns_tok_cnt 0
+  if eq cnt 0
+    ret
+  end
+  if ns_tok_eq 0 w_fn
+    put ns_in_fn 0 1
+    put ns_depth 0 1
+    put ns_has_sts 0 0
+    ns_set_fn_name
+    if ns_is_skip_fn
+      put ns_fn_skip 0 1
+    else
+      put ns_fn_skip 0 0
+    end
+    ret
+  end
+  if eq get ns_in_fn 0 0
+    ret
+  end
+  if or ns_tok_eq 0 w_if or ns_tok_eq 0 w_for ns_tok_eq 0 w_while
+    put ns_depth 0 add get ns_depth 0 1
+    ns_scan_body_line
+    ret
+  end
+  if and ns_tok_eq 0 w_end eq cnt 1
+    d = sub get ns_depth 0 1
+    put ns_depth 0 d
+    if eq d 0
+      if and eq get ns_fn_skip 0 0 eq get ns_has_sts 0 1
+        ns_report ns_e_sts get ns_sts_line 0
+      end
+      put ns_has_sts 0 0
+      put ns_in_fn 0 0
+      put ns_fn_skip 0 0
+    end
+    ret
+  end
+  ns_scan_body_line
+end
+
+fn main to int
+  plen = ulong 0
+  ac = argcnt
+  if gt ac 1
+    r = argread 1 ns_path 0 511
+    if le r 0
+      ns_write_err ns_open_err
+      ret 2
+    end
+    plen = ulong r
+  else
+    plen = len ns_dflt_path
+    for i ulong plen bound 512
+      put ns_path i get ns_dflt_path i
+    end
+  end
+
+  fd = fopen ns_path 0 plen 0 0
+  if lt fd 0
+    ns_write_err ns_open_err
+    ret 2
+  end
+
+  put ns_line_no 0 1
+  put ns_line_len 0 0
+  put ns_in_fn 0 0
+  put ns_depth 0 0
+  put ns_has_sts 0 0
+  put ns_errs 0 0
+
+  done = false
+  while not done bound 4096
+    nr = read int fd ns_buf 0 65536
+    if le nr 0
+      done = true
+    else
+      cnt = ulong nr
+      for i ulong cnt bound 65536
+        b = get ns_buf i
+        if eq b uchar 10
+          ns_process_line
+          put ns_line_no 0 add get ns_line_no 0 1
+          put ns_line_len 0 0
+        else
+          if ne b uchar 13
+            ll = get ns_line_len 0
+            if lt ll 4095
+              put ns_line ll b
+              put ns_line_len 0 add ll 1
+            end
+          end
+        end
+      end
+    end
+  end
+
+  ign = fclose int fd
+  if gt get ns_line_len 0 0
+    ns_process_line
+  end
+
+  errs = get ns_errs 0
+  if eq errs 0
+    ns_write ns_ok_msg
+    ret 0
+  end
+  ns_write_err ns_fail_pfx
+  ns_print_err_u64 errs
+  ns_write_err ns_nl
+  ret 1
+end
