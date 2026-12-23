@@ -56,13 +56,15 @@ Across 14 real-world tests on Apple M2 with bounds checks on, Omega 1.3 placed #
 
 ## Energy & efficiency
 
-On a live DGX Spark GB10 run (`Qwen3.6-35B-A3B-FP8`, 9.5K-token prompts, 12 valid trials, measured via UPS `ups.load * 10 W` estimates):
+On live NVIDIA DGX Spark GB10 runs (`Qwen3.6-35B-A3B-FP8`, 9.5K-token prompts, 15 valid trials across 5 arms via the `energy-v2` benchmark harness, measured with host UPS `ups.load * 10 W` estimates):
 
-- **Cold-start energy to first grounded answer (Omega win):** Omega v2 (`B=4096`) used **5,957 J** (`33.9 s`), which is **12.3x less energy than vLLM** (`73,248 J`) and **8.9x less than SGLang** (`52,823 J`).
-- **Omega v2 vs Omega v1:** **35.2% less** steady wall energy per answer (`2,550.7 -> 1,653.5 J`), **33.2% less** GPU board energy (`548.0 -> 366.2 J`), and **48.8% less** cold-start energy (`11,636.2 -> 5,956.7 J`).
-- **Honest steady-state tradeoff:** On the 9.5K-token prefill-heavy steady batch, SGLang (`337.1 J/ans`, `16.9 s`) and vLLM (`424.8 J/ans`, `20.7 s`) used 3.9x to 4.9x less energy per answer than Omega v2 (`1,653.5 J/ans`, `68.8 s`), because prefill currently unpacks FP8 weights in software instead of using native FP8 Tensor Cores.
+![Omega 1.3.0 wall energy per answer on DGX Spark GB10 vs SGLang and vLLM across cold start and steady state.](docs/img/launch/20-Energy-Savings.jpg)
 
-*Note:* The `energy-v2` suite and `B=4096` prefill update (`df467df1f`) are now merged into `main` with the `energy_compare.om` sorted-median bug fixed (wall estimates remain uncalibrated, `calibration=UNKNOWN`). Earlier Dec 17 M2 energy attempts were invalidated (`reduce.rc=1`) and are excluded. Full 12-trial receipt, fixed comparator outputs, Evidentia `OMEV02` replay, and checksums: [docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md](docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md).
+- **Cold-start energy to first grounded answer (Omega 1.3.0 win):** Starting cold from NVMe disk, **Omega 1.3.0** (`QMMA.SF` FP8 Tensor Core) used **12,218 J** (`69.4 s`), which is **6.0x less energy than vLLM** (`73,248 J`) and **4.3x less than SGLang** (`52,823 J`). With warm host page cache, Omega 1.3.0 used **8,513 J** (`43.4 s`, **8.6x less than vLLM** and **6.2x less than SGLang**; the prior warm-cache `B=4096` tiled run used **5,957 J** in `33.9 s`).
+- **Omega 1.3.0 prefill progression (`B=512` -> `B=4096` -> `QMMA.SF` FP8 Tensor Core):** Moving prefill onto native Blackwell `QMMA.SF` FP8 Tensor Cores with a 48-SM parallel MoE grouper cut steady wall energy per answer by **39.6%** (`2,550.7 -> 1,541.9 J/ans`, `1.65x`, `CANDIDATE_SAVES_ENERGY_FULLBIN`), incremental wall energy by **50.1%** (`756.4 -> 377.5 J/ans`), GPU board energy by **41.9%** (`548.0 -> 318.3 J/ans`, `1.72x`), and 10-answer batch time by **41.6%** (`106.3 -> 62.1 s`) compared with the Omega 1.3.0 `B=512` baseline. Against the intermediate `B=4096` tiled stage (`1,653.5 J/ans`), GPU board energy dropped **13.1%** (`366.2 -> 318.3 J/ans`, zero range overlap) and batch time dropped **9.5%** (`68.6 -> 62.1 s`, zero range overlap), while gross UPS wall energy overlapped within +/-10 W quantization (`-6.8%`, `INCONCLUSIVE_OVERLAP`).
+- **Honest steady-state tradeoff:** On the 9.5K-token prefill-heavy steady batch with prefix caching off, SGLang (`337.1 J/ans`, `16.9 s`) and vLLM (`424.8 J/ans`, `20.6 s`) still use **3.6x to 4.6x less** steady-state wall energy per answer than Omega 1.3.0 (`1,541.9 J/ans`, `62.1 s`), narrowed from 6.0x to 7.6x at the `B=512` baseline. Remaining prefill time in Omega 1.3.0 is dominated by non-GEMM attention/GDN recurrence and MoE routing overhead.
+
+*Note:* Scope is `FULL_WORKLOAD_GPU_PASS` (`workload_kind=transformer`, `payload_bytes=37463662160`, `XID_DELTA=0` on all 15/15 trials verified against `journalctl -k`; UPS wall estimates remain uncalibrated, `calibration=UNKNOWN`). Earlier Dec 17 M2 energy attempts failed reduction checks (`reduce.rc=1`) and are excluded. Full 15-trial receipt, comparator outputs, Evidentia `OMEV02` replay, and checksums: [docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md](docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md).
 
 ---
 
@@ -105,7 +107,7 @@ sh seed/omc/verify-compiler.sh    # Full compiler gate suite
 ## What is not done yet
 
 - **NVIDIA H100:** `NOT_RUN` with the Dec 16 2-MiB huge-page fix (older Dec 13 pre-fix run archived in [docs/evidence/do-h2h-h100-vllm-sglang/](docs/evidence/do-h2h-h100-vllm-sglang/)).
-- **Steady-state prefill energy:** On 9.5K-token prefill-heavy batches on Spark GB10, vLLM and SGLang still beat Omega v2 in steady-state energy per answer.
+- **Steady-state prefill energy:** On 9.5K-token prefill-heavy batches on Spark GB10 with prefix caching off, vLLM and SGLang still use 3.6x to 4.6x less steady-state wall energy per answer than Omega 1.3.0 (`1,541.9 J/ans`), narrowed from 6.0x to 7.6x at the `B=512` baseline.
 - **Physical hardware `NOT_RUN`:** Intel Xe and Pascal (`sm_61`) silicon runs remain `NOT_RUN`; Windows runs use `omc-x86_64` inside WSL 2 (no native `.exe` compiler yet).
 - **External citations & history:** Older release notes, papers, and compiler hashes live in [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md) and [CITATION.cff](CITATION.cff).
 
