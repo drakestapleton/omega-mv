@@ -2527,4 +2527,324 @@ fn main to int
   ret 0
 end'
 
+
+# 76. A4 Positive: overflow-safe interval propagation through shl/shr/and (ensures erased + index bounds)
+cat << 'EOF' > "$T/diag_a4_shl_shr_and.om"
+om2 diag
+fn shl_idx b ulong i ulong to ulong
+  requires le b 15
+  requires le i 15
+  ensures le result 1020
+  ret add shl b 6 shl i 2
+end
+fn shr_tight x ulong to ulong
+  requires ge x 64
+  requires le x 1023
+  ensures ge result 1
+  ensures le result 15
+  ret shr x 6
+end
+fn and_tight x ulong to ulong
+  requires ge x 10
+  requires le x 20
+  ensures ge result 10
+  ensures le result 20
+  ret and x 255
+end
+fn and_cap x ulong to ulong
+  requires ge x 10
+  requires le x 20
+  ensures le result 12
+  ret and x 12
+end
+fn and_reg x ulong m ulong to ulong
+  requires le x 20
+  requires le m 7
+  ensures le result 7
+  ret and x m
+end
+fn shl_var x ulong k ulong to ulong
+  requires ge x 2
+  requires le x 15
+  requires ge k 1
+  requires le k 3
+  ensures ge result 4
+  ensures le result 120
+  ret shl x k
+end
+fn shr_var x ulong k ulong to ulong
+  requires ge x 64
+  requires le x 1024
+  requires ge k 1
+  requires le k 2
+  ensures ge result 16
+  ensures le result 512
+  ret shr x k
+end
+fn shr_signed_nonneg x long to long
+  requires ge x 8
+  requires le x 31
+  ensures ge result 2
+  ensures le result 7
+  ret shr x 2
+end
+fn main to int
+  if ne shl_idx 15 15 1020
+    ret 1
+  end
+  if ne shr_tight 64 1
+    ret 2
+  end
+  if ne shr_tight 1023 15
+    ret 3
+  end
+  if ne and_tight 17 17
+    ret 4
+  end
+  if ne and_cap 15 12
+    ret 5
+  end
+  if ne and_reg 20 7 4
+    ret 6
+  end
+  if ne shl_var 15 3 120
+    ret 7
+  end
+  if ne shr_var 1024 1 512
+    ret 8
+  end
+  if ne shr_var 64 2 16
+    ret 9
+  end
+  if ne shr_signed_nonneg 31 7
+    ret 10
+  end
+  ret 0
+end
+EOF
+"$OMC" < "$T/diag_a4_shl_shr_and.om" > "$T/diag_a4_shl_shr_and.bin" 2> "$T/diag_a4_shl_shr_and.err"
+chmod +x "$T/diag_a4_shl_shr_and.bin"
+"$T/diag_a4_shl_shr_and.bin"
+for ln in 5 11 12 18 19 25 31 39 40 48 49 55 56; do
+  if ! grep -q "omc-check 1 erased line=$ln rule=range-proved kind=ensures" "$T/diag_a4_shl_shr_and.err"; then
+    echo "FAIL diag_a4_shl_shr_and: missing rule=range-proved on line $ln" >&2
+    cat "$T/diag_a4_shl_shr_and.err" >&2
+    exit 1
+  fi
+done
+echo "PASS diag_a4_shl_shr_and (13 ensures range-proved + runtime rc=0)"
+
+# 76b. A4 Positive: non-inlined shl/shr/and bounds check erasure (exact runtime parity + zero cmp on hot index)
+run_case "pos_a4_shl_bce_loop" 0 'om2
+fn main to int
+  buf = new uchar 1024 0
+  for b ulong 16
+    base = shl b 6
+    for i ulong 16
+      o = add base shl i 2
+      put buf o uchar and add b i 255
+    end
+  end
+  s = ulong 0
+  for b ulong 16
+    base = shl b 6
+    for i ulong 16
+      o = add base shl i 2
+      s = add s ulong get buf o
+    end
+  end
+  if ne s 3840
+    ret 1
+  end
+  ret 0
+end'
+
+# 77. A4 Negative: soundness guards on shl overflow, narrow wrap, signed shr, and negative/sign-bit and
+run_case "neg_a4_shl_u64_msb_oob" 103 'om2
+fn f x ulong to ulong
+  requires le x 2
+  y = shl x 62
+  a = new ulong 4 0
+  ret get a y
+end
+fn main to int
+  ret int f 2
+end'
+
+run_case "neg_a4_shl_u64_hi_ovf_ens" 110 'om2
+fn f x ulong to ulong
+  requires le x 2
+  ensures le result 10
+  ret shl x 62
+end
+fn main to int
+  ret int f 2
+end'
+
+run_case "neg_a4_shl_u64_wrap_zero_oob" 103 'om2
+fn f x ulong to ulong
+  requires le x 4
+  y = shl x 62
+  a = new ulong 4 0
+  ret get a y
+end
+fn main to int
+  ret int f 2
+end'
+
+run_case "neg_a4_shl_u64_wrap_zero_ens" 110 'om2
+fn f x ulong to ulong
+  requires le x 4
+  ensures eq result 0
+  ret shl x 62
+end
+fn main to int
+  ret int f 2
+end'
+
+run_case "neg_a4_shl_u8_wrap_lo_ens" 110 'om2
+fn f x uchar to uchar
+  requires ge x 16
+  requires le x 17
+  ensures ge result 100
+  ret shl x 4
+end
+fn main to int
+  ret int f 16
+end'
+
+run_case "neg_a4_shl_u32_wrap_lo_ens" 110 'om2
+fn f x uint to uint
+  requires ge x 65536
+  requires le x 65537
+  ensures ge result 100
+  ret shl x 16
+end
+fn main to int
+  ret int f 65536
+end'
+
+run_case "neg_a4_shl_u8_wrap" 0 'om2
+fn f x uchar to uchar
+  requires le x 16
+  ensures le result 255
+  ret shl x 4
+end
+fn main to int
+  if ne f 16 uchar 0
+    ret 1
+  end
+  if ne f 15 uchar 240
+    ret 2
+  end
+  ret 0
+end'
+
+run_case "neg_a4_shl_u8_wrap_oob" 103 'om2
+fn f x uchar to uchar
+  requires le x 16
+  y = shl x 4
+  a = new uchar 240 0
+  ret get a y
+end
+fn main to int
+  ret int f 15
+end'
+
+run_case "neg_a4_shl_i8_ovf" 101 'om2
+fn f x byte to byte
+  requires ge x 0
+  requires le x 16
+  ret shl x 3
+end
+fn main to int
+  ret int f 16
+end'
+
+run_case "neg_a4_shr_signed_neg_ens" 110 'om2
+fn f x long to long
+  requires ge x -10
+  requires le x -1
+  ensures ge result 0
+  ret shr x 1
+end
+fn main to int
+  ret int f -1
+end'
+
+run_case "neg_a4_shr_signed_neg_oob" 103 'om2
+fn f x long to long
+  requires ge x -4
+  requires le x 15
+  y = shr x 1
+  a = new long 16 0
+  ret get a y
+end
+fn main to int
+  ret int f -1
+end'
+
+run_case "neg_a4_and_signed_neg_mask" 110 'om2
+fn f x long to long
+  requires ge x -10
+  requires le x -1
+  ensures ge result 0
+  ret and x -1
+end
+fn main to int
+  ret int f -1
+end'
+
+run_case "neg_a4_and_signed_reg_neg" 110 'om2
+fn f x long m long to long
+  requires ge x -10
+  requires le x -1
+  ensures ge result 0
+  ret and x m
+end
+fn main to int
+  ret int f -1 -1
+end'
+
+run_case "neg_a4_and_signed_reg_span" 110 'om2
+fn f x long m long to long
+  requires ge x 10
+  requires le x 20
+  requires ge m -10
+  requires le m 5
+  ensures le result 5
+  ret and x m
+end
+fn main to int
+  ret int f 12 -1
+end'
+
+run_case "neg_a4_and_u8_wide_mask" 0 'om2
+fn f x uchar to uchar
+  requires ge x 5
+  requires le x 20
+  ensures ge result 5
+  ensures le result 20
+  ret uchar and uint x 65535
+end
+fn g x uchar m ulong to ulong
+  requires ge x 5
+  requires le x 20
+  ensures le result 20
+  ret and ulong x m
+end
+fn main to int
+  if ne f 19 uchar 19
+    ret 1
+  end
+  if ne g 19 65535 19
+    ret 2
+  end
+  if ne g 19 18446744073709551615 19
+    ret 3
+  end
+  ret 0
+end'
+
+
 echo "GATE-RANGE PASS"

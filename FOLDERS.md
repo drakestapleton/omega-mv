@@ -168,6 +168,15 @@ Rules:
 - `gpu/<vendor>/import/` is the record of a move (command, commit map); never edited after the landing that wrote it
 - receipts stay in CUDApp where they were written; new receipts are written in this repository's `evidence/`
 
+## `gpu/tile/` & `gpu/driver/` consolidated layout (v1.5 Wave G)
+
+- `gpu/tile/sm121/`: consolidated SM121 SASS encoders and NVFP4 numerics (`bw_enc_sm121.om`, `cubin_elf.om`, `bw_enc_sm121_v2.om`, `nvfp4_numerics.om`, tests).
+- `gpu/tile/spirv/`: SPIR-V optimizer (`spirv_opt.om`), Helix e-graph/dual checker (`helix/`), and `irspirv/`.
+- `gpu/tile/targets/{x86,arm}/`: standalone CPU target backend modules (frozen Rung-5 `seed/omc/omc.om` unchanged).
+- `gpu/driver/{vfio,stream,synapse}/`: unified userspace GPU drivers (preserving 5/5 Evidentia OMEV02 proofs under `gpu/driver/stream/verification/`).
+- `gpu/head-to-head/`: merged paired A/B GPU benchmark and SSE validation harness.
+- `gpu/amd/` and `gpu/intel/xe/`: deduplicated AMD GFX942/KFD (`targets.om`, `rdna_profiles.om`) and Intel Xe3 Panther Lake (`xe3_*.om`, `intel_connector.om`) units (redundant `*/om/` copies removed).
+
 ## `gpu/tile/` compiler example
 
 `nvfp4-gemm.omg.hex` is the NVFP4 Tile input emitted by `omgc_gate --hex`. Recreate it with `make -f gpu/tile/omgc.mk check` and compare `build/check.omg.hex`.
@@ -611,7 +620,7 @@ Pure seeded OM-2 SM121 50-layer ViT-G/14 vision encoder (`glimmer-vision`) for M
 
 ## `om/gpu/spiral/` (and `om/gpu/{encoder,qmd,blas,dnn}/`)
 
-First-party pure seeded-OM-2 GB10 (`sm_121`) L2-pinned reversible looped spiral compute stack (relocated under `om/gpu/` per DRA-1039 H1 rather than `gpu/nvidia/om/`, leaving CUDApp-imported files, `seed/ng/cudapp.lock`, and `gpu/units.tsv` untouched; gated via `gpu/extra-units.tsv`): SM121 v2 encoder (`om/gpu/encoder/bw_enc_sm121_v2.om`), NVFP4 numerics (`om/gpu/encoder/nvfp4_numerics.om`), 24 MiB L2 persistence policy & zero-flush pushbuffer chainer (`om/gpu/qmd/l2_policy.om`), 128x128 BF16/NVFP4/Ternary training BLAS & oracles (`om/gpu/blas/gemm_128x128_{bf16,nvfp4,oracle}.om`), zero-OPA HMMA Flash-Attention-2 & fused RMSNorm+QKV / MLP+Reversible Residual (`om/gpu/dnn/{fa2_hmma_train,fused_norm_mlp}.om`), and the 22 MiB fail-closed L2 working-set / roofline planner, reversible spiral core, independent numerical oracle, and host boundary/test suites (`om/gpu/spiral/{l2_budget,l2_budget_test,spiral_train,spiral_num_oracle,spiral_test}.om`).
+First-party pure seeded-OM-2 GB10 (`sm_121`) L2-pinned reversible looped spiral compute stack (relocated under `om/gpu/` per DRA-1039 H1 rather than `gpu/nvidia/om/`, leaving CUDApp-imported files, `seed/ng/cudapp.lock`, and `gpu/units.tsv` untouched; gated via `gpu/extra-units.tsv`): SM121 v2 encoder (`gpu/tile/sm121/bw_enc_sm121_v2.om`), NVFP4 numerics (`gpu/tile/sm121/nvfp4_numerics.om`), 24 MiB L2 persistence policy & zero-flush pushbuffer chainer (`om/gpu/qmd/l2_policy.om`), 128x128 BF16/NVFP4/Ternary training BLAS & oracles (`om/gpu/blas/gemm_128x128_{bf16,nvfp4,oracle}.om`), zero-OPA HMMA Flash-Attention-2 & fused RMSNorm+QKV / MLP+Reversible Residual (`om/gpu/dnn/{fa2_hmma_train,fused_norm_mlp}.om`), and the 22 MiB fail-closed L2 working-set / roofline planner, reversible spiral core, independent numerical oracle, and host boundary/test suites (`om/gpu/spiral/{l2_budget,l2_budget_test,spiral_train,spiral_num_oracle,spiral_test}.om`).
 
 ## `gpu/nvidia/native/arboris/`
 
