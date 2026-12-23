@@ -858,6 +858,17 @@ fn main() -> int {
   return 0;
 }" a
 
+run_bin_args w2_inf_M2_minmax_then_while 0 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 b=1 d=7 b max 4 max d b++ while b<3:b++ b
+}
+fn main() -> int {
+  if q0(0, argview(1)) != 8 { return 1; }
+  return 0;
+}" a
+
 run_err w2_inf_L1_stale_hash 10 "target x86linux
 omi
 om2
