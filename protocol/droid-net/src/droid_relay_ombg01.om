@@ -1,0 +1,547 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/droid_relay_ombg01.om
+note Pure seeded OM-2 Non-Breaking OMBG01 (88-Frame Coalesced 1,440 B MTU-1500) Droid Relay
+note   - Authenticates 16-byte OMDW01 non-English Omegese frames inside 1,440 B OMBG01 super-datagrams
+note   - Enforces T-002 forged/replayed 3xx emergency stop demotion (fail-closed 401/409, never forwards stop)
+note   - Enforces Byzantine peer quarantine (bad_pkts[rid] >= 3 isolates peer)
+note   - Zero C, zero libc, zero touches to existing OMTN01/forge_mirror/credit_ledger binaries
+note   - Supports OMBG_SELFTEST=1 for deterministic built-in verification
+
+const RLY_GF_P        ulong 0xffffffff00000001
+const RLY_GF_EPS      ulong 0xffffffff
+const RLY_HDR_SZ      ulong 32
+const RLY_FRAME_SZ    ulong 16
+const RLY_MAX_FRAMES  ulong 88
+const RLY_MAX_PKT     ulong 1440
+const RLY_QUAR_THRESH ulong 3
+
+global g_r_env        uchar 256
+global g_r_port       ulong 1
+global g_r_uip        uchar 4
+global g_r_uport      ulong 1
+global g_r_selftest   ulong 1
+global g_r_sec        uchar 64
+global g_r_slen       ulong 1
+global g_r_sa         uchar 16
+global g_r_usa        uchar 16
+global g_r_cli        uchar 16
+global g_r_one        uchar 4
+global g_r_pkt        uchar 2048
+global g_r_resp       uchar 32
+global g_r_root       ulong 1
+global g_r_fwd_bat    ulong 1
+global g_r_fwd_frm    ulong 1
+global g_r_stops_ok   ulong 1
+global g_r_em_dem     ulong 1
+global g_r_r401       ulong 1
+global g_r_r409       ulong 1
+global g_r_qdrops     ulong 1
+global g_r_peer_cap   ulong 1
+global g_r_last_seq   ulong *
+global g_r_peer_bad   ulong *
+global g_r_peer_quar  uchar *
+
+text t_re_port   "RELAY_PORT="
+text t_re_uip    "UPSTREAM_IP="
+text t_re_uport  "UPSTREAM_PORT="
+text t_re_sec    "JWT_SECRET="
+text t_re_st     "OMBG_SELFTEST="
+text t_re_dsec   "million-users-challenge"
+text t_re_up     "omega-droid-relay OMBG01 listening (88-frame 1440B MTU-1500)\n"
+text t_re_ok     "OMBG01_RELAY_SELFTEST PASS: mtu_fit=1440<=1472 valid_88=ok forged_3xx_401=1 replay_3xx_409=1 emerg_demoted=2 byz_quar_mask=32 quar_drops=1 stops_forwarded=0\n"
+text t_re_fail   "OMBG01_RELAY_SELFTEST FAIL\n"
+
+fn r_gf_norm x ulong to ulong
+  if ge x RLY_GF_P
+    ret sub x RLY_GF_P
+  end
+  ret x
+end
+
+fn r_gf_add a ulong b ulong to ulong
+  aa = r_gf_norm a
+  bb = r_gf_norm b
+  s = add aa bb
+  if lt s aa
+    ret r_gf_norm add s RLY_GF_EPS
+  end
+  ret r_gf_norm s
+end
+
+fn r_mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn r_env_starts pre view uchar * n ulong to bool
+  pl = len pre
+  if lt n pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get g_r_env i get pre i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn r_parse_u64 off ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = get g_r_env add off i
+    if ge c 48
+      if le c 57
+        v = add mul v 10 ulong sub c 48
+      end
+    end
+  end
+  ret v
+end
+
+fn r_parse_ip off ulong n ulong to void
+  oct = new uchar 4 0
+  idx = ulong 0
+  cur = ulong 0
+  for i ulong n bound 32
+    c = get g_r_env add off i
+    if eq c 46
+      if lt idx 3
+        put oct idx uchar cur
+        idx = add idx 1
+        cur = 0
+      end
+    else
+      if ge c 48
+        if le c 57
+          cur = add mul cur 10 ulong sub c 48
+        end
+      end
+    end
+  end
+  put oct 3 uchar cur
+  for j ulong 4
+    put g_r_uip j get oct j
+  end
+end
+
+fn r_apply_env un ulong to void
+  if r_env_starts t_re_port un
+    pl = len t_re_port
+    put g_r_port 0 r_parse_u64 pl sub un pl
+    ret
+  end
+  if r_env_starts t_re_uip un
+    pl = len t_re_uip
+    r_parse_ip pl sub un pl
+    ret
+  end
+  if r_env_starts t_re_uport un
+    pl = len t_re_uport
+    put g_r_uport 0 r_parse_u64 pl sub un pl
+    ret
+  end
+  if r_env_starts t_re_st un
+    pl = len t_re_st
+    put g_r_selftest 0 r_parse_u64 pl sub un pl
+    ret
+  end
+  if r_env_starts t_re_sec un
+    pl = len t_re_sec
+    vl = sub un pl
+    if gt vl 64
+      vl = 64
+    end
+    for k ulong vl bound 64
+      put g_r_sec k get g_r_env add pl k
+    end
+    put g_r_slen 0 vl
+  end
+end
+
+fn r_load_env to void
+  put g_r_port 0 19130
+  put g_r_uip 0 uchar 127
+  put g_r_uip 1 uchar 0
+  put g_r_uip 2 uchar 0
+  put g_r_uip 3 uchar 1
+  put g_r_uport 0 19120
+  put g_r_selftest 0 0
+  for i ulong len t_re_dsec bound 64
+    put g_r_sec i get t_re_dsec i
+  end
+  put g_r_slen 0 len t_re_dsec
+  ec = envcnt
+  if le ec 0
+    ret
+  end
+  for i ulong ulong ec bound 512
+    n = envread i g_r_env 0 256
+    if gt n 0
+      r_apply_env ulong n
+    end
+  end
+end
+
+fn r_pkt_u16 off ulong to ulong
+  b0 = ulong get g_r_pkt off
+  b1 = ulong get g_r_pkt add off 1
+  ret or b0 shl b1 8
+end
+
+fn r_pkt_u32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    b = ulong get g_r_pkt add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn r_pkt_u64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get g_r_pkt add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn r_pkt_put16 off ulong v ulong to void
+  put g_r_pkt off uchar and v 255
+  put g_r_pkt add off 1 uchar and shr v 8 255
+end
+
+fn r_pkt_put32 off ulong v ulong to void
+  for i ulong 4
+    put g_r_pkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn r_pkt_put64 off ulong v ulong to void
+  for i ulong 8
+    put g_r_pkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn r_mac_u64 to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get hm_mac i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn r_compute_batch_root cnt ulong to ulong
+  acc = ulong 0
+  for i ulong cnt bound 88
+    off = add RLY_HDR_SZ mul i RLY_FRAME_SZ
+    w0 = r_pkt_u64 off
+    w1 = r_pkt_u64 add off 8
+    h = r_gf_norm r_mix64 w0 w1
+    acc = r_gf_add acc h
+  end
+  ret acc
+end
+
+fn r_verify_mac to bool
+  for i ulong 24
+    put hm_msg i get g_r_pkt i
+  end
+  put hm_mlen 0 24
+  hmac_run
+  exp = r_mac_u64
+  got = r_pkt_u64 24
+  ret eq exp got
+end
+
+fn r_count_stops cnt ulong to ulong
+  sc = ulong 0
+  for i ulong cnt bound 88
+    off = add RLY_HDR_SZ mul i RLY_FRAME_SZ
+    code = r_pkt_u16 off
+    trit = ulong get g_r_pkt add off 2
+    if eq trit 2
+      sc = add sc 1
+    else
+      if ge code 300
+        if le code 311
+          sc = add sc 1
+        end
+      end
+    end
+  end
+  ret sc
+end
+
+fn r_ensure_peer rid ulong to bool
+  cap = get g_r_peer_cap 0
+  if lt rid cap
+    ret true
+  end
+  ncap = ulong 16
+  if gt cap 0
+    ncap = cap
+  end
+  while le ncap rid bound 64
+    ncap = mul ncap 2
+  end
+  e1 = enlarge g_r_last_seq ncap
+  if ne e1 0
+    ret false
+  end
+  e2 = enlarge g_r_peer_bad ncap
+  if ne e2 0
+    ret false
+  end
+  e3 = enlarge g_r_peer_quar ncap
+  if ne e3 0
+    ret false
+  end
+  put g_r_peer_cap 0 ncap
+  ret true
+end
+
+fn r_record_bad rid ulong to void
+  if r_ensure_peer rid
+    nb = add get g_r_peer_bad rid 1
+    put g_r_peer_bad rid nb
+    if ge nb RLY_QUAR_THRESH
+      put g_r_peer_quar rid uchar 1
+    end
+  end
+end
+
+fn r_quar_mask to ulong
+  m = ulong 0
+  lim = get g_r_peer_cap 0
+  if gt lim 32
+    lim = ulong 32
+  end
+  for i ulong lim bound 32
+    q = get g_r_peer_quar i
+    if ne q 0
+      m = or m shl ulong 1 i
+    end
+  end
+  ret m
+end
+
+fn r_validate_pkt nr ulong to ulong
+  if lt nr RLY_HDR_SZ
+    ret 400
+  end
+  if ne get g_r_pkt 0 79
+    ret 400
+  end
+  if ne get g_r_pkt 1 77
+    ret 400
+  end
+  if ne get g_r_pkt 2 66
+    ret 400
+  end
+  if ne get g_r_pkt 3 71
+    ret 400
+  end
+  rid = ulong get g_r_pkt 5
+  if not r_ensure_peer rid
+    ret 503
+  end
+  if ne get g_r_peer_quar rid 0
+    put g_r_qdrops 0 add get g_r_qdrops 0 1
+    ret 403
+  end
+  cnt = r_pkt_u16 6
+  if eq cnt 0
+    r_record_bad rid
+    ret 400
+  end
+  if gt cnt RLY_MAX_FRAMES
+    r_record_bad rid
+    ret 400
+  end
+  need = add RLY_HDR_SZ mul cnt RLY_FRAME_SZ
+  if lt nr need
+    r_record_bad rid
+    ret 400
+  end
+  hdr_root = r_pkt_u64 16
+  calc_root = r_compute_batch_root cnt
+  if ne hdr_root calc_root
+    put g_r_em_dem 0 add get g_r_em_dem 0 r_count_stops cnt
+    put g_r_r401 0 add get g_r_r401 0 1
+    r_record_bad rid
+    ret 401
+  end
+  if not r_verify_mac
+    put g_r_em_dem 0 add get g_r_em_dem 0 r_count_stops cnt
+    put g_r_r401 0 add get g_r_r401 0 1
+    r_record_bad rid
+    ret 401
+  end
+  bseq = r_pkt_u32 8
+  prev = get g_r_last_seq rid
+  if le bseq prev
+    put g_r_em_dem 0 add get g_r_em_dem 0 r_count_stops cnt
+    put g_r_r409 0 add get g_r_r409 0 1
+    ret 409
+  end
+  put g_r_last_seq rid bseq
+  put g_r_fwd_bat 0 add get g_r_fwd_bat 0 1
+  put g_r_fwd_frm 0 add get g_r_fwd_frm 0 cnt
+  put g_r_stops_ok 0 add get g_r_stops_ok 0 r_count_stops cnt
+  bh = r_gf_norm r_mix64 add shl rid 32 bseq hdr_root
+  put g_r_root 0 r_gf_add get g_r_root 0 bh
+  ret 200
+end
+
+fn r_build_test_pkt rid ulong bseq ulong is_emerg ulong tamper ulong to void
+  put g_r_pkt 0 uchar 79
+  put g_r_pkt 1 uchar 77
+  put g_r_pkt 2 uchar 66
+  put g_r_pkt 3 uchar 71
+  put g_r_pkt 4 uchar 1
+  put g_r_pkt 5 uchar and rid 255
+  r_pkt_put16 6 RLY_MAX_FRAMES
+  r_pkt_put32 8 bseq
+  r_pkt_put32 12 1
+  for i ulong RLY_MAX_FRAMES
+    off = add RLY_HDR_SZ mul i RLY_FRAME_SZ
+    code = add rem i 40 1
+    trit = ulong 1
+    if ne is_emerg 0
+      if eq i 0
+        code = 301
+        trit = 2
+      end
+    end
+    r_pkt_put16 off code
+    put g_r_pkt add off 2 uchar trit
+    put g_r_pkt add off 3 uchar 0
+    r_pkt_put32 add off 4 add mul bseq 88 add i 1
+    r_pkt_put16 add off 8 and bseq 65535
+    r_pkt_put16 add off 10 and i 63
+    r_pkt_put32 add off 12 add i 100
+  end
+  br = r_compute_batch_root RLY_MAX_FRAMES
+  r_pkt_put64 16 br
+  for i ulong 24
+    put hm_msg i get g_r_pkt i
+  end
+  put hm_mlen 0 24
+  hmac_run
+  m = r_mac_u64
+  if ne tamper 0
+    m = xor m 255
+  end
+  r_pkt_put64 24 m
+end
+
+fn r_run_selftest to int
+  r_build_test_pkt 0 1 0 0
+  c1 = r_validate_pkt RLY_MAX_PKT
+  if ne c1 200
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 10
+  end
+  root_after_valid = get g_r_root 0
+
+  r_build_test_pkt 1 1 1 1
+  c2 = r_validate_pkt RLY_MAX_PKT
+  if ne c2 401
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 11
+  end
+
+  r_build_test_pkt 0 1 1 0
+  c3 = r_validate_pkt RLY_MAX_PKT
+  if ne c3 409
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 12
+  end
+
+  for k ulong 4
+    r_build_test_pkt 5 add k 1 0 1
+    ck = r_validate_pkt RLY_MAX_PKT
+  end
+
+  if ne get g_r_root 0 root_after_valid
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 13
+  end
+  if ne get g_r_stops_ok 0 0
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 14
+  end
+  if ne get g_r_em_dem 0 2
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 15
+  end
+  if ne r_quar_mask 32
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 16
+  end
+  if ne get g_r_qdrops 0 1
+    w = write 1 t_re_fail 0 len t_re_fail
+    ret 17
+  end
+  w = write 1 t_re_ok 0 len t_re_ok
+  ret 0
+end
+
+fn main to int
+  sh_init
+  r_load_env
+  sl = get g_r_slen 0
+  for i ulong sl bound 64
+    put hm_key i get g_r_sec i
+  end
+  put hm_klen 0 sl
+  hmac_set_key
+
+  if ne get g_r_selftest 0 0
+    ret r_run_selftest
+  end
+
+  sfd = int socknew 2 2 0
+  if lt sfd 0
+    ret 1
+  end
+  put g_r_one 0 uchar 1
+  r1 = sockopt sfd 1 2 g_r_one 0 4
+  put g_r_sa 0 uchar 2
+  put g_r_sa 1 uchar 0
+  pt = get g_r_port 0
+  put g_r_sa 2 uchar and shr pt 8 255
+  put g_r_sa 3 uchar and pt 255
+  for z ulong 4
+    put g_r_sa add 4 z uchar 0
+  end
+  if lt bind sfd g_r_sa 0 16 0
+    ret 2
+  end
+
+  put g_r_usa 0 uchar 2
+  put g_r_usa 1 uchar 0
+  upt = get g_r_uport 0
+  put g_r_usa 2 uchar and shr upt 8 255
+  put g_r_usa 3 uchar and upt 255
+  for z ulong 4
+    put g_r_usa add 4 z get g_r_uip z
+  end
+
+  w = write 2 t_re_up 0 len t_re_up
+  while true bound 9223372036854775807
+    nr = recvfrom sfd g_r_pkt 0 2048 0 g_r_cli 0 16
+    if ge nr 32
+      code = r_validate_pkt ulong nr
+      if eq code 200
+        ks = sendto sfd g_r_pkt 0 ulong nr 0 g_r_usa 0 16
+      end
+    end
+  end
+  ret 0
+end

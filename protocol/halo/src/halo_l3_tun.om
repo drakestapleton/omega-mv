@@ -1,0 +1,698 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_l3_tun.om
+note Pure Seeded OM-2 Dual-Mode Layer-3 Framed Carrier (OML301):
+note   - Wire layout: ["OML301"(6) | hash_alg=1(2) | suite=1(2) | carrier_id=2(2) |
+note                   flags_u16(2) | pkt_len_u16(2) | seq_u64(8) | tag_poly1305(16) | enc_pkt]
+note   - ChaCha20-Poly1305 AEAD over AAD=hdr[0..24), nonce=[flags_dir(4) | seq_u64_le(8)]
+note   - Enforces hcp5_l3_frame_admit (MTU<=1420, IPv4/IPv6 only, blocks SSRF & SMTP 25/465/587)
+note   - Mode 1 (Zero-Root default): live encrypted UDP-over-UDP serve & ping
+note   - Mode 2 (Linux optional privileged TUN): tun-check exits rc=77 gracefully when unprivileged
+note Compiles cleanly single-source to a64linux, x86linux, and a64macos (ng).
+
+const L3_HDR_LEN  ulong 40
+const L3_AAD_LEN  ulong 24
+const L3_MAX_MTU  ulong 1420
+const L3_FLG_REQ  ulong 1
+const L3_FLG_RSP  ulong 2
+
+text l3_use     "usage:\n  omega-halo-l3 selftest\n  omega-halo-l3 serve <bind_ip:port> --psk <hex64> [--count N]\n  omega-halo-l3 ping <dst_ip:port> --psk <hex64> [--count N]\n  omega-halo-l3 tun-check\n"
+text l3_c_self  "selftest"
+text l3_c_srv   "serve"
+text l3_c_ping  "ping"
+text l3_c_tun   "tun-check"
+text l3_f_psk   "--psk"
+text l3_f_cnt   "--count"
+text l3_magic   "OML301"
+text l3_ok_self "OMEGA-HALO-L3 SELFTEST PASS oml301=aead_ok ipv4_udp_quic=ok ssrf=61 smtp=61 mtu=64 tamper=61\n"
+text l3_f_self  "OMEGA-HALO-L3 SELFTEST FAIL code="
+text l3_ok_srv  "OML301 SERVE DONE packets="
+text l3_ok_p1   "OML301 PING PASS sent="
+text l3_ok_p2   " recv="
+text l3_ok_p3   " avg_rtt_us="
+text l3_ok_p4   " min_rtt_us="
+text l3_ok_p5   " max_rtt_us="
+text l3_ok_p6   " mtu=64\n"
+text l3_tun_ok  "OML301_TUN_READY dev=/dev/net/tun\n"
+text l3_tun_no  "OML301_TUN_UNPRIVILEGED_USE_ZERO_ROOT_UDP\n"
+text l3_e_arg   "omega-halo-l3: bad_args_or_io\n"
+text l3_e_net   "omega-halo-l3: udp_net_error\n"
+text l3_e_auth  "OML301 REFUSED auth_or_policy rc=61\n"
+
+note Packed global scratch: l3_frm (2048 B wire), l3_pkt (1600 B plain), l3_psk (32 B)
+global l3_frm uchar 2048
+global l3_pkt uchar 1600
+global l3_psk uchar 32
+global l3_cfg ulong 6
+
+fn l3_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn l3_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn l3_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+note Check if IPv4 destination octets (o0, o1) are public (non-SSRF)
+fn l3_ipv4_not_ssrf o0 ulong o1 ulong to ulong
+  if or eq o0 0 eq o0 10
+    ret 0
+  end
+  if eq o0 127
+    ret 0
+  end
+  if and eq o0 100 and ge o1 64 le o1 127
+    ret 0
+  end
+  if and eq o0 169 eq o1 254
+    ret 0
+  end
+  if and eq o0 172 and ge o1 16 le o1 31
+    ret 0
+  end
+  if and eq o0 192 eq o1 168
+    ret 0
+  end
+  if ge o0 224
+    ret 0
+  end
+  ret 1
+end
+
+fn l3_port_not_smtp port ulong to ulong
+  if or eq port 25 or eq port 465 eq port 587
+    ret 0
+  end
+  ret 1
+end
+
+fn l3_ipv6_not_ssrf pkt view uchar * to ulong
+  b0 = ulong get pkt 24
+  b1 = ulong get pkt 25
+  if or eq b0 255 eq and b0 254 252
+    ret 0
+  end
+  if and eq b0 254 eq and b1 192 128
+    ret 0
+  end
+  nz = ulong 0
+  for i ulong 15
+    nz = or nz ulong get pkt add 24 i
+  end
+  if and eq nz 0 le get pkt 39 1
+    ret 0
+  end
+  ret 1
+end
+
+note Inspect L3 IPv4/IPv6 packet and enforce hcp5_l3_frame_admit; returns 0 ok, 64 MTU, 61 SSRF/SMTP/ver
+fn l3_inspect_packet pkt view uchar * plen ulong to ulong
+  if gt plen L3_MAX_MTU
+    if eq hcp5_l3_frame_admit 0 4 1 1 0
+      ret 64
+    end
+    ret 64
+  end
+  if lt plen 20
+    ret 61
+  end
+  ver = ulong shr get pkt 0 4
+  if eq ver 4
+    ihl = mul ulong and get pkt 0 15 4
+    if or lt ihl 20 gt ihl plen
+      ret 61
+    end
+    nss = l3_ipv4_not_ssrf ulong get pkt 16 ulong get pkt 17
+    nsm = ulong 1
+    pr = ulong get pkt 9
+    if and or eq pr 6 eq pr 17 le add ihl 4 plen
+      dp = or shl ulong get pkt add ihl 2 8 ulong get pkt add ihl 3
+      nsm = l3_port_not_smtp dp
+    end
+    if eq hcp5_l3_frame_admit 1 4 nss nsm 0
+      ret 61
+    end
+    ret 0
+  end
+  if eq ver 6
+    if lt plen 40
+      ret 61
+    end
+    nss = l3_ipv6_not_ssrf pkt
+    nsm = ulong 1
+    nh = ulong get pkt 6
+    if and or eq nh 6 eq nh 17 ge plen 44
+      dp = or shl ulong get pkt 42 8 ulong get pkt 43
+      nsm = l3_port_not_smtp dp
+    end
+    if eq hcp5_l3_frame_admit 1 6 nss nsm 0
+      ret 61
+    end
+    ret 0
+  end
+  ign = hcp5_l3_frame_admit 1 ver 1 1
+  ret 61
+end
+
+fn l3_make_kn kn edit uchar 44 flags ulong seq ulong to void
+  for i ulong 32
+    put kn i get l3_psk i
+  end
+  ul_put_u32 kn 32 and flags 3
+  ul_put_u64le kn 36 seq
+end
+
+note Seal plaintext from l3_pkt[0..pt_len) into l3_frm[0..40+pt_len); pkt_len is inner L3 size
+fn l3_seal_frame flags ulong pkt_len ulong pt_len ulong seq ulong to ulong
+  kn = new uchar 44 0
+  aad = new uchar 24 0
+  buf = new uchar 1600 0
+  if or gt pkt_len L3_MAX_MTU gt pt_len 1500
+    ret 0
+  end
+  for i ulong 6
+    put aad i get l3_magic i
+  end
+  ul_put_u16 aad 6 1
+  ul_put_u16 aad 8 1
+  ul_put_u16 aad 10 2
+  ul_put_u16 aad 12 flags
+  ul_put_u16 aad 14 pkt_len
+  ul_put_u64le aad 16 seq
+  for i ulong pt_len bound 1500
+    put buf i get l3_pkt i
+  end
+  l3_make_kn kn flags seq
+  if ne aead_chacha_seal kn aad part buf 0 add pt_len 16 0
+    ret 0
+  end
+  for i ulong 24
+    put l3_frm i get aad i
+  end
+  for i ulong 16
+    put l3_frm add 24 i get buf add pt_len i
+  end
+  for i ulong pt_len bound 1500
+    put l3_frm add 40 i get buf i
+  end
+  ret add 40 pt_len
+end
+
+note Open & verify OML301 frame in l3_frm[0..flen) into l3_pkt; returns 0 ok, 64 bad agile/MTU, 61 tamper/policy
+fn l3_open_frame flen ulong out_meta edit ulong 3 to ulong
+  kn = new uchar 44 0
+  aad = new uchar 24 0
+  buf = new uchar 1600 0
+  if or lt flen 40 gt flen 1540
+    ret 61
+  end
+  for i ulong 24
+    put aad i get l3_frm i
+  end
+  for i ulong 6
+    if ne get aad i get l3_magic i
+      ret 61
+    end
+  end
+  if or ne ul_get_u16 aad 6 1 or ne ul_get_u16 aad 8 1 eq hcp5_carrier_ok ul_get_u16 aad 10 0
+    ret 64
+  end
+  flags = ul_get_u16 aad 12
+  plen = ul_get_u16 aad 14
+  seq = ul_get_u64le aad 16
+  if gt plen L3_MAX_MTU
+    ret 64
+  end
+  pt_len = sub flen 40
+  if lt pt_len plen
+    ret 61
+  end
+  for i ulong pt_len bound 1500
+    put buf i get l3_frm add 40 i
+  end
+  for i ulong 16
+    put buf add pt_len i get l3_frm add 24 i
+  end
+  l3_make_kn kn flags seq
+  if ne aead_chacha_open kn aad part buf 0 add pt_len 16 0
+    ret 61
+  end
+  irc = l3_inspect_packet buf plen
+  if ne irc 0
+    ret irc
+  end
+  for i ulong pt_len bound 1500
+    put l3_pkt i get buf i
+  end
+  put out_meta 0 flags
+  put out_meta 1 plen
+  put out_meta 2 seq
+  ret 0
+end
+
+note Build synthetic 64B IPv4 + UDP packet in l3_pkt[0..64) with dst IP (a.b.c.d), proto, dst_port, seq
+fn l3_build_ipv4_pkt o0 ulong o1 ulong o2 ulong o3 ulong proto ulong dport ulong to void
+  for i ulong 64
+    put l3_pkt i 0
+  end
+  put l3_pkt 0 0x45
+  put l3_pkt 2 0
+  put l3_pkt 3 64
+  put l3_pkt 8 64
+  put l3_pkt 9 uchar proto
+  put l3_pkt 12 198
+  put l3_pkt 13 51
+  put l3_pkt 14 100
+  put l3_pkt 15 10
+  put l3_pkt 16 uchar o0
+  put l3_pkt 17 uchar o1
+  put l3_pkt 18 uchar o2
+  put l3_pkt 19 uchar o3
+  put l3_pkt 20 0x4b
+  put l3_pkt 21 0x00
+  put l3_pkt 22 uchar and shr dport 8 255
+  put l3_pkt 23 uchar and dport 255
+  put l3_pkt 24 0
+  put l3_pkt 25 44
+  note QUIC-like short header payload bytes
+  put l3_pkt 28 0xc0
+  put l3_pkt 29 0x00
+  put l3_pkt 30 0x00
+  put l3_pkt 31 0x01
+end
+
+fn l3_check_neg_pkt o0 ulong o1 ulong o2 ulong o3 ulong proto ulong dport ulong to bool
+  pkt = new uchar 64 0
+  l3_build_ipv4_pkt o0 o1 o2 o3 proto dport
+  for i ulong 64
+    put pkt i get l3_pkt i
+  end
+  ret eq l3_inspect_packet pkt 64 61
+end
+
+fn l3_selftest_policy d ulong to ulong
+  pktb = new uchar 1424 0
+  if not l3_check_neg_pkt 169 254 169 254 6 80
+    ret 11
+  end
+  if not l3_check_neg_pkt 127 0 0 1 17 443
+    ret 12
+  end
+  if not l3_check_neg_pkt 10 0 0 1 6 443
+    ret 13
+  end
+  if not l3_check_neg_pkt 172 16 0 1 6 443
+    ret 14
+  end
+  if not l3_check_neg_pkt 192 168 1 1 6 443
+    ret 15
+  end
+  if not l3_check_neg_pkt 1 1 1 1 6 25
+    ret 16
+  end
+  if not l3_check_neg_pkt 1 1 1 1 6 465
+    ret 17
+  end
+  if not l3_check_neg_pkt 1 1 1 1 6 587
+    ret 18
+  end
+  if not l3_check_neg_pkt 1 1 1 1 17 587
+    ret 19
+  end
+  put pktb 0 0x45
+  if ne l3_inspect_packet pktb 1421 64
+    ret 20
+  end
+  ret 0
+end
+
+fn l3_cmd_selftest d ulong to int
+  meta = new ulong 3 0
+  orig = new uchar 64 0
+  for i ulong 32
+    put l3_psk i uchar add 71 i
+  end
+  rc = l3_selftest_policy 0
+  if ne rc 0
+    ul_eputs l3_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  note Positive control: IPv4 + UDP + QUIC (1.1.1.1:443) AEAD seal & open
+  l3_build_ipv4_pkt 1 1 1 1 17 443
+  for i ulong 64
+    put orig i get l3_pkt i
+  end
+  flen = l3_seal_frame 0 64 64 42
+  if ne flen 104
+    ret 21
+  end
+  for i ulong 64
+    put l3_pkt i 0
+  end
+  if ne l3_open_frame flen meta 0
+    ret 22
+  end
+  if or ne get meta 1 64 ne get meta 2 42
+    ret 23
+  end
+  for i ulong 64
+    if ne get l3_pkt i get orig i
+      ret 24
+    end
+  end
+  note 1-bit ciphertext tamper -> rc=61
+  v = get l3_frm 50
+  put l3_frm 50 xor v uchar 1
+  if ne l3_open_frame flen meta 61
+    ret 25
+  end
+  put l3_frm 50 v
+  note Bad agile tag -> rc=64
+  put l3_frm 10 99
+  if ne l3_open_frame flen meta 64
+    ret 26
+  end
+  ul_puts l3_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn l3_parse_addr_arg is_srv bool to bool
+  ab = new uchar 128 0
+  ip = new ulong 1 0
+  pt = new ulong 1 0
+  al = pl_arg 2 ab
+  if le al 0
+    ret false
+  end
+  if is_srv
+    rc = ul_parse_server_addr ab ulong al ip pt true
+    if ne rc OMTN_OK
+      if or ne rc OMTN_ERR_WILDCARD_BIND ne get ip 0 0
+        ret false
+      end
+    end
+  else
+    if ne ul_parse_addr ab ulong al ip pt false 0
+      ret false
+    end
+  end
+  put l3_cfg 0 get ip 0
+  put l3_cfg 1 get pt 0
+  ret true
+end
+
+note Parse common args: <ip:port> --psk <hex64> [--count N] into l3_cfg (0=ip, 1=port, 2=count)
+fn l3_parse_net_args argc ulong is_srv bool def_cnt ulong to bool
+  cnt = new ulong 1 0
+  psk = new uchar 32 0
+  if lt argc 5
+    ret false
+  end
+  if not l3_parse_addr_arg is_srv
+    ret false
+  end
+  put l3_cfg 2 def_cnt
+  got_psk = false
+  i = ulong 3
+  while lt i argc bound 16
+    if l3_arg_eq i l3_f_psk
+      if ge add i 1 argc
+        ret false
+      end
+      if not l3_load_hex_arg add i 1 psk
+        ret false
+      end
+      for k ulong 32
+        put l3_psk k get psk k
+      end
+      got_psk = true
+      i = add i 2
+    else
+      if l3_arg_eq i l3_f_cnt
+        if ge add i 1 argc
+          ret false
+        end
+        if not l3_parse_arg_u64 add i 1 cnt
+          ret false
+        end
+        put l3_cfg 2 get cnt 0
+        i = add i 2
+      else
+        ret false
+      end
+    end
+  end
+  ret got_psk
+end
+
+fn l3_send_reply_udp rip ulong rpt ulong flen ulong to bool
+  tx = new uchar 1540 0
+  rfd = pl_udp_connect_from get l3_cfg 0 get l3_cfg 1 rip rpt
+  if lt rfd 0
+    ret false
+  end
+  for i ulong flen bound 1540
+    put tx i get l3_frm i
+  end
+  sn = pl_udp_send int rfd tx 0 flen
+  pl_close int rfd
+  ret eq sn long flen
+end
+
+fn l3_serve_handle_one rn ulong to bool
+  meta = new ulong 3 0
+  tr = new uchar 6 0
+  if ne l3_open_frame rn meta 0
+    ret false
+  end
+  fl = get meta 0
+  pl = get meta 1
+  sq = get meta 2
+  if or ne fl L3_FLG_REQ ne rn add 46 pl
+    ret false
+  end
+  for k ulong 6
+    put tr k get l3_pkt add pl k
+  end
+  rip = ul_get_u32 tr 0
+  rpt = ul_get_u16 tr 4
+  rlen = l3_seal_frame L3_FLG_RSP pl pl sq
+  if eq rlen 0
+    ret false
+  end
+  ret l3_send_reply_udp rip rpt rlen
+end
+
+fn l3_cmd_serve argc ulong to int
+  bpt = new ulong 1 0
+  rx = new uchar 1540 0
+  if not l3_parse_net_args argc true 0
+    ul_eputs l3_e_arg
+    ret 2
+  end
+  sfd = pl_udp_bind get l3_cfg 0 get l3_cfg 1 bpt
+  if lt sfd 0
+    ul_eputs l3_e_net
+    ret 3
+  end
+  put l3_cfg 1 get bpt 0
+  want = get l3_cfg 2
+  done = ulong 0
+  while true bound 100000
+    if and gt want 0 ge done want
+      break
+    end
+    rn = pl_udp_recv int sfd rx 0 1540 15000
+    if lt rn 0
+      break
+    end
+    for i ulong ulong rn bound 1540
+      put l3_frm i get rx i
+    end
+    if l3_serve_handle_one ulong rn
+      done = add done 1
+    end
+  end
+  pl_close int sfd
+  ul_puts l3_ok_srv
+  ul_put_u64 done
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn l3_ping_build_tx lip ulong rpt ulong seq ulong tx edit uchar 1540 to ulong
+  tr = new uchar 6 0
+  l3_build_ipv4_pkt 1 1 1 1 17 443
+  put l3_pkt 32 uchar and seq 255
+  put l3_pkt 33 uchar and shr seq 8 255
+  ul_put_u32 tr 0 lip
+  ul_put_u16 tr 4 rpt
+  for k ulong 6
+    put l3_pkt add 64 k get tr k
+  end
+  flen = l3_seal_frame L3_FLG_REQ 64 70 seq
+  for i ulong flen bound 1540
+    put tx i get l3_frm i
+  end
+  ret flen
+end
+
+fn l3_ping_verify_rx rx view uchar 1540 rn ulong seq ulong to bool
+  meta = new ulong 3 0
+  for i ulong rn bound 1540
+    put l3_frm i get rx i
+  end
+  if ne l3_open_frame rn meta 0
+    ret false
+  end
+  if or ne get meta 0 L3_FLG_RSP or ne get meta 1 64 ne get meta 2 seq
+    ret false
+  end
+  if or ne get l3_pkt 32 uchar and seq 255 ne get l3_pkt 33 uchar and shr seq 8 255
+    ret false
+  end
+  ret true
+end
+
+fn l3_ping_one fd int lip ulong lpt ulong seq ulong to long
+  tx = new uchar 1540 0
+  rx = new uchar 1540 0
+  flen = l3_ping_build_tx lip lpt seq tx
+  if eq flen 0
+    ret -1
+  end
+  t0 = pl_monons
+  sn = pl_udp_send fd tx 0 flen
+  if ne sn long flen
+    ret -2
+  end
+  rn = pl_udp_recv fd rx 0 1540 2000
+  t1 = pl_monons
+  if lt rn 40
+    ret -3
+  end
+  if not l3_ping_verify_rx rx ulong rn seq
+    ret -4
+  end
+  ret long div sub t1 t0 1000
+end
+
+fn l3_ping_loop fd int lip ulong lpt ulong cnt ulong to ulong
+  ok = ulong 0
+  sum_us = ulong 0
+  min_us = ulong 999999999
+  max_us = ulong 0
+  for s ulong cnt bound 1000
+    rt = l3_ping_one fd lip lpt add s 1
+    if ge rt 0
+      ru = ulong rt
+      ok = add ok 1
+      sum_us = add sum_us ru
+      if lt ru min_us
+        min_us = ru
+      end
+      if gt ru max_us
+        max_us = ru
+      end
+    end
+  end
+  put l3_cfg 3 sum_us
+  put l3_cfg 4 min_us
+  put l3_cfg 5 max_us
+  ret ok
+end
+
+fn l3_cmd_ping argc ulong to int
+  lip = new ulong 1 0
+  lpt = new ulong 1 0
+  if not l3_parse_net_args argc false 5
+    ul_eputs l3_e_arg
+    ret 2
+  end
+  cnt = get l3_cfg 2
+  if or eq cnt 0 gt cnt 1000
+    ul_eputs l3_e_arg
+    ret 2
+  end
+  fd = pl_udp_connect get l3_cfg 0 get l3_cfg 1 lip lpt
+  if lt fd 0
+    ul_eputs l3_e_net
+    ret 3
+  end
+  ok = l3_ping_loop int fd get lip 0 get lpt 0 cnt
+  pl_close int fd
+  if ne ok cnt
+    ul_eputs l3_e_net
+    ret 1
+  end
+  ul_puts l3_ok_p1
+  ul_put_u64 cnt
+  ul_puts l3_ok_p2
+  ul_put_u64 ok
+  ul_puts l3_ok_p3
+  ul_put_u64 div get l3_cfg 3 ok
+  ul_puts l3_ok_p4
+  ul_put_u64 get l3_cfg 4
+  ul_puts l3_ok_p5
+  ul_put_u64 get l3_cfg 5
+  ul_puts l3_ok_p6
+  ul_flush 1
+  ret 0
+end
+
+fn l3_cmd_tun_check d ulong to int
+  r = pl_tun_check
+  if eq r 0
+    ul_puts l3_tun_ok
+    ul_flush 1
+    ret 0
+  end
+  ul_puts l3_tun_no
+  ul_flush 1
+  ret 77
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs l3_use
+    ret 2
+  end
+  if l3_arg_eq 1 l3_c_self
+    ret l3_cmd_selftest 0
+  end
+  if l3_arg_eq 1 l3_c_srv
+    ret l3_cmd_serve ulong ac
+  end
+  if l3_arg_eq 1 l3_c_ping
+    ret l3_cmd_ping ulong ac
+  end
+  if l3_arg_eq 1 l3_c_tun
+    ret l3_cmd_tun_check 0
+  end
+  ul_eputs l3_use
+  ret 2
+end

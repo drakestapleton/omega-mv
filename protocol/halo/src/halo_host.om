@@ -1,0 +1,647 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_host.om
+note Pure Seeded OM-2 Sovereign Community Seed Initializer & Status Tool (a64linux & x86linux):
+note   - Day-1 community host gets ROLE_SOVEREIGN_STRIPE(64) | ROLE_FORGE(8) = 72, bridge_eligible=0
+note   - Legacy HTTPS Bridge (ROLE_EXIT=1) unlocks ONLY via hcp_bridge_eligible (fraud==0,
+note     turing_stake_ub>=5000000, witness_cnt>=3, quorum_ok==1)
+note   - 1-strike fraud sets stripe_eligible=0, bridge_eligible=0, roles_mask=0
+note   - Zero systemd units, zero raw IPs, 0600 private seed key, initializes OMHC01 ledger header
+note   - Subcommands: selftest | init <host_dir> <region> [--cap-gib N] | status <host_dir>
+
+const HH_ROLE_EXIT    ulong 1
+const HH_ROLE_FORGE   ulong 8
+const HH_ROLE_STRIPE  ulong 64
+const HH_DAY1_ROLES   ulong 72
+const HH_DEF_CAP_GIB  ulong 100
+
+text hh_use "usage:\n  omega-halo-host selftest\n  omega-halo-host init <host_dir> <region> [--cap-gib N]\n  omega-halo-host status <host_dir>\n"
+text hh_c_self  "selftest"
+text hh_c_init  "init"
+text hh_c_stat  "status"
+text hh_f_cap   "--cap-gib"
+text hh_p_key   "/seed.key"
+text hh_p_pub   "/seed.pub"
+text hh_p_man   "/host_manifest.tsv"
+text hh_p_led   "/omhc01_ledger.tsv"
+text hh_m_hdr   "# OM_HALO_HOST_V1\n"
+text hh_l_hdr   "# OMHC01-RCPT-V1\tpeer_pub\tbytes_in\tbytes_out\tepoch_s\trcpt_sha256\n"
+text hh_k_pub   "seed_pub"
+text hh_k_reg   "region"
+text hh_k_rol   "roles_mask"
+text hh_k_cap   "cap_gib"
+text hh_k_stk   "turing_stake_ub"
+text hh_k_frd   "fraud"
+text hh_k_wit   "witness_cnt"
+text hh_k_qok   "quorum_ok"
+text hh_ok_i1   "OMEGA-HALO-HOST INIT OK seed_id="
+text hh_ok_s1   "OMEGA-HALO-HOST STATUS seed_id="
+text hh_o_pub   " seed_pub="
+text hh_o_reg   " region="
+text hh_o_rol   " roles_mask="
+text hh_o_cap   " cap_gib="
+text hh_o_stk   " turing_stake_ub="
+text hh_o_frd   " fraud="
+text hh_o_wit   " witness_cnt="
+text hh_o_se    " stripe_eligible="
+text hh_o_be    " bridge_eligible="
+text hh_s_ok    "OMEGA-HALO-HOST SELFTEST PASS day1_roles=72 bridge_bond=5000000ub+3wit fraud_slash=0 omhc01_ledger=ready\n"
+text hh_s_fail  "OMEGA-HALO-HOST SELFTEST FAIL code="
+text hh_e_io    "omega-halo-host: io_or_parse_error\n"
+
+global hh_io    uchar 16384
+global hh_iolen ulong 1
+global hh_line  uchar 512
+global hh_tok1  uchar 128
+global hh_tok2  uchar 128
+global hh_tl    ulong 2
+global hh_pk    uchar 32
+global hh_reg   uchar 16
+global hh_rlen  ulong 1
+note hh_vals: 0=roles_mask 1=cap_gib 2=stake_ub 3=fraud 4=witness_cnt 5=quorum_ok 6=has_pub
+global hh_vals  ulong 8
+
+fn hh_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn hh_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn hh_join_path dir view uchar * dlen ulong suf view uchar * dst edit uchar 4096 to ulong
+  sl = len suf
+  if gt add dlen sl 4000
+    ret 0
+  end
+  for i ulong dlen bound 4000
+    put dst i get dir i
+  end
+  for i ulong sl bound 64
+    put dst add dlen i get suf i
+  end
+  ret add dlen sl
+end
+
+fn hh_io_reset to void
+  put hh_iolen 0 0
+end
+
+fn hh_io_putc ch uchar to void
+  p = get hh_iolen 0
+  if lt p 16300
+    put hh_io p ch
+    put hh_iolen 0 add p 1
+  end
+end
+
+fn hh_io_puts s view uchar * to void
+  n = len s
+  for i ulong n bound 256
+    hh_io_putc get s i
+  end
+end
+
+fn hh_io_put_u64 v ulong to void
+  b = new uchar 24 0
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put b p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  cnt = sub 24 p
+  for j ulong cnt bound 24
+    hh_io_putc get b add p j
+  end
+end
+
+fn hh_io_put_hex32 data view uchar 32 to void
+  for i ulong 32
+    bv = ulong get data i
+    hi = shr bv 4
+    lo = and bv 15
+    if lt hi 10
+      hh_io_putc uchar add 48 hi
+    else
+      hh_io_putc uchar add 87 hi
+    end
+    if lt lo 10
+      hh_io_putc uchar add 48 lo
+    else
+      hh_io_putc uchar add 87 lo
+    end
+  end
+end
+
+fn hh_write_io path view uchar * mode int to bool
+  tmp = new uchar 4096 0
+  fd = pl_open_wr path mode
+  if lt fd 0
+    ret false
+  end
+  n = get hh_iolen 0
+  done = ulong 0
+  while lt done n bound 16
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put tmp i get hh_io add done i
+    end
+    if not ul_write_all_fd int fd tmp 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+fn hh_write_hex32 path view uchar * data view uchar 32 mode int to bool
+  hh_io_reset
+  hh_io_put_hex32 data
+  hh_io_putc 10
+  ok = hh_write_io path mode
+  for i ulong 66
+    put hh_io i 0
+  end
+  ret ok
+end
+
+fn hh_emit_kv_u64 k view uchar * v ulong to void
+  hh_io_puts k
+  hh_io_putc 9
+  hh_io_put_u64 v
+  hh_io_putc 10
+end
+
+fn hh_write_manifest dir view uchar * dlen ulong pk view uchar 32 cap_gib ulong to bool
+  p = new uchar 4096 0
+  hh_io_reset
+  hh_io_puts hh_m_hdr
+  hh_io_puts hh_k_pub
+  hh_io_putc 9
+  hh_io_put_hex32 pk
+  hh_io_putc 10
+  hh_io_puts hh_k_reg
+  hh_io_putc 9
+  rl = get hh_rlen 0
+  for i ulong rl bound 16
+    hh_io_putc get hh_reg i
+  end
+  hh_io_putc 10
+  hh_emit_kv_u64 hh_k_rol HH_DAY1_ROLES
+  hh_emit_kv_u64 hh_k_cap cap_gib
+  hh_emit_kv_u64 hh_k_stk 0
+  hh_emit_kv_u64 hh_k_frd 0
+  hh_emit_kv_u64 hh_k_wit 0
+  hh_emit_kv_u64 hh_k_qok 0
+  pl = hh_join_path dir dlen hh_p_man p
+  if not hh_write_io part p 0 pl 420
+    ret false
+  end
+  hh_io_reset
+  hh_io_puts hh_l_hdr
+  ll = hh_join_path dir dlen hh_p_led p
+  ret hh_write_io part p 0 ll 420
+end
+
+fn hh_validate_region reg view uchar * rlen ulong to bool
+  if or eq rlen 0 gt rlen 12
+    ret false
+  end
+  for i ulong rlen bound 16
+    c = get reg i
+    ok = false
+    if and ge c 97 le c 122
+      ok = true
+    end
+    if and ge c 48 le c 57
+      ok = true
+    end
+    if or eq c 45 eq c 95
+      ok = true
+    end
+    if not ok
+      ret false
+    end
+  end
+  ret true
+end
+
+fn hh_print_summary is_init bool roles ulong se ulong be ulong to void
+  pk = new uchar 32 0
+  for i ulong 32
+    put pk i get hh_pk i
+  end
+  if is_init
+    ul_puts hh_ok_i1
+  else
+    ul_puts hh_ok_s1
+  end
+  ul_put_hex pk 0 4
+  ul_puts hh_o_pub
+  ul_put_hex pk 0 32
+  ul_puts hh_o_reg
+  rl = get hh_rlen 0
+  for i ulong rl bound 16
+    ul_putc get hh_reg i
+  end
+  ul_puts hh_o_rol
+  ul_put_u64 roles
+  ul_puts hh_o_cap
+  ul_put_u64 get hh_vals 1
+  if not is_init
+    ul_puts hh_o_stk
+    ul_put_u64 get hh_vals 2
+    ul_puts hh_o_frd
+    ul_put_u64 get hh_vals 3
+    ul_puts hh_o_wit
+    ul_put_u64 get hh_vals 4
+  end
+  ul_puts hh_o_se
+  ul_put_u64 se
+  ul_puts hh_o_be
+  ul_put_u64 be
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn hh_init_write_keys dir view uchar * dl ulong pk edit uchar 32 to bool
+  p = new uchar 4096 0
+  sd = new uchar 32 0
+  if ne pl_random sd 0 32 32
+    ret false
+  end
+  ues_pubkey sd pk
+  kl = hh_join_path dir dl hh_p_key p
+  ok1 = hh_write_hex32 part p 0 kl sd 384
+  for i ulong 32
+    put sd i 0
+  end
+  if not ok1
+    ret false
+  end
+  pl = hh_join_path dir dl hh_p_pub p
+  ret hh_write_hex32 part p 0 pl pk 420
+end
+
+fn hh_cmd_init argc ulong to int
+  dir = new uchar 4096 0
+  reg = new uchar 64 0
+  pk = new uchar 32 0
+  capv = new ulong 1 0
+  if lt argc 4
+    ul_eputs hh_use
+    ret 2
+  end
+  dl = pl_arg 2 dir
+  rl = pl_arg 3 reg
+  if or le dl 0 le rl 0
+    ret 2
+  end
+  if not hh_validate_region reg ulong rl
+    ul_eputs hh_e_io
+    ret 2
+  end
+  put capv 0 HH_DEF_CAP_GIB
+  if ge argc 6
+    if not hh_arg_eq 4 hh_f_cap
+      ul_eputs hh_use
+      ret 2
+    end
+    if not hh_parse_arg_u64 5 capv
+      ret 2
+    end
+  end
+  mk = makedir dir 0 ulong dl 493
+  if and lt mk 0 ne mk -17
+    ul_eputs hh_e_io
+    ret 3
+  end
+  if not hh_init_write_keys dir ulong dl pk
+    ul_eputs hh_e_io
+    ret 3
+  end
+  for i ulong ulong rl bound 16
+    put hh_reg i get reg i
+  end
+  put hh_rlen 0 ulong rl
+  for i ulong 32
+    put hh_pk i get pk i
+  end
+  put hh_vals 0 HH_DAY1_ROLES
+  put hh_vals 1 get capv 0
+  if not hh_write_manifest dir ulong dl pk get capv 0
+    ul_eputs hh_e_io
+    ret 3
+  end
+  hh_print_summary true HH_DAY1_ROLES hcp_sovereign_stripe_eligible 0 hcp_bridge_eligible 0 0 0 0
+  ret 0
+end
+
+fn hh_tok1_eq want view uchar * to bool
+  tl = get hh_tl 0
+  if ne tl len want
+    ret false
+  end
+  for i ulong tl bound 64
+    if ne get hh_tok1 i get want i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn hh_tok2_u64 dst edit ulong 1 to bool
+  tl = get hh_tl 1
+  if or eq tl 0 gt tl 19
+    ret false
+  end
+  v = ulong 0
+  for i ulong tl bound 20
+    c = get hh_tok2 i
+    if or lt c 48 gt c 57
+      ret false
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  put dst 0 v
+  ret true
+end
+
+fn hh_split_kv llen ulong to bool
+  p = ulong 0
+  t1 = ulong 0
+  t2 = ulong 0
+  while lt p llen bound 512
+    c = get hh_line p
+    if and ne c 32 and ne c 9 ne c 13
+      break
+    end
+    p = add p 1
+  end
+  if ge p llen
+    ret false
+  end
+  if eq get hh_line p 35
+    ret false
+  end
+  while lt p llen bound 512
+    c = get hh_line p
+    if or eq c 32 or eq c 9 eq c 13
+      break
+    end
+    if lt t1 120
+      put hh_tok1 t1 c
+      t1 = add t1 1
+    end
+    p = add p 1
+  end
+  while lt p llen bound 512
+    c = get hh_line p
+    if and ne c 32 and ne c 9 ne c 13
+      break
+    end
+    p = add p 1
+  end
+  while lt p llen bound 512
+    c = get hh_line p
+    if or eq c 32 or eq c 9 eq c 13
+      break
+    end
+    if lt t2 120
+      put hh_tok2 t2 c
+      t2 = add t2 1
+    end
+    p = add p 1
+  end
+  put hh_tl 0 t1
+  put hh_tl 1 t2
+  ret and gt t1 0 gt t2 0
+end
+
+fn hh_apply_kv_line llen ulong to void
+  v = new ulong 1 0
+  pk = new uchar 32 0
+  tb = new uchar 64 0
+  if not hh_split_kv llen
+    ret
+  end
+  if hh_tok1_eq hh_k_pub
+    if eq get hh_tl 1 64
+      for i ulong 64
+        put tb i get hh_tok2 i
+      end
+      if ul_hex_decode_32 tb 0 pk
+        for i ulong 32
+          put hh_pk i get pk i
+        end
+        put hh_vals 6 1
+      end
+    end
+    ret
+  end
+  if hh_tok1_eq hh_k_reg
+    rl = get hh_tl 1
+    if gt rl 12
+      rl = ulong 12
+    end
+    for i ulong rl bound 16
+      put hh_reg i get hh_tok2 i
+    end
+    put hh_rlen 0 rl
+    ret
+  end
+  if not hh_tok2_u64 v
+    ret
+  end
+  if hh_tok1_eq hh_k_rol
+    put hh_vals 0 get v 0
+  end
+  if hh_tok1_eq hh_k_cap
+    put hh_vals 1 get v 0
+  end
+  if hh_tok1_eq hh_k_stk
+    put hh_vals 2 get v 0
+  end
+  if hh_tok1_eq hh_k_frd
+    put hh_vals 3 get v 0
+  end
+  if hh_tok1_eq hh_k_wit
+    put hh_vals 4 get v 0
+  end
+  if hh_tok1_eq hh_k_qok
+    put hh_vals 5 get v 0
+  end
+end
+
+fn hh_load_manifest path view uchar * to bool
+  tmp = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  tot = ulong 0
+  while lt tot 16300 bound 16
+    r = pl_read int fd tmp 0 4096
+    if eq r -4
+      continue
+    end
+    if le r 0
+      break
+    end
+    rn = ulong r
+    for i ulong rn bound 4096
+      if lt add tot i 16300
+        put hh_io add tot i get tmp i
+      end
+    end
+    tot = add tot rn
+  end
+  pl_close int fd
+  ll = ulong 0
+  p = ulong 0
+  while lt p tot bound 16384
+    c = get hh_io p
+    if eq c 10
+      if gt ll 0
+        hh_apply_kv_line ll
+        ll = ulong 0
+      end
+    else
+      if lt ll 510
+        put hh_line ll c
+        ll = add ll 1
+      end
+    end
+    p = add p 1
+  end
+  if gt ll 0
+    hh_apply_kv_line ll
+  end
+  ret eq get hh_vals 6 1
+end
+
+fn hh_cmd_status argc ulong to int
+  dir = new uchar 4096 0
+  p = new uchar 4096 0
+  if lt argc 3
+    ul_eputs hh_use
+    ret 2
+  end
+  dl = pl_arg 2 dir
+  if le dl 0
+    ret 2
+  end
+  for i ulong 8
+    put hh_vals i 0
+  end
+  put hh_rlen 0 0
+  ml = hh_join_path dir ulong dl hh_p_man p
+  if not hh_load_manifest part p 0 ml
+    ul_eputs hh_e_io
+    ret 3
+  end
+  fr = get hh_vals 3
+  se = hcp_sovereign_stripe_eligible fr
+  be = hcp_bridge_eligible fr get hh_vals 2 get hh_vals 4 get hh_vals 5
+  roles = get hh_vals 0
+  if ne fr 0
+    roles = ulong 0
+  else
+    if eq be 1
+      roles = or roles HH_ROLE_EXIT
+    else
+      if ne and roles HH_ROLE_EXIT 0
+        roles = sub roles HH_ROLE_EXIT
+      end
+    end
+  end
+  hh_print_summary false roles se be
+  ret 0
+end
+
+fn hh_cmd_selftest to int
+  note Day-1 host: fraud=0, stake=0, witness=0 -> stripe_eligible=1, bridge_eligible=0, roles=72
+  if ne HH_DAY1_ROLES 72
+    ret 10
+  end
+  if ne hcp_sovereign_stripe_eligible 0 1
+    ret 11
+  end
+  if ne hcp_bridge_eligible 0 0 0 0 0
+    ret 12
+  end
+  note Below stake floor (4,999,999 ub) or below 3 witnesses -> bridge_eligible=0
+  if ne hcp_bridge_eligible 0 4999999 3 1 0
+    ret 13
+  end
+  if ne hcp_bridge_eligible 0 5000000 2 1 0
+    ret 14
+  end
+  if ne hcp_bridge_eligible 0 5000000 3 0 0
+    ret 15
+  end
+  note Bonded + 3-witness quorum -> bridge_eligible=1
+  if ne hcp_bridge_eligible 0 5000000 3 1 1
+    ret 16
+  end
+  note 1-strike cryptographic fraud slash -> fraud=1, turing=0, stake=0, bridge=0, stripe=0
+  hcp_set_a 9000000 0 10 8000000
+  if ne hcp_apply_fraud 1 1 1
+    ret 17
+  end
+  if ne get hcp_out 1 1
+    ret 18
+  end
+  if or ne get hcp_out 0 0 ne get hcp_out 3 0
+    ret 19
+  end
+  if ne hcp_sovereign_stripe_eligible get hcp_out 1 0
+    ret 20
+  end
+  if ne hcp_bridge_eligible get hcp_out 1 get hcp_out 3 3 1 0
+    ret 21
+  end
+  ul_puts hh_s_ok
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs hh_use
+    ret 2
+  end
+  argc = ulong ac
+  if hh_arg_eq 1 hh_c_self
+    ret hh_cmd_selftest
+  end
+  if hh_arg_eq 1 hh_c_init
+    ret hh_cmd_init argc
+  end
+  if hh_arg_eq 1 hh_c_stat
+    ret hh_cmd_status argc
+  end
+  ul_eputs hh_use
+  ret 2
+end

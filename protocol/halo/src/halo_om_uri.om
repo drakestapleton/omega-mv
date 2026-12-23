@@ -1,0 +1,830 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_om_uri.om
+note Pure Seeded OM-2 Zero-IP Sovereign Naming (om://) Module for Omega Halo:
+note   - Zero ICANN DNS after first signed OMSD01 seed directory
+note   - om://<petname>           -> resolves local petnames.tsv to 32B OMPR01 Droid Pubkey + relay region
+note   - om://seed/<reg_or_pub8>  -> resolves verified OMSD01 entry to Seed ID + roles + stake (zero raw IPs)
+note   - om://interplane/<repo>   -> resolves ROLE_FORGE_MIRROR seeds from verified OMSD01 for zero-DNS sync
+note   - petname-set              -> validates & upserts petname -> 32B pubkey + relay_region in petnames.tsv
+note   - Strict fail-closed URI parser rejecting malformed, non-om://, metachar, and traversal (..) URIs (rc=61)
+note Cross-platform: linked after src/halo_client_join.om on a64linux, x86linux, and a64macos.
+
+const OU_CLS_PETNAME    ulong 1
+const OU_CLS_SEED       ulong 2
+const OU_CLS_INTERPLANE ulong 3
+const OU_ROLE_FORGE     ulong 8
+const OU_PET_BUF_CAP    ulong 16384
+
+text ou_pfx_om      "om://"
+text ou_pfx_seed    "seed/"
+text ou_pfx_ip      "interplane/"
+text ou_pet_hdr     "# petname\tdroid_pub_hex\trelay_region\n"
+
+text ou_ok_pet1     "OM_URI RESOLVE OK kind=petname name="
+text ou_ok_pet2     " droid_pub="
+text ou_ok_pet3     " relay_region="
+text ou_ok_sd1      "OM_URI RESOLVE OK kind=seed target="
+text ou_ok_sd2      " seed="
+text ou_ok_sd3      " region="
+text ou_ok_sd4      " roles="
+text ou_ok_sd5      " stake_ub="
+text ou_ok_sd6      " rep_q32="
+text ou_ok_sd7      " exit_port="
+text ou_ok_sd8      " enroll_port="
+text ou_ok_sd9      " forge_port="
+text ou_ok_ip1      "OM_URI RESOLVE OK kind=interplane repo="
+text ou_ok_ip2      " mirrors="
+text ou_ok_mr1      "mirror="
+text ou_ok_pset1    "OM_PETNAME SET OK name="
+
+text ou_err_bad     "OM_URI REFUSED invalid_or_traversal_uri rc=61\n"
+text ou_err_nf      "OM_URI RESOLVE NOT_FOUND rc=65\n"
+text ou_err_io      "omega-halo: om_uri_io_or_arg_error\n"
+text ou_err_key     "omega-halo: om_uri_key_or_omsd_error\n"
+
+text ou_t_pet       "om://spark.drake"
+text ou_t_seed      "om://seed/us-c"
+text ou_t_seed8     "om://seed/01020304"
+text ou_t_ip        "om://interplane/omega-halo"
+text ou_t_bad1      "https://example.com"
+text ou_t_bad2      "om://../etc/passwd"
+text ou_t_bad3      "om://seed/us-c/extra"
+text ou_t_bad4      "om://interplane/a..b"
+text ou_t_bad5      "om://bad;name"
+text ou_t_bad6      "om://unknown/foo"
+text ou_t_bad7      "om://"
+text ou_t_ptsv      "# petname\tdroid_pub_hex\trelay_region\nspark.drake\t11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff\tus-c\n"
+
+global ou_uri       uchar 256
+global ou_ulen      ulong 1
+global ou_tgt       uchar 128
+global ou_tlen      ulong 1
+global ou_cls       ulong 1
+global ou_pbuf      uchar 16384
+global ou_plen      ulong 1
+global ou_wbuf      uchar 16384
+global ou_found_pk  uchar 32
+global ou_found_reg uchar 32
+global ou_found_rl  ulong 1
+
+fn ou_is_name_ch c uchar to bool
+  if and ge c 97 le c 122
+    ret true
+  end
+  if and ge c 65 le c 90
+    ret true
+  end
+  if and ge c 48 le c 57
+    ret true
+  end
+  if or eq c 45 or eq c 95 eq c 46
+    ret true
+  end
+  ret false
+end
+
+fn ou_is_reg_ch c uchar to bool
+  if and ge c 97 le c 122
+    ret true
+  end
+  if and ge c 65 le c 90
+    ret true
+  end
+  if and ge c 48 le c 57
+    ret true
+  end
+  if or eq c 45 eq c 95
+    ret true
+  end
+  ret false
+end
+
+fn ou_valid_segment buf view uchar * off ulong slen ulong to bool
+  if or eq slen 0 gt slen 64
+    ret false
+  end
+  if or eq get buf off 46 eq get buf sub add off slen 1 46
+    ret false
+  end
+  prev_dot = false
+  for i ulong slen bound 64
+    c = get buf add off i
+    if not ou_is_name_ch c
+      ret false
+    end
+    if eq c 46
+      if prev_dot
+        ret false
+      end
+      prev_dot = true
+    else
+      prev_dot = false
+    end
+  end
+  ret true
+end
+
+fn ou_valid_region buf view uchar * off ulong rlen ulong to bool
+  if or eq rlen 0 gt rlen 16
+    ret false
+  end
+  for i ulong rlen bound 16
+    if not ou_is_reg_ch get buf add off i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ou_starts_at buf view uchar * off ulong blen ulong pat view uchar * to bool
+  pl = len pat
+  if lt sub blen off pl
+    ret false
+  end
+  for i ulong pl bound 32
+    if ne get buf add off i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ou_copy_tgt buf view uchar * off ulong tlen ulong cls ulong to ulong
+  for i ulong tlen bound 128
+    put ou_tgt i get buf add off i
+  end
+  put ou_tlen 0 tlen
+  put ou_cls 0 cls
+  ret 0
+end
+
+fn ou_parse_uri buf view uchar * ulen ulong to ulong
+  put ou_cls 0 0
+  put ou_tlen 0 0
+  if or lt ulen 6 gt ulen 133
+    ret 61
+  end
+  if not ou_starts_at buf 0 ulen ou_pfx_om
+    ret 61
+  end
+  if ou_starts_at buf 5 ulen ou_pfx_seed
+    tlen = sub ulen 10
+    if not ou_valid_segment buf 10 tlen
+      ret 61
+    end
+    ret ou_copy_tgt buf 10 tlen OU_CLS_SEED
+  end
+  if ou_starts_at buf 5 ulen ou_pfx_ip
+    tlen = sub ulen 16
+    if not ou_valid_segment buf 16 tlen
+      ret 61
+    end
+    ret ou_copy_tgt buf 16 tlen OU_CLS_INTERPLANE
+  end
+  tlen = sub ulen 5
+  if not ou_valid_segment buf 5 tlen
+    ret 61
+  end
+  ret ou_copy_tgt buf 5 tlen OU_CLS_PETNAME
+end
+
+fn ou_tgt_eq_pbuf off ulong n ulong to bool
+  if ne n get ou_tlen 0
+    ret false
+  end
+  for i ulong n bound 64
+    if ne get ou_pbuf add off i get ou_tgt i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ou_decode_pet_fields p2 ulong t2 ulong ed ulong to bool
+  lh = new uchar 64 0
+  pk = new uchar 32 0
+  rb = new uchar 16 0
+  if or ge t2 ed ne sub t2 p2 64
+    ret false
+  end
+  for i ulong 64
+    put lh i get ou_pbuf add p2 i
+  end
+  if not ul_hex_decode_32 lh 0 pk
+    ret false
+  end
+  r0 = add t2 1
+  rlen = sub ed r0
+  if or eq rlen 0 gt rlen 16
+    ret false
+  end
+  for i ulong rlen bound 16
+    put rb i get ou_pbuf add r0 i
+  end
+  if not ou_valid_region rb 0 rlen
+    ret false
+  end
+  for i ulong 32
+    put ou_found_pk i get pk i
+  end
+  for i ulong rlen bound 16
+    put ou_found_reg i get rb i
+  end
+  put ou_found_rl 0 rlen
+  ret true
+end
+
+fn ou_match_pet_line lst ulong ed ulong to bool
+  t1 = lst
+  while lt t1 ed bound 128
+    if eq get ou_pbuf t1 9
+      break
+    end
+    t1 = add t1 1
+  end
+  if ge t1 ed
+    ret false
+  end
+  if not ou_tgt_eq_pbuf lst sub t1 lst
+    ret false
+  end
+  p2 = add t1 1
+  t2 = p2
+  while lt t2 ed bound 128
+    if eq get ou_pbuf t2 9
+      break
+    end
+    t2 = add t2 1
+  end
+  ret ou_decode_pet_fields p2 t2 ed
+end
+
+fn ou_resolve_petname_buf blen ulong to ulong
+  pos = ulong 0
+  while lt pos blen bound 512
+    lst = pos
+    while lt pos blen bound 512
+      if eq get ou_pbuf pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    ed = pos
+    if lt pos blen
+      if eq get ou_pbuf pos 10
+        pos = add pos 1
+      end
+    end
+    if gt ed lst
+      if eq get ou_pbuf sub ed 1 13
+        ed = sub ed 1
+      end
+    end
+    if gt ed lst
+      if ne get ou_pbuf lst 35
+        if ou_match_pet_line lst ed
+          ret 0
+        end
+      end
+    end
+  end
+  ret 65
+end
+
+fn ou_seed_matches_target idx ulong to bool
+  spk = new uchar 32 0
+  hb = new uchar 64 0
+  off = add HJ_OMSD_HDR mul idx HJ_OMSD_ENT
+  tlen = get ou_tlen 0
+  rlen = ulong 0
+  for i ulong 8
+    if eq get hj_omsd_raw add add off 32 i 0
+      break
+    end
+    rlen = add rlen 1
+  end
+  if eq rlen tlen
+    rmatch = true
+    for i ulong rlen bound 8
+      if ne get hj_omsd_raw add add off 32 i get ou_tgt i
+        rmatch = false
+        break
+      end
+    end
+    if rmatch
+      ret true
+    end
+  end
+  if and ge tlen 8 le tlen 64
+    for i ulong 32
+      put spk i get hj_omsd_raw add off i
+    end
+    ul_hex_encode_32 spk hb
+    for i ulong tlen bound 64
+      ch = get ou_tgt i
+      if and ge ch 65 le ch 70
+        ch = add ch 32
+      end
+      if ne get hb i ch
+        ret false
+      end
+    end
+    ret true
+  end
+  ret false
+end
+
+fn ou_find_seed_entry to long
+  cnt = get hj_omsd_cnt 0
+  for i ulong cnt bound 128
+    if ou_seed_matches_target i
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn ou_count_forge_mirrors to ulong
+  cnt = get hj_omsd_cnt 0
+  m = ulong 0
+  for i ulong cnt bound 128
+    off = add HJ_OMSD_HDR mul i HJ_OMSD_ENT
+    roles = hj_omsd_u64le add off 40
+    if ne and roles OU_ROLE_FORGE 0
+      if gt hj_omsd_u16 add off 74 0
+        m = add m 1
+      end
+    end
+  end
+  ret m
+end
+
+fn ou_put_tgt to void
+  tl = get ou_tlen 0
+  for i ulong tl bound 128
+    ul_putc get ou_tgt i
+  end
+end
+
+fn ou_print_seed_resolve idx ulong to void
+  pk = new uchar 32 0
+  off = add HJ_OMSD_HDR mul idx HJ_OMSD_ENT
+  for i ulong 32
+    put pk i get hj_omsd_raw add off i
+  end
+  ul_puts ou_ok_sd1
+  ou_put_tgt
+  ul_puts ou_ok_sd2
+  ul_put_hex pk 0 32
+  ul_puts ou_ok_sd3
+  hj_omsd_print_region add off 32
+  ul_puts ou_ok_sd4
+  ul_put_u64 hj_omsd_u64le add off 40
+  ul_puts ou_ok_sd5
+  ul_put_u64 hj_omsd_u64le add off 48
+  ul_puts ou_ok_sd6
+  ul_put_u64 hj_omsd_u64le add off 56
+  ul_puts ou_ok_sd7
+  ul_put_u64 hj_omsd_u16 add off 68
+  ul_puts ou_ok_sd8
+  ul_put_u64 hj_omsd_u16 add off 70
+  ul_puts ou_ok_sd9
+  ul_put_u64 hj_omsd_u16 add off 74
+  ul_puts ul_nl
+end
+
+fn ou_print_mirror_row mnum ulong idx ulong to void
+  pk = new uchar 32 0
+  off = add HJ_OMSD_HDR mul idx HJ_OMSD_ENT
+  for i ulong 32
+    put pk i get hj_omsd_raw add off i
+  end
+  ul_puts ou_ok_mr1
+  ul_put_u64 mnum
+  ul_puts ou_ok_sd2
+  ul_put_hex pk 0 32
+  ul_puts ou_ok_sd3
+  hj_omsd_print_region add off 32
+  ul_puts ou_ok_sd9
+  ul_put_u64 hj_omsd_u16 add off 74
+  ul_puts ou_ok_sd4
+  ul_put_u64 hj_omsd_u64le add off 40
+  ul_puts ou_ok_sd5
+  ul_put_u64 hj_omsd_u64le add off 48
+  ul_puts ou_ok_sd6
+  ul_put_u64 hj_omsd_u64le add off 56
+  ul_puts ul_nl
+end
+
+fn ou_print_interplane_resolve mcnt ulong to void
+  ul_puts ou_ok_ip1
+  ou_put_tgt
+  ul_puts ou_ok_ip2
+  ul_put_u64 mcnt
+  ul_puts ul_nl
+  cnt = get hj_omsd_cnt 0
+  m = ulong 0
+  for i ulong cnt bound 128
+    off = add HJ_OMSD_HDR mul i HJ_OMSD_ENT
+    roles = hj_omsd_u64le add off 40
+    if ne and roles OU_ROLE_FORGE 0
+      if gt hj_omsd_u16 add off 74 0
+        m = add m 1
+        ou_print_mirror_row m i
+      end
+    end
+  end
+end
+
+fn ou_load_omsd_args s_idx ulong h_idx ulong to ulong
+  sbuf = new uchar 4096 0
+  hbuf = new uchar 4096 0
+  hpk = new uchar 32 0
+  sl = pl_arg s_idx sbuf
+  hl = pl_arg h_idx hbuf
+  if or le sl 0 le hl 0
+    ret 2
+  end
+  if not ul_load_hex32 hbuf ulong hl hpk
+    ul_eputs ou_err_key
+    ret 4
+  end
+  orc = hj_omsd_load_file hpk part sbuf 0 ulong sl pl_now_sec
+  if ne orc 0
+    ul_eputs ou_err_key
+    ret orc
+  end
+  ret 0
+end
+
+fn ou_cmd_resolve_petname argc ulong to int
+  ppath = new uchar 4096 0
+  fb = new uchar 16384 0
+  pk = new uchar 32 0
+  pidx = ulong 3
+  if ge argc 6
+    pidx = ulong 5
+  end
+  if lt argc add pidx 1
+    ul_eputs ou_err_io
+    ret 2
+  end
+  pl = pl_arg pidx ppath
+  if le pl 0
+    ul_eputs ou_err_io
+    ret 2
+  end
+  rn = hj_read_file part ppath 0 ulong pl fb OU_PET_BUF_CAP
+  if le rn 0
+    ul_eputs ou_err_io
+    ret 3
+  end
+  for i ulong ulong rn bound 16384
+    put ou_pbuf i get fb i
+  end
+  rc = ou_resolve_petname_buf ulong rn
+  if ne rc 0
+    ul_eputs ou_err_nf
+    ret int rc
+  end
+  for i ulong 32
+    put pk i get ou_found_pk i
+  end
+  ul_puts ou_ok_pet1
+  ou_put_tgt
+  ul_puts ou_ok_pet2
+  ul_put_hex pk 0 32
+  ul_puts ou_ok_pet3
+  rl = get ou_found_rl 0
+  for i ulong rl bound 16
+    ul_putc get ou_found_reg i
+  end
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn ou_cmd_resolve argc ulong to int
+  ubuf = new uchar 256 0
+  if lt argc 4
+    ul_eputs ou_err_io
+    ret 2
+  end
+  ul = pl_arg 2 ubuf
+  if le ul 0
+    ul_eputs ou_err_bad
+    ret 61
+  end
+  prc = ou_parse_uri ubuf ulong ul
+  if ne prc 0
+    ul_eputs ou_err_bad
+    ret int prc
+  end
+  cls = get ou_cls 0
+  if eq cls OU_CLS_PETNAME
+    ret ou_cmd_resolve_petname argc
+  end
+  if lt argc 5
+    ul_eputs ou_err_io
+    ret 2
+  end
+  lrc = ou_load_omsd_args 3 4
+  if ne lrc 0
+    ret int lrc
+  end
+  if eq cls OU_CLS_SEED
+    sidx = ou_find_seed_entry
+    if lt sidx 0
+      ul_eputs ou_err_nf
+      ret 65
+    end
+    ou_print_seed_resolve ulong sidx
+    ul_flush 1
+    ret 0
+  end
+  mc = ou_count_forge_mirrors
+  if eq mc 0
+    ul_eputs ou_err_nf
+    ret 65
+  end
+  ou_print_interplane_resolve mc
+  ul_flush 1
+  ret 0
+end
+
+fn ou_wb_put p ulong ch uchar to ulong
+  if lt p 16380
+    put ou_wbuf p ch
+    ret add p 1
+  end
+  ret p
+end
+
+fn ou_wb_puts p ulong s view uchar * to ulong
+  pos = p
+  n = len s
+  for i ulong n bound 256
+    pos = ou_wb_put pos get s i
+  end
+  ret pos
+end
+
+fn ou_copy_other_pet_lines blen ulong to ulong
+  p = ou_wb_puts ulong 0 ou_pet_hdr
+  pos = ulong 0
+  while lt pos blen bound 512
+    lst = pos
+    while lt pos blen bound 512
+      if eq get ou_pbuf pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    ed = pos
+    if lt pos blen
+      if eq get ou_pbuf pos 10
+        pos = add pos 1
+      end
+    end
+    if gt ed lst
+      if eq get ou_pbuf sub ed 1 13
+        ed = sub ed 1
+      end
+    end
+    if gt ed lst
+      if ne get ou_pbuf lst 35
+        t1 = lst
+        while lt t1 ed bound 128
+          if eq get ou_pbuf t1 9
+            break
+          end
+          t1 = add t1 1
+        end
+        if not ou_tgt_eq_pbuf lst sub t1 lst
+          k = lst
+          while lt k ed bound 256
+            p = ou_wb_put p get ou_pbuf k
+            k = add k 1
+          end
+          p = ou_wb_put p 10
+        end
+      end
+    end
+  end
+  ret p
+end
+
+fn ou_append_pet_row p ulong pk view uchar 32 reg view uchar 32 rlen ulong to ulong
+  hb = new uchar 64 0
+  ul_hex_encode_32 pk hb
+  pos = p
+  tl = get ou_tlen 0
+  for i ulong tl bound 64
+    pos = ou_wb_put pos get ou_tgt i
+  end
+  pos = ou_wb_put pos 9
+  for i ulong 64
+    pos = ou_wb_put pos get hb i
+  end
+  pos = ou_wb_put pos 9
+  for i ulong rlen bound 16
+    pos = ou_wb_put pos get reg i
+  end
+  ret ou_wb_put pos 10
+end
+
+fn ou_save_petnames path view uchar * n ulong to bool
+  outb = new uchar 16384 0
+  for i ulong n bound 16384
+    put outb i get ou_wbuf i
+  end
+  ret hj_write_file path outb n 384
+end
+
+fn ou_load_existing_petnames path view uchar * to ulong
+  fb = new uchar 16384 0
+  rn = hj_read_file path fb OU_PET_BUF_CAP
+  if le rn 0
+    ret 0
+  end
+  n = ulong rn
+  for i ulong n bound 16384
+    put ou_pbuf i get fb i
+  end
+  ret n
+end
+
+fn ou_parse_pet_set_args pk edit uchar 32 rbuf edit uchar 32 out_rl edit ulong 1 to ulong
+  nbuf = new uchar 128 0
+  kbuf = new uchar 4096 0
+  nl = pl_arg 3 nbuf
+  kl = pl_arg 4 kbuf
+  rl = pl_arg 5 rbuf
+  if or le nl 0 or le kl 0 le rl 0
+    ul_eputs ou_err_io
+    ret 2
+  end
+  if or not ou_valid_segment nbuf 0 ulong nl not ou_valid_region rbuf 0 ulong rl
+    ul_eputs ou_err_bad
+    ret 61
+  end
+  if not ul_load_hex32 kbuf ulong kl pk
+    ul_eputs ou_err_key
+    ret 4
+  end
+  ign = ou_copy_tgt nbuf 0 ulong nl OU_CLS_PETNAME
+  put out_rl 0 ulong rl
+  ret 0
+end
+
+fn ou_cmd_petname_set argc ulong to int
+  ppath = new uchar 4096 0
+  rbuf = new uchar 32 0
+  pk = new uchar 32 0
+  rlen_v = new ulong 1 0
+  if lt argc 6
+    ul_eputs ou_err_io
+    ret 2
+  end
+  pl = pl_arg 2 ppath
+  if le pl 0
+    ul_eputs ou_err_io
+    ret 2
+  end
+  prc = ou_parse_pet_set_args pk rbuf rlen_v
+  if ne prc 0
+    ret int prc
+  end
+  rl = get rlen_v 0
+  old_n = ou_load_existing_petnames part ppath 0 ulong pl
+  wlen = ou_copy_other_pet_lines old_n
+  wlen = ou_append_pet_row wlen pk rbuf rl
+  if not ou_save_petnames part ppath 0 ulong pl wlen
+    ul_eputs ou_err_io
+    ret 3
+  end
+  ul_puts ou_ok_pset1
+  ou_put_tgt
+  ul_puts ou_ok_pet2
+  ul_put_hex pk 0 32
+  ul_puts ou_ok_pet3
+  for i ulong rl bound 16
+    ul_putc get rbuf i
+  end
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn ou_self_check_bad s view uchar * to bool
+  ret eq ou_parse_uri s len s 61
+end
+
+fn ou_selftest_neg to ulong
+  if not ou_self_check_bad ou_t_bad1
+    ret 70
+  end
+  if not ou_self_check_bad ou_t_bad2
+    ret 71
+  end
+  if not ou_self_check_bad ou_t_bad3
+    ret 72
+  end
+  if not ou_self_check_bad ou_t_bad4
+    ret 73
+  end
+  if not ou_self_check_bad ou_t_bad5
+    ret 74
+  end
+  if not ou_self_check_bad ou_t_bad6
+    ret 75
+  end
+  if not ou_self_check_bad ou_t_bad7
+    ret 76
+  end
+  ret 0
+end
+
+fn ou_selftest_omsd_setup to ulong
+  hsd = new uchar 32 0
+  hpk = new uchar 32 0
+  buf = new uchar 16640 0
+  m = new uchar 65536 0
+  sg = new uchar 64 0
+  put hsd 0 88
+  ues_pubkey hsd hpk
+  for i ulong 6
+    put buf i get hj_m_omsd i
+  end
+  ul_put_u16 buf 6 1
+  ul_put_u16 buf 8 1
+  ul_put_u16 buf 10 1
+  ul_put_u16 buf 12 1
+  ul_put_u16 buf 14 0
+  ul_put_u64le buf 16 1000
+  ul_put_u64le buf 24 9000000000
+  for i ulong 32
+    put buf add 32 i get hpk i
+    put buf add 64 i uchar add i 1
+  end
+  put buf 96 117
+  put buf 97 115
+  put buf 98 45
+  put buf 99 99
+  ul_put_u64le buf 104 79
+  hj_put_u32be buf 128 OMTN_IPV4_LOOPBACK
+  ul_put_u16 buf 132 19430
+  ul_put_u16 buf 134 19432
+  ul_put_u16 buf 138 8080
+  ml = hj_prep_dom_msg hj_dom_omsd part buf 0 192 m
+  ues_sign hsd m ml sg
+  for i ulong 64
+    put buf add 192 i get sg i
+  end
+  ret hj_omsd_verify_buf hpk buf 256 1500
+end
+
+fn om_uri_selftest to ulong
+  rc = ou_selftest_neg
+  if ne rc 0
+    ret rc
+  end
+  if ne ou_selftest_omsd_setup 0
+    ret 77
+  end
+  if ne ou_parse_uri ou_t_pet len ou_t_pet 0
+    ret 78
+  end
+  if ne get ou_cls 0 OU_CLS_PETNAME
+    ret 79
+  end
+  n = len ou_t_ptsv
+  for i ulong n bound 512
+    put ou_pbuf i get ou_t_ptsv i
+  end
+  if ne ou_resolve_petname_buf n 0
+    ret 80
+  end
+  if or ne get ou_found_pk 0 17 ne get ou_found_rl 0 4
+    ret 81
+  end
+  if ne ou_parse_uri ou_t_seed len ou_t_seed 0
+    ret 82
+  end
+  if ne ou_find_seed_entry 0
+    ret 83
+  end
+  if ne ou_parse_uri ou_t_seed8 len ou_t_seed8 0
+    ret 84
+  end
+  if ne ou_find_seed_entry 0
+    ret 85
+  end
+  if ne ou_parse_uri ou_t_ip len ou_t_ip 0
+    ret 86
+  end
+  if ne ou_count_forge_mirrors 1
+    ret 87
+  end
+  ret 0
+end

@@ -1,0 +1,310 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_cortex_repl.om
+note Pure Seeded OM-2 Cortex-Disconnected Blind Mechanism Verifier (OMPT01):
+note   - Strictly read-only verification of omega-immortal OMPT01 pattern capsules:
+note       magic "OMPT01\0\0" | version=1 | n_patterns(1..64) | n_edges(0..256) |
+note       payload_bytes == 64 + 128*n_patterns + 32*n_edges == total - 32 | reserved_hdr==0 |
+note       trailing 32B FIPS 180-4 SHA-256 seal over [0..payload_bytes)
+note   - Enforces hcp6_cortex_isolation_ok (zero raw weights, zero private cell markers, blind panel)
+note   - Subcommands: selftest | verify-ompt01 <file.ompt01>
+note Compiles cleanly single-source to a64linux, x86linux, and a64macos (ng).
+
+const RP_MAX_LEN  ulong 65536
+const RP_HDR_LEN  ulong 64
+const RP_SEAL_LEN ulong 32
+
+text rp_use      "usage:\n  omega-halo-repl selftest\n  omega-halo-repl verify-ompt01 <file.ompt01>\n"
+text rp_c_self   "selftest"
+text rp_c_ver    "verify-ompt01"
+text rp_magic    "OMPT01"
+text rp_ban_gguf "GGUF"
+text rp_ban_st   "safetensors"
+text rp_ban_cell "PRIVATE_CELL"
+text rp_ok_self  "OMEGA-HALO-REPL SELFTEST PASS ompt01_seal=ok tamper=61 raw_weight_refused=63 private_cell_refused=63\n"
+text rp_f_self   "OMEGA-HALO-REPL SELFTEST FAIL code="
+text rp_ok_v1    "OMPT01 BLIND_REPL_VERIFY PASS bytes="
+text rp_k_pat    " patterns="
+text rp_k_edg    " edges="
+text rp_k_seal   " seal="
+text rp_e_io     "omega-halo-repl: io_error\n"
+text rp_e_61     "OMPT01 REFUSED bad_magic_or_seal_tamper rc=61\n"
+text rp_e_63     "OMPT01 REFUSED cortex_isolation_violation rc=63\n"
+
+global rp_buf uchar 65536
+global rp_meta ulong 4
+
+fn rp_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn rp_read_file path view uchar * to long
+  blk = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot RP_MAX_LEN bound 32
+    rem_b = sub RP_MAX_LEN tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put rp_buf add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  ex = pl_read int fd blk 0 1
+  pl_close int fd
+  if gt ex 0
+    ret -1
+  end
+  ret long tot
+end
+
+fn rp_buf_contains_tag plen ulong tag view uchar * to bool
+  tl = len tag
+  if or eq tl 0 gt tl plen
+    ret false
+  end
+  lim = add sub plen tl 1
+  for i ulong lim bound 65536
+    ok = true
+    for j ulong tl bound 32
+      if ne get rp_buf add i j get tag j
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret true
+    end
+  end
+  ret false
+end
+
+fn rp_verify_hdr tot ulong out_pay edit ulong 1 to ulong
+  hdr = new uchar 64 0
+  if or lt tot 96 gt tot RP_MAX_LEN
+    ret 61
+  end
+  for i ulong 64
+    put hdr i get rp_buf i
+  end
+  for i ulong 6
+    if ne get hdr i get rp_magic i
+      ret 61
+    end
+  end
+  if or ne get hdr 6 0 ne get hdr 7 0
+    ret 61
+  end
+  if ne ul_get_u32 hdr 8 1
+    ret 61
+  end
+  npat = ul_get_u32 hdr 16
+  nedg = ul_get_u32 hdr 20
+  if or eq npat 0 or gt npat 64 gt nedg 256
+    ret 61
+  end
+  pay_b = ul_get_u64le hdr 48
+  exp_b = add 64 add mul npat 128 mul nedg 32
+  if or ne pay_b exp_b ne add pay_b 32 tot
+    ret 61
+  end
+  if ne ul_get_u64le hdr 56 0
+    ret 61
+  end
+  put rp_meta 0 tot
+  put rp_meta 1 npat
+  put rp_meta 2 nedg
+  put out_pay 0 pay_b
+  ret 0
+end
+
+note Verify OMPT01 capsule in rp_buf[0..tot); returns 0 PASS, 61 bad format/seal tamper, 63 cortex isolation violation
+fn rp_verify_buf tot ulong out_dig edit uchar 32 to ulong
+  pb = new ulong 1 0
+  hrc = rp_verify_hdr tot pb
+  if ne hrc 0
+    ret hrc
+  end
+  pay_b = get pb 0
+  for i ulong pay_b bound 65536
+    put sh_dat i get rp_buf i
+  end
+  sh_all pay_b
+  df = ulong 0
+  for i ulong 32
+    b = get sh_dig i
+    put out_dig i b
+    df = or df ulong xor b get rp_buf add pay_b i
+  end
+  if ne df 0
+    ret 61
+  end
+  raw_w = ulong 0
+  if or rp_buf_contains_tag pay_b rp_ban_gguf rp_buf_contains_tag pay_b rp_ban_st
+    raw_w = ulong 1
+  end
+  priv_c = ulong 0
+  if rp_buf_contains_tag pay_b rp_ban_cell
+    priv_c = ulong 1
+  end
+  if eq hcp6_cortex_isolation_ok raw_w priv_c 1 0
+    ret 63
+  end
+  ret 0
+end
+
+note Build synthetic 224B valid OMPT01 capsule in rp_buf[0..224) (64B hdr + 1x128B pattern + 32B seal)
+fn rp_build_synth_ompt01 inject_gguf bool to ulong
+  hdr = new uchar 64 0
+  for i ulong 224
+    put rp_buf i 0
+  end
+  for i ulong 6
+    put hdr i get rp_magic i
+  end
+  ul_put_u32 hdr 8 1
+  ul_put_u32 hdr 12 15
+  ul_put_u32 hdr 16 1
+  ul_put_u32 hdr 20 0
+  ul_put_u64le hdr 24 1
+  ul_put_u64le hdr 48 192
+  ul_put_u64le hdr 56 0
+  for i ulong 64
+    put rp_buf i get hdr i
+  end
+  put rp_buf 64 1
+  put rp_buf 68 1
+  put rp_buf 70 0x33
+  if inject_gguf
+    for i ulong 4
+      put rp_buf add 176 i get rp_ban_gguf i
+    end
+  end
+  for i ulong 192
+    put sh_dat i get rp_buf i
+  end
+  sh_all 192
+  for i ulong 32
+    put rp_buf add 192 i get sh_dig i
+  end
+  ret 224
+end
+
+fn rp_cmd_selftest d ulong to int
+  dig = new uchar 32 0
+  if ne hcp6_cortex_isolation_ok 0 0 1 1
+    ret 1
+  end
+  if ne hcp6_cortex_isolation_ok 1 0 1 0
+    ret 2
+  end
+  if ne hcp6_cortex_isolation_ok 0 1 1 0
+    ret 3
+  end
+  if ne hcp6_cortex_isolation_ok 0 0 0 0
+    ret 4
+  end
+  tot = rp_build_synth_ompt01 false
+  if ne rp_verify_buf tot dig 0
+    ul_eputs rp_f_self
+    ul_eput_u64 5
+    ul_eputs ul_nl
+    ret 5
+  end
+  note 1-bit body tamper -> rc=61
+  v = get rp_buf 100
+  put rp_buf 100 xor v uchar 1
+  if ne rp_verify_buf tot dig 61
+    ret 6
+  end
+  put rp_buf 100 v
+  note 1-bit seal tamper -> rc=61
+  v = get rp_buf 200
+  put rp_buf 200 xor v uchar 1
+  if ne rp_verify_buf tot dig 61
+    ret 7
+  end
+  put rp_buf 200 v
+  note Raw-weight marker inside validly sealed capsule -> rc=63
+  tot2 = rp_build_synth_ompt01 true
+  if ne rp_verify_buf tot2 dig 63
+    ret 8
+  end
+  ul_puts rp_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn rp_cmd_verify argc ulong to int
+  p = new uchar 4096 0
+  dig = new uchar 32 0
+  if lt argc 3
+    ul_eputs rp_use
+    ret 2
+  end
+  pl = pl_arg 2 p
+  if le pl 0
+    ret 2
+  end
+  tot = rp_read_file part p 0 ulong pl
+  if lt tot 0
+    ul_eputs rp_e_io
+    ret 3
+  end
+  rc = rp_verify_buf ulong tot dig
+  if eq rc 63
+    ul_eputs rp_e_63
+    ret 63
+  end
+  if ne rc 0
+    ul_eputs rp_e_61
+    ret 61
+  end
+  ul_puts rp_ok_v1
+  ul_put_u64 get rp_meta 0
+  ul_puts rp_k_pat
+  ul_put_u64 get rp_meta 1
+  ul_puts rp_k_edg
+  ul_put_u64 get rp_meta 2
+  ul_puts rp_k_seal
+  ul_put_hex dig 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs rp_use
+    ret 2
+  end
+  if rp_arg_eq 1 rp_c_self
+    ret rp_cmd_selftest 0
+  end
+  if rp_arg_eq 1 rp_c_ver
+    ret rp_cmd_verify ulong ac
+  end
+  ul_eputs rp_use
+  ret 2
+end

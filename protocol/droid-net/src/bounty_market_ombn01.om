@@ -1,0 +1,1285 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/bounty_market_ombn01.om -- Pure Seeded OM-2 Trustless Capsule Bounty & Settlement Engine (OMBN01 v3)
+note Composed with src/crypto/{sha256,sha512,ed25519,ed_sign}.om (zero C, zero libc, zero Python).
+note Commands:
+note   issue        <id> <dom> <base_q32> <min_delta_q32> <reward> <max_set> <ver_bin> <in_shard> <seed64> <out.ombn>
+note   verify       <manifest.ombn>
+note   settle       <manifest.ombn> <ver_bin> <in_shard> <omp.omp> <witness> <settled_n> <ledger.omer> <seed64> <rcpt.log>
+note   rotate-epoch <ledger.omer>
+note Zero-trust v3: preserves all v2 sandbox/SHA-256/zero-caller-score guarantees and replaces
+note the flat 64 KiB replay log (rc=50 wedge) with a fixed-size 32,896 B Epoch-Rotating Merkle/Bloom
+note Replay Ledger (OMER01: 128 B authenticated header + 16,384 B active_bloom + 16,384 B prev_bloom).
+note Exit codes (fail-closed, forged_credit=0 on all rejections):
+note   0  = OK
+note   15 = corrupted/invalid 672B OMSC01 .omp capsule
+note   42 = suboptimal bound (score_q32 <= baseline_score_q32)
+note   43 = anti-epsilon farming rejection (delta < min_delta_q32)
+note   44 = max_settlements cap exhausted
+note   49 = duplicate/replay submission refused (wire status 409, active or prev epoch)
+note   61 = 1-bit tamper / bad OMBN01 or OMER01 magic/MAC / invalid Ed25519 signature
+note   62 = pinned verifier_binary_sha256 or input_shard_sha256 mismatch
+note   63 = sandboxed verifier non-zero exit, timeout, or missing SCORE_Q32 stdout
+
+const OMBN_SZ   ulong 256
+const OMP_SZ    ulong 672
+const PATH_CAP  ulong 512
+const FILE_CAP  ulong 4194304
+const VOUT_CAP  ulong 4096
+const OMER_HDR  ulong 128
+const OMER_BLM  ulong 16384
+const OMER_SZ   ulong 32896
+const OMER_CAP  ulong 2048
+
+global bm_hdr    uchar 256
+global bm_omp    uchar 700
+global bm_pbuf   uchar 512
+global bm_seed   uchar 32
+global bm_pk     uchar 32
+global bm_sig    uchar 64
+global bm_msg    uchar 65536
+global bm_wsha   uchar 32
+global bm_vsha   uchar 32
+global bm_isha   uchar 32
+global bm_omer   uchar 32896
+global bm_hkey   uchar 32
+global bm_mac    uchar 8
+global bm_line   uchar 1024
+global bm_obuf   uchar 64
+global bm_arg    uchar 512
+global bm_rlen   ulong 2
+global bm_pkt    uchar 2048
+global bm_vout   uchar 4096
+global bm_vlen   ulong 2
+global bm_pfds   uchar 8
+global bm_wst    uchar 4
+global bm_rlim   uchar 32
+global bm_prb    uchar 4
+
+text m_ombn1 "OMBN01"
+text m_ombn2 "10NBMO"
+text m_omsc1 "OMSC01"
+text m_omsc2 "10CSMO"
+text m_omer  "OMER01"
+text c_iss   "issue"
+text c_ver   "verify"
+text c_set   "settle"
+text c_rot   "rotate-epoch"
+text t_kpre  "OMER01_KEY:"
+text t_use   "OMBN01_FAIL reason=usage forged_credit=0\n"
+text t_io    "OMBN01_FAIL reason=io forged_credit=0\n"
+text t_tamp  "OMBN01_REJECT reason=tamper_or_bad_sig forged_credit=0\n"
+text t_ltamp "OMBN01_REJECT reason=ledger_tamper forged_credit=0\n"
+text t_omp   "OMBN01_REJECT reason=bad_omp_capsule forged_credit=0\n"
+text t_sub   "OMBN01_REJECT reason=suboptimal_bound forged_credit=0\n"
+text t_eps   "OMBN01_REJECT reason=epsilon_farming_blocked forged_credit=0\n"
+text t_cap   "OMBN01_REJECT reason=max_settlements_exhausted forged_credit=0\n"
+text t_rep   "OMBN01_REJECT reason=409_replay_refused forged_credit=0\n"
+text t_vbad  "OMBN01_REJECT reason=verifier_sha256_mismatch forged_credit=0\n"
+text t_ibad  "OMBN01_REJECT reason=input_shard_sha256_mismatch forged_credit=0\n"
+text t_vfail "OMBN01_REJECT reason=verifier_exec_failed forged_credit=0\n"
+text t_vscr  "OMBN01_REJECT reason=verifier_score_missing forged_credit=0\n"
+text t_dnull "/dev/null"
+text t_scpre "SCORE_Q32="
+text t_iok1  "OMBN01_ISSUED bounty_id="
+text t_iok2  " domain="
+text t_iok3  " reward="
+text t_iok4  " min_delta="
+text t_iok5  " max_settlements="
+text t_iok6  " pk="
+text t_vok1  "OMBN01_VERIFY_OK bounty_id="
+text t_vok2  " reward="
+text t_sok1  "OMBN01_SETTLED bounty_id="
+text t_sok2  " score="
+text t_sok3  " delta="
+text t_sok4  " minted_credits="
+text t_sok5  " witness_sha256="
+text t_sok6  " epoch="
+text t_sok7  " ledger_bytes="
+text t_rok1  "OMER01_ROTATED active_epoch="
+text t_rok2  " prev_count="
+text t_rok3  " rollover_count="
+text t_rok4  " ledger_bytes="
+text t_nl    "\n"
+text r_p1    "OMDN01|bounty="
+text r_p2    "|domain="
+text r_p3    "|witness="
+text r_p4    "|score="
+text r_p5    "|credits="
+text r_p6    "|trit=1"
+text r_pk    "|pk="
+text r_sg    "|sig="
+
+fn bm_wstr fd int s view uchar * to void
+  w = write fd s 0 len s
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn bm_wobuf fd int n ulong to void
+  if eq n 0
+    ret
+  end
+  w = write fd bm_obuf 0 n
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn bm_wu64 fd int v ulong to void
+  if eq v 0
+    put bm_obuf 0 uchar 48
+    bm_wobuf fd 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    d = rem x 10
+    put bm_obuf n uchar add d 48
+    n = add n 1
+    x = div x 10
+  end
+  i = ulong 0
+  half = div n 2
+  while lt i half bound 12
+    j = sub sub n 1 i
+    a = get bm_obuf i
+    b = get bm_obuf j
+    put bm_obuf i b
+    put bm_obuf j a
+    i = add i 1
+  end
+  bm_wobuf fd n
+  ret
+end
+
+fn bm_hex_nib b uchar to uchar
+  if lt b 10
+    ret add b 48
+  end
+  ret add sub b 10 97
+end
+
+fn bm_whex_pk fd int n ulong to void
+  i = ulong 0
+  while lt i n bound 32
+    b = get bm_pk i
+    put bm_obuf mul i 2 bm_hex_nib shr b 4
+    put bm_obuf add mul i 2 1 bm_hex_nib and b 15
+    i = add i 1
+  end
+  bm_wobuf fd mul n 2
+  ret
+end
+
+fn bm_whex_wsha fd int n ulong to void
+  i = ulong 0
+  while lt i n bound 32
+    b = get bm_wsha i
+    put bm_obuf mul i 2 bm_hex_nib shr b 4
+    put bm_obuf add mul i 2 1 bm_hex_nib and b 15
+    i = add i 1
+  end
+  bm_wobuf fd mul n 2
+  ret
+end
+
+fn bm_parse_nib c uchar to int
+  if ge c 48
+    if le c 57
+      ret int sub c 48
+    end
+  end
+  if ge c 97
+    if le c 102
+      ret int add sub c 97 10
+    end
+  end
+  if ge c 65
+    if le c 70
+      ret int add sub c 65 10
+    end
+  end
+  ret -1
+end
+
+fn bm_arg_eq idx ulong pat view uchar * to ulong
+  n = argread idx bm_arg 0 PATH_CAP
+  if ne n long len pat
+    ret 0
+  end
+  for i ulong len pat bound 32
+    if ne get bm_arg i get pat i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn bm_arg_u64 idx ulong to ulong
+  n = argread idx bm_arg 0 PATH_CAP
+  if le n 0
+    bm_wstr 1 t_use
+    exit 2
+  end
+  acc = ulong 0
+  i = ulong 0
+  nu = ulong n
+  while lt i nu bound 32
+    c = get bm_arg i
+    if ge c 48
+      if le c 57
+        acc = add mul acc 10 ulong sub c 48
+      end
+    end
+    i = add i 1
+  end
+  ret acc
+end
+
+fn bm_arg_seed idx ulong to void
+  n = argread idx bm_arg 0 PATH_CAP
+  if ne n 64
+    bm_wstr 1 t_use
+    exit 2
+  end
+  for i ulong 32 bound 32
+    h = bm_parse_nib get bm_arg mul i 2
+    l = bm_parse_nib get bm_arg add mul i 2 1
+    if or lt h 0 lt l 0
+      bm_wstr 1 t_use
+      exit 2
+    end
+    put bm_seed i uchar or shl ulong h 4 ulong l
+  end
+  ret
+end
+
+fn bm_put_u64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    put bm_hdr add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn bm_put_u32 off ulong v ulong to void
+  for i ulong 4 bound 4
+    put bm_hdr add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn bm_get_u64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    b = ulong get bm_hdr add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn bm_get_u32 off ulong to ulong
+  acc = ulong 0
+  for i ulong 4 bound 4
+    b = ulong get bm_hdr add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn bm_sha256_file argi ulong dst_kind ulong to void
+  plen = argread argi bm_pbuf 0 PATH_CAP
+  if le plen 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  fd = fopen bm_pbuf 0 ulong plen 0 0
+  if lt fd 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  tot = ulong 0
+  while lt tot FILE_CAP bound 4096
+    remb = sub FILE_CAP tot
+    k = read int fd sh_dat tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  if eq tot FILE_CAP
+    k2 = read int fd bm_prb 0 1
+    if gt k2 0
+      cl2 = fclose int fd
+      bm_wstr 1 t_io
+      exit 2
+    end
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  sh_all tot
+  sh_out
+  for i ulong 32 bound 32
+    b = get sh_dig i
+    if eq dst_kind 0
+      put bm_vsha i b
+    else
+      if eq dst_kind 1
+        put bm_isha i b
+      else
+        put bm_wsha i b
+      end
+    end
+  end
+  ret
+end
+
+fn bm_load_hdr argi ulong to void
+  plen = argread argi bm_pbuf 0 PATH_CAP
+  if le plen 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  fd = fopen bm_pbuf 0 ulong plen 0 0
+  if lt fd 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  tot = ulong 0
+  while lt tot OMBN_SZ bound 8
+    remb = sub OMBN_SZ tot
+    k = read int fd bm_hdr tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  if ne tot OMBN_SZ
+    bm_wstr 1 t_tamp
+    exit 61
+  end
+  ret
+end
+
+fn bm_do_pubkey to void
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for i ulong 32 bound 32
+    put sd i get bm_seed i
+  end
+  ues_pubkey sd pk
+  for j ulong 32 bound 32
+    put bm_pk j get pk j
+  end
+  ret
+end
+
+fn bm_do_sign mlen ulong to void
+  sd = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32 bound 32
+    put sd i get bm_seed i
+  end
+  for j ulong mlen bound 65536
+    put msg j get bm_msg j
+  end
+  ues_sign sd msg mlen sg
+  for k ulong 64 bound 64
+    put bm_sig k get sg k
+  end
+  ret
+end
+
+fn bm_do_verify mlen ulong to ulong
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32 bound 32
+    put pk i get bm_pk i
+  end
+  for j ulong mlen bound 65536
+    put msg j get bm_msg j
+  end
+  for k ulong 64 bound 64
+    put sg k get bm_sig k
+  end
+  ret edverify pk msg mlen sg 0
+end
+
+fn bm_verify_hdr to void
+  for i ulong 6 bound 6
+    if ne get bm_hdr i get m_ombn1 i
+      bm_wstr 1 t_tamp
+      exit 61
+    end
+  end
+  for j ulong 6 bound 6
+    if ne get bm_hdr add 248 j get m_ombn2 j
+      bm_wstr 1 t_tamp
+      exit 61
+    end
+  end
+  if ne get bm_hdr 6 1
+    bm_wstr 1 t_tamp
+    exit 61
+  end
+  for k ulong 184 bound 184
+    put bm_msg k get bm_hdr k
+  end
+  for p ulong 32 bound 32
+    put bm_pk p get bm_hdr add 152 p
+  end
+  for s ulong 64 bound 64
+    put bm_sig s get bm_hdr add 184 s
+  end
+  ok = bm_do_verify 184
+  if ne ok 1
+    bm_wstr 1 t_tamp
+    exit 61
+  end
+  ret
+end
+
+fn bm_verify_omp argi ulong to void
+  plen = argread argi bm_pbuf 0 PATH_CAP
+  if le plen 0
+    bm_wstr 1 t_omp
+    exit 15
+  end
+  fd = fopen bm_pbuf 0 ulong plen 0 0
+  if lt fd 0
+    bm_wstr 1 t_omp
+    exit 15
+  end
+  tot = ulong 0
+  while lt tot 700 bound 8
+    remb = sub 700 tot
+    k = read int fd bm_omp tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  if ne tot OMP_SZ
+    bm_wstr 1 t_omp
+    exit 15
+  end
+  for i ulong 6 bound 6
+    if ne get bm_omp i get m_omsc1 i
+      bm_wstr 1 t_omp
+      exit 15
+    end
+  end
+  for j ulong 6 bound 6
+    if ne get bm_omp add 42 j get m_omsc2 j
+      bm_wstr 1 t_omp
+      exit 15
+    end
+  end
+  ret
+end
+
+fn bm_omer_put64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    put bm_omer add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn bm_omer_get64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    b = ulong get bm_omer add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn bm_omer_mac to void
+  for i ulong 112 bound 112
+    put sh_dat i get bm_omer i
+  end
+  for j ulong 32776 bound 32776
+    put sh_dat add 112 j get bm_omer add 120 j
+  end
+  sh_all 32888
+  for k ulong 8 bound 8
+    put bm_mac k get sh_dig k
+  end
+  ret
+end
+
+fn bm_omer_seal to void
+  bm_omer_mac
+  for k ulong 8 bound 8
+    put bm_omer add 112 k get bm_mac k
+  end
+  ret
+end
+
+fn bm_omer_init to void
+  for i ulong OMER_SZ bound 32896
+    put bm_omer i uchar 0
+  end
+  for j ulong 6 bound 6
+    put bm_omer j get m_omer j
+  end
+  bm_omer_put64 8 1
+  bm_omer_put64 120 OMER_CAP
+  bm_omer_seal
+  ret
+end
+
+fn bm_omer_verify to void
+  for i ulong 6 bound 6
+    if ne get bm_omer i get m_omer i
+      bm_wstr 1 t_ltamp
+      exit 61
+    end
+  end
+  if ne get bm_omer 6 0
+    bm_wstr 1 t_ltamp
+    exit 61
+  end
+  if ne get bm_omer 7 0
+    bm_wstr 1 t_ltamp
+    exit 61
+  end
+  if eq bm_omer_get64 120 0
+    bm_wstr 1 t_ltamp
+    exit 61
+  end
+  bm_omer_mac
+  for k ulong 8 bound 8
+    if ne get bm_omer add 112 k get bm_mac k
+      bm_wstr 1 t_ltamp
+      exit 61
+    end
+  end
+  ret
+end
+
+fn bm_omer_load argi ulong allow_new ulong to void
+  plen = argread argi bm_pbuf 0 PATH_CAP
+  if le plen 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  fd = fopen bm_pbuf 0 ulong plen 0 0
+  if lt fd 0
+    if eq allow_new 1
+      bm_omer_init
+      ret
+    end
+    bm_wstr 1 t_io
+    exit 2
+  end
+  tot = ulong 0
+  while lt tot OMER_SZ bound 128
+    remb = sub OMER_SZ tot
+    k = read int fd bm_omer tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  if eq tot 0
+    cl0 = fclose int fd
+    if eq allow_new 1
+      bm_omer_init
+      ret
+    end
+    bm_wstr 1 t_ltamp
+    exit 61
+  end
+  if eq tot OMER_SZ
+    k2 = read int fd bm_prb 0 1
+    if gt k2 0
+      cl2 = fclose int fd
+      bm_wstr 1 t_ltamp
+      exit 61
+    end
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  if ne tot OMER_SZ
+    bm_wstr 1 t_ltamp
+    exit 61
+  end
+  bm_omer_verify
+  ret
+end
+
+fn bm_omer_save argi ulong to void
+  bm_omer_seal
+  plen = argread argi bm_pbuf 0 PATH_CAP
+  if le plen 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  fdw = fopen bm_pbuf 0 ulong plen 577 420
+  if lt fdw 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  sent = ulong 0
+  while lt sent OMER_SZ bound 128
+    remb = sub OMER_SZ sent
+    w = write int fdw bm_omer sent remb
+    if le w 0
+      cl0 = fclose int fdw
+      bm_wstr 1 t_io
+      exit 2
+    end
+    sent = add sent ulong w
+  end
+  clw = fclose int fdw
+  if lt clw 0
+    exit 2
+  end
+  ret
+end
+
+fn bm_omer_key bid ulong to void
+  for i ulong len t_kpre bound 16
+    put sh_dat i get t_kpre i
+  end
+  p = len t_kpre
+  for j ulong 8 bound 8
+    put sh_dat add p j uchar and shr bid mul j 8 255
+  end
+  p = add p 8
+  for k ulong 32 bound 32
+    put sh_dat add p k get bm_wsha k
+  end
+  sh_all add p 32
+  for m ulong 32 bound 32
+    put bm_hkey m get sh_dig m
+  end
+  ret
+end
+
+fn bm_omer_probe idx ulong to ulong
+  o = mul idx 4
+  b0 = ulong get bm_hkey o
+  b1 = ulong get bm_hkey add o 1
+  b2 = ulong get bm_hkey add o 2
+  b3 = ulong get bm_hkey add o 3
+  v = or or b0 shl b1 8 or shl b2 16 shl b3 24
+  ret and v 131071
+end
+
+fn bm_omer_has base ulong to ulong
+  for k ulong 4 bound 4
+    bit = bm_omer_probe k
+    bi = add base shr bit 3
+    msk = shl ulong 1 and bit 7
+    bv = ulong get bm_omer bi
+    if eq and bv msk 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn bm_omer_set_act to void
+  for k ulong 4 bound 4
+    bit = bm_omer_probe k
+    bi = add OMER_HDR shr bit 3
+    msk = uchar shl ulong 1 and bit 7
+    cur = get bm_omer bi
+    put bm_omer bi or cur msk
+  end
+  ret
+end
+
+fn bm_omer_rotate to void
+  pbase = add OMER_HDR OMER_BLM
+  for i ulong OMER_BLM bound 16384
+    put bm_omer add pbase i get bm_omer add OMER_HDR i
+    put bm_omer add OMER_HDR i uchar 0
+  end
+  for j ulong 32 bound 32
+    put bm_omer add 80 j get bm_omer add 48 j
+    put bm_omer add 48 j uchar 0
+  end
+  ac = bm_omer_get64 16
+  bm_omer_put64 24 ac
+  bm_omer_put64 16 0
+  ep = bm_omer_get64 8
+  bm_omer_put64 8 add ep 1
+  rc = bm_omer_get64 40
+  bm_omer_put64 40 add rc 1
+  ret
+end
+
+fn bm_omer_chain to void
+  for i ulong 32 bound 32
+    put sh_dat i get bm_omer add 48 i
+    put sh_dat add 32 i get bm_hkey i
+  end
+  sh_all 64
+  for j ulong 32 bound 32
+    put bm_omer add 48 j get sh_dig j
+  end
+  ret
+end
+
+fn bm_check_and_log_replay argi ulong bid ulong to ulong
+  bm_omer_load argi 1
+  bm_omer_key bid
+  if eq bm_omer_has OMER_HDR 1
+    bm_wstr 1 t_rep
+    exit 49
+  end
+  if eq bm_omer_has add OMER_HDR OMER_BLM 1
+    bm_wstr 1 t_rep
+    exit 49
+  end
+  cap = bm_omer_get64 120
+  if eq cap 0
+    cap = OMER_CAP
+  end
+  ac = bm_omer_get64 16
+  if ge ac cap
+    bm_omer_rotate
+  end
+  bm_omer_set_act
+  bm_omer_chain
+  bm_omer_put64 16 add bm_omer_get64 16 1
+  bm_omer_put64 32 add bm_omer_get64 32 1
+  bm_omer_save argi
+  ret bm_omer_get64 8
+end
+
+fn bm_cmd_rotate to int
+  if lt argcnt 3
+    bm_wstr 1 t_use
+    ret 2
+  end
+  bm_omer_load 2 0
+  bm_omer_rotate
+  bm_omer_save 2
+  bm_wstr 1 t_rok1
+  bm_wu64 1 bm_omer_get64 8
+  bm_wstr 1 t_rok2
+  bm_wu64 1 bm_omer_get64 24
+  bm_wstr 1 t_rok3
+  bm_wu64 1 bm_omer_get64 40
+  bm_wstr 1 t_rok4
+  bm_wu64 1 OMER_SZ
+  bm_wstr 1 t_nl
+  ret 0
+end
+
+fn bm_lput_str s view uchar * to void
+  p = get bm_rlen 1
+  for i ulong len s bound 64
+    put bm_line p get s i
+    p = add p 1
+  end
+  put bm_rlen 1 p
+  ret
+end
+
+fn bm_lput_u64 v ulong to void
+  p = get bm_rlen 1
+  if eq v 0
+    put bm_line p uchar 48
+    put bm_rlen 1 add p 1
+    ret
+  end
+  tmp = new uchar 24 0
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  i = ulong 0
+  while lt i n bound 24
+    put bm_line p get tmp sub sub n 1 i
+    p = add p 1
+    i = add i 1
+  end
+  put bm_rlen 1 p
+  ret
+end
+
+fn bm_lput_hex_wsha n ulong to void
+  p = get bm_rlen 1
+  for i ulong n bound 32
+    b = get bm_wsha i
+    put bm_line p bm_hex_nib shr b 4
+    p = add p 1
+    put bm_line p bm_hex_nib and b 15
+    p = add p 1
+  end
+  put bm_rlen 1 p
+  ret
+end
+
+fn bm_lput_hex_pk to void
+  p = get bm_rlen 1
+  for i ulong 32 bound 32
+    b = get bm_pk i
+    put bm_line p bm_hex_nib shr b 4
+    p = add p 1
+    put bm_line p bm_hex_nib and b 15
+    p = add p 1
+  end
+  put bm_rlen 1 p
+  ret
+end
+
+fn bm_lput_hex_sig to void
+  p = get bm_rlen 1
+  for i ulong 64 bound 64
+    b = get bm_sig i
+    put bm_line p bm_hex_nib shr b 4
+    p = add p 1
+    put bm_line p bm_hex_nib and b 15
+    p = add p 1
+  end
+  put bm_rlen 1 p
+  ret
+end
+
+fn bm_emit_omdn01 argi ulong bid ulong dom ulong score ulong rew ulong to void
+  bm_do_pubkey
+  put bm_rlen 1 ulong 0
+  bm_lput_str r_p1
+  bm_lput_u64 bid
+  bm_lput_str r_p2
+  bm_lput_u64 dom
+  bm_lput_str r_p3
+  bm_lput_hex_wsha 16
+  bm_lput_str r_p4
+  bm_lput_u64 score
+  bm_lput_str r_p5
+  bm_lput_u64 rew
+  bm_lput_str r_p6
+  mlen = get bm_rlen 1
+  for i ulong mlen bound 1024
+    put bm_msg i get bm_line i
+  end
+  bm_do_sign mlen
+  bm_lput_str r_pk
+  bm_lput_hex_pk
+  bm_lput_str r_sg
+  bm_lput_hex_sig
+  p = get bm_rlen 1
+  put bm_line p uchar 10
+  p = add p 1
+  plen = argread argi bm_pbuf 0 PATH_CAP
+  if le plen 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  fd = fopen bm_pbuf 0 ulong plen 577 420
+  if lt fd 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  w = write int fd bm_line 0 p
+  if lt w 0
+    exit 2
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  ret
+end
+
+fn bm_cmd_issue to int
+  if lt argcnt 12
+    bm_wstr 1 t_use
+    ret 2
+  end
+  bid = bm_arg_u64 2
+  dom = bm_arg_u64 3
+  base = bm_arg_u64 4
+  mdelta = bm_arg_u64 5
+  rew = bm_arg_u64 6
+  maxs = bm_arg_u64 7
+  bm_sha256_file 8 0
+  bm_sha256_file 9 1
+  bm_arg_seed 10
+  bm_do_pubkey
+  for z ulong OMBN_SZ bound 256
+    put bm_hdr z uchar 0
+  end
+  for i ulong 6 bound 6
+    put bm_hdr i get m_ombn1 i
+    put bm_hdr add 248 i get m_ombn2 i
+  end
+  put bm_hdr 6 uchar 1
+  bm_put_u64 8 bid
+  bm_put_u32 16 dom
+  bm_put_u32 20 15
+  for j ulong 32 bound 32
+    put bm_hdr add 24 j get bm_vsha j
+    put bm_hdr add 56 j get bm_isha j
+    put bm_hdr add 152 j get bm_pk j
+  end
+  bm_put_u64 120 base
+  bm_put_u64 128 mdelta
+  bm_put_u64 136 rew
+  bm_put_u32 144 maxs
+  for k ulong 184 bound 184
+    put bm_msg k get bm_hdr k
+  end
+  bm_do_sign 184
+  for s ulong 64 bound 64
+    put bm_hdr add 184 s get bm_sig s
+  end
+  plen = argread 11 bm_pbuf 0 PATH_CAP
+  if le plen 0
+    bm_wstr 1 t_io
+    ret 2
+  end
+  fd = fopen bm_pbuf 0 ulong plen 577 420
+  if lt fd 0
+    bm_wstr 1 t_io
+    ret 2
+  end
+  w = write int fd bm_hdr 0 OMBN_SZ
+  if lt w 0
+    ret 2
+  end
+  cl = fclose int fd
+  if lt cl 0
+    ret 2
+  end
+  bm_wstr 1 t_iok1
+  bm_wu64 1 bid
+  bm_wstr 1 t_iok2
+  bm_wu64 1 dom
+  bm_wstr 1 t_iok3
+  bm_wu64 1 rew
+  bm_wstr 1 t_iok4
+  bm_wu64 1 mdelta
+  bm_wstr 1 t_iok5
+  bm_wu64 1 maxs
+  bm_wstr 1 t_iok6
+  bm_whex_pk 1 8
+  bm_wstr 1 t_nl
+  ret 0
+end
+
+fn bm_cmd_verify to int
+  if lt argcnt 3
+    bm_wstr 1 t_use
+    ret 2
+  end
+  bm_load_hdr 2
+  bm_verify_hdr
+  bm_wstr 1 t_vok1
+  bm_wu64 1 bm_get_u64 8
+  bm_wstr 1 t_vok2
+  bm_wu64 1 bm_get_u64 136
+  bm_wstr 1 t_nl
+  ret 0
+end
+
+fn bm_verify_pinned_verifier argi ulong to void
+  bm_sha256_file argi 0
+  for i ulong 32 bound 32
+    if ne get bm_vsha i get bm_hdr add 24 i
+      bm_wstr 1 t_vbad
+      exit 62
+    end
+  end
+  ret
+end
+
+fn bm_verify_pinned_input argi ulong to void
+  bm_sha256_file argi 1
+  for i ulong 32 bound 32
+    if ne get bm_isha i get bm_hdr add 56 i
+      bm_wstr 1 t_ibad
+      exit 62
+    end
+  end
+  ret
+end
+
+fn bm_pkt_u16 off ulong v ulong to void
+  put bm_pkt off uchar and v 255
+  put bm_pkt add off 1 uchar and shr v 8 255
+  ret
+end
+
+fn bm_pkt_add_arg pos ulong argi ulong to ulong
+  n = argread argi bm_pbuf 0 PATH_CAP
+  if le n 0
+    bm_wstr 1 t_io
+    exit 2
+  end
+  nu = ulong n
+  bm_pkt_u16 pos nu
+  pos = add pos 2
+  for i ulong nu bound 512
+    put bm_pkt add pos i get bm_pbuf i
+  end
+  ret add pos nu
+end
+
+fn bm_fd32 off ulong to int
+  b0 = ulong get bm_pfds off
+  b1 = ulong get bm_pfds add off 1
+  b2 = ulong get bm_pfds add off 2
+  b3 = ulong get bm_pfds add off 3
+  v = or or b0 shl b1 8 or shl b2 16 shl b3 24
+  ret int v
+end
+
+fn bm_wait_exit_code to ulong
+  b0 = ulong get bm_wst 0
+  b1 = ulong get bm_wst 1
+  ws = or b0 shl b1 8
+  sig = and ws 127
+  if ne sig 0
+    ret add 128 sig
+  end
+  ret and shr ws 8 255
+end
+
+fn bm_child_sandbox rfd int wfd int plen ulong to void
+  c0 = fclose rfd
+  d1 = dupfd wfd 1 0
+  c1 = fclose wfd
+  if lt d1 0
+    exit 63
+  end
+  dn = fopen t_dnull 0 len t_dnull 0 0
+  if ge dn 0
+    d0 = dupfd int dn 0 0
+    d2 = dupfd int dn 2 0
+    cd = fclose int dn
+  end
+  u0 = umask 511
+  for z ulong 32 bound 32
+    put bm_rlim z uchar 0
+  end
+  p1 = prlimit 0 1 bm_rlim 0 32
+  if lt p1 0
+    exit 63
+  end
+  p4 = prlimit 0 4 bm_rlim 0 32
+  if lt p4 0
+    exit 63
+  end
+  er = execprog bm_pkt 0 plen
+  exit 127
+end
+
+fn bm_drain_pipe rfd int to ulong
+  tot = ulong 0
+  while lt tot VOUT_CAP bound 256
+    remb = sub VOUT_CAP tot
+    k = read rfd bm_vout tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  put bm_vlen 0 tot
+  ret tot
+end
+
+fn bm_parse_vout_score to ulong
+  n = get bm_vlen 0
+  pn = len t_scpre
+  if lt n add pn 1
+    bm_wstr 1 t_vscr
+    exit 63
+  end
+  lim = sub n pn
+  i = ulong 0
+  found = ulong 0
+  pos = ulong 0
+  while le i lim bound 4096
+    ok = ulong 1
+    for j ulong pn bound 16
+      if ne get bm_vout add i j get t_scpre j
+        ok = ulong 0
+        break
+      end
+    end
+    if eq ok 1
+      found = ulong 1
+      pos = add i pn
+      break
+    end
+    i = add i 1
+  end
+  if eq found 0
+    bm_wstr 1 t_vscr
+    exit 63
+  end
+  acc = ulong 0
+  digs = ulong 0
+  while lt pos n bound 24
+    c = get bm_vout pos
+    if lt c 48
+      break
+    end
+    if gt c 57
+      break
+    end
+    acc = add mul acc 10 ulong sub c 48
+    digs = add digs 1
+    pos = add pos 1
+  end
+  if eq digs 0
+    bm_wstr 1 t_vscr
+    exit 63
+  end
+  ret acc
+end
+
+fn bm_wait_child pid int to void
+  done = ulong 0
+  for it ulong 100 bound 100
+    w = waitpid pid bm_wst 0 4 1
+    if gt w 0
+      done = ulong 1
+      break
+    end
+    sl = sleepns 50000000
+  end
+  if eq done 0
+    kl = killpid pid 9
+    w2 = waitpid pid bm_wst 0 4 0
+    bm_wstr 1 t_vfail
+    exit 63
+  end
+  rc = bm_wait_exit_code
+  if ne rc 0
+    bm_wstr 1 t_vfail
+    exit 63
+  end
+  ret
+end
+
+fn bm_run_sandboxed_verifier a_ver ulong a_in ulong a_wit ulong to ulong
+  bm_pkt_u16 0 3
+  pos = bm_pkt_add_arg 2 a_ver
+  pos = bm_pkt_add_arg pos a_in
+  pos = bm_pkt_add_arg pos a_wit
+  pr = pipefds bm_pfds 0 8 0
+  if lt pr 0
+    bm_wstr 1 t_vfail
+    exit 63
+  end
+  rfd = bm_fd32 0
+  wfd = bm_fd32 4
+  pid = fork
+  if lt pid 0
+    c0 = fclose rfd
+    c1 = fclose wfd
+    bm_wstr 1 t_vfail
+    exit 63
+  end
+  if eq pid 0
+    bm_child_sandbox rfd wfd pos
+  end
+  cw = fclose wfd
+  got = bm_drain_pipe rfd
+  cr = fclose rfd
+  bm_wait_child int pid
+  ret bm_parse_vout_score
+end
+
+fn bm_cmd_settle to int
+  if ne argcnt 11
+    bm_wstr 1 t_use
+    ret 2
+  end
+  bm_load_hdr 2
+  bm_verify_hdr
+  bm_verify_pinned_verifier 3
+  bm_verify_pinned_input 4
+  bm_verify_omp 5
+  bm_sha256_file 6 2
+  bid = bm_get_u64 8
+  dom = bm_get_u32 16
+  base = bm_get_u64 120
+  mdelta = bm_get_u64 128
+  rew = bm_get_u64 136
+  maxs = bm_get_u32 144
+  scnt = bm_arg_u64 7
+  if ge scnt maxs
+    bm_wstr 1 t_cap
+    ret 44
+  end
+  score = bm_run_sandboxed_verifier 3 4 6
+  if le score base
+    bm_wstr 1 t_sub
+    ret 42
+  end
+  delta = sub score base
+  if lt delta mdelta
+    bm_wstr 1 t_eps
+    ret 43
+  end
+  ep = bm_check_and_log_replay 8 bid
+  bm_arg_seed 9
+  bm_emit_omdn01 10 bid dom score rew
+  bm_wstr 1 t_sok1
+  bm_wu64 1 bid
+  bm_wstr 1 t_sok2
+  bm_wu64 1 score
+  bm_wstr 1 t_sok3
+  bm_wu64 1 delta
+  bm_wstr 1 t_sok4
+  bm_wu64 1 rew
+  bm_wstr 1 t_sok5
+  bm_whex_wsha 1 16
+  bm_wstr 1 t_sok6
+  bm_wu64 1 ep
+  bm_wstr 1 t_sok7
+  bm_wu64 1 OMER_SZ
+  bm_wstr 1 t_nl
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    bm_wstr 1 t_use
+    ret 2
+  end
+  if eq bm_arg_eq 1 c_iss 1
+    ret bm_cmd_issue
+  end
+  if eq bm_arg_eq 1 c_ver 1
+    ret bm_cmd_verify
+  end
+  if eq bm_arg_eq 1 c_set 1
+    ret bm_cmd_settle
+  end
+  if eq bm_arg_eq 1 c_rot 1
+    ret bm_cmd_rotate
+  end
+  bm_wstr 1 t_use
+  ret 2
+end

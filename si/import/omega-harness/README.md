@@ -11,3 +11,6 @@ The rewritten branch (32 commits, 150 pure `.om` files) was merged with `git mer
 - `ref-map`: the rewritten branch.
 
 Commit messages, authors and dates are kept (`--preserve-commit-hashes`). The upstream repository was not modified.
+
+## v1.5 Sync
+- Source: omega-harness codex/submit-v15-harness-srcl13 @ 1eac4b41f5b6cfd9cc2241b9b179217048d5a926 (SRCL-1.3 + dynamic live_pulse + receipt_lint.om + unified execution_guard.om)

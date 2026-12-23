@@ -1,0 +1,166 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_policy_core.om
+note Pure Seeded OM-2 platform-neutral policy core for Omega Halo:
+note   1. Fail-closed egress abuse port filter (blocks SMTP 25/465/587 and invalid ports)
+note   2. Two-zone Droid Realm isolation (Personal Realm admits ONLY owner-root-signed unquarantined droids)
+note   3. Turing-gain reward & waste-quarantine state machine (1 Turing = 1,000,000 micro-bits MDL compression)
+note   4. Per-droid daily quota + Express/Base lane classification + isolated GCP VM egress circuit breakers
+note Compiles identically via @ng front-ir -> OSC1IR -> @ng a64 / @ng a64 macho and omc (Linux a64/x86).
+
+const HP_BASE_DAILY_MIB     ulong 5120
+const HP_TURING_UNIT_UB     ulong 1000000
+const HP_TURING_BONUS_MIB   ulong 256
+const HP_MAX_TURING_UB      ulong 1000000000000
+const HP_MAX_BONUS_TURINGS  ulong 1000000
+const HP_BASE_VM_CAP_MIB    ulong 102400
+const HP_CONTRIB_VM_CAP_MIB ulong 256000
+const HP_MAX_WASTE          ulong 3
+const HP_MAX_WASTE_CAP      ulong 1000
+const HP_U64_MAX            ulong 18446744073709551615
+
+note hp_vm slots: 0=base_used_mib 1=contrib_used_mib 2=base_cap_mib 3=contrib_cap_mib
+global hp_vm ulong 4
+
+note 0. Initialize or update VM breaker counters and caps (contrib_cap=0 means uncapped anchor)
+fn hp_vm_set base_used ulong contrib_used ulong base_cap ulong contrib_cap ulong to void
+  put hp_vm 0 base_used
+  put hp_vm 1 contrib_used
+  put hp_vm 2 base_cap
+  put hp_vm 3 contrib_cap
+end
+
+note 1. Fail-closed destination port policy (blocks 0, >65535, and SMTP spam ports 25/465/587)
+fn hp_port_allowed port ulong to ulong
+  if or eq port ulong 0 gt port ulong 65535
+    ret ulong 0
+  end
+  if or eq port ulong 25 or eq port ulong 465 eq port ulong 587
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 2. Two-Zone Droid Realm isolation:
+note    realm_mode = 1 (Personal Network): ONLY owner-root-signed, unquarantined droids admitted
+note    realm_mode = 0 (Public Halo Commons): any unquarantined droid eligible for lease verification
+fn hp_realm_admit realm_mode ulong owner_signed ulong quarantined ulong to ulong
+  if ne quarantined ulong 0
+    ret ulong 0
+  end
+  if eq realm_mode ulong 1
+    if eq owner_signed ulong 1
+      ret ulong 1
+    end
+    ret ulong 0
+  end
+  if eq realm_mode ulong 0
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+note 3a. Turing reward update: ONLY OMRC01-valid strictly positive MDL gain (>0 ub) increases Turings
+fn hp_turing_next_ub cur_ub ulong delta_ub ulong omrc_valid ulong to ulong
+  if and eq omrc_valid ulong 1 gt delta_ub ulong 0
+    if ge cur_ub HP_MAX_TURING_UB
+      ret HP_MAX_TURING_UB
+    end
+    rem_ub = sub HP_MAX_TURING_UB cur_ub
+    if gt delta_ub rem_ub
+      ret HP_MAX_TURING_UB
+    end
+    ret add cur_ub delta_ub
+  end
+  ret cur_ub
+end
+
+note 3b. Waste streak update: useful work halves streak; wasteful/forged work increments toward OMQT01 quarantine
+fn hp_turing_next_waste cur_waste ulong delta_ub ulong omrc_valid ulong to ulong
+  if and eq omrc_valid ulong 1 gt delta_ub ulong 0
+    ret div cur_waste ulong 2
+  end
+  if ge cur_waste HP_MAX_WASTE_CAP
+    ret HP_MAX_WASTE_CAP
+  end
+  ret add cur_waste ulong 1
+end
+
+note 3c. Quarantine check: explicit OMQT01 flag or waste_streak >= 3 quarantines the droid
+fn hp_is_quarantined waste_streak ulong explicit_qt ulong to ulong
+  if or ne explicit_qt ulong 0 ge waste_streak HP_MAX_WASTE
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+note 4. Daily egress quota in MiB:
+note    Owner = uncapped; Quarantined or unverified = 0;
+note    Verified droid = 5,120 MiB/day + 256 MiB/day per verified Turing (monotone, overflow-safe)
+fn hp_daily_quota_mib is_owner ulong has_receipt ulong turing_ub ulong quarantined ulong to ulong
+  if eq is_owner ulong 1
+    ret HP_U64_MAX
+  end
+  if or ne quarantined ulong 0 eq has_receipt ulong 0
+    ret ulong 0
+  end
+  t = div turing_ub HP_TURING_UNIT_UB
+  if gt t HP_MAX_BONUS_TURINGS
+    t = HP_MAX_BONUS_TURINGS
+  end
+  ret add HP_BASE_DAILY_MIB mul t HP_TURING_BONUS_MIB
+end
+
+note 5. Traffic lane class: 2 = Express (Owner or >=1 verified Turing), 1 = Base Verified, 0 = Denied
+fn hp_lane_class is_owner ulong has_receipt ulong turing_ub ulong quarantined ulong to ulong
+  if eq is_owner ulong 1
+    ret ulong 2
+  end
+  if or ne quarantined ulong 0 eq has_receipt ulong 0
+    ret ulong 0
+  end
+  if ge turing_ub HP_TURING_UNIT_UB
+    ret ulong 2
+  end
+  ret ulong 1
+end
+
+note 6. Overflow-safe budget helper: returns 1 iff used + req <= cap without U64 wrap
+fn hp_fits_cap used ulong req ulong cap ulong to ulong
+  if gt used cap
+    ret ulong 0
+  end
+  if gt req sub cap used
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 7. Full Halo egress admission gate (reads VM base/contrib breakers from hp_vm):
+note    - Owner key is always admitted (uncapped, immune to public breakers)
+note    - Quarantined or unverified droids are always refused
+note    - Positive-Turing contributors (>= 1 T) draw from the isolated Contributor Reserve (immune to base saturation)
+note    - Base-tier (T = 0) droids draw from the Base Public Pool (100 GiB/mo GCP breaker)
+fn hp_vm_check_lane turing_ub ulong req_mib ulong to ulong
+  if ge turing_ub HP_TURING_UNIT_UB
+    ccap = get hp_vm 3
+    if eq ccap ulong 0
+      ret ulong 1
+    end
+    ret hp_fits_cap get hp_vm 1 req_mib ccap
+  end
+  ret hp_fits_cap get hp_vm 0 req_mib get hp_vm 2
+end
+
+fn hp_egress_admit is_owner ulong has_receipt ulong quarantined ulong turing_ub ulong used_mib ulong req_mib ulong to ulong
+  if eq is_owner ulong 1
+    ret ulong 1
+  end
+  if or ne quarantined ulong 0 eq has_receipt ulong 0
+    ret ulong 0
+  end
+  q = hp_daily_quota_mib ulong 0 ulong 1 turing_ub ulong 0
+  if eq hp_fits_cap used_mib req_mib q ulong 0
+    ret ulong 0
+  end
+  ret hp_vm_check_lane turing_ub req_mib
+end

@@ -1,0 +1,234 @@
+note SPDX-License-Identifier: Apache-2.0
+note src/dns_linux.om
+note Pure seeded OM-2 UDP DNS A-record resolver (RFC 1035) + SSRF public-IPv4 guard.
+note Resolves domains directly from Oregon via 1.1.1.1:53 / 8.8.8.8:53 (zero libc, zero MO DNS leak).
+
+const DNS_IPV4_CF ulong 16843009
+const DNS_IPV4_GG ulong 134744072
+
+global dns_pkt uchar 512
+global dns_rsp uchar 512
+global dns_dom uchar 256
+
+fn ex_ip_is_public ipv4 ulong to bool
+if eq ipv4 0
+ret false
+end
+o0 = and shr ipv4 24 255
+o1 = and shr ipv4 16 255
+if or eq o0 0 eq o0 10
+ret false
+end
+if eq o0 127
+ret false
+end
+if and eq o0 100 and ge o1 64 le o1 127
+ret false
+end
+if and eq o0 169 eq o1 254
+ret false
+end
+if and eq o0 172 and ge o1 16 le o1 31
+ret false
+end
+if and eq o0 192 eq o1 168
+ret false
+end
+if ge o0 224
+ret false
+end
+ret true
+end
+
+fn dns_copy_label lstart ulong llen ulong qpos ulong to ulong
+put dns_pkt qpos uchar llen
+p = add qpos 1
+for j ulong llen bound 64
+put dns_pkt p get dns_dom add lstart j
+p = add p 1
+end
+ret p
+end
+
+fn dns_encode_qname dlen ulong pos ulong to ulong
+if or eq dlen 0 gt dlen 253
+ret 0
+end
+qpos = pos
+lstart = ulong 0
+lim = add dlen 1
+for i ulong lim bound 256
+is_dot = eq i dlen
+if not is_dot
+is_dot = eq get dns_dom i 46
+end
+if is_dot
+llen = sub i lstart
+if eq llen 0
+if eq i dlen
+break
+end
+ret 0
+end
+if or gt llen 63 gt add add qpos 1 llen 480
+ret 0
+end
+qpos = dns_copy_label lstart llen qpos
+lstart = add i 1
+end
+end
+put dns_pkt qpos 0
+ret add qpos 1
+end
+
+fn dns_skip_name rlen ulong pos ulong to ulong
+p = pos
+for step ulong 128
+if ge p rlen
+ret 0
+end
+b = ulong get dns_rsp p
+if eq b 0
+ret add p 1
+end
+if eq and b 192 192
+if ge add p 1 rlen
+ret 0
+end
+ret add p 2
+end
+if gt b 63
+ret 0
+end
+p = add add p 1 b
+end
+ret 0
+end
+
+fn dns_read_be16 p ulong to ulong
+ret or shl ulong get dns_rsp p 8 ulong get dns_rsp add p 1
+end
+
+fn dns_read_be32 p ulong to ulong
+a = shl ulong get dns_rsp p 24
+b = shl ulong get dns_rsp add p 1 16
+c = shl ulong get dns_rsp add p 2 8
+d = ulong get dns_rsp add p 3
+ret or or a b or c d
+end
+
+fn dns_skip_questions rlen ulong qdc ulong to ulong
+p = ulong 12
+for qi ulong qdc bound 16
+p = dns_skip_name rlen p
+if or eq p 0 gt add p 4 rlen
+ret 0
+end
+p = add p 4
+end
+ret p
+end
+
+fn dns_parse_reply rlen ulong id0 uchar id1 uchar out_ip edit ulong 1 to bool
+if lt rlen 12
+ret false
+end
+if or ne get dns_rsp 0 id0 ne get dns_rsp 1 id1
+ret false
+end
+if ne and get dns_rsp 3 15 0
+ret false
+end
+anc = dns_read_be16 6
+if eq anc 0
+ret false
+end
+p = dns_skip_questions rlen dns_read_be16 4
+if eq p 0
+ret false
+end
+for ai ulong anc bound 64
+p = dns_skip_name rlen p
+if or eq p 0 gt add p 10 rlen
+ret false
+end
+rtype = dns_read_be16 p
+rcls = dns_read_be16 add p 2
+rdlen = dns_read_be16 add p 8
+p = add p 10
+if gt add p rdlen rlen
+ret false
+end
+if and eq rtype 1 and eq rcls 1 eq rdlen 4
+ip = dns_read_be32 p
+if ex_ip_is_public ip
+put out_ip 0 ip
+ret true
+end
+end
+p = add p rdlen
+end
+ret false
+end
+
+fn dns_query_one srv_ip ulong dlen ulong out_ip edit ulong 1 to bool
+rnd = new uchar 2 0
+if ne pl_random rnd 0 2 2
+ret false
+end
+for i ulong 12
+put dns_pkt i 0
+end
+put dns_pkt 0 get rnd 0
+put dns_pkt 1 get rnd 1
+put dns_pkt 2 1
+put dns_pkt 5 1
+qend = dns_encode_qname dlen 12
+if eq qend 0
+ret false
+end
+put dns_pkt qend 0
+put dns_pkt add qend 1 1
+put dns_pkt add qend 2 0
+put dns_pkt add qend 3 1
+qlen = add qend 4
+fd = socknew 2 2 0
+if lt fd 0
+ret false
+end
+pl_fill_sa srv_ip 53
+cr = connect int fd pl_sa 0 16
+if ne cr 0
+pl_close int fd
+ret false
+end
+sn = send int fd dns_pkt 0 qlen 0
+if ne sn long qlen
+pl_close int fd
+ret false
+end
+wr = waitio int fd 1 3000000000
+if le wr 0
+pl_close int fd
+ret false
+end
+rn = recv int fd dns_rsp 0 512 0
+pl_close int fd
+if lt rn 12
+ret false
+end
+ret dns_parse_reply ulong rn get rnd 0 get rnd 1 out_ip
+end
+
+fn dns_resolve_a dom view uchar * dlen ulong out_ip edit ulong 1 to bool
+if or eq dlen 0 gt dlen 253
+ret false
+end
+for i ulong dlen bound 256
+put dns_dom i get dom i
+end
+if dns_query_one DNS_IPV4_CF dlen out_ip
+ret true
+end
+ret dns_query_one DNS_IPV4_GG dlen out_ip
+end

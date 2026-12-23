@@ -1,0 +1,1016 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/crypto/mldsa65.om
+note Pure Seeded OM-2 NIST FIPS 204 ML-DSA-65 (q=8380417, n=256, k=6, l=5, d=13, tau=49,
+note gamma1=2^19, gamma2=(q-1)/32=261888, eta=4, beta=196, omega=55, ctilde=48B).
+note Sizes: MDPKSZ=1952, MDSKSZ=4032, MDSIGSZ=3309.
+note Constant-time shift-add modular arithmetic mod q = 2^23 - 2^13 + 1 (zero div/rem on secrets).
+note Compose after src/crypto/sha3.om. Works on a64linux, x86linux, and a64macos (ng).
+
+const MDPKSZ   ulong 1952
+const MDSKSZ   ulong 4032
+const MDSIGSZ  ulong 3309
+const MD_Q     ulong 8380417
+const MD_QHALF ulong 4190208
+const MD_G1    ulong 524288
+const MD_G2    ulong 261888
+const MD_BETA  ulong 196
+const MD_OMEGA ulong 55
+const MD_INV256 ulong 8347681
+
+note Packed vector offsets inside md_v (16384 ulongs)
+const MD_O_ZETA ulong 0
+const MD_O_C    ulong 256
+const MD_O_P0   ulong 512
+const MD_O_P1   ulong 768
+const MD_O_S1   ulong 1024
+const MD_O_S2   ulong 2304
+const MD_O_T0   ulong 3840
+const MD_O_T1   ulong 5376
+const MD_O_Y    ulong 6912
+const MD_O_Z    ulong 8192
+const MD_O_W    ulong 9472
+const MD_O_W1   ulong 11008
+const MD_O_H    ulong 12544
+const MD_O_TMP  ulong 14080
+
+note Packed byte buffer offsets inside md_b (2048 uchars)
+const MD_B_RHO  ulong 0
+const MD_B_K    ulong 32
+const MD_B_TR   ulong 64
+const MD_B_RHOP ulong 128
+const MD_B_MU   ulong 192
+const MD_B_CT   ulong 256
+const MD_B_CT2  ulong 304
+const MD_B_RND  ulong 352
+const MD_B_W1   ulong 384
+const MD_B_Y    ulong 1152
+const MD_B_SCR  ulong 1792
+
+global md_a ulong 7680
+global md_v ulong 16384
+global md_b uchar 2048
+
+note Constant-time reduction of x < 2^46 mod q = 2^23 - 2^13 + 1 (2^23 == 8191 mod q)
+fn mldsa_red x ulong to ulong
+  v = add and x 8388607 mul shr x 23 8191
+  v = add and v 8388607 mul shr v 23 8191
+  v = add and v 8388607 mul shr v 23 8191
+  d = sub v MD_Q
+  m = sub 0 shr d 63
+  ret add d and m MD_Q
+end
+
+fn mldsa_csub v ulong to ulong
+  d = sub v MD_Q
+  m = sub 0 shr d 63
+  ret add d and m MD_Q
+end
+
+fn mldsa_add a ulong b ulong to ulong
+  ret mldsa_csub add a b
+end
+
+fn mldsa_sub a ulong b ulong to ulong
+  ret mldsa_csub sub add a MD_Q b
+end
+
+fn mldsa_mul a ulong b ulong to ulong
+  ret mldsa_red mul a b
+end
+
+fn mldsa_abs a ulong to ulong
+  m = sub 0 shr sub MD_QHALF a 63
+  alt = sub MD_Q a
+  ret xor a and m xor a alt
+end
+
+fn mldsa_wipe d ulong to void
+  for i ulong 16384
+    put md_v i 0
+  end
+  for i ulong 2048
+    put md_b i 0
+  end
+  for i ulong 7680
+    put md_a i 0
+  end
+end
+
+fn mldsa_bitrev8 x ulong to ulong
+  r = ulong 0
+  v = x
+  for i ulong 8
+    r = or shl r 1 and v 1
+    v = shr v 1
+  end
+  ret r
+end
+
+note Compute FIPS 204 zetas[m] = 1753^BitRev8(m) mod q for m=0..255
+fn mldsa_init_zetas d ulong to void
+  p = ulong 1
+  for i ulong 256
+    put md_v add MD_O_ZETA mldsa_bitrev8 i p
+    p = mldsa_mul p 1753
+  end
+end
+
+fn mldsa_pzero off ulong to void
+  for i ulong 256
+    put md_v add off i 0
+  end
+end
+
+fn mldsa_pcopy dst ulong src ulong to void
+  for i ulong 256
+    put md_v add dst i get md_v add src i
+  end
+end
+
+fn mldsa_padd dst ulong a ulong b ulong to void
+  for i ulong 256
+    put md_v add dst i mldsa_add get md_v add a i get md_v add b i
+  end
+end
+
+fn mldsa_psub dst ulong a ulong b ulong to void
+  for i ulong 256
+    put md_v add dst i mldsa_sub get md_v add a i get md_v add b i
+  end
+end
+
+fn mldsa_pneg dst ulong src ulong to void
+  for i ulong 256
+    put md_v add dst i mldsa_sub 0 get md_v add src i
+  end
+end
+
+fn mldsa_pmul_acc dst ulong a ulong b ulong to void
+  for i ulong 256
+    pr = mldsa_mul get md_v add a i get md_v add b i
+    put md_v add dst i mldsa_add get md_v add dst i pr
+  end
+end
+
+fn mldsa_amat_acc dst ulong aoff ulong boff ulong to void
+  for i ulong 256
+    pr = mldsa_mul get md_a add aoff i get md_v add boff i
+    put md_v add dst i mldsa_add get md_v add dst i pr
+  end
+end
+
+note FIPS 204 Alg 41 NTT in-place on md_v[off..off+256)
+fn mldsa_ntt_blk off ulong st ulong hlen ulong z ulong to void
+  for j ulong hlen bound 128
+    p0 = add off add st j
+    p1 = add p0 hlen
+    t = mldsa_mul z get md_v p1
+    u = get md_v p0
+    put md_v p1 mldsa_sub u t
+    put md_v p0 mldsa_add u t
+  end
+end
+
+fn mldsa_ntt off ulong to void
+  m = ulong 0
+  for l ulong 8
+    hlen = shr ulong 128 l
+    step = shl hlen 1
+    st = ulong 0
+    while lt st 256 bound 128
+      m = add m 1
+      mldsa_ntt_blk off st hlen get md_v add MD_O_ZETA m
+      st = add st step
+    end
+  end
+end
+
+note FIPS 204 Alg 42 NTT^-1 in-place on md_v[off..off+256)
+fn mldsa_intt_blk off ulong st ulong hlen ulong nz ulong to void
+  for j ulong hlen bound 128
+    p0 = add off add st j
+    p1 = add p0 hlen
+    u = get md_v p0
+    v = get md_v p1
+    put md_v p0 mldsa_add u v
+    put md_v p1 mldsa_mul nz mldsa_sub u v
+  end
+end
+
+fn mldsa_intt off ulong to void
+  m = ulong 256
+  for l ulong 8
+    hlen = shl ulong 1 l
+    step = shl hlen 1
+    st = ulong 0
+    while lt st 256 bound 128
+      m = sub m 1
+      nz = mldsa_sub 0 get md_v add MD_O_ZETA m
+      mldsa_intt_blk off st hlen nz
+      st = add st step
+    end
+  end
+  for i ulong 256
+    put md_v add off i mldsa_mul get md_v add off i MD_INV256
+  end
+end
+
+note Exact branch-free Decompose(r, gamma2=261888): returns r1 in [0..15] and stores r0 (mod q) in out_r0[0]
+fn mldsa_decompose r ulong out_r0 edit ulong 1 to ulong
+  x = add r 261887
+  t = shr x 9
+  q1 = shr add add t shr t 10 1 10
+  wrap = shr q1 4
+  r1 = and q1 15
+  subv = add mul q1 523776 wrap
+  put out_r0 0 mldsa_sub r subv
+  ret r1
+end
+
+fn mldsa_highbits r ulong to ulong
+  r0 = new ulong 1 0
+  ret mldsa_decompose r r0
+end
+
+fn mldsa_lowbits r ulong to ulong
+  r0 = new ulong 1 0
+  ign = mldsa_decompose r r0
+  ret get r0 0
+end
+
+fn mldsa_make_hint z ulong r ulong to ulong
+  r1 = mldsa_highbits r
+  v1 = mldsa_highbits mldsa_add r z
+  d = xor r1 v1
+  ret shr or d sub 0 d 63
+end
+
+fn mldsa_use_hint h ulong r ulong to ulong
+  r0 = new ulong 1 0
+  r1 = mldsa_decompose r r0
+  if eq h 0
+    ret r1
+  end
+  rv = get r0 0
+  if and gt rv 0 le rv MD_QHALF
+    ret and add r1 1 15
+  end
+  ret and sub add r1 16 1 15
+end
+
+note RejNTTPoly (Alg 30): sample A_hat[r][s] into md_a[256*(5*r + s)]
+fn mldsa_rej_ntt_blk aoff ulong buf view uchar 168 n ulong to ulong
+  for t ulong 56
+    p = mul t 3
+    z = ulong get buf p
+    z = or z shl ulong get buf add p 1 8
+    z = or z shl ulong and get buf add p 2 127 16
+    if lt z MD_Q
+      put md_a add aoff n z
+      n = add n 1
+      if eq n 256
+        break
+      end
+    end
+  end
+  ret n
+end
+
+fn mldsa_expand_a_entry r ulong s ulong to void
+  c = new ulong 29 0
+  inb = new uchar 34 0
+  blk = new uchar 168 0
+  for i ulong 32
+    put inb i get md_b add MD_B_RHO i
+  end
+  put inb 32 uchar s
+  put inb 33 uchar r
+  sha3_shake128_init c
+  sha3_absorb c inb
+  aoff = mul add mul r 5 s 256
+  n = ulong 0
+  while lt n 256 bound 999999
+    sha3_squeeze c blk
+    n = mldsa_rej_ntt_blk aoff blk n
+  end
+end
+
+fn mldsa_expand_a d ulong to void
+  for r ulong 6
+    for s ulong 5
+      mldsa_expand_a_entry r s
+    end
+  end
+end
+
+note RejBoundedPoly (Alg 31, eta=4): nibble < 9 -> (4 - nibble) mod q
+fn mldsa_rej_eta_blk voff ulong buf view uchar 136 n ulong to ulong
+  for i ulong 136
+    bv = ulong get buf i
+    z0 = and bv 15
+    z1 = shr bv 4
+    if lt z0 9
+      put md_v add voff n mldsa_sub 4 z0
+      n = add n 1
+      if eq n 256
+        break
+      end
+    end
+    if and lt z1 9 lt n 256
+      put md_v add voff n mldsa_sub 4 z1
+      n = add n 1
+      if eq n 256
+        break
+      end
+    end
+  end
+  ret n
+end
+
+fn mldsa_sample_eta voff ulong nonce ulong to void
+  c = new ulong 29 0
+  inb = new uchar 66 0
+  blk = new uchar 136 0
+  for i ulong 64
+    put inb i get md_b add MD_B_RHOP i
+  end
+  put inb 64 uchar and nonce 255
+  put inb 65 uchar and shr nonce 8 255
+  sha3_shake256_init c
+  sha3_absorb c inb
+  n = ulong 0
+  while lt n 256 bound 999999
+    sha3_squeeze c blk
+    n = mldsa_rej_eta_blk voff blk n
+  end
+  for i ulong 29
+    put c i 0
+  end
+  for i ulong 66
+    put inb i 0
+  end
+  for i ulong 136
+    put blk i 0
+  end
+end
+
+fn mldsa_expand_s d ulong to void
+  for i ulong 5
+    mldsa_sample_eta add MD_O_S1 mul i 256 i
+  end
+  for i ulong 6
+    mldsa_sample_eta add MD_O_S2 mul i 256 add 5 i
+  end
+end
+
+note ExpandMask (Alg 34, gamma1=2^19): 20 bits/coeff, 640 bytes/poly (2 coeffs per 5 bytes)
+fn mldsa_unpack_y_poly voff ulong to void
+  for i ulong 128
+    bo = add MD_B_Y mul i 5
+    po = add voff mul i 2
+    b0 = ulong get md_b bo
+    b1 = ulong get md_b add bo 1
+    b2 = ulong get md_b add bo 2
+    b3 = ulong get md_b add bo 3
+    b4 = ulong get md_b add bo 4
+    v0 = or b0 or shl b1 8 shl and b2 15 16
+    v1 = or shr b2 4 or shl b3 4 shl b4 12
+    put md_v po mldsa_sub MD_G1 v0
+    put md_v add po 1 mldsa_sub MD_G1 v1
+  end
+end
+
+fn mldsa_expand_mask_one r ulong kappa ulong to void
+  c = new ulong 29 0
+  inb = new uchar 66 0
+  ob = new uchar 640 0
+  for i ulong 64
+    put inb i get md_b add MD_B_RHOP i
+  end
+  nk = add kappa r
+  put inb 64 uchar and nk 255
+  put inb 65 uchar and shr nk 8 255
+  sha3_shake256_init c
+  sha3_absorb c inb
+  sha3_squeeze c ob
+  for i ulong 640
+    put md_b add MD_B_Y i get ob i
+  end
+  mldsa_unpack_y_poly add MD_O_Y mul r 256
+  for i ulong 29
+    put c i 0
+  end
+  for i ulong 66
+    put inb i 0
+  end
+  for i ulong 640
+    put ob i 0
+  end
+end
+
+fn mldsa_expand_mask kappa ulong to void
+  for r ulong 5
+    mldsa_expand_mask_one r kappa
+  end
+end
+
+note SampleInBall (Alg 29, tau=49): ctilde is 48 bytes at md_b[ct_off..ct_off+48)
+fn mldsa_sample_ball ct_off ulong to void
+  c = new ulong 29 0
+  ct = new uchar 48 0
+  blk = new uchar 136 0
+  for i ulong 48
+    put ct i get md_b add ct_off i
+  end
+  sha3_shake256_init c
+  sha3_absorb c ct
+  sha3_squeeze c blk
+  signs = ulong 0
+  for i ulong 8
+    signs = or signs shl ulong get blk i mul i 8
+  end
+  mldsa_pzero MD_O_C
+  pos = ulong 8
+  i = ulong 207
+  while lt i 256 bound 64
+    j = ulong 256
+    while gt j i bound 4096
+      if ge pos 136
+        sha3_squeeze c blk
+        pos = ulong 0
+      end
+      j = ulong get blk pos
+      pos = add pos 1
+    end
+    put md_v add MD_O_C i get md_v add MD_O_C j
+    val = ulong 1
+    if eq and signs 1 1
+      val = sub MD_Q 1
+    end
+    put md_v add MD_O_C j val
+    signs = shr signs 1
+    i = add i 1
+  end
+end
+
+note Bit-packing helpers (t1: 10b, t0: 13b, eta: 4b, w1: 4b, z: 20b)
+fn mldsa_pack_t1_poly dst edit uchar * doff ulong voff ulong to void
+  for i ulong 64
+    p = add voff mul i 4
+    o = add doff mul i 5
+    t0 = get md_v p
+    t1 = get md_v add p 1
+    t2 = get md_v add p 2
+    t3 = get md_v add p 3
+    put dst o uchar and t0 255
+    put dst add o 1 uchar and or shr t0 8 shl t1 2 255
+    put dst add o 2 uchar and or shr t1 6 shl t2 4 255
+    put dst add o 3 uchar and or shr t2 4 shl t3 6 255
+    put dst add o 4 uchar and shr t3 2 255
+  end
+end
+
+fn mldsa_unpack_t1_poly src view uchar * soff ulong voff ulong to void
+  for i ulong 64
+    p = add voff mul i 4
+    o = add soff mul i 5
+    b0 = ulong get src o
+    b1 = ulong get src add o 1
+    b2 = ulong get src add o 2
+    b3 = ulong get src add o 3
+    b4 = ulong get src add o 4
+    put md_v p and or b0 shl b1 8 1023
+    put md_v add p 1 and or shr b1 2 shl b2 6 1023
+    put md_v add p 2 and or shr b2 4 shl b3 4 1023
+    put md_v add p 3 and or shr b3 6 shl b4 2 1023
+  end
+end
+
+fn mldsa_pack_eta_poly dst edit uchar * doff ulong voff ulong to void
+  for i ulong 128
+    p = add voff mul i 2
+    a = mldsa_sub 4 get md_v p
+    b = mldsa_sub 4 get md_v add p 1
+    put dst add doff i uchar or and a 15 shl and b 15 4
+  end
+end
+
+fn mldsa_unpack_eta_poly src view uchar * soff ulong voff ulong to void
+  for i ulong 128
+    p = add voff mul i 2
+    bv = ulong get src add soff i
+    put md_v p mldsa_sub 4 and bv 15
+    put md_v add p 1 mldsa_sub 4 shr bv 4
+  end
+end
+
+fn mldsa_pack_t0_poly dst edit uchar * doff ulong voff ulong to void
+  ac = ulong 0
+  nb = ulong 0
+  o = doff
+  for i ulong 256
+    val = mldsa_sub 4096 get md_v add voff i
+    ac = or ac shl and val 8191 nb
+    nb = add nb 13
+    while ge nb 8 bound 2
+      put dst o uchar and ac 255
+      o = add o 1
+      ac = shr ac 8
+      nb = sub nb 8
+    end
+  end
+end
+
+fn mldsa_unpack_t0_poly src view uchar * soff ulong voff ulong to void
+  ac = ulong 0
+  nb = ulong 0
+  o = soff
+  for i ulong 256
+    while lt nb 13 bound 2
+      ac = or ac shl ulong get src o nb
+      o = add o 1
+      nb = add nb 8
+    end
+    put md_v add voff i mldsa_sub 4096 and ac 8191
+    ac = shr ac 13
+    nb = sub nb 13
+  end
+end
+
+fn mldsa_pack_z_poly dst edit uchar * doff ulong voff ulong to void
+  ac = ulong 0
+  nb = ulong 0
+  o = doff
+  for i ulong 256
+    val = mldsa_sub MD_G1 get md_v add voff i
+    ac = or ac shl and val 1048575 nb
+    nb = add nb 20
+    while ge nb 8 bound 3
+      put dst o uchar and ac 255
+      o = add o 1
+      ac = shr ac 8
+      nb = sub nb 8
+    end
+  end
+end
+
+fn mldsa_unpack_z_poly src view uchar * soff ulong voff ulong to void
+  ac = ulong 0
+  nb = ulong 0
+  o = soff
+  for i ulong 256
+    while lt nb 20 bound 3
+      ac = or ac shl ulong get src o nb
+      o = add o 1
+      nb = add nb 8
+    end
+    put md_v add voff i mldsa_sub MD_G1 and ac 1048575
+    ac = shr ac 20
+    nb = sub nb 20
+  end
+end
+
+fn mldsa_encode_w1 d ulong to void
+  for r ulong 6
+    vo = add MD_O_W1 mul r 256
+    bo = add MD_B_W1 mul r 128
+    for i ulong 128
+      a = get md_v add vo mul i 2
+      b = get md_v add vo add mul i 2 1
+      put md_b add bo i uchar or and a 15 shl and b 15 4
+    end
+  end
+end
+
+fn mldsa_pack_hint dst edit uchar * doff ulong to void
+  for i ulong 61
+    put dst add doff i 0
+  end
+  idx = ulong 0
+  for r ulong 6
+    vo = add MD_O_H mul r 256
+    for j ulong 256
+      if ne get md_v add vo j 0
+        put dst add doff idx uchar j
+        idx = add idx 1
+      end
+    end
+    put dst add doff add 55 r uchar idx
+  end
+end
+
+fn mldsa_unpack_hint src view uchar * soff ulong to bool
+  for i ulong 1536
+    put md_v add MD_O_H i 0
+  end
+  idx = ulong 0
+  for r ulong 6
+    lim = ulong get src add soff add 55 r
+    if or lt lim idx gt lim MD_OMEGA
+      ret false
+    end
+    first = idx
+    vo = add MD_O_H mul r 256
+    while lt idx lim bound 64
+      pos = ulong get src add soff idx
+      if and gt idx first le pos ulong get src add soff sub idx 1
+        ret false
+      end
+      put md_v add vo pos 1
+      idx = add idx 1
+    end
+  end
+  while lt idx MD_OMEGA bound 64
+    if ne get src add soff idx 0
+      ret false
+    end
+    idx = add idx 1
+  end
+  ret true
+end
+
+note Compute t = INTT(A_hat * NTT(s1)) + s2, split via Power2Round into t1 and t0
+fn mldsa_kg_compute_t d ulong to void
+  for s ulong 5
+    mldsa_pcopy add MD_O_Z mul s 256 add MD_O_S1 mul s 256
+    mldsa_ntt add MD_O_Z mul s 256
+  end
+  for r ulong 6
+    mldsa_pzero MD_O_P0
+    for s ulong 5
+      mldsa_amat_acc MD_O_P0 mul add mul r 5 s 256 add MD_O_Z mul s 256
+    end
+    mldsa_intt MD_O_P0
+    s2o = add MD_O_S2 mul r 256
+    t1o = add MD_O_T1 mul r 256
+    t0o = add MD_O_T0 mul r 256
+    for j ulong 256
+      v = mldsa_add get md_v add MD_O_P0 j get md_v add s2o j
+      t1 = shr add v 4095 13
+      put md_v add t1o j t1
+      put md_v add t0o j mldsa_sub v shl t1 13
+    end
+  end
+end
+
+fn mldsa_pack_pk_sk pk edit uchar * sk edit uchar * to void
+  tr = new uchar 64 0
+  for i ulong 32
+    put pk i get md_b add MD_B_RHO i
+    put sk i get md_b add MD_B_RHO i
+    put sk add 32 i get md_b add MD_B_K i
+  end
+  for r ulong 6
+    mldsa_pack_t1_poly pk add 32 mul r 320 add MD_O_T1 mul r 256
+  end
+  sha3_shake256 pk tr
+  for i ulong 64
+    put sk add 64 i get tr i
+  end
+  for s ulong 5
+    mldsa_pack_eta_poly sk add 128 mul s 128 add MD_O_S1 mul s 256
+  end
+  for r ulong 6
+    mldsa_pack_eta_poly sk add 768 mul r 128 add MD_O_S2 mul r 256
+    mldsa_pack_t0_poly sk add 1536 mul r 416 add MD_O_T0 mul r 256
+  end
+end
+
+note FIPS 204 ML-DSA-65 KeyGen_internal(xi[32]) -> pk[1952], sk[4032]
+fn mldsa_keygen xi view uchar 32 pk edit uchar * sk edit uchar * to ulong
+  inb = new uchar 34 0
+  ob = new uchar 128 0
+  if or ne len pk MDPKSZ ne len sk MDSKSZ
+    ret 2
+  end
+  mldsa_init_zetas 0
+  for i ulong 32
+    put inb i get xi i
+  end
+  put inb 32 6
+  put inb 33 5
+  sha3_shake256 inb ob
+  for i ulong 32
+    put md_b add MD_B_RHO i get ob i
+    put md_b add MD_B_K i get ob add 96 i
+  end
+  for i ulong 64
+    put md_b add MD_B_RHOP i get ob add 32 i
+  end
+  mldsa_expand_a 0
+  mldsa_expand_s 0
+  mldsa_kg_compute_t 0
+  mldsa_pack_pk_sk pk sk
+  for i ulong 34
+    put inb i 0
+  end
+  for i ulong 128
+    put ob i 0
+  end
+  mldsa_wipe 0
+  ret 0
+end
+
+note Compute mu = SHAKE256(tr[64] || 0x00 || 0x00 || msg, 64) into md_b[MD_B_MU..+64)
+fn mldsa_compute_mu msg view uchar * to void
+  c = new ulong 29 0
+  tr = new uchar 64 0
+  pre = new uchar 2 0
+  ob = new uchar 64 0
+  for i ulong 64
+    put tr i get md_b add MD_B_TR i
+  end
+  sha3_shake256_init c
+  sha3_absorb c tr
+  sha3_absorb c pre
+  sha3_absorb c msg
+  sha3_squeeze c ob
+  for i ulong 64
+    put md_b add MD_B_MU i get ob i
+  end
+end
+
+note Compute c_tilde = SHAKE256(mu[64] || w1Encode[768], 48) into md_b[ct_off..+48)
+fn mldsa_hash_ctilde ct_off ulong to void
+  c = new ulong 29 0
+  mu = new uchar 64 0
+  w1 = new uchar 768 0
+  ob = new uchar 48 0
+  for i ulong 64
+    put mu i get md_b add MD_B_MU i
+  end
+  for i ulong 768
+    put w1 i get md_b add MD_B_W1 i
+  end
+  sha3_shake256_init c
+  sha3_absorb c mu
+  sha3_absorb c w1
+  sha3_squeeze c ob
+  for i ulong 48
+    put md_b add ct_off i get ob i
+  end
+end
+
+fn mldsa_sign_unpack_sk sk view uchar * to void
+  for i ulong 32
+    put md_b add MD_B_RHO i get sk i
+    put md_b add MD_B_K i get sk add 32 i
+  end
+  for i ulong 64
+    put md_b add MD_B_TR i get sk add 64 i
+  end
+  for s ulong 5
+    mldsa_unpack_eta_poly sk add 128 mul s 128 add MD_O_S1 mul s 256
+    mldsa_ntt add MD_O_S1 mul s 256
+  end
+  for r ulong 6
+    mldsa_unpack_eta_poly sk add 768 mul r 128 add MD_O_S2 mul r 256
+    mldsa_ntt add MD_O_S2 mul r 256
+    mldsa_unpack_t0_poly sk add 1536 mul r 416 add MD_O_T0 mul r 256
+    mldsa_ntt add MD_O_T0 mul r 256
+  end
+end
+
+fn mldsa_set_rnd rnd view uchar 32 to void
+  for i ulong 32
+    put md_b add MD_B_RND i get rnd i
+  end
+end
+
+fn mldsa_sign_init_rhop d ulong to void
+  inb = new uchar 128 0
+  ob = new uchar 64 0
+  for i ulong 32
+    put inb i get md_b add MD_B_K i
+    put inb add 32 i get md_b add MD_B_RND i
+  end
+  for i ulong 64
+    put inb add 64 i get md_b add MD_B_MU i
+  end
+  sha3_shake256 inb ob
+  for i ulong 64
+    put md_b add MD_B_RHOP i get ob i
+    put ob i 0
+  end
+  for i ulong 128
+    put inb i 0
+  end
+end
+
+fn mldsa_check_norm_vec voff ulong npolys ulong lim ulong to bool
+  bad = ulong 0
+  tot = mul npolys 256
+  for i ulong tot bound 1536
+    av = mldsa_abs get md_v add voff i
+    bad = or bad shr sub sub lim 1 av 63
+  end
+  ret eq bad 0
+end
+
+note Step 1 of rejection loop: w = INTT(A_hat * NTT(y)), w1 = HighBits(w), c_tilde, c_hat
+fn mldsa_sign_step_w kappa ulong to void
+  mldsa_expand_mask kappa
+  for s ulong 5
+    mldsa_pcopy add MD_O_Z mul s 256 add MD_O_Y mul s 256
+    mldsa_ntt add MD_O_Z mul s 256
+  end
+  for r ulong 6
+    wo = add MD_O_W mul r 256
+    w1o = add MD_O_W1 mul r 256
+    mldsa_pzero wo
+    for s ulong 5
+      mldsa_amat_acc wo mul add mul r 5 s 256 add MD_O_Z mul s 256
+    end
+    mldsa_intt wo
+    for j ulong 256
+      put md_v add w1o j mldsa_highbits get md_v add wo j
+    end
+  end
+  mldsa_encode_w1 0
+  mldsa_hash_ctilde MD_B_CT
+  mldsa_sample_ball MD_B_CT
+  mldsa_ntt MD_O_C
+end
+
+note Step 2 of rejection loop: z = y + INTT(c_hat * s1_hat), check ||z||_inf < gamma1 - beta
+fn mldsa_sign_step_z d ulong to bool
+  for s ulong 5
+    mldsa_pzero MD_O_P0
+    mldsa_pmul_acc MD_O_P0 MD_O_C add MD_O_S1 mul s 256
+    mldsa_intt MD_O_P0
+    mldsa_padd add MD_O_Z mul s 256 add MD_O_Y mul s 256 MD_O_P0
+  end
+  ret mldsa_check_norm_vec MD_O_Z 5 sub MD_G1 MD_BETA
+end
+
+note Step 3a: w_cs2 = w - c*s2 -> check ||LowBits(w_cs2)||_inf < gamma2 - beta
+fn mldsa_sign_check_r0 d ulong to bool
+  for r ulong 6
+    mldsa_pzero MD_O_P0
+    mldsa_pmul_acc MD_O_P0 MD_O_C add MD_O_S2 mul r 256
+    mldsa_intt MD_O_P0
+    mldsa_psub add MD_O_TMP mul r 256 add MD_O_W mul r 256 MD_O_P0
+  end
+  bad = ulong 0
+  lim = sub MD_G2 MD_BETA
+  for i ulong 1536
+    lb = mldsa_lowbits get md_v add MD_O_TMP i
+    av = mldsa_abs lb
+    bad = or bad shr sub sub lim 1 av 63
+  end
+  ret eq bad 0
+end
+
+note Step 3b: ct0 -> check ||ct0||_inf < gamma2; make hints & check count <= omega
+fn mldsa_sign_make_hints d ulong to bool
+  bad = ulong 0
+  hcnt = ulong 0
+  for r ulong 6
+    mldsa_pzero MD_O_P0
+    mldsa_pmul_acc MD_O_P0 MD_O_C add MD_O_T0 mul r 256
+    mldsa_intt MD_O_P0
+    for j ulong 256
+      av = mldsa_abs get md_v add MD_O_P0 j
+      bad = or bad shr sub sub MD_G2 1 av 63
+    end
+    mldsa_pneg MD_O_P1 MD_O_P0
+    tmo = add MD_O_TMP mul r 256
+    ho = add MD_O_H mul r 256
+    for j ulong 256
+      rv = mldsa_add get md_v add tmo j get md_v add MD_O_P0 j
+      hb = mldsa_make_hint get md_v add MD_O_P1 j rv
+      put md_v add ho j hb
+      hcnt = add hcnt hb
+    end
+  end
+  if or ne bad 0 gt hcnt MD_OMEGA
+    ret false
+  end
+  ret true
+end
+
+fn mldsa_pack_sig sig edit uchar * to void
+  for i ulong 48
+    put sig i get md_b add MD_B_CT i
+  end
+  for s ulong 5
+    mldsa_pack_z_poly sig add 48 mul s 640 add MD_O_Z mul s 256
+  end
+  mldsa_pack_hint sig 3248
+end
+
+note FIPS 204 ML-DSA-65 Sign (deterministic by default; optional mldsa_set_rnd before call)
+fn mldsa_sign sk view uchar * msg view uchar * sig edit uchar * to ulong
+  if or ne len sk MDSKSZ ne len sig MDSIGSZ
+    ret 2
+  end
+  mldsa_init_zetas 0
+  mldsa_sign_unpack_sk sk
+  mldsa_expand_a 0
+  mldsa_compute_mu msg
+  mldsa_sign_init_rhop 0
+  kappa = ulong 0
+  ok = false
+  for att ulong 512
+    mldsa_sign_step_w kappa
+    if mldsa_sign_step_z 0
+      if mldsa_sign_check_r0 0
+        if mldsa_sign_make_hints 0
+          ok = true
+          break
+        end
+      end
+    end
+    kappa = add kappa 5
+  end
+  if not ok
+    mldsa_wipe 0
+    ret 1
+  end
+  mldsa_pack_sig sig
+  mldsa_wipe 0
+  ret 0
+end
+
+fn mldsa_verify_unpack pk view uchar * sig view uchar * to bool
+  tr = new uchar 64 0
+  for i ulong 32
+    put md_b add MD_B_RHO i get pk i
+  end
+  for i ulong 48
+    put md_b add MD_B_CT i get sig i
+  end
+  for s ulong 5
+    mldsa_unpack_z_poly sig add 48 mul s 640 add MD_O_Z mul s 256
+  end
+  if not mldsa_check_norm_vec MD_O_Z 5 sub MD_G1 MD_BETA
+    ret false
+  end
+  if not mldsa_unpack_hint sig 3248
+    ret false
+  end
+  for r ulong 6
+    t1o = add MD_O_T1 mul r 256
+    mldsa_unpack_t1_poly pk add 32 mul r 320 t1o
+    for j ulong 256
+      put md_v add t1o j shl get md_v add t1o j 13
+    end
+    mldsa_ntt t1o
+  end
+  sha3_shake256 pk tr
+  for i ulong 64
+    put md_b add MD_B_TR i get tr i
+  end
+  ret true
+end
+
+fn mldsa_verify_reconstruct d ulong to ulong
+  mldsa_expand_a 0
+  mldsa_sample_ball MD_B_CT
+  mldsa_ntt MD_O_C
+  for s ulong 5
+    mldsa_ntt add MD_O_Z mul s 256
+  end
+  for r ulong 6
+    wo = add MD_O_W mul r 256
+    w1o = add MD_O_W1 mul r 256
+    ho = add MD_O_H mul r 256
+    mldsa_pzero wo
+    for s ulong 5
+      mldsa_amat_acc wo mul add mul r 5 s 256 add MD_O_Z mul s 256
+    end
+    mldsa_pzero MD_O_P0
+    mldsa_pmul_acc MD_O_P0 MD_O_C add MD_O_T1 mul r 256
+    mldsa_psub wo wo MD_O_P0
+    mldsa_intt wo
+    for j ulong 256
+      put md_v add w1o j mldsa_use_hint get md_v add ho j get md_v add wo j
+    end
+  end
+  mldsa_encode_w1 0
+  mldsa_hash_ctilde MD_B_CT2
+  df = ulong 0
+  for i ulong 48
+    df = or df ulong xor get md_b add MD_B_CT i get md_b add MD_B_CT2 i
+  end
+  if ne df 0
+    ret 1
+  end
+  ret 0
+end
+
+note FIPS 204 ML-DSA-65 Verify: returns 0 iff valid signature, 1 if invalid, 2 if bad sizes
+fn mldsa_verify pk view uchar * msg view uchar * sig view uchar * to ulong
+  if or ne len pk MDPKSZ ne len sig MDSIGSZ
+    ret 2
+  end
+  mldsa_init_zetas 0
+  if not mldsa_verify_unpack pk sig
+    mldsa_wipe 0
+    ret 1
+  end
+  mldsa_compute_mu msg
+  rc = mldsa_verify_reconstruct 0
+  mldsa_wipe 0
+  ret rc
+end

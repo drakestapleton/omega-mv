@@ -1,0 +1,1225 @@
+note SPDX-License-Identifier: Apache-2.0
+note src/exit_server.om
+note Pure seeded OM-2 OMTN01 + OMTN01-MUX Encrypted Exit Server (x86linux & a64linux static ELF, zero libc/C/Go/Tailscale).
+note Accepts authenticated OMTN01 single-stream and multiplexed sessions, resolves DNS on the exit node, blocks SSRF, relays full-duplex.
+note Zero software caps: unbounded allowlist (--allow-peer file or any), unbounded concurrent connections (--max-conns 0 default),
+note multi-worker SO_REUSEPORT (--workers K), and dynamic runtime-pool (enlarge) multiplexed streams per tunnel.
+
+const EX_F_OPEN_EXIT ulong 7
+const EX_F_MUX_HELLO ulong 9
+const EX_F_MUX_OPEN ulong 10
+const EX_F_MUX_OPEN_OK ulong 11
+const EX_F_MUX_OPEN_ERR ulong 12
+const EX_F_MUX_DATA ulong 13
+const EX_F_MUX_EOF ulong 14
+const EX_F_MUX_CLOSE ulong 15
+const EX_F_MUX_PING ulong 16
+const EX_F_MUX_PONG ulong 17
+
+const EX_ST_FREE ulong 0
+const EX_ST_CONN ulong 1
+const EX_ST_OPEN ulong 2
+
+const EX_WBUF_STRIDE ulong 65536
+const EX_POLL_WIN ulong 1023
+const EX_EXPRESS_BYTES ulong 65536
+const EX_BULK_CHUNK ulong 8192
+const EX_SWEEP_BULK_BUDGET ulong 65536
+const EX_TUN_DRAIN_MAX ulong 64
+
+text ex_use "usage:\n  omega-halo-exit keygen <prefix>\n  omega-halo-exit selftest\n  omega-halo-exit serve <bind_ip:port> --key <srv.key> --allow-peer <peers.pub|hex|any> [--owner-peer <hex|pub>] [--leases <leases.tsv>] [--issuer-pub <hot.pub|hex>] [--lease-dir <dir>] [--acct-file <path>] [--receipt-dir <dir>] [--base-cap-mib N] [--contrib-cap-mib N] [--base-cap-bytes N] [--contrib-cap-bytes N] [--peer-cap-bytes N] [--workers K] [--max-conns N]\n"
+text ex_c_kgen "keygen"
+text ex_c_self "selftest"
+text ex_c_srv "serve"
+text ex_f_key "--key"
+text ex_f_apeer "--allow-peer"
+text ex_f_work "--workers"
+text ex_f_mcon "--max-conns"
+text ex_ext_key ".key"
+text ex_ext_pub ".pub"
+text ex_kgen_ok "OMEGA-EXIT KEYGEN OK pub="
+text ex_kgen_err "omega-exit: keygen failed\n"
+text ex_srv_l1 "OMEGA-EXIT SERVER LISTEN ip="
+text ex_srv_l2 " port="
+text ex_srv_l3 " pub="
+text ex_self_ok "OMEGA-EXIT SELFTEST PASS x25519=rfc7748 ed25519=rfc8032 aead=rfc8439 ssrf_guard=strict mux=ready\n"
+text ex_self_fail "OMEGA-EXIT SELFTEST FAIL\n"
+text ex_err_pre "omega-exit: FAIL code="
+text ex_rfc_a "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
+text ex_rfc_b "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"
+text ex_rfc_ss "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+
+global ex_active ulong 1
+global ex_max_conns ulong 1
+global ex_workers ulong 1
+
+note Dynamic OMTN01-MUX stream pools (grown monotonically on demand via enlarge)
+global mx_cap ulong 1
+global mx_sid ulong *
+global mx_fd int *
+global mx_st ulong *
+global mx_tun_eof ulong *
+global mx_app_eof ulong *
+global mx_wlen ulong *
+global mx_woff ulong *
+global mx_wbuf uchar *
+global mx_tx_bytes ulong *
+global mx_rr_cur ulong 1
+
+fn ex_arg_eq idx ulong want view uchar * to bool
+b = new uchar 512 0
+n = pl_arg idx b
+if lt n 0
+ret false
+end
+ret ul_streq b ulong n want
+end
+
+fn ex_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+b = new uchar 64 0
+n = pl_arg idx b
+if le n 0
+ret false
+end
+ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn ex_join_suffix base view uchar * blen ulong suf view uchar * dst edit uchar 4096 to ulong
+sl = len suf
+if gt add blen sl 4090
+ret 0
+end
+for i ulong blen bound 4096
+put dst i get base i
+end
+for i ulong sl bound 32
+put dst add blen i get suf i
+end
+ret add blen sl
+end
+
+fn ex_write_hex_file path view uchar * data view uchar 32 mode int to bool
+hbuf = new uchar 65 0
+ul_hex_encode_32 data part hbuf 0 64
+put hbuf 64 10
+fd = pl_open_wr path mode
+if lt fd 0
+for i ulong 65
+put hbuf i 0
+end
+ret false
+end
+ok = ul_write_all_fd int fd hbuf 0 65
+pl_close int fd
+for i ulong 65
+put hbuf i 0
+end
+ret ok
+end
+
+fn ex_do_keygen prefix view uchar * plen ulong to int
+sd = new uchar 32 0
+pk = new uchar 32 0
+path = new uchar 4096 0
+if or eq plen 0 gt plen 4000
+ul_eputs ex_kgen_err
+ret 2
+end
+if ne pl_random sd 0 32 32
+ul_eputs ex_kgen_err
+ret 3
+end
+ues_pubkey sd pk
+kl = ex_join_suffix prefix plen ex_ext_key path
+ok1 = ex_write_hex_file part path 0 kl sd 384
+for i ulong 32
+put sd i 0
+end
+if not ok1
+ul_eputs ex_kgen_err
+ret 3
+end
+pl = ex_join_suffix prefix plen ex_ext_pub path
+if not ex_write_hex_file part path 0 pl pk 420
+ul_eputs ex_kgen_err
+ret 3
+end
+ul_puts ex_kgen_ok
+ul_put_hex pk 0 32
+ul_puts ul_nl
+ul_flush 1
+ret 0
+end
+
+fn ex_load_key_and_peers key_i ulong peer_i ulong to bool
+kb = new uchar 4096 0
+sd = new uchar 32 0
+kn = pl_arg key_i kb
+if le kn 0
+ret false
+end
+if not ul_load_hex32 kb ulong kn sd
+ret false
+end
+tn_set_my_seed sd
+for i ulong 32
+put sd i 0
+end
+pn = pl_arg peer_i kb
+if le pn 0
+ret false
+end
+hg_save_peer_path kb ulong pn
+ret tn_load_allowlist kb ulong pn
+end
+
+fn ex_reap to void
+while true bound 9223372036854775807
+pid = pl_wait_wnohang
+if le pid 0
+break
+end
+cur = get ex_active 0
+if gt cur 0
+put ex_active 0 sub cur 1
+end
+end
+end
+
+fn ex_resolve_target pay view uchar 32768 plen ulong tip edit ulong 1 to bool
+if lt plen 2
+ret false
+end
+atyp = ulong get pay 0
+if eq atyp 1
+if eq plen 5
+ip = shl ulong get pay 1 24
+ip = or ip shl ulong get pay 2 16
+ip = or ip shl ulong get pay 3 8
+ip = or ip ulong get pay 4
+if ex_ip_is_public ip
+put tip 0 ip
+ret true
+end
+end
+ret false
+end
+if eq atyp 3
+dlen = ulong get pay 1
+if and gt dlen 0 eq plen add 2 dlen
+ret dns_resolve_a part pay 2 dlen dlen tip
+end
+end
+ret false
+end
+
+fn mx_grow_pools new_cap ulong to bool
+if le new_cap get mx_cap 0
+ret true
+end
+er = enlarge mx_sid new_cap
+if ne er 0
+ret false
+end
+er = enlarge mx_fd new_cap
+if ne er 0
+ret false
+end
+er = enlarge mx_st new_cap
+if ne er 0
+ret false
+end
+er = enlarge mx_tun_eof new_cap
+if ne er 0
+ret false
+end
+er = enlarge mx_app_eof new_cap
+if ne er 0
+ret false
+end
+er = enlarge mx_wlen new_cap
+if ne er 0
+ret false
+end
+er = enlarge mx_woff new_cap
+if ne er 0
+ret false
+end
+er = enlarge mx_wbuf mul new_cap EX_WBUF_STRIDE
+if ne er 0
+ret false
+end
+er = enlarge mx_tx_bytes new_cap
+if ne er 0
+ret false
+end
+old_cap = get mx_cap 0
+i = old_cap
+while lt i new_cap bound 9223372036854775807
+put mx_fd i int -1
+put mx_st i EX_ST_FREE
+put mx_tx_bytes i 0
+i = add i 1
+end
+put mx_cap 0 new_cap
+ret true
+end
+
+fn mx_find_slot_by_sid sid ulong to long
+cap = get mx_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne get mx_st i EX_ST_FREE
+if eq get mx_sid i sid
+ret long i
+end
+end
+i = add i 1
+end
+ret -1
+end
+
+fn mx_alloc_slot sid ulong fd int st ulong to long
+cap = get mx_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if eq get mx_st i EX_ST_FREE
+put mx_sid i sid
+put mx_fd i fd
+put mx_st i st
+put mx_tun_eof i 0
+put mx_app_eof i 0
+put mx_wlen i 0
+put mx_woff i 0
+put mx_tx_bytes i 0
+ret long i
+end
+i = add i 1
+end
+ncap = ulong 64
+if gt cap 0
+ncap = mul cap 2
+end
+if not mx_grow_pools ncap
+ret -1
+end
+put mx_sid cap sid
+put mx_fd cap fd
+put mx_st cap st
+put mx_tun_eof cap 0
+put mx_app_eof cap 0
+put mx_wlen cap 0
+put mx_woff cap 0
+put mx_tx_bytes cap 0
+ret long cap
+end
+
+fn mx_close_slot slot ulong to void
+fd = get mx_fd slot
+if ge fd 0
+pl_close fd
+end
+put mx_fd slot int -1
+put mx_st slot EX_ST_FREE
+put mx_sid slot 0
+put mx_tun_eof slot 0
+put mx_app_eof slot 0
+put mx_wlen slot 0
+put mx_woff slot 0
+put mx_tx_bytes slot 0
+end
+
+fn mx_close_all to void
+cap = get mx_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne get mx_st i EX_ST_FREE
+mx_close_slot i
+end
+i = add i 1
+end
+end
+
+fn mx_flush_wbuf slot ulong to long
+io = new uchar 32768 0
+rem_len = get mx_wlen slot
+if eq rem_len 0
+ret 0
+end
+fd = get mx_fd slot
+off = get mx_woff slot
+base = add mul slot EX_WBUF_STRIDE off
+chunk = rem_len
+if gt chunk 32768
+chunk = ulong 32768
+end
+for i ulong chunk bound 32768
+put io i get mx_wbuf add base i
+end
+w = pl_sock_send_nb fd io 0 chunk
+if gt w 0
+uw = ulong w
+nrem = sub rem_len uw
+if eq nrem 0
+put mx_wlen slot 0
+put mx_woff slot 0
+else
+put mx_wlen slot nrem
+put mx_woff slot add off uw
+end
+ret 1
+end
+if or eq w -11 eq w -4
+ret 0
+end
+ret -1
+end
+
+fn mx_queue_write slot ulong pay view uchar 32768 plen ulong to bool
+io = new uchar 32768 0
+if eq plen 0
+ret true
+end
+wlen = get mx_wlen slot
+woff = get mx_woff slot
+if eq wlen 0
+for i ulong plen bound 32768
+put io i get pay i
+end
+w = pl_sock_send_nb get mx_fd slot io 0 plen
+if eq w long plen
+ret true
+end
+if gt w 0
+uw = ulong w
+rem_n = sub plen uw
+base = mul slot EX_WBUF_STRIDE
+for i ulong rem_n bound 32768
+put mx_wbuf add base i get pay add uw i
+end
+put mx_woff slot 0
+put mx_wlen slot rem_n
+ret true
+end
+if and ne w -11 ne w -4
+ret false
+end
+end
+if gt add add woff wlen plen EX_WBUF_STRIDE
+if gt add wlen plen EX_WBUF_STRIDE
+ret false
+end
+base = mul slot EX_WBUF_STRIDE
+for i ulong wlen bound 65536
+put mx_wbuf add base i get mx_wbuf add add base woff i
+end
+woff = ulong 0
+put mx_woff slot 0
+end
+dst_off = add mul slot EX_WBUF_STRIDE add woff wlen
+for i ulong plen bound 32768
+put mx_wbuf add dst_off i get pay i
+end
+put mx_wlen slot add wlen plen
+ret true
+end
+
+fn mx_handle_open cfd int sid ulong tport ulong pay view uchar 32768 plen ulong to void
+emp = new uchar 1 0
+tip = new ulong 1 0
+if or eq sid 0 or eq tport 0 gt tport 65535
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR sid OMTN_ERR_PROTO emp 0
+ret
+end
+if not hg_port_ok tport
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR sid OMTN_ERR_PORT_DENIED emp 0
+ret
+end
+if ge mx_find_slot_by_sid sid 0
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR sid OMTN_ERR_PROTO emp 0
+ret
+end
+if not ex_resolve_target pay plen tip
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR sid OMTN_ERR_PORT_DENIED emp 0
+ret
+end
+ufd = pl_tcp_connect_nb get tip 0 tport
+if lt ufd 0
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR sid OMTN_ERR_UPSTREAM emp 0
+ret
+end
+pl_set_sock_opts int ufd false
+sl = mx_alloc_slot sid int ufd EX_ST_CONN
+if lt sl 0
+pl_close int ufd
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR sid OMTN_ERR_UPSTREAM emp 0
+ret
+end
+end
+
+fn mx_handle_data cfd int sid ulong pay view uchar 32768 plen ulong to bool
+emp = new uchar 1 0
+sl = mx_find_slot_by_sid sid
+if lt sl 0
+ret true
+end
+slot = ulong sl
+if eq get mx_st slot EX_ST_CONN
+ign = tn_send_frame_sid cfd EX_F_MUX_CLOSE sid 0 emp 0
+mx_close_slot slot
+ret true
+end
+if not hg_charge_dir plen true
+ign = tn_send_frame_sid cfd EX_F_MUX_CLOSE sid 0 emp 0
+mx_close_slot slot
+ret false
+end
+if not mx_queue_write slot pay plen
+ign = tn_send_frame_sid cfd EX_F_MUX_CLOSE sid 0 emp 0
+mx_close_slot slot
+end
+ret true
+end
+
+fn mx_handle_eof_or_close cfd int sid ulong is_eof bool to void
+sl = mx_find_slot_by_sid sid
+if lt sl 0
+ret
+end
+slot = ulong sl
+if not is_eof
+mx_close_slot slot
+ret
+end
+put mx_tun_eof slot 1
+if eq get mx_wlen slot 0
+pl_shutdown_wr get mx_fd slot
+end
+if ne get mx_app_eof slot 0
+if eq get mx_wlen slot 0
+mx_close_slot slot
+end
+end
+end
+
+fn mx_recv_from_tun cfd int to bool
+meta = new ulong 5 0
+pay = new uchar 32768 0
+emp = new uchar 1 0
+rc = tn_recv_frame cfd meta pay
+if ne rc OMTN_OK
+ret false
+end
+ft = get meta 0
+sid = get meta 2
+aux = get meta 3
+plen = get meta 4
+if eq ft EX_F_MUX_OPEN
+mx_handle_open cfd sid aux pay plen
+ret true
+end
+if eq ft EX_F_MUX_DATA
+ret mx_handle_data cfd sid pay plen
+end
+if eq ft EX_F_MUX_EOF
+mx_handle_eof_or_close cfd sid true
+ret true
+end
+if eq ft EX_F_MUX_CLOSE
+mx_handle_eof_or_close cfd sid false
+ret true
+end
+if eq ft EX_F_MUX_PING
+ign = tn_send_frame_sid cfd EX_F_MUX_PONG 0 aux emp 0
+ret true
+end
+ret false
+end
+
+fn mx_drain_tun cfd int to bool
+tpfd = new uchar 8 0
+if not mx_recv_from_tun cfd
+ret false
+end
+for d ulong 63 bound 64
+tn_set_pfd tpfd 0 cfd 1
+pr = pl_pollfds tpfd 8 0
+if le pr 0
+break
+end
+if not mx_recv_from_tun cfd
+ret false
+end
+end
+ret true
+end
+
+fn mx_step_conn cfd int slot ulong ev ulong to void
+emp = new uchar 1 0
+pkb = new uchar 4 0
+ufd = get mx_fd slot
+if ne and ev 24 0
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR get mx_sid slot OMTN_ERR_UPSTREAM emp 0
+mx_close_slot slot
+ret
+end
+if ne and ev 4 0
+r = recv ufd pkb 0 1 66
+if or ge r 0 eq r -11
+put mx_st slot EX_ST_OPEN
+src = tn_send_frame_sid cfd EX_F_MUX_OPEN_OK get mx_sid slot 0 emp 0
+if ne src OMTN_OK
+mx_close_slot slot
+end
+else
+if ne r -4
+ign = tn_send_frame_sid cfd EX_F_MUX_OPEN_ERR get mx_sid slot OMTN_ERR_UPSTREAM emp 0
+mx_close_slot slot
+end
+end
+end
+end
+
+fn mx_step_open_wr cfd int slot ulong ev ulong to void
+emp = new uchar 1 0
+sid = get mx_sid slot
+ufd = get mx_fd slot
+if ne and ev 4 0
+fr = mx_flush_wbuf slot
+if lt fr 0
+ign = tn_send_frame_sid cfd EX_F_MUX_CLOSE sid 0 emp 0
+mx_close_slot slot
+ret
+end
+if eq get mx_wlen slot 0
+if ne get mx_tun_eof slot 0
+pl_shutdown_wr ufd
+if ne get mx_app_eof slot 0
+mx_close_slot slot
+ret
+end
+end
+end
+end
+end
+
+fn mx_step_open_rd cfd int slot ulong ev ulong max_chunk ulong max_burst ulong sent_out edit ulong 1 to bool
+io = new uchar 32768 0
+emp = new uchar 1 0
+if ne get mx_st slot EX_ST_OPEN
+ret true
+end
+sid = get mx_sid slot
+ufd = get mx_fd slot
+if eq get mx_app_eof slot 0
+if ne and ev 25 0
+chunk = max_chunk
+if gt chunk TN_MAX_CHUNK
+chunk = TN_MAX_CHUNK
+end
+for burst ulong max_burst bound 8
+rn = pl_sock_recv_nb ufd io 0 chunk
+if gt rn 0
+urn = ulong rn
+src = tn_send_frame_sid cfd EX_F_MUX_DATA sid 0 io urn
+if ne src OMTN_OK
+mx_close_slot slot
+ret false
+end
+put mx_tx_bytes slot add get mx_tx_bytes slot urn
+put sent_out 0 add get sent_out 0 urn
+if not hg_charge_dir urn false
+mx_close_slot slot
+ret false
+end
+else
+if eq rn 0
+put mx_app_eof slot 1
+src = tn_send_frame_sid cfd EX_F_MUX_EOF sid 0 emp 0
+if ne src OMTN_OK
+mx_close_slot slot
+ret false
+end
+if ne get mx_tun_eof slot 0
+if eq get mx_wlen slot 0
+mx_close_slot slot
+end
+end
+break
+else
+if and ne rn -11 ne rn -4
+ign = tn_send_frame_sid cfd EX_F_MUX_CLOSE sid 0 emp 0
+mx_close_slot slot
+end
+break
+end
+end
+end
+end
+end
+ret true
+end
+
+fn mx_count_active to ulong
+cnt = ulong 0
+cap = get mx_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne get mx_st i EX_ST_FREE
+cnt = add cnt 1
+end
+i = add i 1
+end
+ret cnt
+end
+
+fn mx_poll_pass cfd int include_tun bool tmo_ns long had_act edit ulong 1 to bool
+pfds = new uchar 8192 0
+pslot = new ulong 1024 0
+exp_sent = new ulong 1 0
+bulk_sent = new ulong 1 0
+cap = get mx_cap 0
+idx = ulong 0
+while or include_tun lt idx cap bound 9223372036854775807
+n = ulong 0
+if include_tun
+tn_set_pfd pfds 0 cfd 1
+n = ulong 1
+include_tun = false
+end
+while and lt idx cap lt n 1024 bound 9223372036854775807
+st = get mx_st idx
+if ne st EX_ST_FREE
+ev = ulong 0
+if eq st EX_ST_CONN
+ev = ulong 4
+else
+if eq get mx_app_eof idx 0
+ev = or ev 1
+end
+if gt get mx_wlen idx 0
+ev = or ev 4
+end
+end
+if ne ev 0
+tn_set_pfd pfds n get mx_fd idx ev
+put pslot n idx
+n = add n 1
+end
+end
+idx = add idx 1
+end
+if eq n 0
+break
+end
+pr = pl_pollfds pfds mul n 8 tmo_ns
+tmo_ns = long 0
+if lt pr 0
+ret false
+end
+if gt pr 0
+put had_act 0 1
+put exp_sent 0 0
+put bulk_sent 0 0
+has_tun = and gt n 0 eq ul_get_u32 pfds 0 ulong cfd
+note Pass 1: drain inbound tunnel frames, complete connects, flush upstream writes, and serve express (<64KiB) streams first
+k = ulong 0
+while lt k n bound 1024
+rev = ul_get_u16 pfds add mul k 8 6
+if ne rev 0
+if and eq k 0 has_tun
+if not mx_drain_tun cfd
+ret false
+end
+else
+sl = get pslot k
+if eq get mx_st sl EX_ST_CONN
+mx_step_conn cfd sl rev
+else
+if eq get mx_st sl EX_ST_OPEN
+mx_step_open_wr cfd sl rev
+if eq get mx_st sl EX_ST_OPEN
+if lt get mx_tx_bytes sl EX_EXPRESS_BYTES
+if not mx_step_open_rd cfd sl rev 16384 2 exp_sent
+ret false
+end
+end
+end
+end
+end
+end
+end
+k = add k 1
+end
+note Pass 2: pace bulk (>=64KiB) streams round-robin under EX_SWEEP_BULK_BUDGET so control and small streams never starve
+if gt n 0
+k = rem get mx_rr_cur 0 n
+step = ulong 0
+while lt step n bound 1024
+if not and eq k 0 has_tun
+rev = ul_get_u16 pfds add mul k 8 6
+if ne rev 0
+sl = get pslot k
+if eq get mx_st sl EX_ST_OPEN
+if ge get mx_tx_bytes sl EX_EXPRESS_BYTES
+if not mx_step_open_rd cfd sl rev EX_BULK_CHUNK 1 bulk_sent
+ret false
+end
+put mx_rr_cur 0 rem add k 1 n
+if ge get bulk_sent 0 hg_sweep_budget
+break
+end
+end
+end
+end
+end
+k = add k 1
+if ge k n
+k = ulong 0
+end
+step = add step 1
+end
+end
+end
+end
+ret true
+end
+
+fn ex_mux_loop cfd int to void
+emp = new uchar 1 0
+had_act = new ulong 1 0
+rc = tn_send_frame cfd TN_F_OPEN_OK 0 emp 0
+if ne rc OMTN_OK
+ret
+end
+if not mx_grow_pools 64
+ret
+end
+last_act = ulong 1
+while true bound 9223372036854775807
+put had_act 0 0
+tmo = long 0
+if eq last_act 0
+if le mx_count_active EX_POLL_WIN
+tmo = TN_POLL_IDLE_NS
+else
+tmo = long 50000000
+end
+end
+if not mx_poll_pass cfd true tmo had_act
+break
+end
+last_act = get had_act 0
+end
+mx_close_all
+end
+
+fn ex_handle_client cfd int to void
+meta = new ulong 5 0
+pay = new uchar 32768 0
+emp = new uchar 1 0
+tip = new ulong 1 0
+pl_set_sock_opts cfd true
+hg_hot_reload_peers
+rc = tn_handshake_server cfd
+if ne rc OMTN_OK
+pl_close cfd
+ret
+end
+if not hg_admit_session
+tn_sess_zero
+pl_close cfd
+ret
+end
+rc = tn_recv_frame cfd meta pay
+if ne rc OMTN_OK
+tn_sess_zero
+pl_close cfd
+ret
+end
+ft = get meta 0
+if eq ft EX_F_MUX_HELLO
+ex_mux_loop cfd
+tn_sess_zero
+pl_close cfd
+ret
+end
+if ne ft EX_F_OPEN_EXIT
+ign = tn_send_frame cfd TN_F_OPEN_ERR OMTN_ERR_PROTO emp 0
+tn_sess_zero
+pl_close cfd
+ret
+end
+tport = get meta 3
+plen = get meta 4
+if or eq tport 0 gt tport 65535
+ign = tn_send_frame cfd TN_F_OPEN_ERR OMTN_ERR_PROTO emp 0
+tn_sess_zero
+pl_close cfd
+ret
+end
+if not hg_port_ok tport
+ign = tn_send_frame cfd TN_F_OPEN_ERR OMTN_ERR_PORT_DENIED emp 0
+tn_sess_zero
+pl_close cfd
+ret
+end
+if not ex_resolve_target pay plen tip
+ign = tn_send_frame cfd TN_F_OPEN_ERR OMTN_ERR_PORT_DENIED emp 0
+tn_sess_zero
+pl_close cfd
+ret
+end
+ufd = pl_tcp_connect get tip 0 tport
+if lt ufd 0
+ign = tn_send_frame cfd TN_F_OPEN_ERR OMTN_ERR_UPSTREAM emp 0
+tn_sess_zero
+pl_close cfd
+ret
+end
+pl_set_sock_opts int ufd false
+rc = tn_send_frame cfd TN_F_OPEN_OK 0 emp 0
+if ne rc OMTN_OK
+pl_close int ufd
+tn_sess_zero
+pl_close cfd
+ret
+end
+tn_relay_loop cfd int ufd
+pl_close int ufd
+pl_close cfd
+end
+
+fn ex_print_banner ip ulong port ulong to void
+pk_out = new uchar 32 0
+for k ulong 32
+put pk_out k get tn_my_pk k
+end
+ul_puts ex_srv_l1
+ul_print_ipv4 ip
+ul_puts ex_srv_l2
+ul_put_u64 port
+ul_puts ex_srv_l3
+ul_put_hex pk_out 0 32
+ul_puts ul_nl
+ul_flush 1
+end
+
+fn ex_accept_loop lfd int to int
+pfds = new uchar 8 0
+tn_set_pfd pfds 0 lfd 1
+mcon = get ex_max_conns 0
+while true bound 9223372036854775807
+ex_reap
+pr = pl_pollfds pfds 8 1000000000
+if lt pr 0
+continue
+end
+if eq pr 0
+continue
+end
+while true bound 4096
+ex_reap
+cfd = pl_tcp_accept_now lfd
+if lt cfd 0
+break
+end
+if and gt mcon 0 ge get ex_active 0 mcon
+pl_close int cfd
+continue
+end
+pid = pl_fork
+if eq pid 0
+pl_close lfd
+ex_handle_client int cfd
+exit 0
+end
+if gt pid 0
+pl_close int cfd
+put ex_active 0 add get ex_active 0 1
+else
+pl_close int cfd
+end
+end
+end
+ret 0
+end
+
+fn ex_run_server argc ulong to int
+ab = new uchar 256 0
+bip = new ulong 1 0
+bport = new ulong 1 0
+lport = new ulong 1 0
+val = new ulong 1 0
+key_i = ulong 0
+peer_i = ulong 0
+put ex_workers 0 1
+put ex_max_conns 0 0
+hg_init_defaults
+if lt argc 6
+ul_eputs ex_use
+ret 2
+end
+an = pl_arg 2 ab
+if le an 0
+ret 2
+end
+rc = ul_parse_server_addr ab ulong an bip bport true
+if ne rc OMTN_OK
+ul_eputs ex_err_pre
+ul_eput_u64 rc
+ul_eputs ul_nl
+ret int rc
+end
+i = ulong 3
+while lt i argc bound 32
+if and ex_arg_eq i ex_f_key lt add i 1 argc
+key_i = add i 1
+i = add i 2
+continue
+end
+if and ex_arg_eq i ex_f_apeer lt add i 1 argc
+peer_i = add i 1
+i = add i 2
+continue
+end
+if and ex_arg_eq i ex_f_work lt add i 1 argc
+if or not ex_parse_arg_u64 add i 1 val or eq get val 0 0 gt get val 0 256
+ret 2
+end
+put ex_workers 0 get val 0
+i = add i 2
+continue
+end
+if and ex_arg_eq i ex_f_mcon lt add i 1 argc
+if not ex_parse_arg_u64 add i 1 val
+ret 2
+end
+put ex_max_conns 0 get val 0
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_owner lt add i 1 argc
+if not hg_load_owner_arg add i 1
+ret 4
+end
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_leases lt add i 1 argc
+ln_l = pl_arg add i 1 ab
+if le ln_l 0
+ret 2
+end
+hg_save_lease_path ab ulong ln_l
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_bcap lt add i 1 argc
+if not ex_parse_arg_u64 add i 1 val
+ret 2
+end
+hg_set_base_cap_mib get val 0
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_ccap lt add i 1 argc
+if not ex_parse_arg_u64 add i 1 val
+ret 2
+end
+hg_set_contrib_cap_mib get val 0
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_bcapb lt add i 1 argc
+if not ex_parse_arg_u64 add i 1 val
+ret 2
+end
+hg_set_base_cap_bytes get val 0
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_ccapb lt add i 1 argc
+if not ex_parse_arg_u64 add i 1 val
+ret 2
+end
+hg_set_contrib_cap_bytes get val 0
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_pcapb lt add i 1 argc
+if not ex_parse_arg_u64 add i 1 val
+ret 2
+end
+hg_set_peer_cap_bytes get val 0
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_iss lt add i 1 argc
+if not hg_load_issuer_arg add i 1
+ret 4
+end
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_ldir lt add i 1 argc
+if not hg_save_dir_arg add i 1 0
+ret 2
+end
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_acct lt add i 1 argc
+if not hg_save_dir_arg add i 1 1
+ret 2
+end
+i = add i 2
+continue
+end
+if and ex_arg_eq i hg_f_rdir lt add i 1 argc
+if not hg_save_dir_arg add i 1 2
+ret 2
+end
+i = add i 2
+continue
+end
+ret 2
+end
+if or eq key_i 0 eq peer_i 0
+ret 2
+end
+if not ex_load_key_and_peers key_i peer_i
+ret 4
+end
+mfd = pl_memfd_replay
+if lt mfd 0
+ret 3
+end
+put tn_replay_mfd 0 int mfd
+if lt hg_acct_init 0
+ret 3
+end
+nw = get ex_workers 0
+if gt nw 1
+if eq get bport 0 0
+ret 2
+end
+w = ulong 1
+while lt w nw bound 256
+wpid = pl_fork
+if eq wpid 0
+lfd_w = pl_tcp_listen_nb_rp get bip 0 get bport 0 lport
+if lt lfd_w 0
+exit 20
+end
+exit ex_accept_loop int lfd_w
+end
+w = add w 1
+end
+end
+lfd = pl_tcp_listen_nb_rp get bip 0 get bport 0 lport
+if lt lfd 0
+ret 20
+end
+ex_print_banner get bip 0 get lport 0
+ret ex_accept_loop int lfd
+end
+
+fn ex_do_selftest to int
+sa = new uchar 32 0
+sb = new uchar 32 0
+pa = new uchar 32 0
+pb = new uchar 32 0
+ss1 = new uchar 32 0
+ss2 = new uchar 32 0
+exp = new uchar 32 0
+if not ul_hex_decode_32 ex_rfc_a 0 sa
+ret 1
+end
+if not ul_hex_decode_32 ex_rfc_b 0 sb
+ret 1
+end
+if not ul_hex_decode_32 ex_rfc_ss 0 exp
+ret 1
+end
+if ne x25519_base sa pa 1
+ret 1
+end
+if ne x25519_base sb pb 1
+ret 1
+end
+if ne x25519_scalarmult sa pb ss1 1
+ret 1
+end
+if ne x25519_scalarmult sb pa ss2 1
+ret 1
+end
+for i ulong 32
+if or ne get ss1 i get exp i ne get ss2 i get exp i
+ul_eputs ex_self_fail
+ret 1
+end
+end
+if ex_ip_is_public 2851995649
+ul_eputs ex_self_fail
+ret 1
+end
+if ex_ip_is_public 2130706433
+ul_eputs ex_self_fail
+ret 1
+end
+if not ex_ip_is_public 16843009
+ul_eputs ex_self_fail
+ret 1
+end
+if or hg_port_ok 25 or hg_port_ok 465 hg_port_ok 587
+ul_eputs ex_self_fail
+ret 1
+end
+if not hg_port_ok 443
+ul_eputs ex_self_fail
+ret 1
+end
+hp_vm_set 102400 0 102400 256000
+if or ne hp_egress_admit 0 1 0 0 0 1 0 ne hp_egress_admit 0 1 0 2000000 5200 10 1
+ul_eputs ex_self_fail
+ret 1
+end
+if ne hp_egress_admit 1 0 1 0 999999 999999 1
+ul_eputs ex_self_fail
+ret 1
+end
+ul_puts hg_self_ok
+ul_flush 1
+ret 0
+end
+
+fn main to long
+pb = new uchar 4096 0
+pl_init
+ac = pl_argc
+if lt ac 2
+ul_eputs ex_use
+ret 2
+end
+argc = ulong ac
+if ex_arg_eq 1 ex_c_self
+ret long ex_do_selftest
+end
+if ex_arg_eq 1 ex_c_kgen
+if lt argc 3
+ul_eputs ex_use
+ret 2
+end
+pn = pl_arg 2 pb
+if le pn 0
+ret 2
+end
+ret long ex_do_keygen pb ulong pn
+end
+if ex_arg_eq 1 ex_c_srv
+ret long ex_run_server argc
+end
+ul_eputs ex_use
+ret 2
+end

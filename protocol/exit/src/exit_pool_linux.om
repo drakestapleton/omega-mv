@@ -1,0 +1,327 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/exit_pool_linux.om
+note Pure Seeded OM-2 Linux multi-worker closed-loop telemetry TCP pool router for omega-exit.
+note Composes after plat_linux.om, util.om, and exit_pool_core.om (zero C, zero libc).
+
+const PL_ST_FREE   ulong 0
+const PL_ST_OPEN   ulong 1
+const PL_MAX_PAIRS ulong 128
+const PL_IO_BUF    ulong 32768
+
+text pl_t_chk      "--check"
+text pl_t_chk_ok   "OMEGA-EXIT-POOL-LINUX CHECK PASS\n"
+text pl_t_rdy1     "OMEGA-EXIT-POOL-LINUX READY listen=127.0.0.1:"
+text pl_t_rdy2     " backends="
+text pl_t_use      "usage: omega-exit-pool <listen_port> <bk_port1,bk_port2,...> | --check\n"
+text pl_t_err_b    "omega-exit-pool: bind failed\n"
+
+global pl_bk_port  ulong 64
+global pl_lport    ulong 1
+
+global pl_cfd      int 128
+global pl_bfd      int 128
+global pl_pst      ulong 128
+global pl_pbi      ulong 128
+global pl_ceof     ulong 128
+global pl_beof     ulong 128
+
+global pl_pidx     ulong 260
+global pl_pside    ulong 260
+
+fn epl_parse_u64 buf view uchar * s ulong e ulong to ulong
+  if ge s e
+    ret ulong 0
+  end
+  v = ulong 0
+  for i ulong sub e s bound 32
+    c = ulong get buf add s i
+    if or lt c ulong 48 gt c ulong 57
+      ret ulong 0
+    end
+    v = add mul v ulong 10 sub c ulong 48
+  end
+  ret v
+end
+
+fn epl_parse_backends argb view uchar * n ulong to bool
+  put pc_meta 0 ulong 0
+  put pc_meta 1 ulong 0
+  put pc_meta 2 ulong 0
+  put pc_meta 3 PL_MAX_PAIRS
+  for i ulong PC_MAX_BK
+    put pc_act i ulong 0
+    put pc_down i ulong 0
+    put pc_lat i ulong 0
+    put pc_err i ulong 0
+    put pl_bk_port i ulong 0
+  end
+  pos = ulong 0
+  while lt pos n bound 1024
+    c = ulong get argb pos
+    if or lt c ulong 48 gt c ulong 57
+      pos = add pos ulong 1
+    else
+      st = pos
+      while lt pos n bound 1024
+        d = ulong get argb pos
+        if or lt d ulong 48 gt d ulong 57
+          break
+        end
+        pos = add pos ulong 1
+      end
+      pv = epl_parse_u64 argb st pos
+      cnt = get pc_meta 0
+      if and gt pv ulong 0 and le pv ulong 65535 lt cnt PC_MAX_BK
+        put pl_bk_port cnt pv
+        put pc_meta 0 add cnt ulong 1
+      end
+    end
+  end
+  ret gt get pc_meta 0 ulong 0
+end
+
+fn epl_init_pairs to void
+  for i ulong PL_MAX_PAIRS
+    put pl_cfd i int -1
+    put pl_bfd i int -1
+    put pl_pst i PL_ST_FREE
+    put pl_pbi i ulong 0
+    put pl_ceof i ulong 0
+    put pl_beof i ulong 0
+  end
+end
+
+fn epl_alloc_pair to long
+  for i ulong PL_MAX_PAIRS
+    if eq get pl_pst i PL_ST_FREE
+      ret long i
+    end
+  end
+  ret long -1
+end
+
+fn epl_close_pair idx ulong to void
+  if eq get pl_pst idx PL_ST_FREE
+    ret
+  end
+  cfd = get pl_cfd idx
+  bfd = get pl_bfd idx
+  if ge cfd int 0
+    pl_close cfd
+  end
+  if ge bfd int 0
+    pl_close bfd
+  end
+  pc_dec_active get pl_pbi idx
+  put pl_cfd idx int -1
+  put pl_bfd idx int -1
+  put pl_pst idx PL_ST_FREE
+  put pl_ceof idx ulong 0
+  put pl_beof idx ulong 0
+end
+
+fn epl_dial_backend to long
+  nb = get pc_meta 0
+  now_s = div pl_monons ulong 1000000000
+  for tries ulong nb bound 64
+    bi = pc_pick now_s
+    t0 = pl_monons
+    bfd = pl_tcp_connect ulong 2130706433 get pl_bk_port bi
+    t1 = pl_monons
+    if ge bfd long 0
+      us = div sub t1 t0 ulong 1000
+      if eq us ulong 0
+        us = ulong 1
+      end
+      pc_record_sample bi us ulong 1
+      pl_set_sock_opts int bfd false
+      put pl_lport 0 bi
+      ret bfd
+    end
+    pc_mark_down bi now_s
+  end
+  ret long -1
+end
+
+fn epl_accept_one lfd int to void
+  while true bound 32
+    cfd = pl_tcp_accept_nb lfd
+    if lt cfd long 0
+      ret
+    end
+    if eq pc_admit get pc_meta 2 get pc_meta 3 ulong 0
+      pl_close int cfd
+      continue
+    end
+    slot = epl_alloc_pair
+    if lt slot long 0
+      pl_close int cfd
+      continue
+    end
+    bfd = epl_dial_backend
+    if lt bfd long 0
+      pl_close int cfd
+      continue
+    end
+    pl_set_sock_opts int cfd false
+    u = ulong slot
+    bi = get pl_lport 0
+    put pl_cfd u int cfd
+    put pl_bfd u int bfd
+    put pl_pst u PL_ST_OPEN
+    put pl_pbi u bi
+    put pl_ceof u ulong 0
+    put pl_beof u ulong 0
+    pc_inc_active bi
+  end
+end
+
+fn epl_put_pfd pfds edit uchar * pos ulong fd int ev ulong to void
+  off = mul pos ulong 8
+  u = ulong uint fd
+  put pfds off uchar and u ulong 255
+  put pfds add off ulong 1 uchar and shr u ulong 8 ulong 255
+  put pfds add off ulong 2 uchar and shr u ulong 16 ulong 255
+  put pfds add off ulong 3 uchar and shr u ulong 24 ulong 255
+  put pfds add off ulong 4 uchar and ev ulong 255
+  put pfds add off ulong 5 uchar and shr ev ulong 8 ulong 255
+  put pfds add off ulong 6 uchar 0
+  put pfds add off ulong 7 uchar 0
+end
+
+fn epl_get_rev pfds view uchar * pos ulong to ulong
+  off = mul pos ulong 8
+  ret or ulong get pfds add off ulong 6 shl ulong get pfds add off ulong 7 ulong 8
+end
+
+fn epl_relay_dir idx ulong from_c ulong iobuf edit uchar * to void
+  rfd = get pl_bfd idx
+  wfd = get pl_cfd idx
+  if ne from_c ulong 0
+    rfd = get pl_cfd idx
+    wfd = get pl_bfd idx
+  end
+  n = pl_sock_recv_nb rfd iobuf ulong 0 PL_IO_BUF
+  if eq n long -11
+    ret
+  end
+  if le n long 0
+    if ne from_c ulong 0
+      put pl_ceof idx ulong 1
+      pl_shutdown_wr wfd
+    else
+      put pl_beof idx ulong 1
+      pl_shutdown_wr wfd
+    end
+    if and ne get pl_ceof idx ulong 0 ne get pl_beof idx ulong 0
+      epl_close_pair idx
+    end
+    ret
+  end
+  sent = ulong 0
+  tot = ulong n
+  while lt sent tot bound 1024
+    w = pl_sock_send wfd iobuf sent sub tot sent
+    if le w long 0
+      pc_mark_down get pl_pbi idx div pl_monons ulong 1000000000
+      epl_close_pair idx
+      ret
+    end
+    sent = add sent ulong w
+  end
+end
+
+fn epl_loop lfd int to int
+  pfds = new uchar 2100 0
+  iobuf = new uchar 32768 0
+  while true bound 9223372036854775807
+    epl_put_pfd pfds ulong 0 lfd ulong 1
+    np = ulong 1
+    for i ulong PL_MAX_PAIRS
+      if eq get pl_pst i PL_ST_OPEN
+        if eq get pl_ceof i ulong 0
+          epl_put_pfd pfds np get pl_cfd i ulong 1
+          put pl_pidx np i
+          put pl_pside np ulong 1
+          np = add np ulong 1
+        end
+        if eq get pl_beof i ulong 0
+          epl_put_pfd pfds np get pl_bfd i ulong 1
+          put pl_pidx np i
+          put pl_pside np ulong 2
+          np = add np ulong 1
+        end
+      end
+    end
+    pr = pl_pollfds pfds mul np ulong 8 long 50000000
+    if le pr long 0
+      continue
+    end
+    if ne and epl_get_rev pfds ulong 0 ulong 1 ulong 0
+      epl_accept_one lfd
+    end
+    for k ulong sub np ulong 1 bound 260
+      pos = add k ulong 1
+      rev = epl_get_rev pfds pos
+      if ne and rev ulong 25 ulong 0
+        idx = get pl_pidx pos
+        if eq get pl_pst idx PL_ST_OPEN
+          if eq get pl_pside pos ulong 1
+            epl_relay_dir idx ulong 1 iobuf
+          else
+            epl_relay_dir idx ulong 0 iobuf
+          end
+        end
+      end
+    end
+  end
+  ret int 0
+end
+
+fn epl_print_ready bp ulong to void
+  ul_puts pl_t_rdy1
+  ul_put_u64 bp
+  ul_puts pl_t_rdy2
+  ul_put_u64 get pc_meta 0
+  ul_putc uchar 10
+  ul_flush int 1
+end
+
+fn main to int
+  argb = new uchar 1024 0
+  bp = new ulong 1 0
+  pl_init
+  ac = pl_argc
+  if lt ac long 2
+    ul_eputs pl_t_use
+    ret int 2
+  end
+  n1 = pl_arg ulong 1 argb
+  if and gt n1 long 0 ul_streq argb ulong n1 pl_t_chk
+    ul_puts pl_t_chk_ok
+    ul_flush int 1
+    ret int 0
+  end
+  if lt ac long 3
+    ul_eputs pl_t_use
+    ret int 2
+  end
+  port = epl_parse_u64 argb ulong 0 ulong n1
+  if or eq port ulong 0 gt port ulong 65535
+    ul_eputs pl_t_use
+    ret int 2
+  end
+  n2 = pl_arg ulong 2 argb
+  if or le n2 long 0 not epl_parse_backends argb ulong n2
+    ul_eputs pl_t_use
+    ret int 2
+  end
+  epl_init_pairs
+  lfd = pl_tcp_listen_nb_rp ulong 2130706433 port bp
+  if lt lfd long 0
+    ul_eputs pl_t_err_b
+    ret int 12
+  end
+  epl_print_ready get bp 0
+  ret epl_loop int lfd
+end

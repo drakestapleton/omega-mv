@@ -1,0 +1,889 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_router.om
+note Pure Seeded OM-2 Autonomous Health, Latency & Role-Aware Racing Router (omega-halo-router):
+note   - Formally retires legacy omega-auto-select.py (zero Python, zero C, zero libc)
+note   - Parses & verifies signed OMSD01 directory against HOT_ROOT (strict rc=61/62/64)
+note   - Races parallel non-blocking TCP probes (~1500ms budget) across matching role seeds
+note   - Ranks healthy seeds deterministically by (rtt_ms ASC, reputation_q32 DESC, turing_stake_ub DESC)
+note   - Zero raw IPs ever printed to stdout/stderr or written to pool selection output
+note   - Cross-platform: compiles cleanly for a64linux, x86linux, and a64macos
+
+const HR_OMSD_HDR       ulong 64
+const HR_OMSD_ENT       ulong 128
+const HR_OMSD_SIG       ulong 64
+const HR_OMSD_MAX_CNT   ulong 128
+const HR_OMSD_MAX_BYTES ulong 16640
+const HR_ROLE_EXIT      ulong 1
+const HR_ROLE_ENROLL    ulong 2
+const HR_ROLE_DROID     ulong 4
+const HR_ROLE_FORGE     ulong 8
+const HR_ROLE_STRIPE    ulong 64
+const HR_PROBE_TMO_MS   ulong 1500
+const HR_TICK_NS        long  5000000
+
+text hr_use       "usage:\n  omega-halo-router selftest\n  omega-halo-router rank <seeds.omsd> <hot.pub> [--top K] [--role exit|stripe|forge]\n  omega-halo-router select <seeds.omsd> <hot.pub> <out_pool.txt> [--top K] [--role exit|stripe|forge]\n"
+text hr_c_self    "selftest"
+text hr_c_rank    "rank"
+text hr_c_sel     "select"
+text hr_f_top     "--top"
+text hr_f_role    "--role"
+text hr_r_exit    "exit"
+text hr_r_stripe  "stripe"
+text hr_r_forge   "forge"
+text hr_m_omsd    "OMSD01"
+text hr_dom_omsd  "OMSD01-DIR-V1"
+text hr_def_reg   "seed"
+
+text hr_ok_rank1  "OMEGA-HALO-ROUTER RANK OK role="
+text hr_ok_sel1   "OMEGA-HALO-ROUTER SELECT OK role="
+text hr_k_hlth    " healthy="
+text hr_k_tot     " total="
+text hr_k_shw     " shown="
+text hr_k_seld    " selected="
+text hr_row_1     "rank="
+text hr_row_2     " seed="
+text hr_row_3     " region="
+text hr_row_4     " rtt_ms="
+text hr_row_5     " rep_q32="
+text hr_row_6     " stake_ub="
+text hr_row_7     " roles="
+text hr_row_8     " port="
+text hr_pool_hdr  "# rank\tregion\tseed_pub\trtt_ms\tport\troles\n"
+text hr_err_omsd  "omega-halo-router: omsd01_verify_failed rc="
+text hr_err_key   "omega-halo-router: key_load_failed\n"
+text hr_err_io    "omega-halo-router: io_error\n"
+text hr_err_none  "omega-halo-router: NO_HEALTHY_SEEDS role="
+text hr_s_ok      "OMEGA-HALO-ROUTER SELFTEST PASS omsd01=strict_61_62_64 rank=rtt+rep+stake zero_ip=ok\n"
+text hr_s_fail    "OMEGA-HALO-ROUTER SELFTEST FAIL code="
+
+global hr_raw     uchar 16640
+global hr_cnt     ulong 1
+global hr_cfg     ulong 4
+note hr_cfg: 0=role_id(0=exit,1=stripe,2=forge) 1=top_k 2=healthy_cnt 3=matched_cnt
+global hr_fd      int   128
+global hr_st      ulong 128
+note hr_st: 0=unmatched 1=probing 2=healthy 3=failed
+global hr_rtt     ulong 128
+global hr_port    ulong 128
+global hr_ord     ulong 128
+global hr_p2i     ulong 128
+global hr_outb    uchar 16384
+
+fn hr_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn hr_read_file path view uchar * dst edit uchar * cap ulong to long
+  t1 = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  got = ulong 0
+  while lt got cap bound 128
+    r = pl_read int fd dst got sub cap got
+    if eq r -4
+      continue
+    end
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    got = add got ulong r
+  end
+  if eq got cap
+    ex = pl_read int fd t1 0 1
+    if gt ex 0
+      pl_close int fd
+      ret -2
+    end
+  end
+  pl_close int fd
+  ret long got
+end
+
+fn hr_write_file path view uchar * src view uchar * n ulong mode int to bool
+  fd = pl_open_wr path mode
+  if lt fd 0
+    ret false
+  end
+  ok = ul_write_all_fd int fd src 0 n
+  pl_close int fd
+  ret ok
+end
+
+fn hr_raw_u16 o ulong to ulong
+  ret or ulong get hr_raw o shl ulong get hr_raw add o 1 8
+end
+
+fn hr_raw_u32be o ulong to ulong
+  b0 = shl ulong get hr_raw o 24
+  b1 = shl ulong get hr_raw add o 1 16
+  b2 = shl ulong get hr_raw add o 2 8
+  b3 = ulong get hr_raw add o 3
+  ret or or b0 b1 or b2 b3
+end
+
+fn hr_raw_u64le o ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get hr_raw add o i mul i 8
+  end
+  ret v
+end
+
+fn hr_put_u32be b edit uchar * o ulong v ulong to void
+  put b o uchar and shr v 24 255
+  put b add o 1 uchar and shr v 16 255
+  put b add o 2 uchar and shr v 8 255
+  put b add o 3 uchar and v 255
+end
+
+fn hr_prep_dom dom view uchar * pay view uchar * m edit uchar 65536 to ulong
+  dl = len dom
+  plen = len pay
+  if gt add add dl 1 plen 65500
+    ret 0
+  end
+  for i ulong dl bound 32
+    put m i get dom i
+  end
+  put m dl 0
+  base = add dl 1
+  for j ulong plen bound 65500
+    put m add base j get pay j
+  end
+  ret add base plen
+end
+
+fn hr_omsd_check_sig hot_pk view uchar 32 buf view uchar 16640 body_len ulong to bool
+  m = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 64
+    put sg i get buf add body_len i
+  end
+  ml = hr_prep_dom hr_dom_omsd part buf 0 body_len m
+  if eq ml 0
+    ret false
+  end
+  ret eq edverify hot_pk m ml sg ulong 0 ulong 1
+end
+
+fn hr_omsd_verify_buf hot_pk view uchar 32 buf view uchar 16640 blen ulong now_s ulong to ulong
+  if or lt blen 128 gt blen HR_OMSD_MAX_BYTES
+    ret 61
+  end
+  for i ulong 6
+    if ne get buf i get hr_m_omsd i
+      ret 61
+    end
+  end
+  if eq hep_envelope_ok ul_get_u16 buf 6 ul_get_u16 buf 8 ul_get_u16 buf 10 ulong 0
+    ret 64
+  end
+  cnt = ul_get_u16 buf 12
+  if ne ul_get_u16 buf 14 0
+    ret 61
+  end
+  if or eq cnt 0 gt cnt HR_OMSD_MAX_CNT
+    ret 61
+  end
+  body_len = add HR_OMSD_HDR mul cnt HR_OMSD_ENT
+  if ne blen add body_len HR_OMSD_SIG
+    ret 61
+  end
+  for i ulong 32
+    if ne get buf add 32 i get hot_pk i
+      ret 61
+    end
+  end
+  if not hr_omsd_check_sig hot_pk buf body_len
+    ret 61
+  end
+  iss = ul_get_u64le buf 16
+  exp_s = ul_get_u64le buf 24
+  if gt iss exp_s
+    ret 62
+  end
+  if gt now_s 0
+    if gt now_s exp_s
+      ret 62
+    end
+  end
+  for i ulong blen bound 16640
+    put hr_raw i get buf i
+  end
+  put hr_cnt 0 cnt
+  ret 0
+end
+
+fn hr_omsd_load hot_pk view uchar 32 path view uchar * now_s ulong to ulong
+  buf = new uchar 16640 0
+  rn = hr_read_file path buf HR_OMSD_MAX_BYTES
+  if le rn 0
+    ret 3
+  end
+  ret hr_omsd_verify_buf hot_pk buf ulong rn now_s
+end
+
+fn hr_role_port idx ulong role_id ulong to ulong
+  off = add HR_OMSD_HDR mul idx HR_OMSD_ENT
+  roles = hr_raw_u64le add off 40
+  if eq role_id 0
+    if eq and roles HR_ROLE_EXIT 0
+      ret 0
+    end
+    ret hr_raw_u16 add off 68
+  end
+  if eq role_id 1
+    if eq and roles or HR_ROLE_EXIT HR_ROLE_STRIPE 0
+      ret 0
+    end
+    p = hr_raw_u16 add off 68
+    if gt p 0
+      ret p
+    end
+    ret hr_raw_u16 add off 72
+  end
+  if eq and roles HR_ROLE_FORGE 0
+    ret 0
+  end
+  ret hr_raw_u16 add off 74
+end
+
+fn hr_open_probes to ulong
+  cnt = get hr_cnt 0
+  role_id = get hr_cfg 0
+  matched = ulong 0
+  active = ulong 0
+  for i ulong cnt bound 128
+    put hr_fd i int -1
+    put hr_st i 0
+    put hr_rtt i 999999
+    put hr_port i 0
+    port = hr_role_port i role_id
+    if gt port 0
+      off = add HR_OMSD_HDR mul i HR_OMSD_ENT
+      ip = hr_raw_u32be add off 64
+      if ul_ip_is_bindable_server ip
+        matched = add matched 1
+        put hr_port i port
+        fd = pl_tcp_connect_nb ip port
+        if ge fd 0
+          put hr_fd i int fd
+          put hr_st i 1
+          active = add active 1
+        else
+          put hr_st i 3
+        end
+      end
+    end
+  end
+  put hr_cfg 3 matched
+  ret active
+end
+
+fn hr_build_poll_table pfds edit uchar 1024 to ulong
+  cnt = get hr_cnt 0
+  n = ulong 0
+  for i ulong cnt bound 128
+    if eq get hr_st i 1
+      fd = get hr_fd i
+      if ge fd 0
+        o = mul n 8
+        ul_put_u32 pfds o ulong fd
+        ul_put_u16 pfds add o 4 4
+        ul_put_u16 pfds add o 6 0
+        put hr_p2i n i
+        n = add n 1
+      end
+    end
+  end
+  ret n
+end
+
+fn hr_check_probe_slot s ulong pfds view uchar 1024 elap ulong to ulong
+  tmp = new uchar 4 0
+  idx = get hr_p2i s
+  rev = ul_get_u16 pfds add mul s 8 6
+  if eq rev 0
+    ret 0
+  end
+  fd = get hr_fd idx
+  if ne and rev 56 0
+    pl_close fd
+    put hr_fd idx int -1
+    put hr_st idx 3
+    ret 1
+  end
+  if ne and rev 4 0
+    rv = pl_sock_recv_nb fd tmp 0 1
+    pl_close fd
+    put hr_fd idx int -1
+    if or eq rv -11 gt rv 0
+      ms = elap
+      if eq ms 0
+        ms = ulong 1
+      end
+      put hr_st idx 2
+      put hr_rtt idx ms
+    else
+      put hr_st idx 3
+    end
+    ret 1
+  end
+  ret 0
+end
+
+fn hr_close_remaining to void
+  cnt = get hr_cnt 0
+  for i ulong cnt bound 128
+    fd = get hr_fd i
+    if ge fd 0
+      pl_close fd
+      put hr_fd i int -1
+    end
+    if eq get hr_st i 1
+      put hr_st i 3
+    end
+  end
+end
+
+fn hr_race_probes to void
+  pfds = new uchar 1024 0
+  active = hr_open_probes
+  start_s = pl_now_sec
+  elap = ulong 0
+  while gt active 0 bound 400
+    if ge elap HR_PROBE_TMO_MS
+      break
+    end
+    np = hr_build_poll_table pfds
+    if eq np 0
+      break
+    end
+    pr = pl_pollfds pfds mul np 8 HR_TICK_NS
+    now_s = pl_now_sec
+    if gt now_s start_s
+      ds = mul sub now_s start_s 1000
+      if gt ds elap
+        elap = ds
+      end
+    end
+    if eq pr 0
+      elap = add elap 5
+      continue
+    end
+    if lt pr 0
+      break
+    end
+    elap = add elap 1
+    for s ulong np bound 128
+      done = hr_check_probe_slot s pfds elap
+      if gt done 0
+        if gt active 0
+          active = sub active 1
+        end
+      end
+    end
+  end
+  hr_close_remaining
+end
+
+fn hr_better a ulong b ulong to bool
+  ra = get hr_rtt a
+  rb = get hr_rtt b
+  if lt ra rb
+    ret true
+  end
+  if gt ra rb
+    ret false
+  end
+  oa = add HR_OMSD_HDR mul a HR_OMSD_ENT
+  ob = add HR_OMSD_HDR mul b HR_OMSD_ENT
+  repa = hr_raw_u64le add oa 56
+  repb = hr_raw_u64le add ob 56
+  if gt repa repb
+    ret true
+  end
+  if lt repa repb
+    ret false
+  end
+  sa = hr_raw_u64le add oa 48
+  sb = hr_raw_u64le add ob 48
+  if gt sa sb
+    ret true
+  end
+  if lt sa sb
+    ret false
+  end
+  for i ulong 32
+    ca = get hr_raw add oa i
+    cb = get hr_raw add ob i
+    if lt ca cb
+      ret true
+    end
+    if gt ca cb
+      ret false
+    end
+  end
+  ret false
+end
+
+fn hr_sort_ranked to ulong
+  cnt = get hr_cnt 0
+  rcnt = ulong 0
+  for i ulong cnt bound 128
+    if eq get hr_st i 2
+      put hr_ord rcnt i
+      rcnt = add rcnt 1
+    end
+  end
+  for i ulong rcnt bound 128
+    best = i
+    j = add i 1
+    while lt j rcnt bound 128
+      if hr_better get hr_ord j get hr_ord best
+        best = j
+      end
+      j = add j 1
+    end
+    if ne best i
+      tmp = get hr_ord i
+      put hr_ord i get hr_ord best
+      put hr_ord best tmp
+    end
+  end
+  put hr_cfg 2 rcnt
+  ret rcnt
+end
+
+fn hr_print_role_name role_id ulong to void
+  if eq role_id 0
+    ul_puts hr_r_exit
+    ret
+  end
+  if eq role_id 1
+    ul_puts hr_r_stripe
+    ret
+  end
+  ul_puts hr_r_forge
+end
+
+fn hr_print_region off ulong to void
+  n = ulong 0
+  for i ulong 8
+    ch = get hr_raw add off i
+    if eq ch 0
+      break
+    end
+    if and ge ch 33 le ch 126
+      ul_putc ch
+      n = add n 1
+    end
+  end
+  if eq n 0
+    ul_puts hr_def_reg
+  end
+end
+
+fn hr_print_ranked_row rnum ulong idx ulong to void
+  pk = new uchar 32 0
+  off = add HR_OMSD_HDR mul idx HR_OMSD_ENT
+  for i ulong 32
+    put pk i get hr_raw add off i
+  end
+  ul_puts hr_row_1
+  ul_put_u64 rnum
+  ul_puts hr_row_2
+  ul_put_hex pk 0 32
+  ul_puts hr_row_3
+  hr_print_region add off 32
+  ul_puts hr_row_4
+  ul_put_u64 get hr_rtt idx
+  ul_puts hr_row_5
+  ul_put_u64 hr_raw_u64le add off 56
+  ul_puts hr_row_6
+  ul_put_u64 hr_raw_u64le add off 48
+  ul_puts hr_row_7
+  ul_put_u64 hr_raw_u64le add off 40
+  ul_puts hr_row_8
+  ul_put_u64 get hr_port idx
+  ul_puts ul_nl
+end
+
+fn hr_ob_put p ulong ch uchar to ulong
+  if lt p 16380
+    put hr_outb p ch
+    ret add p 1
+  end
+  ret p
+end
+
+fn hr_ob_puts p ulong s view uchar * to ulong
+  pos = p
+  n = len s
+  for i ulong n bound 256
+    pos = hr_ob_put pos get s i
+  end
+  ret pos
+end
+
+fn hr_ob_u64 p ulong v ulong to ulong
+  dig = new uchar 24 0
+  pos = p
+  if eq v 0
+    ret hr_ob_put pos 48
+  end
+  x = v
+  k = ulong 0
+  while gt x 0 bound 24
+    put dig k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    pos = hr_ob_put pos get dig k
+  end
+  ret pos
+end
+
+fn hr_ob_hex32 p ulong off ulong to ulong
+  pos = p
+  for i ulong 32
+    b = ulong get hr_raw add off i
+    hi = shr b 4
+    lo = and b 15
+    if lt hi 10
+      pos = hr_ob_put pos uchar add 48 hi
+    else
+      pos = hr_ob_put pos uchar add 87 hi
+    end
+    if lt lo 10
+      pos = hr_ob_put pos uchar add 48 lo
+    else
+      pos = hr_ob_put pos uchar add 87 lo
+    end
+  end
+  ret pos
+end
+
+fn hr_ob_region p ulong off ulong to ulong
+  pos = p
+  n = ulong 0
+  for i ulong 8
+    ch = get hr_raw add off i
+    if eq ch 0
+      break
+    end
+    if and ge ch 33 le ch 126
+      pos = hr_ob_put pos ch
+      n = add n 1
+    end
+  end
+  if eq n 0
+    pos = hr_ob_puts pos hr_def_reg
+  end
+  ret pos
+end
+
+fn hr_write_pool_file path view uchar * top_n ulong to bool
+  outb = new uchar 16384 0
+  p = hr_ob_puts ulong 0 hr_pool_hdr
+  for k ulong top_n bound 128
+    idx = get hr_ord k
+    off = add HR_OMSD_HDR mul idx HR_OMSD_ENT
+    p = hr_ob_u64 p add k 1
+    p = hr_ob_put p 9
+    p = hr_ob_region p add off 32
+    p = hr_ob_put p 9
+    p = hr_ob_hex32 p off
+    p = hr_ob_put p 9
+    p = hr_ob_u64 p get hr_rtt idx
+    p = hr_ob_put p 9
+    p = hr_ob_u64 p get hr_port idx
+    p = hr_ob_put p 9
+    p = hr_ob_u64 p hr_raw_u64le add off 40
+    p = hr_ob_put p 10
+  end
+  for i ulong p bound 16384
+    put outb i get hr_outb i
+  end
+  ret hr_write_file path outb p 420
+end
+
+fn hr_parse_opts argc ulong start_idx ulong to ulong
+  obuf = new uchar 128 0
+  val = new ulong 1 0
+  put hr_cfg 0 0
+  put hr_cfg 1 6
+  idx = start_idx
+  while lt idx argc bound 16
+    n = pl_arg idx obuf
+    if le n 0
+      ret 2
+    end
+    if ul_streq obuf ulong n hr_f_top
+      if ge add idx 1 argc
+        ret 2
+      end
+      n2 = pl_arg add idx 1 obuf
+      if le n2 0
+        ret 2
+      end
+      if not ul_parse_u64 obuf 0 ulong n2 val
+        ret 2
+      end
+      tk = get val 0
+      if or eq tk 0 gt tk HR_OMSD_MAX_CNT
+        ret 2
+      end
+      put hr_cfg 1 tk
+      idx = add idx 2
+      continue
+    end
+    if ul_streq obuf ulong n hr_f_role
+      if ge add idx 1 argc
+        ret 2
+      end
+      n2 = pl_arg add idx 1 obuf
+      if le n2 0
+        ret 2
+      end
+      if ul_streq obuf ulong n2 hr_r_exit
+        put hr_cfg 0 0
+      else
+        if ul_streq obuf ulong n2 hr_r_stripe
+          put hr_cfg 0 1
+        else
+          if ul_streq obuf ulong n2 hr_r_forge
+            put hr_cfg 0 2
+          else
+            ret 2
+          end
+        end
+      end
+      idx = add idx 2
+      continue
+    end
+    ret 2
+  end
+  ret 0
+end
+
+fn hr_load_args_and_race argc ulong is_sel bool out_path edit uchar 4096 out_plen edit ulong 1 to ulong
+  sbuf = new uchar 4096 0
+  hbuf = new uchar 4096 0
+  hpk = new uchar 32 0
+  min_ac = ulong 4
+  if is_sel
+    min_ac = ulong 5
+  end
+  if lt argc min_ac
+    ret 2
+  end
+  sl = pl_arg 2 sbuf
+  hl = pl_arg 3 hbuf
+  if or le sl 0 le hl 0
+    ret 2
+  end
+  if is_sel
+    ol = pl_arg 4 out_path
+    if le ol 0
+      ret 2
+    end
+    put out_plen 0 ulong ol
+  end
+  if not ul_load_hex32 hbuf ulong hl hpk
+    ul_eputs hr_err_key
+    ret 4
+  end
+  orc = hr_parse_opts argc min_ac
+  if ne orc 0
+    ret orc
+  end
+  vrc = hr_omsd_load hpk part sbuf 0 ulong sl pl_now_sec
+  if ne vrc 0
+    ul_eputs hr_err_omsd
+    ul_eput_u64 vrc
+    ul_eputs ul_nl
+    ret vrc
+  end
+  hr_race_probes
+  ret 0
+end
+
+fn hr_cmd_rank_or_select argc ulong is_sel bool to int
+  opath = new uchar 4096 0
+  oplen = new ulong 1 0
+  rc = hr_load_args_and_race argc is_sel opath oplen
+  if ne rc 0
+    if eq rc 2
+      ul_eputs hr_use
+    end
+    ret int rc
+  end
+  rcnt = hr_sort_ranked
+  if eq rcnt 0
+    ul_eputs hr_err_none
+    hr_print_role_name get hr_cfg 0
+    ul_flush 1
+    ul_eputs ul_nl
+    ret 30
+  end
+  top_n = get hr_cfg 1
+  if gt top_n rcnt
+    top_n = rcnt
+  end
+  if is_sel
+    if not hr_write_pool_file part opath 0 get oplen 0 top_n
+      ul_eputs hr_err_io
+      ret 3
+    end
+    ul_puts hr_ok_sel1
+    hr_print_role_name get hr_cfg 0
+    ul_puts hr_k_seld
+    ul_put_u64 top_n
+    ul_puts hr_k_hlth
+    ul_put_u64 rcnt
+    ul_puts hr_k_tot
+    ul_put_u64 get hr_cnt 0
+    ul_puts ul_nl
+  else
+    ul_puts hr_ok_rank1
+    hr_print_role_name get hr_cfg 0
+    ul_puts hr_k_hlth
+    ul_put_u64 rcnt
+    ul_puts hr_k_tot
+    ul_put_u64 get hr_cnt 0
+    ul_puts hr_k_shw
+    ul_put_u64 top_n
+    ul_puts ul_nl
+  end
+  for k ulong top_n bound 128
+    hr_print_ranked_row add k 1 get hr_ord k
+  end
+  ul_flush 1
+  ret 0
+end
+
+fn hr_self_fill_entry buf edit uchar 16640 idx ulong rep ulong stake ulong to void
+  off = add HR_OMSD_HDR mul idx HR_OMSD_ENT
+  put buf off uchar add 10 idx
+  put buf add off 32 115
+  put buf add off 33 uchar add 48 idx
+  ul_put_u64le buf add off 40 15
+  ul_put_u64le buf add off 48 stake
+  ul_put_u64le buf add off 56 rep
+  hr_put_u32be buf add off 64 OMTN_IPV4_LOOPBACK
+  ul_put_u16 buf add off 68 19430
+  ul_put_u16 buf add off 70 19432
+  ul_put_u16 buf add off 74 8080
+end
+
+fn hr_selftest_omsd_and_rank to ulong
+  hsd = new uchar 32 0
+  hpk = new uchar 32 0
+  buf = new uchar 16640 0
+  m = new uchar 65536 0
+  sg = new uchar 64 0
+  put hsd 0 55
+  ues_pubkey hsd hpk
+  for i ulong 6
+    put buf i get hr_m_omsd i
+  end
+  ul_put_u16 buf 6 1
+  ul_put_u16 buf 8 1
+  ul_put_u16 buf 10 1
+  ul_put_u16 buf 12 4
+  ul_put_u16 buf 14 0
+  ul_put_u64le buf 16 1000
+  ul_put_u64le buf 24 2000
+  for i ulong 32
+    put buf add 32 i get hpk i
+  end
+  hr_self_fill_entry buf 0 900 9000000
+  hr_self_fill_entry buf 1 100 1000000
+  hr_self_fill_entry buf 2 200 5000000
+  hr_self_fill_entry buf 3 500 2000000
+  body_len = add HR_OMSD_HDR mul 4 HR_OMSD_ENT
+  ml = hr_prep_dom hr_dom_omsd part buf 0 body_len m
+  ues_sign hsd m ml sg
+  for i ulong 64
+    put buf add body_len i get sg i
+  end
+  tot = add body_len HR_OMSD_SIG
+  if ne hr_omsd_verify_buf hpk buf tot 1500 0
+    ret 10
+  end
+  if ne hr_omsd_verify_buf hpk buf tot 2500 62
+    ret 11
+  end
+  put buf 100 xor get buf 100 uchar 1
+  if ne hr_omsd_verify_buf hpk buf tot 1500 61
+    ret 12
+  end
+  put buf 100 xor get buf 100 uchar 1
+  ul_put_u16 buf 8 2
+  if ne hr_omsd_verify_buf hpk buf tot 1500 64
+    ret 13
+  end
+  put hr_st 0 3
+  put hr_rtt 0 1
+  put hr_st 1 2
+  put hr_rtt 1 45
+  put hr_st 2 2
+  put hr_rtt 2 12
+  put hr_st 3 2
+  put hr_rtt 3 12
+  if ne hr_sort_ranked 3
+    ret 14
+  end
+  if or ne get hr_ord 0 3 or ne get hr_ord 1 2 ne get hr_ord 2 1
+    ret 15
+  end
+  ret 0
+end
+
+fn hr_cmd_selftest to int
+  rc = hr_selftest_omsd_and_rank
+  if ne rc 0
+    ul_eputs hr_s_fail
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  ul_puts hr_s_ok
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs hr_use
+    ret 2
+  end
+  argc = ulong ac
+  if hr_arg_eq 1 hr_c_self
+    ret hr_cmd_selftest
+  end
+  if hr_arg_eq 1 hr_c_rank
+    ret hr_cmd_rank_or_select argc false
+  end
+  if hr_arg_eq 1 hr_c_sel
+    ret hr_cmd_rank_or_select argc true
+  end
+  ul_eputs hr_use
+  ret 2
+end

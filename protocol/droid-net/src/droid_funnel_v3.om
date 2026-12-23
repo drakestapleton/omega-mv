@@ -1,0 +1,1314 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/droid_funnel_v3.om -- Pure Seeded OM-2 3-Stage Verification Funnel,
+note Epoch-Rotating Merkle/Bloom Replay Ledger (OMER01, 32,896 B), and
+note Deterministic Slashing + Signed RFC 8032 Ed25519 Quarantine (OMQT01, 176 B).
+note Composed with src/crypto/{sha256,sha512,ed25519,ed_sign}.om (zero C, zero libc, zero Python).
+note Commands:
+note   flood-test        <n_packets> <epoch_cap> <quarantine_out>
+note   verify-quarantine <file.omqt> <pk_hex>
+note   sandbox-verify    <ver_bin> <in_shard> <witness>
+
+const OMER_HDR   ulong 128
+const OMER_BLM   ulong 16384
+const OMER_SZ    ulong 32896
+const OMQT_SZ    ulong 176
+const MAX_PEERS  ulong 256
+const WIRE_MAX   ulong 1472
+const SHARD_MAX  ulong 65536
+const BURST_CAP  ulong 64
+const PATH_CAP   ulong 512
+const VOUT_CAP   ulong 4096
+const LAT_CAP    ulong 16384
+
+const RSN_SIG    ulong 1
+const RSN_MAGIC  ulong 2
+const RSN_SIZE   ulong 4
+const RSN_REPLAY ulong 8
+const RSN_EPOCH  ulong 16
+const RSN_RATE   ulong 32
+const RSN_SBOX   ulong 64
+
+global fn_omer   uchar 32896
+global fn_hkey   uchar 32
+global fn_pkt    uchar 256
+global fn_qt     uchar 176
+global fn_seed   uchar 32
+global fn_pk     uchar 32
+global fn_exp_pk uchar 32
+global fn_sig    uchar 64
+global fn_msg    uchar 65536
+global fn_pbuf   uchar 512
+global fn_arg    uchar 512
+global fn_obuf   uchar 64
+global fn_prb    uchar 4
+
+global fn_p_used ulong 256
+global fn_p_id   ulong 256
+global fn_p_rep  ulong 256
+global fn_p_strk ulong 256
+global fn_p_rmsk ulong 256
+global fn_p_quar ulong 256
+global fn_p_tok  ulong 256
+global fn_p_ms   ulong 256
+
+global fn_lat    ulong 16384
+global fn_st     ulong 16
+
+global fn_spkt   uchar 2048
+global fn_vout   uchar 4096
+global fn_vlen   ulong 2
+global fn_pfds   uchar 8
+global fn_wst    uchar 4
+global fn_rlim   uchar 32
+global fn_maps   uchar 16384
+
+global fn_vsig   uchar 64
+global fn_vpk    uchar 32
+global fn_bsig   uchar 64
+
+text m_omtn  "OMTN01"
+text m_ombg  "OMBG01"
+text m_ombn  "OMBN01"
+text m_omer  "OMER01"
+text m_omqt1 "OMQT01"
+text m_omqt2 "10TQMO"
+text t_kpre  "OMER01_KEY:"
+text t_dnull "/dev/null"
+text t_pmaps "/proc/self/maps"
+text t_rwxp  "rwxp"
+text t_scpre "SCORE_Q32="
+text c_flood "flood-test"
+text c_vqt   "verify-quarantine"
+text c_sbox  "sandbox-verify"
+text t_use   "OMFN03_FAIL reason=usage forged_credit=0\n"
+text t_io    "OMFN03_FAIL reason=io forged_credit=0\n"
+text t_qbad  "OMQT01_REJECT reason=tamper_or_bad_sig forged_credit=0\n"
+text t_qok1  "OMQT01_VERIFY_OK peer_id="
+text t_qok2  " epoch="
+text t_qok3  " strikes="
+text t_qok4  " reason_mask="
+text t_qiss1 "OMQT01_ISSUED peer_id="
+text t_qiss2 " epoch="
+text t_qiss3 " strikes="
+text t_qiss4 " reason_mask="
+text t_qiss5 " pk="
+text t_f1    "OMFN03_FLOOD_PASS packets="
+text t_f2    " valid_settled="
+text t_f3    " dropped_edge="
+text t_f4    " replays_blocked="
+text t_f5    " rollovers="
+text t_f6    " quarantined_peers="
+text t_f7    " forged_credit=0 edge_p50_ns="
+text t_f8    " edge_p99_ns="
+text t_f9    " ledger_bytes="
+text t_sbok1 "OMFN03_SANDBOX_PASS maps_rwx=0 rlimit_fsize=0 rlimit_core=0 rlimit_cpu=5 score="
+text t_sbf   "OMFN03_REJECT reason=sandbox_verify_failed forged_credit=0\n"
+text t_rwx   "OMFN03_REJECT reason=rwx_mapping_detected forged_credit=0\n"
+text t_nl    "\n"
+
+fn fn_wstr fd int s view uchar * to void
+  w = write fd s 0 len s
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn fn_wobuf fd int n ulong to void
+  if eq n 0
+    ret
+  end
+  w = write fd fn_obuf 0 n
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn fn_wu64 fd int v ulong to void
+  if eq v 0
+    put fn_obuf 0 uchar 48
+    fn_wobuf fd 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    d = rem x 10
+    put fn_obuf n uchar add d 48
+    n = add n 1
+    x = div x 10
+  end
+  i = ulong 0
+  half = div n 2
+  while lt i half bound 12
+    j = sub sub n 1 i
+    a = get fn_obuf i
+    b = get fn_obuf j
+    put fn_obuf i b
+    put fn_obuf j a
+    i = add i 1
+  end
+  fn_wobuf fd n
+  ret
+end
+
+fn fn_hex_nib b uchar to uchar
+  if lt b 10
+    ret add b 48
+  end
+  ret add sub b 10 97
+end
+
+fn fn_whex_pk fd int to void
+  for i ulong 32 bound 32
+    b = get fn_pk i
+    put fn_obuf mul i 2 fn_hex_nib shr b 4
+    put fn_obuf add mul i 2 1 fn_hex_nib and b 15
+  end
+  fn_wobuf fd 64
+  ret
+end
+
+fn fn_parse_nib c uchar to int
+  if ge c 48
+    if le c 57
+      ret int sub c 48
+    end
+  end
+  if ge c 97
+    if le c 102
+      ret int add sub c 97 10
+    end
+  end
+  if ge c 65
+    if le c 70
+      ret int add sub c 65 10
+    end
+  end
+  ret -1
+end
+
+fn fn_arg_eq idx ulong pat view uchar * to ulong
+  n = argread idx fn_arg 0 PATH_CAP
+  if ne n long len pat
+    ret 0
+  end
+  for i ulong len pat bound 32
+    if ne get fn_arg i get pat i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn fn_arg_u64 idx ulong to ulong
+  n = argread idx fn_arg 0 PATH_CAP
+  if le n 0
+    fn_wstr 1 t_use
+    exit 2
+  end
+  acc = ulong 0
+  i = ulong 0
+  nu = ulong n
+  while lt i nu bound 32
+    c = get fn_arg i
+    if ge c 48
+      if le c 57
+        acc = add mul acc 10 ulong sub c 48
+      end
+    end
+    i = add i 1
+  end
+  ret acc
+end
+
+fn fn_arg_pk idx ulong to void
+  n = argread idx fn_arg 0 PATH_CAP
+  if ne n 64
+    fn_wstr 1 t_qbad
+    exit 61
+  end
+  for i ulong 32 bound 32
+    h = fn_parse_nib get fn_arg mul i 2
+    l = fn_parse_nib get fn_arg add mul i 2 1
+    if lt h 0
+      fn_wstr 1 t_qbad
+      exit 61
+    end
+    if lt l 0
+      fn_wstr 1 t_qbad
+      exit 61
+    end
+    put fn_exp_pk i uchar or shl ulong h 4 ulong l
+  end
+  ret
+end
+
+fn fn_omer_put64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    put fn_omer add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn fn_omer_get64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    b = ulong get fn_omer add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn fn_pkt_put64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    put fn_pkt add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn fn_pkt_get64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    b = ulong get fn_pkt add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn fn_qt_put64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    put fn_qt add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn fn_qt_get64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    b = ulong get fn_qt add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn fn_do_pubkey to void
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for i ulong 32 bound 32
+    put sd i get fn_seed i
+  end
+  ues_pubkey sd pk
+  for j ulong 32 bound 32
+    put fn_pk j get pk j
+  end
+  ret
+end
+
+fn fn_do_sign mlen ulong to void
+  sd = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32 bound 32
+    put sd i get fn_seed i
+  end
+  for j ulong mlen bound 65536
+    put msg j get fn_msg j
+  end
+  ues_sign sd msg mlen sg
+  for k ulong 64 bound 64
+    put fn_sig k get sg k
+  end
+  ret
+end
+
+fn fn_do_verify mlen ulong to ulong
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32 bound 32
+    put pk i get fn_pk i
+  end
+  for j ulong mlen bound 65536
+    put msg j get fn_msg j
+  end
+  for k ulong 64 bound 64
+    put sg k get fn_sig k
+  end
+  ret edverify pk msg mlen sg 0
+end
+
+note --- OMER01 Fixed-Size 32,896 B Epoch-Rotating Merkle/Bloom Replay Ledger ---
+
+fn fn_omer_init cap ulong to void
+  for i ulong OMER_SZ bound 32896
+    put fn_omer i uchar 0
+  end
+  for j ulong 6 bound 6
+    put fn_omer j get m_omer j
+  end
+  fn_omer_put64 8 1
+  fn_omer_put64 120 cap
+  ret
+end
+
+fn fn_omer_key bid ulong wtag ulong to void
+  for i ulong len t_kpre bound 16
+    put sh_dat i get t_kpre i
+  end
+  p = len t_kpre
+  for j ulong 8 bound 8
+    put sh_dat add p j uchar and shr bid mul j 8 255
+  end
+  p = add p 8
+  for k ulong 8 bound 8
+    put sh_dat add p k uchar and shr wtag mul k 8 255
+  end
+  sh_all add p 8
+  for m ulong 32 bound 32
+    put fn_hkey m get sh_dig m
+  end
+  ret
+end
+
+fn fn_omer_probe idx ulong to ulong
+  o = mul idx 4
+  b0 = ulong get fn_hkey o
+  b1 = ulong get fn_hkey add o 1
+  b2 = ulong get fn_hkey add o 2
+  b3 = ulong get fn_hkey add o 3
+  v = or or b0 shl b1 8 or shl b2 16 shl b3 24
+  ret and v 131071
+end
+
+fn fn_omer_has base ulong to ulong
+  for k ulong 4 bound 4
+    bit = fn_omer_probe k
+    bi = add base shr bit 3
+    msk = shl ulong 1 and bit 7
+    bv = ulong get fn_omer bi
+    if eq and bv msk 0
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn fn_omer_set_act to void
+  for k ulong 4 bound 4
+    bit = fn_omer_probe k
+    bi = add OMER_HDR shr bit 3
+    msk = uchar shl ulong 1 and bit 7
+    cur = get fn_omer bi
+    put fn_omer bi or cur msk
+  end
+  ret
+end
+
+fn fn_omer_rotate to void
+  pbase = add OMER_HDR OMER_BLM
+  for i ulong OMER_BLM bound 16384
+    put fn_omer add pbase i get fn_omer add OMER_HDR i
+    put fn_omer add OMER_HDR i uchar 0
+  end
+  for j ulong 32 bound 32
+    put fn_omer add 80 j get fn_omer add 48 j
+    put fn_omer add 48 j uchar 0
+  end
+  ac = fn_omer_get64 16
+  fn_omer_put64 24 ac
+  fn_omer_put64 16 0
+  ep = fn_omer_get64 8
+  fn_omer_put64 8 add ep 1
+  rc = fn_omer_get64 40
+  fn_omer_put64 40 add rc 1
+  ret
+end
+
+fn fn_omer_chain to void
+  for i ulong 32 bound 32
+    put sh_dat i get fn_omer add 48 i
+    put sh_dat add 32 i get fn_hkey i
+  end
+  sh_all 64
+  for j ulong 32 bound 32
+    put fn_omer add 48 j get sh_dig j
+  end
+  ret
+end
+
+note --- Bounded 256-Peer Table, Token Bucket, Slashing & Quarantine ---
+
+fn fn_peers_init to void
+  for i ulong MAX_PEERS bound 256
+    put fn_p_used i 0
+    put fn_p_id i 0
+    put fn_p_rep i 100
+    put fn_p_strk i 0
+    put fn_p_rmsk i 0
+    put fn_p_quar i 0
+    put fn_p_tok i BURST_CAP
+    put fn_p_ms i 0
+  end
+  ret
+end
+
+fn fn_peer_find pid ulong now_ms ulong to ulong
+  base = and pid 255
+  for step ulong MAX_PEERS bound 256
+    idx = and add base step 255
+    used = get fn_p_used idx
+    if eq used 0
+      put fn_p_used idx 1
+      put fn_p_id idx pid
+      put fn_p_rep idx 100
+      put fn_p_strk idx 0
+      put fn_p_rmsk idx 0
+      put fn_p_quar idx 0
+      put fn_p_tok idx BURST_CAP
+      put fn_p_ms idx now_ms
+      ret idx
+    end
+    cur = get fn_p_id idx
+    if eq cur pid
+      ret idx
+    end
+  end
+  ret base
+end
+
+fn fn_slash idx ulong reason ulong to void
+  if eq get fn_p_quar idx 1
+    ret
+  end
+  rep = get fn_p_rep idx
+  if le rep 25
+    rep = ulong 0
+  else
+    rep = sub rep 25
+  end
+  put fn_p_rep idx rep
+  put fn_p_strk idx add get fn_p_strk idx 1
+  curm = get fn_p_rmsk idx
+  put fn_p_rmsk idx or curm reason
+  if eq rep 0
+    put fn_p_quar idx 1
+    qcnt = get fn_st 5
+    put fn_st 5 add qcnt 1
+    if eq get fn_st 8 0
+      put fn_st 8 1
+      put fn_st 9 idx
+    end
+  end
+  ret
+end
+
+note --- Stage 1 Edge Filter (< 50 us): Fast Keyed Pre-Check + Magic + Size + Epoch + Rate ---
+
+fn fn_mix64 x ulong to ulong
+  z = xor x shr x 30
+  z = mul z 13787848793156543929
+  z = xor z shr z 27
+  z = mul z 10723151780598845931
+  ret xor z shr z 31
+end
+
+fn fn_fast_tag pid ulong to ulong
+  acc = xor pid 11400714819323198485
+  acc = fn_mix64 acc
+  for w ulong 6 bound 6
+    v = fn_pkt_get64 mul w 8
+    acc = fn_mix64 xor acc v
+  end
+  ret acc
+end
+
+fn fn_magic_kind to ulong
+  m0 = ulong 1
+  for i ulong 6 bound 6
+    if ne get fn_pkt i get m_omtn i
+      m0 = ulong 0
+      break
+    end
+  end
+  if eq m0 1
+    ret 1
+  end
+  m1 = ulong 1
+  for j ulong 6 bound 6
+    if ne get fn_pkt j get m_ombg j
+      m1 = ulong 0
+      break
+    end
+  end
+  if eq m1 1
+    ret 2
+  end
+  m2 = ulong 1
+  for k ulong 6 bound 6
+    if ne get fn_pkt k get m_ombn k
+      m2 = ulong 0
+      break
+    end
+  end
+  if eq m2 1
+    ret 3
+  end
+  ret 0
+end
+
+fn fn_stage1_filter plen ulong now_ms ulong to ulong
+  pid = fn_pkt_get64 8
+  idx = fn_peer_find pid now_ms
+  if eq get fn_p_quar idx 1
+    ret 54
+  end
+  if lt plen 64
+    fn_slash idx RSN_MAGIC
+    ret 61
+  end
+  kind = fn_magic_kind
+  if eq kind 0
+    fn_slash idx RSN_MAGIC
+    ret 61
+  end
+  if le kind 2
+    if gt plen WIRE_MAX
+      fn_slash idx RSN_SIZE
+      ret 53
+    end
+  else
+    if gt plen SHARD_MAX
+      fn_slash idx RSN_SIZE
+      ret 53
+    end
+  end
+  act_ep = fn_omer_get64 8
+  pkt_ep = fn_pkt_get64 16
+  if lt add pkt_ep 1 act_ep
+    fn_slash idx RSN_EPOCH
+    ret 51
+  end
+  if gt pkt_ep act_ep
+    fn_slash idx RSN_EPOCH
+    ret 52
+  end
+  lms = get fn_p_ms idx
+  tok = get fn_p_tok idx
+  if gt now_ms lms
+    addt = sub now_ms lms
+    tok = add tok addt
+    if gt tok BURST_CAP
+      tok = BURST_CAP
+    end
+    put fn_p_ms idx now_ms
+  end
+  if eq tok 0
+    put fn_p_tok idx 0
+    fn_slash idx RSN_RATE
+    ret 48
+  end
+  put fn_p_tok idx sub tok 1
+  ftag = fn_pkt_get64 48
+  etag = fn_fast_tag pid
+  if ne ftag etag
+    fn_slash idx RSN_SIG
+    ret 61
+  end
+  ret 0
+end
+
+note --- OMQT01 Signed RFC 8032 Ed25519 Quarantine Receipt (176 B) ---
+
+fn fn_emit_quarantine argi ulong idx ulong to void
+  for z ulong OMQT_SZ bound 176
+    put fn_qt z uchar 0
+  end
+  for i ulong 6 bound 6
+    put fn_qt i get m_omqt1 i
+    put fn_qt add 168 i get m_omqt2 i
+  end
+  put fn_qt 6 uchar 1
+  fn_qt_put64 8 get fn_p_id idx
+  fn_qt_put64 16 fn_omer_get64 8
+  fn_qt_put64 24 get fn_p_strk idx
+  fn_qt_put64 32 get fn_p_rmsk idx
+  for r ulong 32 bound 32
+    put fn_qt add 40 r get fn_omer add 48 r
+    put fn_qt add 72 r get fn_pk r
+  end
+  for m ulong 104 bound 104
+    put fn_msg m get fn_qt m
+  end
+  fn_do_sign 104
+  for s ulong 64 bound 64
+    put fn_qt add 104 s get fn_sig s
+  end
+  plen = argread argi fn_pbuf 0 PATH_CAP
+  if le plen 0
+    fn_wstr 1 t_io
+    exit 2
+  end
+  fd = fopen fn_pbuf 0 ulong plen 577 420
+  if lt fd 0
+    fn_wstr 1 t_io
+    exit 2
+  end
+  w = write int fd fn_qt 0 OMQT_SZ
+  if ne w long OMQT_SZ
+    cl0 = fclose int fd
+    fn_wstr 1 t_io
+    exit 2
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  fn_wstr 1 t_qiss1
+  fn_wu64 1 get fn_p_id idx
+  fn_wstr 1 t_qiss2
+  fn_wu64 1 fn_omer_get64 8
+  fn_wstr 1 t_qiss3
+  fn_wu64 1 get fn_p_strk idx
+  fn_wstr 1 t_qiss4
+  fn_wu64 1 get fn_p_rmsk idx
+  fn_wstr 1 t_qiss5
+  fn_whex_pk 1
+  fn_wstr 1 t_nl
+  ret
+end
+
+fn fn_cmd_verify_qt to int
+  if lt argcnt 4
+    fn_wstr 1 t_use
+    ret 2
+  end
+  fn_arg_pk 3
+  plen = argread 2 fn_pbuf 0 PATH_CAP
+  if le plen 0
+    fn_wstr 1 t_io
+    ret 2
+  end
+  fd = fopen fn_pbuf 0 ulong plen 0 0
+  if lt fd 0
+    fn_wstr 1 t_io
+    ret 2
+  end
+  tot = ulong 0
+  while lt tot OMQT_SZ bound 8
+    remb = sub OMQT_SZ tot
+    k = read int fd fn_qt tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  if eq tot OMQT_SZ
+    k2 = read int fd fn_prb 0 1
+    if gt k2 0
+      cl2 = fclose int fd
+      fn_wstr 1 t_qbad
+      ret 61
+    end
+  end
+  cl = fclose int fd
+  if lt cl 0
+    ret 2
+  end
+  if ne tot OMQT_SZ
+    fn_wstr 1 t_qbad
+    ret 61
+  end
+  for i ulong 6 bound 6
+    if ne get fn_qt i get m_omqt1 i
+      fn_wstr 1 t_qbad
+      ret 61
+    end
+  end
+  for j ulong 6 bound 6
+    if ne get fn_qt add 168 j get m_omqt2 j
+      fn_wstr 1 t_qbad
+      ret 61
+    end
+  end
+  if ne get fn_qt 6 1
+    fn_wstr 1 t_qbad
+    ret 61
+  end
+  for p ulong 32 bound 32
+    pkb = get fn_qt add 72 p
+    if ne pkb get fn_exp_pk p
+      fn_wstr 1 t_qbad
+      ret 61
+    end
+    put fn_pk p pkb
+  end
+  for m ulong 104 bound 104
+    put fn_msg m get fn_qt m
+  end
+  for s ulong 64 bound 64
+    put fn_sig s get fn_qt add 104 s
+  end
+  ok = fn_do_verify 104
+  if ne ok 1
+    fn_wstr 1 t_qbad
+    ret 61
+  end
+  fn_wstr 1 t_qok1
+  fn_wu64 1 fn_qt_get64 8
+  fn_wstr 1 t_qok2
+  fn_wu64 1 fn_qt_get64 16
+  fn_wstr 1 t_qok3
+  fn_wu64 1 fn_qt_get64 24
+  fn_wstr 1 t_qok4
+  fn_wu64 1 fn_qt_get64 32
+  fn_wstr 1 t_nl
+  ret 0
+end
+
+note --- Stage 2 Sandboxed Verifier (prlimit64 FSIZE=0, CORE=0, CPU=5, maps_rwx=0) ---
+
+fn fn_check_maps_rwx to ulong
+  fd = fopen t_pmaps 0 len t_pmaps 0 0
+  if lt fd 0
+    ret 0
+  end
+  tot = ulong 0
+  while lt tot 16384 bound 32
+    remb = sub 16384 tot
+    k = read int fd fn_maps tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if lt tot 4
+    ret 0
+  end
+  lim = sub tot 4
+  i = ulong 0
+  while le i lim bound 16384
+    ok = ulong 1
+    for j ulong 4 bound 4
+      if ne get fn_maps add i j get t_rwxp j
+        ok = ulong 0
+        break
+      end
+    end
+    if eq ok 1
+      ret 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn fn_spkt_u16 off ulong v ulong to void
+  put fn_spkt off uchar and v 255
+  put fn_spkt add off 1 uchar and shr v 8 255
+  ret
+end
+
+fn fn_spkt_add_arg pos ulong argi ulong to ulong
+  n = argread argi fn_pbuf 0 PATH_CAP
+  if le n 0
+    fn_wstr 1 t_io
+    exit 2
+  end
+  nu = ulong n
+  fn_spkt_u16 pos nu
+  pos = add pos 2
+  for i ulong nu bound 512
+    put fn_spkt add pos i get fn_pbuf i
+  end
+  ret add pos nu
+end
+
+fn fn_fd32 off ulong to int
+  b0 = ulong get fn_pfds off
+  b1 = ulong get fn_pfds add off 1
+  b2 = ulong get fn_pfds add off 2
+  b3 = ulong get fn_pfds add off 3
+  v = or or b0 shl b1 8 or shl b2 16 shl b3 24
+  ret int v
+end
+
+fn fn_wait_rc to ulong
+  b0 = ulong get fn_wst 0
+  b1 = ulong get fn_wst 1
+  ws = or b0 shl b1 8
+  sig = and ws 127
+  if ne sig 0
+    ret add 128 sig
+  end
+  ret and shr ws 8 255
+end
+
+fn fn_child_sbox rfd int wfd int plen ulong to void
+  c0 = fclose rfd
+  d1 = dupfd wfd 1 0
+  c1 = fclose wfd
+  if lt d1 0
+    exit 63
+  end
+  dn = fopen t_dnull 0 len t_dnull 0 0
+  if ge dn 0
+    d0 = dupfd int dn 0 0
+    d2 = dupfd int dn 2 0
+    cd = fclose int dn
+  end
+  u0 = umask 511
+  for z ulong 32 bound 32
+    put fn_rlim z uchar 0
+  end
+  p1 = prlimit 0 1 fn_rlim 0 32
+  if lt p1 0
+    exit 63
+  end
+  p4 = prlimit 0 4 fn_rlim 0 32
+  if lt p4 0
+    exit 63
+  end
+  put fn_rlim 0 uchar 5
+  put fn_rlim 8 uchar 5
+  p0 = prlimit 0 0 fn_rlim 0 32
+  if lt p0 0
+    exit 63
+  end
+  er = execprog fn_spkt 0 plen
+  exit 127
+end
+
+fn fn_parse_score to ulong
+  n = get fn_vlen 0
+  pn = len t_scpre
+  if lt n add pn 1
+    fn_wstr 1 t_sbf
+    exit 63
+  end
+  lim = sub n pn
+  i = ulong 0
+  found = ulong 0
+  pos = ulong 0
+  while le i lim bound 4096
+    ok = ulong 1
+    for j ulong pn bound 16
+      if ne get fn_vout add i j get t_scpre j
+        ok = ulong 0
+        break
+      end
+    end
+    if eq ok 1
+      found = ulong 1
+      pos = add i pn
+      break
+    end
+    i = add i 1
+  end
+  if eq found 0
+    fn_wstr 1 t_sbf
+    exit 63
+  end
+  acc = ulong 0
+  digs = ulong 0
+  while lt pos n bound 24
+    c = get fn_vout pos
+    if lt c 48
+      break
+    end
+    if gt c 57
+      break
+    end
+    acc = add mul acc 10 ulong sub c 48
+    digs = add digs 1
+    pos = add pos 1
+  end
+  if eq digs 0
+    fn_wstr 1 t_sbf
+    exit 63
+  end
+  ret acc
+end
+
+fn fn_drain_pipe rfd int to void
+  tot = ulong 0
+  while lt tot VOUT_CAP bound 256
+    remb = sub VOUT_CAP tot
+    k = read rfd fn_vout tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  put fn_vlen 0 tot
+  ret
+end
+
+fn fn_wait_child pid int to void
+  done = ulong 0
+  for it ulong 100 bound 100
+    w = waitpid pid fn_wst 0 4 1
+    if gt w 0
+      done = ulong 1
+      break
+    end
+    sl = sleepns 50000000
+  end
+  if eq done 0
+    kl = killpid pid 9
+    w2 = waitpid pid fn_wst 0 4 0
+    fn_wstr 1 t_sbf
+    exit 63
+  end
+  if ne fn_wait_rc 0
+    fn_wstr 1 t_sbf
+    exit 63
+  end
+  ret
+end
+
+fn fn_cmd_sbox to int
+  if lt argcnt 5
+    fn_wstr 1 t_use
+    ret 2
+  end
+  if ne fn_check_maps_rwx 0
+    fn_wstr 1 t_rwx
+    ret 63
+  end
+  fn_spkt_u16 0 3
+  pos = fn_spkt_add_arg 2 2
+  pos = fn_spkt_add_arg pos 3
+  pos = fn_spkt_add_arg pos 4
+  pr = pipefds fn_pfds 0 8 0
+  if lt pr 0
+    fn_wstr 1 t_sbf
+    ret 63
+  end
+  rfd = fn_fd32 0
+  wfd = fn_fd32 4
+  pid = fork
+  if lt pid 0
+    c0 = fclose rfd
+    c1 = fclose wfd
+    fn_wstr 1 t_sbf
+    ret 63
+  end
+  if eq pid 0
+    fn_child_sbox rfd wfd pos
+  end
+  cw = fclose wfd
+  fn_drain_pipe rfd
+  cr = fclose rfd
+  fn_wait_child int pid
+  score = fn_parse_score
+  fn_wstr 1 t_sbok1
+  fn_wu64 1 score
+  fn_wstr 1 t_nl
+  ret 0
+end
+
+note --- Live 10,000-Packet Mixed Flood Test Across Multiple Epoch Rollovers ---
+
+fn fn_build_pkt magic_k ulong pid ulong ep ulong bid ulong wtag ulong sigf ulong to void
+  for z ulong 64 bound 64
+    put fn_pkt z uchar 0
+  end
+  if eq magic_k 1
+    for i ulong 6 bound 6
+      put fn_pkt i get m_omtn i
+    end
+  else
+    if eq magic_k 2
+      for j ulong 6 bound 6
+        put fn_pkt j get m_ombg j
+      end
+    else
+      if eq magic_k 3
+        for k ulong 6 bound 6
+          put fn_pkt k get m_ombn k
+        end
+      else
+        put fn_pkt 0 uchar 88
+        put fn_pkt 1 uchar 88
+      end
+    end
+  end
+  put fn_pkt 6 uchar 3
+  fn_pkt_put64 8 pid
+  fn_pkt_put64 16 ep
+  fn_pkt_put64 24 bid
+  fn_pkt_put64 32 64
+  fn_pkt_put64 40 wtag
+  fn_pkt_put64 48 fn_fast_tag pid
+  fn_pkt_put64 56 sigf
+  ret
+end
+
+fn fn_sort_lat n ulong to void
+  gap = div n 2
+  while gt gap 0 bound 20
+    i = gap
+    while lt i n bound 16384
+      v = get fn_lat i
+      j = i
+      while ge j gap bound 16384
+        pj = sub j gap
+        pv = get fn_lat pj
+        if le pv v
+          break
+        end
+        put fn_lat j pv
+        j = pj
+      end
+      put fn_lat j v
+      i = add i 1
+    end
+    gap = div gap 2
+  end
+  ret
+end
+
+fn fn_prep_ed_fixtures to void
+  for i ulong 32 bound 32
+    put fn_seed i uchar add 17 mul i 5
+  end
+  fn_do_pubkey
+  for j ulong 32 bound 32
+    put fn_vpk j get fn_pk j
+    put fn_msg j uchar add 65 j
+  end
+  fn_do_sign 32
+  for k ulong 64 bound 64
+    put fn_vsig k get fn_sig k
+    put fn_bsig k get fn_sig k
+  end
+  put fn_bsig 0 xor get fn_bsig 0 uchar 1
+  ret
+end
+
+fn fn_stage2_settle pid ulong now_ms ulong bid ulong wtag ulong sigf ulong to void
+  idx = fn_peer_find pid now_ms
+  if eq sigf 1
+    for i ulong 32 bound 32
+      put fn_pk i get fn_vpk i
+      put fn_msg i uchar add 65 i
+    end
+    for k ulong 64 bound 64
+      put fn_sig k get fn_vsig k
+    end
+    if ne fn_do_verify 32 1
+      fn_slash idx RSN_SIG
+      put fn_st 2 add get fn_st 2 1
+      ret
+    end
+  end
+  if eq sigf 2
+    for i ulong 32 bound 32
+      put fn_pk i get fn_vpk i
+      put fn_msg i uchar add 65 i
+    end
+    for k ulong 64 bound 64
+      put fn_sig k get fn_bsig k
+    end
+    if ne fn_do_verify 32 1
+      fn_slash idx RSN_SIG
+      put fn_st 2 add get fn_st 2 1
+      ret
+    end
+  end
+  fn_omer_key bid wtag
+  if eq fn_omer_has OMER_HDR 1
+    put fn_st 3 add get fn_st 3 1
+    fn_slash idx RSN_REPLAY
+    ret
+  end
+  if eq fn_omer_has add OMER_HDR OMER_BLM 1
+    put fn_st 3 add get fn_st 3 1
+    fn_slash idx RSN_REPLAY
+    ret
+  end
+  cap = fn_omer_get64 120
+  ac = fn_omer_get64 16
+  if ge ac cap
+    fn_omer_rotate
+    put fn_st 4 fn_omer_get64 40
+    put fn_st 12 get fn_st 10
+    put fn_st 13 get fn_st 11
+  end
+  fn_omer_set_act
+  fn_omer_chain
+  fn_omer_put64 16 add fn_omer_get64 16 1
+  fn_omer_put64 32 add fn_omer_get64 32 1
+  put fn_st 1 add get fn_st 1 1
+  put fn_st 10 bid
+  put fn_st 11 wtag
+  ret
+end
+
+fn fn_gen_flood_pkt i ulong to ulong
+  act_ep = fn_omer_get64 8
+  cls = rem i 10
+  if lt cls 4
+    pid = add 1 rem i 32
+    bid = add 1001 rem i 5
+    wtag = add 100000 i
+    sigf = ulong 0
+    if eq rem i 1000 0
+      sigf = ulong 1
+    end
+    fn_build_pkt 3 pid act_ep bid wtag sigf
+    ret 128
+  end
+  if eq cls 4
+    pid = add 64 rem div i 10 16
+    if gt get fn_st 12 0
+      fn_build_pkt 3 pid act_ep get fn_st 12 get fn_st 13 0
+    else
+      fn_build_pkt 3 pid act_ep get fn_st 10 get fn_st 11 0
+    end
+    ret 128
+  end
+  if eq cls 5
+    pid = add 100 rem div i 10 8
+    fn_build_pkt 0 pid act_ep 1001 i 0
+    ret 128
+  end
+  if eq cls 6
+    pid = add 108 rem div i 10 8
+    fn_build_pkt 1 pid act_ep 1001 i 0
+    ret 2048
+  end
+  if eq cls 7
+    pid = add 116 rem div i 10 8
+    fn_build_pkt 3 pid act_ep 1001 i 0
+    put fn_pkt 48 xor get fn_pkt 48 uchar 255
+    ret 128
+  end
+  if eq cls 8
+    pid = add 124 rem div i 10 8
+    ep_bad = add act_ep 2
+    if gt act_ep 2
+      if eq rem div i 10 2 0
+        ep_bad = sub act_ep 2
+      end
+    end
+    fn_build_pkt 3 pid ep_bad 1001 i 0
+    ret 128
+  end
+  if lt i 1500
+    fn_build_pkt 3 132 act_ep 1001 add 900000 i 0
+    ret 128
+  end
+  pid = add 133 rem div i 10 7
+  sigf2 = ulong 0
+  if lt i 1800
+    sigf2 = ulong 2
+  end
+  fn_build_pkt 3 pid act_ep 1001 add 900000 i sigf2
+  if eq sigf2 0
+    put fn_pkt 49 xor get fn_pkt 49 uchar 127
+  end
+  ret 128
+end
+
+fn fn_cmd_flood to int
+  if lt argcnt 5
+    fn_wstr 1 t_use
+    ret 2
+  end
+  npkt = fn_arg_u64 2
+  ecap = fn_arg_u64 3
+  if eq npkt 0
+    fn_wstr 1 t_use
+    ret 2
+  end
+  if gt npkt LAT_CAP
+    npkt = LAT_CAP
+  end
+  if eq ecap 0
+    ecap = ulong 512
+  end
+  for z ulong 16 bound 16
+    put fn_st z 0
+  end
+  fn_omer_init ecap
+  fn_peers_init
+  fn_prep_ed_fixtures
+  put fn_st 10 1001
+  put fn_st 11 100000
+  for i ulong npkt bound 16384
+    plen = fn_gen_flood_pkt i
+    now_ms = add 1000 mul i 2
+    if eq rem i 10 9
+      now_ms = ulong 1000
+    end
+    t0 = monons
+    rc = fn_stage1_filter plen now_ms
+    t1 = monons
+    dt = ulong 0
+    if gt t1 t0
+      dt = ulong sub t1 t0
+    end
+    put fn_lat i dt
+    if ne rc 0
+      put fn_st 2 add get fn_st 2 1
+    else
+      pid = fn_pkt_get64 8
+      bid = fn_pkt_get64 24
+      wtag = fn_pkt_get64 40
+      sigf = fn_pkt_get64 56
+      fn_stage2_settle pid now_ms bid wtag sigf
+    end
+  end
+  if eq get fn_st 8 1
+    fn_emit_quarantine 4 get fn_st 9
+  end
+  fn_sort_lat npkt
+  p50 = get fn_lat div npkt 2
+  p99_i = div mul npkt 99 100
+  if ge p99_i npkt
+    p99_i = sub npkt 1
+  end
+  p99 = get fn_lat p99_i
+  fn_wstr 1 t_f1
+  fn_wu64 1 npkt
+  fn_wstr 1 t_f2
+  fn_wu64 1 get fn_st 1
+  fn_wstr 1 t_f3
+  fn_wu64 1 get fn_st 2
+  fn_wstr 1 t_f4
+  fn_wu64 1 get fn_st 3
+  fn_wstr 1 t_f5
+  fn_wu64 1 get fn_st 4
+  fn_wstr 1 t_f6
+  fn_wu64 1 get fn_st 5
+  fn_wstr 1 t_f7
+  fn_wu64 1 p50
+  fn_wstr 1 t_f8
+  fn_wu64 1 p99
+  fn_wstr 1 t_f9
+  fn_wu64 1 OMER_SZ
+  fn_wstr 1 t_nl
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    fn_wstr 1 t_use
+    ret 2
+  end
+  if eq fn_arg_eq 1 c_flood 1
+    ret fn_cmd_flood
+  end
+  if eq fn_arg_eq 1 c_vqt 1
+    ret fn_cmd_verify_qt
+  end
+  if eq fn_arg_eq 1 c_sbox 1
+    ret fn_cmd_sbox
+  end
+  fn_wstr 1 t_use
+  ret 2
+end

@@ -1,0 +1,1520 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omega_field.om -- Hardened v1.1 Pure Seeded OM-2 OMEGA-FIELD Codec, RLNC Fountain, Keyed MAC & Healer.
+note Zero C, zero libc, zero heap churn. Pinned to RUNG4_BASIS_HASH = 0x949e18774e11f38e (Slots 768..783).
+note For target x86linux (imac_pid1.om), change line 1 to: target x86linux
+note
+note v1.1 Audit Hardening (Bellare, Canetti & Krawczyk 1996 + Anti-Replay):
+note   - Separates random 5,745 MHz RF corruption healing from sender authentication via a 256-bit
+note     pre-shared sovereign fleet key K_fleet[0..3] (--key <path> in daemon mode; test vector in --selftest).
+note   - Domain-separated Keyed Sponge MAC ("OMFD_MAC" = 0x4f4d46445f4d4143) whitens both init and output
+note     tag limbs frame_seal[0..3], rejecting unkeyed or wrong-key active forgeries with GATE_AUTH_DROP (86).
+note   - Enforces a 64-generation per-sender sliding anti-replay bitmap (GATE_REPLAY_DROP = 87) while still
+note     allowing multi-row RLNC / burst splice within the active generation id!
+
+const RUNG4_BASIS_HASH      ulong 0x949e18774e11f38e
+const OMFD_MAC_DOMAIN       ulong 0x4f4d46445f4d4143
+const GL_P                  ulong 0xffffffff00000001
+const GL_EPS                ulong 0xffffffff
+const GL_M32                ulong 0xffffffff
+
+const OMFD_MAGIC            ulong 0x44464d4f
+const OMFD_MPDU_LEN         ulong 156
+const MAX_RLNC_K            ulong 16
+const MAX_HEAL_TRIALS       ulong 256
+
+const KIND_WORMHOLE_24B     ulong 1
+const KIND_ZEROBIT_16B      ulong 2
+const KIND_RANS_STRAND      ulong 3
+const KIND_REFINERY_HIT     ulong 4
+const KIND_OMKP_SHARD       ulong 5
+const KIND_TELEPATHY_L2     ulong 6
+
+const FLAG_SEALED_OMH08     ulong 1
+const FLAG_GATE64_TOKENS    ulong 2
+const FLAG_KEYED_MAC        ulong 4
+
+const SORT_SASS             ulong 1
+const SORT_A64              ulong 2
+const SLOT_MIN              ulong 768
+const SLOT_MAX              ulong 783
+
+const TOK_OMMA_SP           ulong 768
+const TOK_STG_SYS           ulong 769
+const TOK_SASS_EXT          ulong 770
+const TOK_A64_INC           ulong 771
+const TOK_A64_GL_PROLOG     ulong 772
+const TOK_A64_GL_ADD        ulong 773
+const TOK_A64_GL_SUB        ulong 774
+const TOK_A64_GL_MUL        ulong 775
+const TOK_A64_GL_SHL_RT     ulong 776
+const TOK_SASS_GL_IMAD      ulong 777
+const TOK_PROM_MUL9         ulong 778
+const TOK_PROM_MUL7     ulong 779
+const TOK_PROM_EPS32        ulong 780
+const TOK_PROM_AXBX         ulong 781
+const TOK_A64_MM3_FP        ulong 782
+const TOK_A64_FP8_S15       ulong 783
+
+const GATE_OK               ulong 0
+const GATE_MAGIC_DROP       ulong 61
+const GATE_BASIS_DROP       ulong 62
+const GATE_TOKEN_DROP       ulong 63
+const GATE_ARITY_DROP       ulong 64
+const GATE_SEAL_DROP        ulong 85
+const GATE_AUTH_DROP        ulong 86
+const GATE_REPLAY_DROP      ulong 87
+const GATE_NOISE_FLOOR      ulong 90
+const GATE_HEALED_OK        ulong 91
+
+note Rung-4 Motif Metadata Tables (768..783)
+global m_pop                uchar 1024
+global m_push               uchar 1024
+global m_sort               uchar 1024
+
+note 256-Bit Pre-Shared Sovereign Fleet Key K_fleet[4] + Attacker Key + 64-Gen Replay Window
+global fleet_key            ulong 4
+global active_tx_key        ulong 4
+global key_file_buf         uchar 64
+global replay_max_gen       ulong 1
+global replay_done_bmap     ulong 1
+
+note Canonical 28-byte L1.5 Header Template + Working MPDU Buffers
+global anchor_hdr           uchar 28
+global copy_a_mpdu          uchar 256
+global copy_b_mpdu          uchar 256
+global work_mpdu            uchar 256
+
+note Source & Reconstructed Generation Buffers (up to K=16 x 8 limbs = 128 limbs = 896 raw bytes)
+global src_raw              uchar 1024
+global out_raw              uchar 1024
+global src_limbs            ulong 128
+global out_limbs            ulong 128
+global row_limbs            ulong 8
+
+note Incremental Gauss-Jordan RLNC Decoder Workspace (K <= 16)
+global piv_used             uchar 16
+global ech_mat              ulong 256
+global ech_rhs              ulong 128
+global cur_coef             ulong 16
+global cur_rhs              ulong 8
+global dec_rank             ulong 1
+
+note Goldilocks Multiplication & Width-8 Poseidon2-OMH08 Sponge State
+global mul128_tmp           ulong 4
+global pos_state            ulong 8
+global pos_tmp              ulong 8
+global frame_tag            ulong 4
+
+note Telemetry Counters & Console I/O Buffers
+global stat_clean_ok        ulong 1
+global stat_healed_step1    ulong 1
+global stat_healed_splice   ulong 1
+global stat_healed_ball     ulong 1
+global stat_dropped         ulong 1
+global sock_addr            uchar 16
+global argb                 uchar 256
+global obuf                 uchar 1024
+global olen                 ulong 1
+
+text s_hdr      "OMEGA_FIELD_V1_1_KEYED_SELFTEST START\n"
+text s_pin      "  [1/6] rung4_pin_and_256b_kfleet_schedule PASS hash="
+text s_pack     "  [2/6] pack56_bijection_and_msb_witness PASS limbs=8\n"
+text s_step1    "  [3/6] step1_anchor_snap_and_keyed_mac PASS anchor_heals=32\n"
+text s_tier2    "  [4/6] tier2_wormhole24_single_bit_heal PASS healed="
+text s_tier2b   " x0="
+text s_tier1    "  [5/6] tier1_dual_frame_limb_splice PASS fused="
+text s_rlnc     "  [6/6] rlnc_k8_r4_fountain_and_auth_replay_ctrls PASS loss=4/12 neg_ctrls=7/7\n"
+text s_done     "OMEGA_FIELD_V1_1: PASS clean="
+text s_doneb    " healed="
+text s_donec    " dropped="
+text s_fail     "OMEGA_FIELD_V1_1: FAIL step="
+text s_rx_hdr   "OMEGA_FIELD_RX_SERVE keyed_mac=1 udp_port="
+text s_tx_ok    "OMEGA_FIELD_TX_BURST keyed_mac=1 sent_frames=4 port="
+text s_nl       "\n"
+
+text c_self     "--selftest"
+text c_rx       "rx-serve"
+text c_tx       "tx-burst"
+
+note ============================================================================
+note Console Output & Argument Helpers
+note ============================================================================
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 1024
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 128
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn ohex64 v ulong to void
+  oput 48
+  oput 120
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    r = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn fail_step step ulong to int
+  ostr s_fail
+  odec step
+  ostr s_nl
+  oflush
+  ret int step
+end
+
+fn arg_eq idx ulong s view uchar * to bool
+  n = argread idx argb 0 255
+  if lt n 0
+    ret false
+  end
+  if ne ulong n len s
+    ret false
+  end
+  for i ulong len s bound 64
+    if ne get argb i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn arg_u64 idx ulong to ulong
+  n = argread idx argb 0 63
+  if le n 0
+    ret 0
+  end
+  acc = ulong 0
+  for i ulong ulong n bound 20
+    c = ulong get argb i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    acc = add mul acc 10 sub c 48
+  end
+  ret acc
+end
+
+fn key_read_u64 k ulong to ulong
+  w = ulong 0
+  base = mul k 8
+  for b ulong 8 bound 8
+    bv = ulong get key_file_buf add base b
+    w = or w shl bv mul b 8
+  end
+  ret w
+end
+
+fn load_key_file arg_idx ulong to bool
+  n = argread arg_idx argb 0 255
+  if le n 0
+    ret false
+  end
+  fd = int fopen argb 0 ulong n 0 0
+  if lt fd 0
+    ret false
+  end
+  got = read fd key_file_buf 0 32
+  c = fclose fd
+  if lt got 32
+    ret false
+  end
+  for k ulong 4 bound 4
+    w = key_read_u64 k
+    put fleet_key k w
+    put active_tx_key k w
+  end
+  ret true
+end
+
+note ============================================================================
+note 1. Rung-4 Basis Pin, 256-Bit Fleet Key & Static Header Init
+note ============================================================================
+
+fn set_slot slot ulong pop_n uchar push_n uchar sort_id uchar to void
+  put m_pop slot pop_n
+  put m_push slot push_n
+  put m_sort slot sort_id
+end
+
+fn use_genuine_tx_key to void
+  for k ulong 4 bound 4
+    put active_tx_key k get fleet_key k
+  end
+end
+
+fn init_omega_field to void
+  for i ulong 1024 bound 1024
+    put m_pop i 0
+    put m_push i 0
+    put m_sort i 0
+  end
+  set_slot TOK_OMMA_SP       uchar 0 uchar 1 uchar SORT_SASS
+  set_slot TOK_STG_SYS       uchar 1 uchar 0 uchar SORT_SASS
+  set_slot TOK_SASS_EXT      uchar 0 uchar 0 uchar SORT_SASS
+  set_slot TOK_A64_INC       uchar 0 uchar 0 uchar SORT_A64
+  set_slot TOK_A64_GL_PROLOG uchar 0 uchar 2 uchar SORT_A64
+  set_slot TOK_A64_GL_ADD    uchar 2 uchar 1 uchar SORT_A64
+  set_slot TOK_A64_GL_SUB    uchar 2 uchar 1 uchar SORT_A64
+  set_slot TOK_A64_GL_MUL    uchar 2 uchar 1 uchar SORT_A64
+  set_slot TOK_A64_GL_SHL_RT uchar 1 uchar 0 uchar SORT_A64
+  set_slot TOK_SASS_GL_IMAD  uchar 1 uchar 1 uchar SORT_SASS
+  set_slot TOK_PROM_MUL9     uchar 1 uchar 1 uchar SORT_A64
+  set_slot TOK_PROM_MUL7     uchar 1 uchar 1 uchar SORT_A64
+  set_slot TOK_PROM_EPS32    uchar 1 uchar 1 uchar SORT_A64
+  set_slot TOK_PROM_AXBX     uchar 2 uchar 1 uchar SORT_A64
+  set_slot TOK_A64_MM3_FP    uchar 0 uchar 0 uchar SORT_A64
+  set_slot TOK_A64_FP8_S15   uchar 0 uchar 0 uchar SORT_A64
+
+  note Default selftest 256-bit K_fleet (overridden by <keyfile> in rx-serve / tx-burst)
+  put fleet_key 0 0x736f766572656967
+  put fleet_key 1 0x6e5f6f6d6567615f
+  put fleet_key 2 0x666c6565745f6b65
+  put fleet_key 3 0x795f76315f323536
+  use_genuine_tx_key
+  put replay_max_gen 0 0
+  put replay_done_bmap 0 0
+
+  put anchor_hdr 0 0xd0
+  put anchor_hdr 1 0x00
+  put anchor_hdr 2 0x00
+  put anchor_hdr 3 0x00
+  for k ulong 6 bound 6
+    put anchor_hdr add 4 k 0xff
+  end
+  put anchor_hdr 10 0x02
+  put anchor_hdr 11 0x4f
+  put anchor_hdr 12 0x4d
+  put anchor_hdr 13 0x47
+  put anchor_hdr 14 0x00
+  put anchor_hdr 15 0x01
+  put anchor_hdr 16 0x02
+  put anchor_hdr 17 0x4f
+  put anchor_hdr 18 0x4d
+  put anchor_hdr 19 0x47
+  put anchor_hdr 20 0x57
+  put anchor_hdr 21 0x31
+  put anchor_hdr 22 0x00
+  put anchor_hdr 23 0x00
+  put anchor_hdr 24 0x7f
+  put anchor_hdr 25 0x4f
+  put anchor_hdr 26 0x4d
+  put anchor_hdr 27 0x47
+end
+
+fn compute_rung4_basis_hash to ulong
+  h = ulong 14695981039346656037
+  pr = ulong 1099511628211
+  for k ulong 16 bound 16
+    s = add SLOT_MIN k
+    h = mul xor h s pr
+    h = mul xor h ulong get m_pop s pr
+    h = mul xor h ulong get m_push s pr
+    h = mul xor h ulong get m_sort s pr
+  end
+  ret h
+end
+
+note ============================================================================
+note 2. Exact Goldilocks F_p Arithmetic & Width-8 Poseidon2 Sponge
+note ============================================================================
+
+fn u64_mul_lo_hi a ulong b ulong to void
+  p00 = mul and a GL_M32 and b GL_M32
+  p01 = mul and a GL_M32 shr b 32
+  p10 = mul shr a 32 and b GL_M32
+  p11 = mul shr a 32 shr b 32
+  mid = add shr p00 32 add and p01 GL_M32 and p10 GL_M32
+  put mul128_tmp 0 or and p00 GL_M32 shl and mid GL_M32 32
+  put mul128_tmp 1 add p11 add shr p01 32 add shr p10 32 shr mid 32
+end
+
+fn gl_red x ulong to ulong
+  if ge x GL_P
+    ret sub x GL_P
+  end
+  ret x
+end
+
+fn gl_add a_in ulong b_in ulong to ulong
+  a = gl_red a_in
+  b = gl_red b_in
+  s = add a b
+  if lt s a
+    s = add s GL_EPS
+    if lt s GL_EPS
+      s = add s GL_EPS
+    end
+  end
+  ret gl_red s
+end
+
+fn gl_sub a_in ulong b_in ulong to ulong
+  a = gl_red a_in
+  b = gl_red b_in
+  if ge a b
+    ret sub a b
+  end
+  diff = sub b a
+  ret sub GL_P diff
+end
+
+fn gl_mul a_in ulong b_in ulong to ulong
+  a = gl_red a_in
+  b = gl_red b_in
+  u64_mul_lo_hi a b
+  lo = get mul128_tmp 0
+  hi = get mul128_tmp 1
+  h0 = and hi GL_M32
+  h1 = shr hi 32
+  t1 = gl_sub gl_red lo h1
+  t2 = mul h0 GL_EPS
+  ret gl_add t1 gl_red t2
+end
+
+fn gl_pow base_in ulong exp_in ulong to ulong
+  res = ulong 1
+  cur = gl_red base_in
+  e = exp_in
+  for i ulong 64 bound 64
+    if eq and e 1 1
+      res = gl_mul res cur
+    end
+    cur = gl_mul cur cur
+    e = shr e 1
+  end
+  ret res
+end
+
+fn gl_inv a_in ulong to ulong
+  ret gl_pow a_in sub GL_P 2
+end
+
+fn gl_sbox7 x ulong to ulong
+  x2 = gl_mul x x
+  x3 = gl_mul x2 x
+  x6 = gl_mul x3 x3
+  ret gl_mul x6 x
+end
+
+fn poseidon2_mds4 base ulong to void
+  x0 = get pos_state add base 0
+  x1 = get pos_state add base 1
+  x2 = get pos_state add base 2
+  x3 = get pos_state add base 3
+  y0 = gl_add gl_add gl_add x0 x0 gl_add gl_add x1 x1 x1 gl_add x2 x3
+  y1 = gl_add gl_add x0 gl_add x1 x1 gl_add gl_add gl_add x2 x2 x2 x3
+  y2 = gl_add gl_add x0 x1 gl_add gl_add x2 x2 gl_add gl_add x3 x3 x3
+  y3 = gl_add gl_add gl_add gl_add x0 x0 x0 x1 gl_add x2 gl_add x3 x3
+  put pos_state add base 0 y0
+  put pos_state add base 1 y1
+  put pos_state add base 2 y2
+  put pos_state add base 3 y3
+end
+
+fn poseidon2_perm8 to void
+  for rnd ulong 8 bound 8
+    rc_base = mul add rnd 1 0x9e3779b97f4a7c15
+    for i ulong 8 bound 8
+      rc_step = mul add i 1 0x517cc1b727220a95
+      rc = gl_red add rc_base rc_step
+      v = gl_add get pos_state i rc
+      put pos_state i gl_sbox7 v
+    end
+    poseidon2_mds4 0
+    poseidon2_mds4 4
+    for k ulong 4 bound 4
+      sk = get pos_state k
+      sk4 = get pos_state add k 4
+      s = gl_add sk sk4
+      put pos_tmp k gl_add sk s
+      put pos_tmp add k 4 gl_add sk4 s
+    end
+    for i ulong 8 bound 8
+      put pos_state i get pos_tmp i
+    end
+  end
+end
+
+note ============================================================================
+note 3. Little-Endian Buffer Helpers & 56-Bit Bijective Limb Packing
+note ============================================================================
+
+fn wr_u16 off ulong v ulong to void
+  put work_mpdu off uchar and v 255
+  put work_mpdu add off 1 uchar and shr v 8 255
+end
+
+fn wr_u32 off ulong v ulong to void
+  for k ulong 4 bound 4
+    sh = mul k 8
+    put work_mpdu add off k uchar and shr v sh 255
+  end
+end
+
+fn wr_u64 off ulong v ulong to void
+  for k ulong 8 bound 8
+    sh = mul k 8
+    put work_mpdu add off k uchar and shr v sh 255
+  end
+end
+
+fn rd_u16 off ulong to ulong
+  b0 = ulong get work_mpdu off
+  b1 = shl ulong get work_mpdu add off 1 8
+  ret or b0 b1
+end
+
+fn rd_u32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4 bound 4
+    sh = mul k 8
+    b = shl ulong get work_mpdu add off k sh
+    v = or v b
+  end
+  ret v
+end
+
+fn rd_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    sh = mul k 8
+    b = shl ulong get work_mpdu add off k sh
+    v = or v b
+  end
+  ret v
+end
+
+fn pack56_row raw_off ulong limb_off ulong total_raw ulong to void
+  for m ulong 8 bound 8
+    acc = ulong 0
+    base = add raw_off mul m 7
+    for b ulong 7 bound 7
+      idx = add base b
+      by = ulong 0
+      if lt idx total_raw
+        by = ulong get src_raw idx
+      end
+      sh = mul b 8
+      acc = or acc shl by sh
+    end
+    put src_limbs add limb_off m acc
+  end
+end
+
+fn unpack56_one v ulong base ulong total_raw ulong to void
+  for b ulong 7 bound 7
+    idx = add base b
+    if lt idx total_raw
+      put out_raw idx uchar and shr v mul b 8 255
+    end
+  end
+end
+
+fn unpack56_row limb_off ulong raw_off ulong total_raw ulong to ulong
+  bad_msb = ulong 0
+  for m ulong 8 bound 8
+    v = get out_limbs add limb_off m
+    if ne shr v 56 0
+      bad_msb = add bad_msb 1
+    end
+    unpack56_one v add raw_off mul m 7 total_raw
+  end
+  ret bad_msb
+end
+
+note Computes Keyed Generation Root h0 over K * 8 source limbs using K_fleet!
+fn compute_keyed_gen_root k_rows ulong use_tx_key bool to ulong
+  for k ulong 4 bound 4
+    kv = get fleet_key k
+    if use_tx_key
+      kv = get active_tx_key k
+    end
+    put pos_state k gl_red kv
+  end
+  put pos_state 4 gl_red OMFD_MAC_DOMAIN
+  put pos_state 5 RUNG4_BASIS_HASH
+  put pos_state 6 k_rows
+  put pos_state 7 0
+  poseidon2_perm8
+
+  for r ulong k_rows bound 16
+    base = mul r 8
+    for m ulong 8 bound 8
+      cur = get pos_state m
+      v = get src_limbs add base m
+      put pos_state m gl_add cur v
+    end
+    poseidon2_perm8
+  end
+  k0 = get fleet_key 0
+  if use_tx_key
+    k0 = get active_tx_key 0
+  end
+  ret gl_add (get pos_state 0) (gl_red k0)
+end
+
+note ============================================================================
+note 4. Vandermonde Goldilocks RLNC Encoder & Gauss-Jordan Echelon Decoder
+note ============================================================================
+
+fn rlnc_encode_row k_rows ulong row_i ulong to void
+  alpha = add row_i 2
+  for m ulong 8 bound 8
+    acc = ulong 0
+    j = k_rows
+    while gt j 0 bound 16
+      j = sub j 1
+      idx = add mul j 8 m
+      vj = get src_limbs idx
+      prod = gl_mul acc alpha
+      acc = gl_add prod vj
+    end
+    put row_limbs m acc
+  end
+end
+
+fn rlnc_decoder_reset to void
+  for r ulong 16 bound 16
+    put piv_used r 0
+  end
+  for i ulong 256 bound 256
+    put ech_mat i 0
+  end
+  for i ulong 128 bound 128
+    put ech_rhs i 0
+  end
+  put dec_rank 0 0
+end
+
+fn gj_elim_cur c ulong fc ulong k_rows ulong to void
+  row_off = mul c 16
+  rhs_off = mul c 8
+  for k ulong k_rows bound 16
+    sub_v = gl_mul fc get ech_mat add row_off k
+    put cur_coef k gl_sub (get cur_coef k) sub_v
+  end
+  for m ulong 8 bound 8
+    sub_r = gl_mul fc get ech_rhs add rhs_off m
+    put cur_rhs m gl_sub (get cur_rhs m) sub_r
+  end
+end
+
+fn gj_scale_cur inv_fc ulong k_rows ulong to void
+  for k ulong k_rows bound 16
+    put cur_coef k gl_mul (get cur_coef k) inv_fc
+  end
+  for m ulong 8 bound 8
+    put cur_rhs m gl_mul (get cur_rhs m) inv_fc
+  end
+end
+
+fn gj_elim_row r ulong factor ulong k_rows ulong to void
+  roff = mul r 16
+  for k ulong k_rows bound 16
+    sub_v = gl_mul factor get cur_coef k
+    put ech_mat add roff k gl_sub (get ech_mat add roff k) sub_v
+  end
+  yoff = mul r 8
+  for m ulong 8 bound 8
+    sub_r = gl_mul factor get cur_rhs m
+    put ech_rhs add yoff m gl_sub (get ech_rhs add yoff m) sub_r
+  end
+end
+
+fn gj_copy_out k_rows ulong to void
+  for r ulong k_rows bound 16
+    src_y = mul r 8
+    for m ulong 8 bound 8
+      put out_limbs add src_y m get ech_rhs add src_y m
+    end
+  end
+end
+
+fn rlnc_decoder_ingest k_rows ulong row_i ulong to ulong
+  if or eq k_rows 0 gt k_rows MAX_RLNC_K
+    ret 0
+  end
+  alpha = add row_i 2
+  pw = ulong 1
+  for c ulong k_rows bound 16
+    put cur_coef c pw
+    pw = gl_mul pw alpha
+  end
+  for m ulong 8 bound 8
+    put cur_rhs m get row_limbs m
+  end
+
+  inserted = ulong 0
+  piv_col = ulong 0
+  for c ulong k_rows bound 16
+    fc = get cur_coef c
+    if ne fc 0
+      if eq ulong get piv_used c 1
+        gj_elim_cur c fc k_rows
+      else
+        if eq inserted 0
+          gj_scale_cur gl_inv fc k_rows
+          piv_col = c
+          inserted = 1
+        end
+      end
+    end
+  end
+
+  if eq inserted 0
+    ret get dec_rank 0
+  end
+
+  for r ulong k_rows bound 16
+    if eq ulong get piv_used r 1
+      factor = get ech_mat add mul r 16 piv_col
+      if ne factor 0
+        gj_elim_row r factor k_rows
+      end
+    end
+  end
+
+  put piv_used piv_col 1
+  dst_roff = mul piv_col 16
+  dst_yoff = mul piv_col 8
+  for k ulong k_rows bound 16
+    put ech_mat add dst_roff k get cur_coef k
+  end
+  for m ulong 8 bound 8
+    put ech_rhs add dst_yoff m get cur_rhs m
+  end
+
+  rk = add get dec_rank 0 1
+  put dec_rank 0 rk
+  if eq rk k_rows
+    gj_copy_out k_rows
+  end
+  ret rk
+end
+
+note ============================================================================
+note 5. 256-Bit Keyed Sponge MAC, 64-Epoch Anti-Replay & Two-Tier Healer
+note ============================================================================
+
+note Domain-separated 256-bit Keyed Sponge MAC over work_mpdu[28..123] -> frame_tag[0..3]
+fn compute_omfd_keyed_mac use_tx_key bool to void
+  k0 = get fleet_key 0
+  k1 = get fleet_key 1
+  k2 = get fleet_key 2
+  k3 = get fleet_key 3
+  if use_tx_key
+    k0 = get active_tx_key 0
+    k1 = get active_tx_key 1
+    k2 = get active_tx_key 2
+    k3 = get active_tx_key 3
+  end
+
+  note Stage 1: Key schedule permutation with OMFD_MAC_DOMAIN
+  put pos_state 0 gl_red k0
+  put pos_state 1 gl_red k1
+  put pos_state 2 gl_red k2
+  put pos_state 3 gl_red k3
+  put pos_state 4 gl_red OMFD_MAC_DOMAIN
+  put pos_state 5 RUNG4_BASIS_HASH
+  put pos_state 6 gl_red rd_u32 32
+  put pos_state 7 gl_red rd_u32 36
+  poseidon2_perm8
+
+  note Stage 2: Absorb header + first 4 coded limbs [28..91]
+  put pos_state 0 gl_add (get pos_state 0) (gl_red rd_u64 28)
+  put pos_state 1 gl_add (get pos_state 1) (gl_red rd_u64 36)
+  put pos_state 2 gl_add (get pos_state 2) (gl_red rd_u64 44)
+  put pos_state 3 gl_add (get pos_state 3) (gl_red rd_u64 52)
+  put pos_state 4 gl_add (get pos_state 4) (gl_red rd_u64 60)
+  put pos_state 5 gl_add (get pos_state 5) (gl_red rd_u64 68)
+  put pos_state 6 gl_add (get pos_state 6) (gl_red rd_u64 76)
+  put pos_state 7 gl_add (get pos_state 7) (gl_red rd_u64 84)
+  poseidon2_perm8
+
+  note Stage 3: Absorb remaining coded limbs [92..123] + squeeze K_fleet-whitened MAC
+  put pos_state 0 gl_add (get pos_state 0) (gl_red rd_u64 92)
+  put pos_state 1 gl_add (get pos_state 1) (gl_red rd_u64 100)
+  put pos_state 2 gl_add (get pos_state 2) (gl_red rd_u64 108)
+  put pos_state 3 gl_add (get pos_state 3) (gl_red rd_u64 116)
+  poseidon2_perm8
+
+  put frame_tag 0 gl_add (get pos_state 0) (gl_red k0)
+  put frame_tag 1 gl_add (get pos_state 1) (gl_red k1)
+  put frame_tag 2 gl_add (get pos_state 2) (gl_red k2)
+  put frame_tag 3 gl_add (get pos_state 3) (gl_red k3)
+end
+
+note Sliding 64-generation anti-replay check (allows rows inside an active gen until gen_mark_completed)
+fn replay_is_allowed gen_id ulong to bool
+  if eq gen_id 0
+    ret false
+  end
+  cur_max = get replay_max_gen 0
+  if gt gen_id cur_max
+    ret true
+  end
+  delta = sub cur_max gen_id
+  if ge delta 64
+    ret false
+  end
+  mask = shl ulong 1 delta
+  ret eq (and (get replay_done_bmap 0) mask) 0
+end
+
+fn replay_mark_gen_done gen_id ulong to void
+  cur_max = get replay_max_gen 0
+  bmap = get replay_done_bmap 0
+  if gt gen_id cur_max
+    sh = sub gen_id cur_max
+    if ge sh 64
+      bmap = 1
+    else
+      bmap = or (shl bmap sh) 1
+    end
+    put replay_max_gen 0 gen_id
+    put replay_done_bmap 0 bmap
+    ret
+  end
+  delta = sub cur_max gen_id
+  if lt delta 64
+    put replay_done_bmap 0 or bmap (shl ulong 1 delta)
+  end
+end
+
+fn build_omfd_frame kind ulong k_rows ulong row_i ulong gen_id ulong to void
+  for i ulong 28 bound 28
+    put work_mpdu i get anchor_hdr i
+  end
+  wr_u16 22 shl and row_i 4095 4
+  wr_u32 28 OMFD_MAGIC
+  put work_mpdu 32 uchar or 16 and kind 15
+  put work_mpdu 33 uchar 0x10
+  put work_mpdu 34 uchar k_rows
+  put work_mpdu 35 uchar row_i
+  wr_u32 36 gen_id
+  wr_u64 40 RUNG4_BASIS_HASH
+  wr_u64 48 compute_keyed_gen_root k_rows true
+  raw_len = mul k_rows 56
+  if eq kind KIND_WORMHOLE_24B
+    raw_len = 24
+  end
+  if eq kind KIND_ZEROBIT_16B
+    raw_len = 16
+  end
+  wr_u16 56 raw_len
+  fl = or FLAG_SEALED_OMH08 FLAG_KEYED_MAC
+  if eq kind KIND_RANS_STRAND
+    fl = or fl FLAG_GATE64_TOKENS
+  end
+  wr_u16 58 fl
+
+  rlnc_encode_row k_rows row_i
+  for m ulong 8 bound 8
+    wr_u64 add 60 mul m 8 get row_limbs m
+  end
+  compute_omfd_keyed_mac true
+  for s ulong 4 bound 4
+    wr_u64 add 124 mul s 8 get frame_tag s
+  end
+end
+
+fn count_seal_matches to ulong
+  compute_omfd_keyed_mac false
+  matches = ulong 0
+  for s ulong 4 bound 4
+    wire_s = rd_u64 add 124 mul s 8
+    if eq wire_s get frame_tag s
+      matches = add matches 1
+    end
+  end
+  ret matches
+end
+
+fn verify_gate64_limb_tokens to ulong
+  fl = rd_u16 58
+  if eq and fl FLAG_GATE64_TOKENS 0
+    ret GATE_OK
+  end
+  l0 = rd_u64 60
+  l1 = rd_u64 68
+  nt = and l0 0xffff
+  tsort = and shr l0 16 0xffff
+  if or eq nt 0 gt nt 4
+    ret GATE_TOKEN_DROP
+  end
+  if and ne tsort SORT_SASS ne tsort SORT_A64
+    ret GATE_TOKEN_DROP
+  end
+  sp = ulong 0
+  for i ulong nt bound 4
+    tok = ulong 0
+    if eq i 0
+      tok = and shr l0 32 0xffff
+    end
+    if eq i 1
+      tok = and shr l0 48 0xffff
+    end
+    if eq i 2
+      tok = and l1 0xffff
+    end
+    if eq i 3
+      tok = and shr l1 16 0xffff
+    end
+    if or lt tok SLOT_MIN gt tok SLOT_MAX
+      ret GATE_TOKEN_DROP
+    end
+    if ne ulong get m_sort tok tsort
+      ret GATE_ARITY_DROP
+    end
+    po = ulong get m_pop tok
+    pu = ulong get m_push tok
+    if lt sp po
+      ret GATE_ARITY_DROP
+    end
+    sp = add sub sp po pu
+    if gt sp 5
+      ret GATE_ARITY_DROP
+    end
+  end
+  if ne sp 0
+    ret GATE_ARITY_DROP
+  end
+  ret GATE_OK
+end
+
+fn popcnt_byte x uchar to ulong
+  v = ulong x
+  c = ulong 0
+  for b ulong 8 bound 8
+    c = add c and shr v b 1
+  end
+  ret c
+end
+
+fn anchor_bit_distance to ulong
+  dist = ulong 0
+  for i ulong 28 bound 28
+    if and ne i 15 and ne i 22 ne i 23
+      xr = xor get work_mpdu i get anchor_hdr i
+      dist = add dist popcnt_byte xr
+    end
+  end
+  for k ulong 4 bound 4
+    sh = mul k 8
+    eb = uchar and shr OMFD_MAGIC sh 255
+    xr = xor get work_mpdu add 28 k eb
+    dist = add dist popcnt_byte xr
+  end
+  for k ulong 8 bound 8
+    sh = mul k 8
+    eb = uchar and shr RUNG4_BASIS_HASH sh 255
+    xr = xor get work_mpdu add 40 k eb
+    dist = add dist popcnt_byte xr
+  end
+  ret dist
+end
+
+fn snap_static_anchors to void
+  for i ulong 28 bound 28
+    if and ne i 15 and ne i 22 ne i 23
+      put work_mpdu i get anchor_hdr i
+    end
+  end
+  wr_u32 28 OMFD_MAGIC
+  wr_u64 40 RUNG4_BASIS_HASH
+end
+
+fn verify_clean_mpdu to ulong
+  if ne rd_u32 28 OMFD_MAGIC
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret GATE_MAGIC_DROP
+  end
+  if ne rd_u64 40 RUNG4_BASIS_HASH
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret GATE_BASIS_DROP
+  end
+  if eq and (rd_u16 58) FLAG_KEYED_MAC 0
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret GATE_AUTH_DROP
+  end
+  g64 = verify_gate64_limb_tokens
+  if ne g64 GATE_OK
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret g64
+  end
+  sm = count_seal_matches
+  if eq sm 0
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret GATE_AUTH_DROP
+  end
+  if ne sm 4
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret GATE_SEAL_DROP
+  end
+  gid = rd_u32 36
+  if not (replay_is_allowed gid)
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret GATE_REPLAY_DROP
+  end
+  if eq ulong (get work_mpdu 34) 1
+    replay_mark_gen_done gid
+  end
+  put stat_clean_ok 0 add get stat_clean_ok 0 1
+  ret GATE_OK
+end
+
+fn heal_damaged_single to ulong
+  dist = anchor_bit_distance
+  if gt dist 16
+    put stat_dropped 0 add get stat_dropped 0 1
+    ret GATE_NOISE_FLOOR
+  end
+  snap_static_anchors
+
+  if ne and (rd_u16 58) FLAG_KEYED_MAC 0
+    if eq verify_gate64_limb_tokens GATE_OK
+      if ge count_seal_matches 3
+        gid0 = rd_u32 36
+        if not (replay_is_allowed gid0)
+          put stat_dropped 0 add get stat_dropped 0 1
+          ret GATE_REPLAY_DROP
+        end
+        if eq ulong (get work_mpdu 34) 1
+          replay_mark_gen_done gid0
+        end
+        put stat_healed_step1 0 add get stat_healed_step1 0 1
+        ret GATE_HEALED_OK
+      end
+    end
+  end
+
+  trials = ulong 0
+  if eq ulong get work_mpdu 34 1
+    for m ulong 8 bound 8
+      loff = add 60 mul m 8
+      lv = rd_u64 loff
+      if ne shr lv 56 0
+        for b ulong 64 bound 64
+          if ge trials MAX_HEAL_TRIALS
+            break
+          end
+          byte_off = add loff shr b 3
+          bit_mask = uchar shl 1 and b 7
+          put work_mpdu byte_off xor get work_mpdu byte_off bit_mask
+          trials = add trials 1
+          if and eq verify_gate64_limb_tokens GATE_OK eq count_seal_matches 4
+            gid1 = rd_u32 36
+            if not (replay_is_allowed gid1)
+              put work_mpdu byte_off xor get work_mpdu byte_off bit_mask
+              put stat_dropped 0 add get stat_dropped 0 1
+              ret GATE_REPLAY_DROP
+            end
+            replay_mark_gen_done gid1
+            put stat_healed_ball 0 add get stat_healed_ball 0 1
+            ret GATE_HEALED_OK
+          end
+          put work_mpdu byte_off xor get work_mpdu byte_off bit_mask
+        end
+      end
+    end
+  end
+
+  for byte_off ulong 64 bound 64
+    if ge trials MAX_HEAL_TRIALS
+      break
+    end
+    bo = add 60 byte_off
+    for bit_i ulong 8 bound 8
+      if ge trials MAX_HEAL_TRIALS
+        break
+      end
+      bmask = uchar shl 1 bit_i
+      put work_mpdu bo xor get work_mpdu bo bmask
+      trials = add trials 1
+      if and eq verify_gate64_limb_tokens GATE_OK eq count_seal_matches 4
+        gid2 = rd_u32 36
+        if not (replay_is_allowed gid2)
+          put work_mpdu bo xor get work_mpdu bo bmask
+          put stat_dropped 0 add get stat_dropped 0 1
+          ret GATE_REPLAY_DROP
+        end
+        if eq ulong (get work_mpdu 34) 1
+          replay_mark_gen_done gid2
+        end
+        put stat_healed_ball 0 add get stat_healed_ball 0 1
+        ret GATE_HEALED_OK
+      end
+      put work_mpdu bo xor get work_mpdu bo bmask
+    end
+  end
+
+  put stat_dropped 0 add get stat_dropped 0 1
+  ret GATE_SEAL_DROP
+end
+
+fn heal_dual_copy_splice to ulong
+  for i ulong OMFD_MPDU_LEN bound 256
+    put work_mpdu i get copy_a_mpdu i
+  end
+  if gt anchor_bit_distance 24
+    ret GATE_NOISE_FLOOR
+  end
+  snap_static_anchors
+
+  for m ulong 8 bound 8
+    loff = add 60 mul m 8
+    la = ulong 0
+    lb = ulong 0
+    for k ulong 8 bound 8
+      sh = mul k 8
+      la = or la shl ulong get copy_a_mpdu add loff k sh
+      lb = or lb shl ulong get copy_b_mpdu add loff k sh
+    end
+    chosen = la
+    if ne shr la 56 0
+      chosen = lb
+    end
+    wr_u64 loff chosen
+    put src_limbs m chosen
+  end
+
+  root_a = ulong 0
+  root_b = ulong 0
+  for k ulong 8 bound 8
+    sh = mul k 8
+    root_a = or root_a shl ulong get copy_a_mpdu add 48 k sh
+    root_b = or root_b shl ulong get copy_b_mpdu add 48 k sh
+  end
+  calc_root = compute_keyed_gen_root 1 false
+  if or eq calc_root root_a eq calc_root root_b
+    gid = rd_u32 36
+    if not (replay_is_allowed gid)
+      ret GATE_REPLAY_DROP
+    end
+    wr_u64 48 calc_root
+    if eq verify_gate64_limb_tokens GATE_OK
+      compute_omfd_keyed_mac false
+      for s ulong 4 bound 4
+        wr_u64 add 124 mul s 8 get frame_tag s
+      end
+      replay_mark_gen_done gid
+      put stat_healed_splice 0 add get stat_healed_splice 0 1
+      ret GATE_HEALED_OK
+    end
+  end
+  ret GATE_AUTH_DROP
+end
+
+note ============================================================================
+note 6. Hardened v1.1 Deterministic Self-Test (--selftest)
+note ============================================================================
+
+fn put_raw_u64 off ulong v ulong to void
+  for k ulong 8 bound 8
+    sh = mul k 8
+    put src_raw add off k uchar and shr v sh 255
+  end
+end
+
+fn get_out_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    sh = mul k 8
+    v = or v shl ulong get out_raw add off k sh
+  end
+  ret v
+end
+
+fn run_field_selftest to int
+  ostr s_hdr
+  bh = compute_rung4_basis_hash
+  if ne bh RUNG4_BASIS_HASH
+    ret fail_step 1
+  end
+  ostr s_pin
+  ohex64 bh
+  ostr s_nl
+
+  put_raw_u64 0 0x9d5f21e92b568a80
+  put_raw_u64 8 0x46d8c18affe68e02
+  put_raw_u64 16 0xa1593866a2ff8208
+  pack56_row 0 0 24
+  for m ulong 8 bound 8
+    put out_limbs m get src_limbs m
+  end
+  if ne unpack56_row 0 0 24 0
+    ret fail_step 2
+  end
+  if or ne get_out_u64 0 0x9d5f21e92b568a80 ne get_out_u64 16 0xa1593866a2ff8208
+    ret fail_step 3
+  end
+  put out_limbs 3 or get out_limbs 3 0x0500000000000000
+  if eq unpack56_row 0 0 24 0
+    ret fail_step 4
+  end
+  ostr s_pack
+
+  note [3/6] Step 1 anchor snap + keyed MAC tolerance across monotonic generations 1..33
+  next_gen = ulong 1
+  build_omfd_frame KIND_WORMHOLE_24B 1 0 next_gen
+  next_gen = add next_gen 1
+  if ne verify_clean_mpdu GATE_OK
+    ret fail_step 5
+  end
+  for t ulong 32 bound 32
+    build_omfd_frame KIND_WORMHOLE_24B 1 0 next_gen
+    next_gen = add next_gen 1
+    if lt t 24
+      put work_mpdu 4 xor get work_mpdu 4 uchar 0x55
+      put work_mpdu 28 xor get work_mpdu 28 uchar 0x0f
+    else
+      wr_u64 148 0xdeadbeefcafebabe
+    end
+    if ne heal_damaged_single GATE_HEALED_OK
+      ret fail_step 6
+    end
+  end
+  ostr s_step1
+
+  note [4/6] Tier-2 Single-Packet Syndrome Healer: 100/100 1-bit payload flips under K_fleet MAC
+  for t ulong 100 bound 100
+    build_omfd_frame KIND_WORMHOLE_24B 1 0 next_gen
+    next_gen = add next_gen 1
+    byte_idx = add 60 rem mul t 13 32
+    bit_idx = rem t 8
+    put work_mpdu byte_idx xor get work_mpdu byte_idx uchar shl 1 bit_idx
+    if ne heal_damaged_single GATE_HEALED_OK
+      ret fail_step 7
+    end
+    for m ulong 8 bound 8
+      put out_limbs m rd_u64 add 60 mul m 8
+    end
+    if or ne unpack56_row 0 0 24 0 ne get_out_u64 0 0x9d5f21e92b568a80
+      ret fail_step 8
+    end
+  end
+  ostr s_tier2
+  odec get stat_healed_ball 0
+  ostr s_tier2b
+  ohex64 get_out_u64 0
+  ostr s_nl
+
+  note [5/6] Tier-1 Dual-Frame Keyed Limb Splice: 64/64 multi-byte burst wipes
+  for t ulong 64 bound 64
+    gid_s = next_gen
+    next_gen = add next_gen 1
+    build_omfd_frame KIND_WORMHOLE_24B 1 0 gid_s
+    for i ulong OMFD_MPDU_LEN bound 256
+      put copy_a_mpdu i get work_mpdu i
+    end
+    build_omfd_frame KIND_WORMHOLE_24B 1 1 gid_s
+    for i ulong OMFD_MPDU_LEN bound 256
+      put copy_b_mpdu i get work_mpdu i
+    end
+    la_bad = rem t 4
+    lb_bad = add 4 rem t 4
+    off_a = add 60 mul la_bad 8
+    off_b = add 60 mul lb_bad 8
+    for k ulong 8 bound 8
+      put copy_a_mpdu add off_a k 0xa5
+      put copy_b_mpdu add off_b k 0x5a
+    end
+    if ne heal_dual_copy_splice GATE_HEALED_OK
+      ret fail_step 9
+    end
+  end
+  ostr s_tier1
+  odec get stat_healed_splice 0
+  ostr s_nl
+
+  note [6/6] Goldilocks RLNC K=8, R=4 surviving 4 of 12 dropped frames + 7 Negative Controls
+  rlnc_gid = next_gen
+  next_gen = add next_gen 1
+  for i ulong 448 bound 512
+    put src_raw i uchar and add mul i 37 19 255
+  end
+  for r ulong 8 bound 8
+    pack56_row mul r 56 mul r 8 448
+  end
+  expected_root = compute_keyed_gen_root 8 false
+  rlnc_decoder_reset
+  for row_i ulong 12 bound 12
+    drop_it = false
+    if or eq row_i 0 eq row_i 2
+      drop_it = true
+    end
+    if or eq row_i 5 eq row_i 9
+      drop_it = true
+    end
+    if not drop_it
+      build_omfd_frame KIND_OMKP_SHARD 8 row_i rlnc_gid
+      if ne verify_clean_mpdu GATE_OK
+        ret fail_step 10
+      end
+      for m ulong 8 bound 8
+        put row_limbs m rd_u64 add 60 mul m 8
+      end
+      rk = rlnc_decoder_ingest 8 row_i
+    end
+  end
+  replay_mark_gen_done rlnc_gid
+  if ne get dec_rank 0 8
+    ret fail_step 11
+  end
+  for r ulong 8 bound 8
+    if ne unpack56_row mul r 8 mul r 56 448 0
+      ret fail_step 12
+    end
+  end
+  for i ulong 64 bound 64
+    put src_limbs i get out_limbs i
+  end
+  if ne compute_keyed_gen_root 8 false expected_root
+    ret fail_step 13
+  end
+
+  note 7 Adversarial Negative Controls:
+  note   NC1 (Gate 61): Bad magic -> GATE_MAGIC_DROP
+  build_omfd_frame KIND_ZEROBIT_16B 1 0 next_gen
+  next_gen = add next_gen 1
+  put work_mpdu 28 0x00
+  if ne verify_clean_mpdu GATE_MAGIC_DROP
+    ret fail_step 14
+  end
+
+  note   NC2 (Gate 62): Wrong basis_hash -> GATE_BASIS_DROP
+  build_omfd_frame KIND_ZEROBIT_16B 1 0 next_gen
+  next_gen = add next_gen 1
+  put work_mpdu 40 xor get work_mpdu 40 uchar 1
+  if ne verify_clean_mpdu GATE_BASIS_DROP
+    ret fail_step 15
+  end
+
+  note   NC3 (Gate 64): Unclosed stack token strand -> GATE_ARITY_DROP
+  l0_bad = or 2 shl SORT_A64 16
+  l0_bad = or l0_bad shl TOK_A64_GL_PROLOG 32
+  l0_bad = or l0_bad shl TOK_A64_GL_MUL 48
+  put src_limbs 0 l0_bad
+  for m ulong 7 bound 8
+    put src_limbs add m 1 0
+  end
+  build_omfd_frame KIND_RANS_STRAND 1 0 next_gen
+  next_gen = add next_gen 1
+  if ne verify_clean_mpdu GATE_ARITY_DROP
+    ret fail_step 16
+  end
+
+  note   NC4 (Gate 86 — Active Attacker Without K_fleet): Valid Gate-64 frame signed with wrong key -> GATE_AUTH_DROP!
+  put active_tx_key 0 0xdeadbeef00000001
+  put active_tx_key 1 0xdeadbeef00000002
+  put active_tx_key 2 0xdeadbeef00000003
+  put active_tx_key 3 0xdeadbeef00000004
+  put_raw_u64 0 0x9d5f21e92b568a80
+  pack56_row 0 0 24
+  build_omfd_frame KIND_WORMHOLE_24B 1 0 next_gen
+  next_gen = add next_gen 1
+  use_genuine_tx_key
+  if ne verify_clean_mpdu GATE_AUTH_DROP
+    ret fail_step 17
+  end
+  if ne heal_damaged_single GATE_SEAL_DROP
+    ret fail_step 18
+  end
+
+  note   NC5 (Gate 87 — Replay Attack): Re-transmitting genuine keyed frame from earlier gen (gen_id=1) -> GATE_REPLAY_DROP!
+  build_omfd_frame KIND_WORMHOLE_24B 1 0 1
+  if ne verify_clean_mpdu GATE_REPLAY_DROP
+    ret fail_step 19
+  end
+  put work_mpdu 60 xor get work_mpdu 60 uchar 1
+  if ne heal_damaged_single GATE_REPLAY_DROP
+    ret fail_step 20
+  end
+
+  note   NC6 (Gate 85/86): Multi-byte unhealed payload corruption -> GATE_AUTH_DROP (clean) & GATE_SEAL_DROP (healer)
+  build_omfd_frame KIND_WORMHOLE_24B 1 0 next_gen
+  next_gen = add next_gen 1
+  put work_mpdu 68 xor get work_mpdu 68 uchar 0xff
+  put work_mpdu 76 xor get work_mpdu 76 uchar 0xff
+  put work_mpdu 84 xor get work_mpdu 84 uchar 0xff
+  if ne verify_clean_mpdu GATE_AUTH_DROP
+    ret fail_step 21
+  end
+  if ne heal_damaged_single GATE_SEAL_DROP
+    ret fail_step 21
+  end
+
+  note   NC7 (Gate 90): Non-Omega traffic rejected at noise floor -> GATE_NOISE_FLOOR
+  for i ulong OMFD_MPDU_LEN bound 256
+    put work_mpdu i 0xaa
+  end
+  if ne heal_damaged_single GATE_NOISE_FLOOR
+    ret fail_step 22
+  end
+
+  ostr s_rlnc
+  total_healed = add get stat_healed_step1 0 add get stat_healed_splice 0 get stat_healed_ball 0
+  ostr s_done
+  odec get stat_clean_ok 0
+  ostr s_doneb
+  odec total_healed
+  ostr s_donec
+  odec get stat_dropped 0
+  ostr s_nl
+  oflush
+  ret 0
+end
+
+note ============================================================================
+note 7. Keyed Local / LAN UDP :8851 Transport (tx-burst <port> [keyfile] / rx-serve <port> [keyfile])
+note ============================================================================
+
+fn fill_udp_loopback port ulong to void
+  for i ulong 16 bound 16
+    put sock_addr i 0
+  end
+  put sock_addr 0 2
+  put sock_addr 2 uchar shr port 8
+  put sock_addr 3 uchar and port 255
+  put sock_addr 4 127
+  put sock_addr 5 0
+  put sock_addr 6 0
+  put sock_addr 7 1
+end
+
+fn run_udp_tx_burst port ulong to int
+  if or eq port 0 gt port 65535
+    ret 2
+  end
+  if ge argcnt 4
+    if not (load_key_file 3)
+      ret 75
+    end
+  end
+  sfd = socknew 2 524290 0
+  if lt sfd 0
+    ret 71
+  end
+  fill_udp_loopback port
+  rc = connect int sfd sock_addr 0 16
+  if ne rc 0
+    c = fclose int sfd
+    ret 72
+  end
+  put_raw_u64 0 0x9d5f21e92b568a80
+  put_raw_u64 8 0x46d8c18affe68e02
+  put_raw_u64 16 0xa1593866a2ff8208
+  pack56_row 0 0 24
+  for row_i ulong 4 bound 4
+    build_omfd_frame KIND_WORMHOLE_24B 1 row_i (add row_i 1)
+    sr = send int sfd work_mpdu 0 OMFD_MPDU_LEN 0
+  end
+  c = fclose int sfd
+  ostr s_tx_ok
+  odec port
+  ostr s_nl
+  oflush
+  ret 0
+end
+
+fn run_udp_rx_serve port ulong to int
+  if or eq port 0 gt port 65535
+    ret 2
+  end
+  if ge argcnt 4
+    if not (load_key_file 3)
+      ret 75
+    end
+  end
+  for i ulong 16 bound 16
+    put sock_addr i 0
+  end
+  put sock_addr 0 2
+  put sock_addr 2 uchar shr port 8
+  put sock_addr 3 uchar and port 255
+  sfd = socknew 2 526338 0
+  if lt sfd 0
+    ret 73
+  end
+  rc = bind int sfd sock_addr 0 16
+  if ne rc 0
+    c = fclose int sfd
+    ret 74
+  end
+  ostr s_rx_hdr
+  odec port
+  ostr s_nl
+  oflush
+  while true bound 1073741824
+    w = waitio int sfd 1 1000000000
+    if gt w 0
+      n = recv int sfd work_mpdu 0 256 64
+      if eq n long OMFD_MPDU_LEN
+        vrc = verify_clean_mpdu
+        if ne vrc GATE_OK
+          hrc = heal_damaged_single
+        end
+      end
+    end
+  end
+  c = fclose int sfd
+  ret 0
+end
+
+fn main to int
+  init_omega_field
+  if le argcnt 1
+    ret run_field_selftest
+  end
+  if arg_eq 1 c_self
+    ret run_field_selftest
+  end
+  if and ge argcnt 3 arg_eq 1 c_tx
+    ret run_udp_tx_burst (arg_u64 2)
+  end
+  if and ge argcnt 3 arg_eq 1 c_rx
+    ret run_udp_rx_serve (arg_u64 2)
+  end
+  ret run_field_selftest
+end

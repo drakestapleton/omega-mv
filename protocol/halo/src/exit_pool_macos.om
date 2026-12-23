@@ -1,0 +1,842 @@
+note SPDX-License-Identifier: Apache-2.0
+note src/exit_pool_macos.om
+note Pure seeded OM-2 Apple Silicon multi-VM TCP pool router for omega-exit.
+note Listens on 127.0.0.1:OMEGA_EXIT_BIND_PORT (default 1080) and stripes incoming
+note connections across N local omega-exit-client-macos workers (OMEGA_EXIT_BACKENDS)
+note using least-loaded round-robin with automatic lossless connect failover.
+note Zero C, zero Go, zero Python, zero hard caps (monotonic pl_realloc pools).
+
+const PR_ST_FREE ulong 0
+const PR_ST_CONN ulong 1
+const PR_ST_OPEN ulong 2
+
+const PR_NO_FD ulong 4294967295
+const PR_WBUF_STRIDE ulong 131072
+const PR_CHUNK ulong 32768
+const PR_POLL_WIN ulong 510
+const PR_DOWN_SEC ulong 5
+
+text ep_env_chk "OMEGA_EXIT_CHECK"
+text ep_env_bport "OMEGA_EXIT_BIND_PORT"
+text ep_env_bks "OMEGA_EXIT_BACKENDS"
+text ep_chk_ok "OMEGA-EXIT-POOL-MACOS CHECK PASS\n"
+text ep_ready1 "OMEGA-EXIT-POOL-MACOS READY listen=127.0.0.1:"
+text ep_ready2 " backends="
+text ep_err_bks "omega-exit-pool-macos: missing or invalid OMEGA_EXIT_BACKENDS\n"
+text ep_err_bind "omega-exit-pool-macos: bind failed\n"
+
+global ep_cfgbuf uchar 4096
+global ep_bport ulong 1
+
+note Dynamic backend worker pool (grown monotonically via pl_realloc, zero hard cap)
+note bk_ptrs: 0=port 1=active 2=down_until
+global bk_cnt ulong 1
+global bk_cap ulong 1
+global bk_rr ulong 1
+global bk_ptrs ulong 3
+
+note Dynamic client<->backend pair pool (grown monotonically via pl_realloc, zero hard cap)
+note pr_ptrs: 0=cfd 1=bfd 2=st 3=bidx 4=ceof 5=beof 6=cwlen 7=cwoff 8=bwlen 9=bwoff 10=retries 11=cwbuf 12=bwbuf
+global pr_cap ulong 1
+global pr_ptrs ulong 13
+
+global pr_pidx ulong 1024
+global pr_pside ulong 1024
+global pr_win ulong 3
+
+fn ep_getenv_cfg name view uchar * cap ulong to long
+pl_set_nm name
+pl_p64 ulong 0 ulong libptr pl_nm 0 256
+p = ulong libcall get pl_fn 17 pl_rg 0 128
+if eq p 0
+ret -1
+end
+pl_p64 ulong 0 p
+n = ulong libcall get pl_fn 19 pl_rg 0 128
+if gt n cap
+n = cap
+end
+if gt n 4096
+n = ulong 4096
+end
+if gt n 0
+pl_p64 ulong 0 ulong libptr ep_cfgbuf 0 4096
+pl_p64 ulong 8 p
+pl_p64 ulong 16 n
+ign = libcall get pl_fn 20 pl_rg 0 128
+end
+ret long n
+end
+
+fn ep_parse_u64_cfg n ulong to ulong
+v = ulong 0
+if eq n 0
+ret 0
+end
+for i ulong n bound 4096
+c = get ep_cfgbuf i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 ulong sub c 48
+end
+ret v
+end
+
+fn bk_get fld ulong idx ulong to ulong
+ret pl_u64_get get bk_ptrs fld idx
+end
+
+fn bk_set fld ulong idx ulong val ulong to void
+pl_u64_put get bk_ptrs fld idx val
+end
+
+fn bk_grow need ulong to bool
+oc = get bk_cap 0
+if ge oc need
+ret true
+end
+nc = oc
+if eq nc 0
+nc = ulong 16
+end
+while lt nc need
+nc = mul nc 2
+end
+ob = mul oc 8
+nby = mul nc 8
+p0 = pl_realloc get bk_ptrs 0 ob nby
+if eq p0 0
+ret false
+end
+put bk_ptrs 0 p0
+p1 = pl_realloc get bk_ptrs 1 ob nby
+if eq p1 0
+ret false
+end
+put bk_ptrs 1 p1
+p2 = pl_realloc get bk_ptrs 2 ob nby
+if eq p2 0
+ret false
+end
+put bk_ptrs 2 p2
+put bk_cap 0 nc
+ret true
+end
+
+fn bk_add port ulong to bool
+cnt = get bk_cnt 0
+if not bk_grow add cnt 1
+ret false
+end
+bk_set 0 cnt port
+bk_set 1 cnt 0
+bk_set 2 cnt 0
+put bk_cnt 0 add cnt 1
+ret true
+end
+
+fn bk_inc_active bi ulong to void
+if lt bi get bk_cnt 0
+bk_set 1 bi add bk_get 1 bi 1
+end
+end
+
+fn bk_dec_active bi ulong to void
+if lt bi get bk_cnt 0
+v = bk_get 1 bi
+if gt v 0
+bk_set 1 bi sub v 1
+end
+end
+end
+
+fn bk_mark_down bi ulong now ulong to void
+if lt bi get bk_cnt 0
+bk_set 2 bi add now PR_DOWN_SEC
+end
+end
+
+fn bk_pick now ulong to ulong
+nb = get bk_cnt 0
+rr = rem get bk_rr 0 nb
+found = false
+best = ulong 0
+best_act = ulong 18446744073741824
+j = ulong 0
+while lt j nb
+idx = rem add rr j nb
+du = bk_get 2 idx
+if le du now
+act = bk_get 1 idx
+if not found
+found = true
+best = idx
+best_act = act
+else
+if lt act best_act
+best = idx
+best_act = act
+end
+end
+end
+j = add j 1
+end
+if not found
+i = ulong 0
+while lt i nb
+bk_set 2 i 0
+i = add i 1
+end
+best = rr
+end
+put bk_rr 0 rem add best 1 nb
+ret best
+end
+
+fn ep_parse_backends to bool
+n = ep_getenv_cfg ep_env_bks 4090
+if le n 0
+ret false
+end
+nu = ulong n
+pos = ulong 0
+while lt pos nu
+c = get ep_cfgbuf pos
+if or lt c 48 gt c 57
+pos = add pos 1
+else
+val = ulong 0
+bad = false
+while lt pos nu
+d = get ep_cfgbuf pos
+if or lt d 48 gt d 57
+break
+end
+val = add mul val 10 ulong sub d 48
+if gt val 65535
+bad = true
+end
+pos = add pos 1
+end
+if not bad
+if gt val 0
+if le val 65535
+if not bk_add val
+ret false
+end
+end
+end
+end
+end
+end
+ret gt get bk_cnt 0 0
+end
+
+fn pr_get fld ulong idx ulong to ulong
+ret pl_u64_get get pr_ptrs fld idx
+end
+
+fn pr_set fld ulong idx ulong val ulong to void
+pl_u64_put get pr_ptrs fld idx val
+end
+
+fn pr_grow_one slot ulong ob ulong nby ulong to bool
+p = pl_realloc get pr_ptrs slot ob nby
+if eq p 0
+ret false
+end
+put pr_ptrs slot p
+ret true
+end
+
+fn pr_grow need ulong to bool
+oc = get pr_cap 0
+if ge oc need
+ret true
+end
+nc = oc
+if eq nc 0
+nc = ulong 32
+end
+while lt nc need
+nc = mul nc 2
+end
+ob = mul oc 8
+nby = mul nc 8
+s = ulong 0
+while lt s 11
+if not pr_grow_one s ob nby
+ret false
+end
+s = add s 1
+end
+wb_ob = mul oc PR_WBUF_STRIDE
+wb_nb = mul nc PR_WBUF_STRIDE
+if not pr_grow_one 11 wb_ob wb_nb
+ret false
+end
+if not pr_grow_one 12 wb_ob wb_nb
+ret false
+end
+i = oc
+while lt i nc
+pr_set 0 i PR_NO_FD
+pr_set 1 i PR_NO_FD
+pr_set 2 i PR_ST_FREE
+i = add i 1
+end
+put pr_cap 0 nc
+ret true
+end
+
+fn pr_alloc_slot to long
+cap = get pr_cap 0
+i = ulong 0
+while lt i cap
+if eq pr_get 2 i PR_ST_FREE
+ret long i
+end
+i = add i 1
+end
+if not pr_grow add cap 1
+ret -1
+end
+ret long cap
+end
+
+fn pr_close_slot idx ulong to void
+if eq pr_get 2 idx PR_ST_FREE
+ret
+end
+cfd = pr_get 0 idx
+if lt cfd PR_NO_FD
+pl_close int cfd
+end
+bfd = pr_get 1 idx
+if lt bfd PR_NO_FD
+pl_close int bfd
+bk_dec_active pr_get 3 idx
+end
+pr_set 0 idx PR_NO_FD
+pr_set 1 idx PR_NO_FD
+pr_set 2 idx PR_ST_FREE
+pr_set 3 idx 0
+pr_set 4 idx 0
+pr_set 5 idx 0
+pr_set 6 idx 0
+pr_set 7 idx 0
+pr_set 8 idx 0
+pr_set 9 idx 0
+pr_set 10 idx 0
+end
+
+fn pr_try_connect idx ulong to bool
+nb = get bk_cnt 0
+while lt pr_get 10 idx nb
+now = pl_now_sec
+bi = bk_pick now
+pr_set 10 idx add pr_get 10 idx 1
+port = bk_get 0 bi
+bfd = pl_tcp_connect_nb OMTN_IPV4_LOOPBACK port
+if ge bfd 0
+pl_set_sock_opts int bfd false
+pr_set 1 idx ulong bfd
+pr_set 3 idx bi
+pr_set 2 idx PR_ST_CONN
+bk_inc_active bi
+ret true
+end
+bk_mark_down bi now
+end
+pr_close_slot idx
+ret false
+end
+
+fn pr_on_conn idx ulong rev ulong to void
+bfd = pr_get 1 idx
+if ge bfd PR_NO_FD
+pr_close_slot idx
+ret
+end
+bad = ne and rev 8 0
+if not bad
+se = pl_getsockopt_int int bfd 65535 4103
+if ne se 0
+bad = true
+end
+end
+if not bad
+pr_set 2 idx PR_ST_OPEN
+ret
+end
+bi = pr_get 3 idx
+pl_close int bfd
+pr_set 1 idx PR_NO_FD
+bk_dec_active bi
+bk_mark_down bi pl_now_sec
+ign = pr_try_connect idx
+end
+
+fn pr_shift_io io edit uchar * s ulong left ulong to void
+for j ulong left bound 32768
+put io j get io add s j
+end
+end
+
+fn pr_flush_c idx ulong io edit uchar * to bool
+cfd = pr_get 0 idx
+if ge cfd PR_NO_FD
+pr_close_slot idx
+ret false
+end
+cwlen = pr_get 6 idx
+cwoff = pr_get 7 idx
+base = get pr_ptrs 11
+soff = mul idx PR_WBUF_STRIDE
+while gt cwlen 0
+ch = cwlen
+if gt ch PR_CHUNK
+ch = PR_CHUNK
+end
+pl_mem_read base add soff cwoff io ch
+s = pl_sock_send_nb int cfd io 0 ch
+if gt s 0
+cwoff = add cwoff ulong s
+cwlen = sub cwlen ulong s
+else
+if eq s -11
+break
+end
+if eq s -4
+break
+end
+pr_close_slot idx
+ret false
+end
+end
+if eq cwlen 0
+cwoff = ulong 0
+end
+pr_set 6 idx cwlen
+pr_set 7 idx cwoff
+if eq cwlen 0
+if eq pr_get 5 idx 1
+pl_shutdown_wr int cfd
+if eq pr_get 4 idx 1
+if eq pr_get 8 idx 0
+pr_close_slot idx
+ret false
+end
+end
+end
+end
+ret true
+end
+
+fn pr_flush_b idx ulong io edit uchar * to bool
+bfd = pr_get 1 idx
+if ge bfd PR_NO_FD
+pr_close_slot idx
+ret false
+end
+bwlen = pr_get 8 idx
+bwoff = pr_get 9 idx
+base = get pr_ptrs 12
+soff = mul idx PR_WBUF_STRIDE
+while gt bwlen 0
+ch = bwlen
+if gt ch PR_CHUNK
+ch = PR_CHUNK
+end
+pl_mem_read base add soff bwoff io ch
+s = pl_sock_send_nb int bfd io 0 ch
+if gt s 0
+bwoff = add bwoff ulong s
+bwlen = sub bwlen ulong s
+else
+if eq s -11
+break
+end
+if eq s -4
+break
+end
+pr_close_slot idx
+ret false
+end
+end
+if eq bwlen 0
+bwoff = ulong 0
+end
+pr_set 8 idx bwlen
+pr_set 9 idx bwoff
+if eq bwlen 0
+if eq pr_get 4 idx 1
+pl_shutdown_wr int bfd
+if eq pr_get 5 idx 1
+if eq pr_get 6 idx 0
+pr_close_slot idx
+ret false
+end
+end
+end
+end
+ret true
+end
+
+fn pr_relay_c2b idx ulong io edit uchar * to void
+cfd = pr_get 0 idx
+bfd = pr_get 1 idx
+if ge cfd PR_NO_FD
+pr_close_slot idx
+ret
+end
+if ge bfd PR_NO_FD
+pr_close_slot idx
+ret
+end
+for burst ulong 8
+r = pl_sock_recv_nb int cfd io 0 PR_CHUNK
+if eq r -11
+break
+end
+if eq r -4
+break
+end
+if lt r 0
+pr_close_slot idx
+ret
+end
+if eq r 0
+pr_set 4 idx 1
+pl_shutdown_wr int bfd
+if eq pr_get 5 idx 1
+if eq pr_get 6 idx 0
+pr_close_slot idx
+end
+end
+ret
+end
+ru = ulong r
+s = pl_sock_send_nb int bfd io 0 ru
+if ne s r
+if gt s 0
+su = ulong s
+left = sub ru su
+pr_shift_io io su left
+pl_mem_write get pr_ptrs 12 mul idx PR_WBUF_STRIDE io left
+pr_set 8 idx left
+pr_set 9 idx 0
+ret
+else
+if or eq s -11 eq s -4
+pl_mem_write get pr_ptrs 12 mul idx PR_WBUF_STRIDE io ru
+pr_set 8 idx ru
+pr_set 9 idx 0
+ret
+else
+pr_close_slot idx
+ret
+end
+end
+end
+end
+end
+
+fn pr_relay_b2c idx ulong io edit uchar * to void
+cfd = pr_get 0 idx
+bfd = pr_get 1 idx
+if ge cfd PR_NO_FD
+pr_close_slot idx
+ret
+end
+if ge bfd PR_NO_FD
+pr_close_slot idx
+ret
+end
+for burst ulong 8
+r = pl_sock_recv_nb int bfd io 0 PR_CHUNK
+if eq r -11
+break
+end
+if eq r -4
+break
+end
+if lt r 0
+pr_close_slot idx
+ret
+end
+if eq r 0
+pr_set 5 idx 1
+pl_shutdown_wr int cfd
+if eq pr_get 4 idx 1
+if eq pr_get 8 idx 0
+pr_close_slot idx
+end
+end
+ret
+end
+ru = ulong r
+s = pl_sock_send_nb int cfd io 0 ru
+if ne s r
+if gt s 0
+su = ulong s
+left = sub ru su
+pr_shift_io io su left
+pl_mem_write get pr_ptrs 11 mul idx PR_WBUF_STRIDE io left
+pr_set 6 idx left
+pr_set 7 idx 0
+ret
+else
+if or eq s -11 eq s -4
+pl_mem_write get pr_ptrs 11 mul idx PR_WBUF_STRIDE io ru
+pr_set 6 idx ru
+pr_set 7 idx 0
+ret
+else
+pr_close_slot idx
+ret
+end
+end
+end
+end
+end
+
+fn pr_on_fd idx ulong side ulong rev ulong io edit uchar * to void
+st = pr_get 2 idx
+if eq st PR_ST_FREE
+ret
+end
+if eq side 1
+if eq st PR_ST_CONN
+pr_on_conn idx rev
+ret
+end
+if ne and rev 40 0
+pr_close_slot idx
+ret
+end
+if ne and rev 4 0
+if gt pr_get 8 idx 0
+if not pr_flush_b idx io
+ret
+end
+end
+end
+if ne and rev 17 0
+if eq pr_get 2 idx PR_ST_OPEN
+if eq pr_get 5 idx 0
+if eq pr_get 6 idx 0
+pr_relay_b2c idx io
+end
+end
+end
+end
+ret
+end
+if ne and rev 40 0
+pr_close_slot idx
+ret
+end
+if ne and rev 4 0
+if gt pr_get 6 idx 0
+if not pr_flush_c idx io
+ret
+end
+end
+end
+if ne and rev 17 0
+if eq pr_get 2 idx PR_ST_OPEN
+if eq pr_get 4 idx 0
+if eq pr_get 8 idx 0
+pr_relay_c2b idx io
+end
+end
+end
+end
+end
+
+fn pr_accept_all lfd int to void
+for acc ulong 64
+cfd = pl_tcp_accept_nb lfd
+if or eq cfd -11 eq cfd -4
+break
+end
+if lt cfd 0
+pl_sleep_ms 10
+break
+end
+pl_set_sock_opts int cfd false
+si = pr_alloc_slot
+if lt si 0
+pl_close int cfd
+break
+end
+idx = ulong si
+pr_set 0 idx ulong cfd
+pr_set 1 idx PR_NO_FD
+pr_set 2 idx PR_ST_CONN
+pr_set 3 idx 0
+pr_set 4 idx 0
+pr_set 5 idx 0
+pr_set 6 idx 0
+pr_set 7 idx 0
+pr_set 8 idx 0
+pr_set 9 idx 0
+pr_set 10 idx 0
+ign = pr_try_connect idx
+end
+end
+
+fn pr_add_pfd pfds edit uchar * np ulong fd ulong ev ulong to ulong
+off = mul np 8
+ul_put_u32 pfds off fd
+ul_put_u16 pfds add off 4 ev
+ul_put_u16 pfds add off 6 0
+ret add np 1
+end
+
+fn pr_poll_window lfd int pfds edit uchar * io edit uchar * to void
+w_start = get pr_win 0
+w_end = get pr_win 1
+timeout_ns = long get pr_win 2
+ul_put_u32 pfds 0 ulong lfd
+ul_put_u16 pfds 4 1
+ul_put_u16 pfds 6 0
+np = ulong 1
+i = w_start
+while lt i w_end
+st = pr_get 2 i
+if eq st PR_ST_CONN
+bfd = pr_get 1 i
+if lt bfd PR_NO_FD
+put pr_pidx np i
+put pr_pside np 1
+np = pr_add_pfd pfds np bfd 4
+end
+else
+if eq st PR_ST_OPEN
+cev = ulong 0
+if eq pr_get 4 i 0
+if eq pr_get 8 i 0
+cev = or cev 1
+end
+end
+if gt pr_get 6 i 0
+cev = or cev 4
+end
+if ne cev 0
+cfd = pr_get 0 i
+if lt cfd PR_NO_FD
+put pr_pidx np i
+put pr_pside np 0
+np = pr_add_pfd pfds np cfd cev
+end
+end
+bev = ulong 0
+if eq pr_get 5 i 0
+if eq pr_get 6 i 0
+bev = or bev 1
+end
+end
+if gt pr_get 8 i 0
+bev = or bev 4
+end
+if ne bev 0
+bfd = pr_get 1 i
+if lt bfd PR_NO_FD
+put pr_pidx np i
+put pr_pside np 1
+np = pr_add_pfd pfds np bfd bev
+end
+end
+end
+end
+i = add i 1
+end
+r = pl_pollfds pfds mul np 8 timeout_ns
+if le r 0
+ret
+end
+k = ulong 1
+while lt k np
+rev = ul_get_u16 pfds add mul k 8 6
+if ne rev 0
+idx = get pr_pidx k
+side = get pr_pside k
+pr_on_fd idx side rev io
+end
+k = add k 1
+end
+lrev = ul_get_u16 pfds 6
+if ne and lrev 1 0
+pr_accept_all lfd
+end
+end
+
+fn pr_loop lfd int to int
+pfds = new uchar 8192 0
+io = new uchar 32768 0
+while true
+cap = get pr_cap 0
+if le cap PR_POLL_WIN
+put pr_win 0 0
+put pr_win 1 cap
+put pr_win 2 1000000000
+pr_poll_window lfd pfds io
+else
+ws = ulong 0
+while lt ws cap
+we = add ws PR_POLL_WIN
+if gt we cap
+we = cap
+end
+put pr_win 0 ws
+put pr_win 1 we
+put pr_win 2 5000000
+pr_poll_window lfd pfds io
+ws = we
+end
+end
+end
+ret 0
+end
+
+fn main to int
+pl_init
+if gt ep_getenv_cfg ep_env_chk 16 0
+if eq pl_now_sec 0
+ret 9
+end
+ul_puts ep_chk_ok
+ul_flush 1
+ret 0
+end
+if not ep_parse_backends
+ul_eputs ep_err_bks
+ret 2
+end
+put ep_bport 0 1080
+bn = ep_getenv_cfg ep_env_bport 16
+if gt bn 0
+bp = ep_parse_u64_cfg ulong bn
+if gt bp 0
+if le bp 65535
+put ep_bport 0 bp
+end
+end
+end
+lfd = pl_tcp_listen_nb OMTN_IPV4_LOOPBACK get ep_bport 0
+if lt lfd 0
+ul_eputs ep_err_bind
+ret 20
+end
+ul_puts ep_ready1
+ul_put_u64 get ep_bport 0
+ul_puts ep_ready2
+ul_put_u64 get bk_cnt 0
+ul_puts ul_nl
+ul_flush 1
+rc = pr_loop int lfd
+ret rc
+end

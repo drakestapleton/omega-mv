@@ -1,0 +1,1127 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_crdt_lattice.om
+note Pure Seeded OM-2 Confluent Join-Semilattice CRDT Engine + 256B OMWQ01 Peer Witness Quorum
+note + 1-Strike OMQT01 Fraud Slashing + Deterministic SHA-256 State Root (a64linux/x86linux/a64macos).
+note Uses src/halo_crdt_policy.om (hcp_join_state, hcp_apply_fraud, hcp_bridge_eligible).
+note Canonical state TSV columns (sorted by pub_hex):
+note   pub_hex  turing_ub  fraud  epoch  stake_ub  witness_ok  witness_cnt
+
+const CR_PEER_CAP   ulong 512
+const CR_OMWQ_LEN   ulong 256
+const CR_OMQT_LEN   ulong 176
+const CR_IO_CAP     ulong 65536
+
+text cr_use "usage:\n  omega-halo-crdt selftest\n  omega-halo-crdt merge <a.tsv> <b.tsv> <out.tsv>\n  omega-halo-crdt slash <state.tsv> <fraud.omqt> <issuer.pub> <out.tsv>\n  omega-halo-crdt witness-mint <w1.key> <target_pub> <w2_pub> <w3_pub> <epoch> <canary_hex> <out.omwq>\n  omega-halo-crdt witness-verify <in.omwq>\n  omega-halo-crdt root <state.tsv>\n"
+text cr_c_self  "selftest"
+text cr_c_mrg   "merge"
+text cr_c_sls   "slash"
+text cr_c_wm    "witness-mint"
+text cr_c_wv    "witness-verify"
+text cr_c_root  "root"
+text cr_m_omwq  "OMWQ01"
+text cr_m_omqt  "OMQT01"
+text cr_d_omwq  "OMWQ01-QUORUM-V1"
+text cr_d_omqt  "OMQT01-QUAR-V1"
+text cr_hdr     "# pub_hex\tturing_ub\tfraud\tepoch\tstake_ub\twitness_ok\twitness_cnt\n"
+text cr_ok_m1   "OMCRDT MERGE OK peers="
+text cr_ok_s1   "OMCRDT SLASH OK target="
+text cr_ok_r1   "OMCRDT ROOT sha256="
+text cr_ok_wm   "OMWQ01 WITNESS MINT OK target="
+text cr_ok_wv   "OMWQ01 WITNESS VERIFY PASS target="
+text cr_k_ep    " epoch="
+text cr_k_sha   " sha256="
+text cr_k_prs   " peers="
+text cr_k_act   " active="
+text cr_k_sl    " slashed="
+text cr_k_br    " bridges="
+text cr_e_io    "omega-halo-crdt: io_or_parse_error\n"
+text cr_e_61    "OMCRDT REFUSED bad_sig_or_invalid rc=61\n"
+text cr_e_64    "OMCRDT REFUSED bad_agile_tags rc=64\n"
+text cr_s_ok    "OMEGA-HALO-CRDT SELFTEST PASS comm=ok assoc=ok idem=ok fraud_dom=ok omwq01=strict_256_61\n"
+text cr_s_fail  "OMEGA-HALO-CRDT SELFTEST FAIL code="
+
+note Peer table: pub[512*32], meta[512*6]: 0=turing_ub 1=fraud 2=epoch 3=stake_ub 4=wit_ok 5=wit_cnt
+global cr_pub   uchar 16384
+global cr_meta  ulong 3072
+global cr_cnt   ulong 1
+global cr_ord   ulong 512
+
+note Secondary table for selftest algebraic checks (commutativity / associativity / idempotence)
+global cr_sha_a uchar 32
+global cr_sha_b uchar 32
+
+global cr_io    uchar 65536
+global cr_iolen ulong 1
+global cr_line  uchar 512
+global cr_tok   uchar 128
+global cr_tlen  ulong 1
+global cr_msg   uchar 65536
+global cr_omwq  uchar 256
+global cr_omqt  uchar 176
+global cr_st    ulong 4
+
+fn cr_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn cr_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn cr_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 4096 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  if eq n 64
+    if ul_hex_decode_32 b 0 dst
+      ret true
+    end
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn cr_reset_table to void
+  put cr_cnt 0 0
+end
+
+fn cr_io_reset to void
+  put cr_iolen 0 0
+end
+
+fn cr_io_putc ch uchar to void
+  p = get cr_iolen 0
+  if lt p 65500
+    put cr_io p ch
+    put cr_iolen 0 add p 1
+  end
+end
+
+fn cr_io_puts s view uchar * to void
+  n = len s
+  for i ulong n bound 256
+    cr_io_putc get s i
+  end
+end
+
+fn cr_io_put_u64 v ulong to void
+  b = new uchar 24 0
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put b p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  cnt = sub 24 p
+  for j ulong cnt bound 24
+    cr_io_putc get b add p j
+  end
+end
+
+fn cr_io_put_hex_peer idx ulong to void
+  base = mul idx 32
+  for i ulong 32
+    bv = ulong get cr_pub add base i
+    hi = shr bv 4
+    lo = and bv 15
+    if lt hi 10
+      cr_io_putc uchar add 48 hi
+    else
+      cr_io_putc uchar add 87 hi
+    end
+    if lt lo 10
+      cr_io_putc uchar add 48 lo
+    else
+      cr_io_putc uchar add 87 lo
+    end
+  end
+end
+
+fn cr_peer_find pk view uchar 32 to long
+  cnt = get cr_cnt 0
+  for i ulong cnt bound 512
+    base = mul i 32
+    ok = true
+    for j ulong 32
+      if ne get cr_pub add base j get pk j
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret long i
+    end
+  end
+  ret -1
+end
+
+note Join incoming peer record vs[0..6] into table via hcp_join_state (CRDT semilattice)
+fn cr_peer_join pk view uchar 32 vs view ulong 6 to bool
+  idx = cr_peer_find pk
+  if lt idx 0
+    cnt = get cr_cnt 0
+    if ge cnt CR_PEER_CAP
+      ret false
+    end
+    base = mul cnt 32
+    for j ulong 32
+      put cr_pub add base j get pk j
+    end
+    hcp_set_a get vs 0 get vs 1 get vs 2 get vs 3
+    hcp_set_b get vs 0 get vs 1 get vs 2 get vs 3
+    hcp_join_state
+    mb = mul cnt 6
+    put cr_meta mb get hcp_out 0
+    put cr_meta add mb 1 get hcp_out 1
+    put cr_meta add mb 2 get hcp_out 2
+    put cr_meta add mb 3 get hcp_out 3
+    if ne get hcp_out 1 0
+      put cr_meta add mb 4 0
+      put cr_meta add mb 5 0
+    else
+      put cr_meta add mb 4 get vs 4
+      put cr_meta add mb 5 get vs 5
+    end
+    put cr_cnt 0 add cnt 1
+    ret true
+  end
+  mb = mul ulong idx 6
+  hcp_set_a get cr_meta mb get cr_meta add mb 1 get cr_meta add mb 2 get cr_meta add mb 3
+  hcp_set_b get vs 0 get vs 1 get vs 2 get vs 3
+  hcp_join_state
+  put cr_meta mb get hcp_out 0
+  put cr_meta add mb 1 get hcp_out 1
+  put cr_meta add mb 2 get hcp_out 2
+  put cr_meta add mb 3 get hcp_out 3
+  if ne get hcp_out 1 0
+    put cr_meta add mb 4 0
+    put cr_meta add mb 5 0
+  else
+    put cr_meta add mb 4 hcp_max_u64 get cr_meta add mb 4 get vs 4
+    put cr_meta add mb 5 hcp_max_u64 get cr_meta add mb 5 get vs 5
+  end
+  ret true
+end
+
+fn cr_pub_less ia ulong ib ulong to bool
+  ba = mul ia 32
+  bb = mul ib 32
+  for j ulong 32
+    va = get cr_pub add ba j
+    vb = get cr_pub add bb j
+    if lt va vb
+      ret true
+    end
+    if gt va vb
+      ret false
+    end
+  end
+  ret false
+end
+
+fn cr_sort_order to void
+  cnt = get cr_cnt 0
+  for i ulong cnt bound 512
+    put cr_ord i i
+  end
+  i = ulong 1
+  while lt i cnt bound 512
+    key = get cr_ord i
+    j = i
+    while gt j 0 bound 512
+      prev = get cr_ord sub j 1
+      if cr_pub_less key prev
+        put cr_ord j prev
+        j = sub j 1
+      else
+        break
+      end
+    end
+    put cr_ord j key
+    i = add i 1
+  end
+end
+
+fn cr_serialize_canonical to ulong
+  cr_sort_order
+  cr_io_reset
+  cr_io_puts cr_hdr
+  cnt = get cr_cnt 0
+  for k ulong cnt bound 512
+    idx = get cr_ord k
+    mb = mul idx 6
+    cr_io_put_hex_peer idx
+    cr_io_putc 9
+    cr_io_put_u64 get cr_meta mb
+    cr_io_putc 9
+    cr_io_put_u64 get cr_meta add mb 1
+    cr_io_putc 9
+    cr_io_put_u64 get cr_meta add mb 2
+    cr_io_putc 9
+    cr_io_put_u64 get cr_meta add mb 3
+    cr_io_putc 9
+    cr_io_put_u64 get cr_meta add mb 4
+    cr_io_putc 9
+    cr_io_put_u64 get cr_meta add mb 5
+    cr_io_putc 10
+  end
+  n = get cr_iolen 0
+  for i ulong n bound 65536
+    put sh_dat i get cr_io i
+  end
+  sh_all n
+  ret n
+end
+
+fn cr_read_file_to_io path view uchar * to long
+  tmp = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot 65500 bound 64
+    rem_b = sub 65500 tot
+    if gt rem_b 4096
+      rem_b = ulong 4096
+    end
+    r = pl_read int fd tmp 0 rem_b
+    if eq r -4
+      continue
+    end
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    rn = ulong r
+    for i ulong rn bound 4096
+      put cr_io add tot i get tmp i
+    end
+    tot = add tot rn
+  end
+  pl_close int fd
+  ret long tot
+end
+
+fn cr_write_io_file path view uchar * n ulong to bool
+  tmp = new uchar 4096 0
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 64
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put tmp i get cr_io add done i
+    end
+    if not ul_write_all_fd int fd tmp 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+fn cr_read_exact_buf path view uchar * dst edit uchar * n ulong to bool
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got n bound 32
+    r = pl_read int fd dst got sub n got
+    if eq r -4
+      continue
+    end
+    if le r 0
+      pl_close int fd
+      ret false
+    end
+    got = add got ulong r
+  end
+  pl_close int fd
+  ret eq got n
+end
+
+fn cr_next_tok pos ulong llen ulong to ulong
+  p = pos
+  while lt p llen bound 512
+    c = get cr_line p
+    if and ne c 32 and ne c 9 ne c 13
+      break
+    end
+    p = add p 1
+  end
+  tl = ulong 0
+  while lt p llen bound 512
+    c = get cr_line p
+    if or eq c 32 or eq c 9 eq c 13
+      break
+    end
+    if lt tl 120
+      put cr_tok tl c
+      tl = add tl 1
+    end
+    p = add p 1
+  end
+  put cr_tlen 0 tl
+  ret p
+end
+
+fn cr_tok_u64 dst edit ulong 1 to bool
+  tl = get cr_tlen 0
+  if eq tl 0
+    ret false
+  end
+  if gt tl 19
+    ret false
+  end
+  v = ulong 0
+  for i ulong tl bound 20
+    c = get cr_tok i
+    if lt c 48
+      ret false
+    end
+    if gt c 57
+      ret false
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  put dst 0 v
+  ret true
+end
+
+fn cr_parse_line llen ulong to ulong
+  pk = new uchar 32 0
+  tb = new uchar 64 0
+  vs = new ulong 6 0
+  v = new ulong 1 0
+  p = cr_next_tok 0 llen
+  if eq get cr_tlen 0 0
+    ret 0
+  end
+  if eq get cr_tok 0 35
+    ret 0
+  end
+  if ne get cr_tlen 0 64
+    ret 61
+  end
+  for i ulong 64
+    put tb i get cr_tok i
+  end
+  if not ul_hex_decode_32 tb 0 pk
+    ret 61
+  end
+  for f ulong 6
+    p = cr_next_tok p llen
+    if not cr_tok_u64 v
+      ret 61
+    end
+    put vs f get v 0
+  end
+  if not cr_peer_join pk vs
+    ret 61
+  end
+  ret 1
+end
+
+fn cr_load_merge_file path view uchar * to ulong
+  tot = cr_read_file_to_io path
+  if lt tot 0
+    ret 3
+  end
+  ll = ulong 0
+  p = ulong 0
+  tu = ulong tot
+  while lt p tu bound 65536
+    c = get cr_io p
+    if eq c 10
+      if gt ll 0
+        rc = cr_parse_line ll
+        if gt rc 1
+          ret rc
+        end
+        ll = ulong 0
+      end
+    else
+      if lt ll 510
+        put cr_line ll c
+        ll = add ll 1
+      end
+    end
+    p = add p 1
+  end
+  if gt ll 0
+    rc = cr_parse_line ll
+    if gt rc 1
+      ret rc
+    end
+  end
+  ret 0
+end
+
+fn cr_pk32_eq a view uchar 32 b view uchar 32 to bool
+  for i ulong 32
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cr_pk32_zero a view uchar 32 to bool
+  for i ulong 32
+    if ne get a i 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cr_prep_dom_omwq to ulong
+  dl = len cr_d_omwq
+  for i ulong dl bound 32
+    put cr_msg i get cr_d_omwq i
+  end
+  put cr_msg dl 0
+  b0 = add dl 1
+  for i ulong 192
+    put cr_msg add b0 i get cr_omwq i
+  end
+  ret add b0 192
+end
+
+fn cr_prep_dom_omqt to ulong
+  dl = len cr_d_omqt
+  for i ulong dl bound 32
+    put cr_msg i get cr_d_omqt i
+  end
+  put cr_msg dl 0
+  b0 = add dl 1
+  for i ulong 112
+    put cr_msg add b0 i get cr_omqt i
+  end
+  ret add b0 112
+end
+
+fn cr_omwq_put_u64 o ulong v ulong to void
+  for i ulong 8
+    put cr_omwq add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn cr_omwq_get_u16 o ulong to ulong
+  ret or ulong get cr_omwq o shl ulong get cr_omwq add o 1 8
+end
+
+fn cr_omwq_get_u64 o ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get cr_omwq add o i mul i 8
+  end
+  ret v
+end
+
+fn cr_omwq_sign w1_sd view uchar 32 tgt view uchar 32 w2 view uchar 32 w3 view uchar 32 can view uchar 32 epoch ulong to bool
+  w1_pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey w1_sd w1_pk
+  if or cr_pk32_zero tgt cr_pk32_zero w1_pk
+    ret false
+  end
+  if or cr_pk32_zero w2 cr_pk32_zero w3
+    ret false
+  end
+  if or cr_pk32_eq w1_pk w2 or cr_pk32_eq w1_pk w3 cr_pk32_eq w2 w3
+    ret false
+  end
+  if or cr_pk32_eq w1_pk tgt or cr_pk32_eq w2 tgt cr_pk32_eq w3 tgt
+    ret false
+  end
+  for i ulong CR_OMWQ_LEN
+    put cr_omwq i 0
+  end
+  for i ulong 6
+    put cr_omwq i get cr_m_omwq i
+  end
+  put cr_omwq 6 1
+  put cr_omwq 8 1
+  put cr_omwq 10 1
+  for i ulong 32
+    put cr_omwq add 16 i get tgt i
+    put cr_omwq add 56 i get can i
+    put cr_omwq add 88 i get w1_pk i
+    put cr_omwq add 120 i get w2 i
+    put cr_omwq add 152 i get w3 i
+  end
+  cr_omwq_put_u64 48 epoch
+  ml = cr_prep_dom_omwq
+  for i ulong ml bound 256
+    put msg i get cr_msg i
+  end
+  ues_sign w1_sd msg ml sg
+  for i ulong 64
+    put cr_omwq add 192 i get sg i
+  end
+  ret true
+end
+
+fn cr_omwq_verify_distinct to bool
+  tgt = new uchar 32 0
+  w1 = new uchar 32 0
+  w2 = new uchar 32 0
+  w3 = new uchar 32 0
+  for i ulong 32
+    put tgt i get cr_omwq add 16 i
+    put w1 i get cr_omwq add 88 i
+    put w2 i get cr_omwq add 120 i
+    put w3 i get cr_omwq add 152 i
+  end
+  if or cr_pk32_zero tgt cr_pk32_zero w1
+    ret false
+  end
+  if or cr_pk32_zero w2 cr_pk32_zero w3
+    ret false
+  end
+  if or cr_pk32_eq w1 w2 or cr_pk32_eq w1 w3 cr_pk32_eq w2 w3
+    ret false
+  end
+  if or cr_pk32_eq w1 tgt or cr_pk32_eq w2 tgt cr_pk32_eq w3 tgt
+    ret false
+  end
+  ret true
+end
+
+fn cr_omwq_verify to ulong
+  w1 = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 6
+    if ne get cr_omwq i get cr_m_omwq i
+      ret 61
+    end
+  end
+  if ne cr_omwq_get_u16 6 1
+    ret 64
+  end
+  if ne cr_omwq_get_u16 8 1
+    ret 64
+  end
+  if ne cr_omwq_get_u16 10 1
+    ret 64
+  end
+  for i ulong 4
+    if ne get cr_omwq add 12 i 0
+      ret 61
+    end
+  end
+  for i ulong 8
+    if ne get cr_omwq add 184 i 0
+      ret 61
+    end
+  end
+  if not cr_omwq_verify_distinct
+    ret 61
+  end
+  for i ulong 32
+    put w1 i get cr_omwq add 88 i
+  end
+  for i ulong 64
+    put sg i get cr_omwq add 192 i
+  end
+  ml = cr_prep_dom_omwq
+  for i ulong ml bound 256
+    put msg i get cr_msg i
+  end
+  if ne edverify w1 msg ml sg ulong 0 ulong 1
+    ret 61
+  end
+  ret 0
+end
+
+fn cr_omqt_verify iss_pk view uchar 32 out_tgt edit uchar 32 to ulong
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 6
+    if ne get cr_omqt i get cr_m_omqt i
+      ret 61
+    end
+  end
+  if ne get cr_omqt 6 1
+    ret 61
+  end
+  if eq get cr_omqt 7 0
+    ret 61
+  end
+  for i ulong 32
+    if ne get cr_omqt add 40 i get iss_pk i
+      ret 61
+    end
+    put out_tgt i get cr_omqt add 8 i
+  end
+  for i ulong 64
+    put sg i get cr_omqt add 112 i
+  end
+  ml = cr_prep_dom_omqt
+  for i ulong ml bound 256
+    put msg i get cr_msg i
+  end
+  if ne edverify iss_pk msg ml sg ulong 0 ulong 1
+    ret 61
+  end
+  ret 0
+end
+
+fn cr_apply_slash_target tgt view uchar 32 to bool
+  vs = new ulong 6 0
+  idx = cr_peer_find tgt
+  if lt idx 0
+    hcp_set_a 0 0 0 0
+  else
+    mb = mul ulong idx 6
+    hcp_set_a get cr_meta mb get cr_meta add mb 1 get cr_meta add mb 2 get cr_meta add mb 3
+  end
+  if ne hcp_apply_fraud 1 1 1
+    ret false
+  end
+  put vs 0 get hcp_out 0
+  put vs 1 get hcp_out 1
+  put vs 2 get hcp_out 2
+  put vs 3 get hcp_out 3
+  put vs 4 0
+  put vs 5 0
+  ret cr_peer_join tgt vs
+end
+
+fn cr_print_root_stats to void
+  sh = new uchar 32 0
+  for i ulong 32
+    put sh i get sh_dig i
+  end
+  act = ulong 0
+  sl = ulong 0
+  br = ulong 0
+  cnt = get cr_cnt 0
+  for i ulong cnt bound 512
+    mb = mul i 6
+    fr = get cr_meta add mb 1
+    if ne fr 0
+      sl = add sl 1
+    else
+      act = add act 1
+      if eq hcp_bridge_eligible fr get cr_meta add mb 3 get cr_meta add mb 5 get cr_meta add mb 4 1
+        br = add br 1
+      end
+    end
+  end
+  ul_puts cr_ok_r1
+  ul_put_hex sh 0 32
+  ul_puts cr_k_prs
+  ul_put_u64 cnt
+  ul_puts cr_k_act
+  ul_put_u64 act
+  ul_puts cr_k_sl
+  ul_put_u64 sl
+  ul_puts cr_k_br
+  ul_put_u64 br
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn cr_cmd_merge argc ulong to int
+  p1 = new uchar 4096 0
+  p2 = new uchar 4096 0
+  op = new uchar 4096 0
+  sh = new uchar 32 0
+  if lt argc 5
+    ul_eputs cr_use
+    ret 2
+  end
+  l1 = pl_arg 2 p1
+  l2 = pl_arg 3 p2
+  lo = pl_arg 4 op
+  if or le l1 0 or le l2 0 le lo 0
+    ret 2
+  end
+  cr_reset_table
+  rc = cr_load_merge_file part p1 0 ulong l1
+  if ne rc 0
+    ul_eputs cr_e_io
+    ret int rc
+  end
+  rc = cr_load_merge_file part p2 0 ulong l2
+  if ne rc 0
+    ul_eputs cr_e_io
+    ret int rc
+  end
+  n = cr_serialize_canonical
+  if not cr_write_io_file part op 0 ulong lo n
+    ul_eputs cr_e_io
+    ret 3
+  end
+  for i ulong 32
+    put sh i get sh_dig i
+  end
+  ul_puts cr_ok_m1
+  ul_put_u64 get cr_cnt 0
+  ul_puts cr_k_sha
+  ul_put_hex sh 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn cr_cmd_slash argc ulong to int
+  sp = new uchar 4096 0
+  qp = new uchar 4096 0
+  op = new uchar 4096 0
+  ipk = new uchar 32 0
+  tgt = new uchar 32 0
+  qb = new uchar 176 0
+  if lt argc 6
+    ul_eputs cr_use
+    ret 2
+  end
+  ls = pl_arg 2 sp
+  lq = pl_arg 3 qp
+  lo = pl_arg 5 op
+  if or le ls 0 or le lq 0 le lo 0
+    ret 2
+  end
+  if not cr_load_hex_arg 4 ipk
+    ul_eputs cr_e_io
+    ret 4
+  end
+  if not cr_read_exact_buf part qp 0 ulong lq qb CR_OMQT_LEN
+    ul_eputs cr_e_io
+    ret 3
+  end
+  for i ulong CR_OMQT_LEN
+    put cr_omqt i get qb i
+  end
+  if ne cr_omqt_verify ipk tgt 0
+    ul_eputs cr_e_61
+    ret 61
+  end
+  cr_reset_table
+  rc = cr_load_merge_file part sp 0 ulong ls
+  if ne rc 0
+    ul_eputs cr_e_io
+    ret int rc
+  end
+  if not cr_apply_slash_target tgt
+    ul_eputs cr_e_61
+    ret 61
+  end
+  n = cr_serialize_canonical
+  if not cr_write_io_file part op 0 ulong lo n
+    ul_eputs cr_e_io
+    ret 3
+  end
+  ul_puts cr_ok_s1
+  ul_put_hex tgt 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn cr_cmd_witness_mint argc ulong to int
+  w1s = new uchar 32 0
+  tgt = new uchar 32 0
+  w2 = new uchar 32 0
+  w3 = new uchar 32 0
+  can = new uchar 32 0
+  ep = new ulong 1 0
+  op = new uchar 4096 0
+  if lt argc 9
+    ul_eputs cr_use
+    ret 2
+  end
+  if or not cr_load_hex_arg 2 w1s not cr_load_hex_arg 3 tgt
+    ul_eputs cr_e_io
+    ret 4
+  end
+  if or not cr_load_hex_arg 4 w2 not cr_load_hex_arg 5 w3
+    ul_eputs cr_e_io
+    ret 4
+  end
+  if or not cr_parse_arg_u64 6 ep not cr_load_hex_arg 7 can
+    ul_eputs cr_e_io
+    ret 2
+  end
+  ol = pl_arg 8 op
+  if le ol 0
+    ret 2
+  end
+  ok = cr_omwq_sign w1s tgt w2 w3 can get ep 0
+  for i ulong 32
+    put w1s i 0
+  end
+  if not ok
+    ul_eputs cr_e_61
+    ret 61
+  end
+  for i ulong CR_OMWQ_LEN
+    put cr_io i get cr_omwq i
+  end
+  if not cr_write_io_file part op 0 ulong ol CR_OMWQ_LEN
+    ul_eputs cr_e_io
+    ret 3
+  end
+  ul_puts cr_ok_wm
+  ul_put_hex tgt 0 32
+  ul_puts cr_k_ep
+  ul_put_u64 get ep 0
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn cr_cmd_witness_verify argc ulong to int
+  ip = new uchar 4096 0
+  wb = new uchar 256 0
+  tgt = new uchar 32 0
+  if lt argc 3
+    ul_eputs cr_use
+    ret 2
+  end
+  il = pl_arg 2 ip
+  if le il 0
+    ret 2
+  end
+  if not cr_read_exact_buf part ip 0 ulong il wb CR_OMWQ_LEN
+    ul_eputs cr_e_io
+    ret 3
+  end
+  for i ulong CR_OMWQ_LEN
+    put cr_omwq i get wb i
+  end
+  rc = cr_omwq_verify
+  if eq rc 64
+    ul_eputs cr_e_64
+    ret 64
+  end
+  if ne rc 0
+    ul_eputs cr_e_61
+    ret 61
+  end
+  for i ulong 32
+    put tgt i get cr_omwq add 16 i
+  end
+  ul_puts cr_ok_wv
+  ul_put_hex tgt 0 32
+  ul_puts cr_k_ep
+  ul_put_u64 cr_omwq_get_u64 48
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn cr_cmd_root argc ulong to int
+  sp = new uchar 4096 0
+  if lt argc 3
+    ul_eputs cr_use
+    ret 2
+  end
+  ls = pl_arg 2 sp
+  if le ls 0
+    ret 2
+  end
+  cr_reset_table
+  rc = cr_load_merge_file part sp 0 ulong ls
+  if ne rc 0
+    ul_eputs cr_e_io
+    ret int rc
+  end
+  ign = cr_serialize_canonical
+  cr_print_root_stats
+  ret 0
+end
+
+fn cr_st_add seed_b uchar tu ulong fr ulong ep ulong st ulong wo ulong to void
+  pk = new uchar 32 0
+  vs = new ulong 6 0
+  for i ulong 32
+    put pk i seed_b
+  end
+  put vs 0 tu
+  put vs 1 fr
+  put vs 2 ep
+  put vs 3 st
+  put vs 4 wo
+  if ne wo 0
+    put vs 5 3
+  else
+    put vs 5 0
+  end
+  ign = cr_peer_join pk vs
+end
+
+fn cr_st_save_sha dst_b bool to void
+  for i ulong 32
+    if dst_b
+      put cr_sha_b i get sh_dig i
+    else
+      put cr_sha_a i get sh_dig i
+    end
+  end
+end
+
+fn cr_st_sha_eq to bool
+  for i ulong 32
+    if ne get cr_sha_a i get cr_sha_b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cr_st_crdt_laws to ulong
+  note Commutativity & Fraud dominance: A then B vs B then A
+  cr_reset_table
+  cr_st_add 1 6000000 0 10 5000000 1
+  cr_st_add 2 8000000 0 12 7000000 1
+  cr_st_add 2 0 1 13 0 0
+  cr_st_add 1 9000000 0 14 6000000 1
+  ign1 = cr_serialize_canonical
+  cr_st_save_sha false
+  note Reverse order B then A + idempotent duplicate
+  cr_reset_table
+  cr_st_add 1 9000000 0 14 6000000 1
+  cr_st_add 2 0 1 13 0 0
+  cr_st_add 2 8000000 0 12 7000000 1
+  cr_st_add 1 6000000 0 10 5000000 1
+  cr_st_add 2 9000000 0 12 9000000 1
+  ign2 = cr_serialize_canonical
+  cr_st_save_sha true
+  if not cr_st_sha_eq
+    ret 10
+  end
+  note Verify peer 2 (idx=1 in sorted order) was slashed to turing=0, fraud=1, stake=0, bridge=0
+  mb = mul get cr_ord 1 6
+  if ne get cr_meta add mb 1 1
+    ret 11
+  end
+  if or ne get cr_meta mb 0 ne get cr_meta add mb 3 0
+    ret 12
+  end
+  if ne hcp_bridge_eligible get cr_meta add mb 1 get cr_meta add mb 3 get cr_meta add mb 5 get cr_meta add mb 4 0
+    ret 13
+  end
+  note Verify peer 1 (idx=0) has bridge_eligible=1
+  mb0 = mul get cr_ord 0 6
+  if ne hcp_bridge_eligible get cr_meta add mb0 1 get cr_meta add mb0 3 get cr_meta add mb0 5 get cr_meta add mb0 4 1
+    ret 14
+  end
+  ret 0
+end
+
+fn cr_st_omwq to ulong
+  w1s = new uchar 32 0
+  tgt = new uchar 32 0
+  w2 = new uchar 32 0
+  w3 = new uchar 32 0
+  can = new uchar 32 0
+  put w1s 0 11
+  put tgt 0 22
+  put w2 0 33
+  put w3 0 44
+  put can 0 55
+  if not cr_omwq_sign w1s tgt w2 w3 can 42
+    ret 20
+  end
+  if ne cr_omwq_verify 0
+    ret 21
+  end
+  note Tamper 1 bit -> rc=61
+  put cr_omwq 50 xor get cr_omwq 50 uchar 1
+  if ne cr_omwq_verify 61
+    ret 22
+  end
+  put cr_omwq 50 xor get cr_omwq 50 uchar 1
+  note Bad agile tag -> rc=64
+  put cr_omwq 8 2
+  if ne cr_omwq_verify 64
+    ret 23
+  end
+  put cr_omwq 8 1
+  note Duplicate witness -> rejected on mint
+  for i ulong 32
+    put w3 i get w2 i
+  end
+  if cr_omwq_sign w1s tgt w2 w3 can 42
+    ret 24
+  end
+  ret 0
+end
+
+fn cr_cmd_selftest to int
+  rc = cr_st_crdt_laws
+  if eq rc 0
+    rc = cr_st_omwq
+  end
+  if ne rc 0
+    ul_eputs cr_s_fail
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  ul_puts cr_s_ok
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs cr_use
+    ret 2
+  end
+  argc = ulong ac
+  if cr_arg_eq 1 cr_c_self
+    ret cr_cmd_selftest
+  end
+  if cr_arg_eq 1 cr_c_mrg
+    ret cr_cmd_merge argc
+  end
+  if cr_arg_eq 1 cr_c_sls
+    ret cr_cmd_slash argc
+  end
+  if cr_arg_eq 1 cr_c_wm
+    ret cr_cmd_witness_mint argc
+  end
+  if cr_arg_eq 1 cr_c_wv
+    ret cr_cmd_witness_verify argc
+  end
+  if cr_arg_eq 1 cr_c_root
+    ret cr_cmd_root argc
+  end
+  ul_eputs cr_use
+  ret 2
+end

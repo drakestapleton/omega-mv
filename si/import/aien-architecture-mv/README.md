@@ -11,3 +11,6 @@ The rewritten branch (23 commits, 27 pure `.om` files) was merged with `git merg
 - `ref-map`: the rewritten branch.
 
 Commit messages, authors and dates are kept (`--preserve-commit-hashes`). The upstream repository was not modified.
+
+## v1.5 Sync
+- Source: aien-architecture-mv @ d296d60e8 (MAGIC_REGISTRY.tsv + 6 missing magics + OM4D02 owner fix + magic_registry_check.om scanner + v1.5 Monorepo Master Plan)

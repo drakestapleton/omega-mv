@@ -1,0 +1,1199 @@
+note SPDX-License-Identifier: Apache-2.0
+note src/exit_client_macos.om
+note Pure seeded OM-2 Apple Silicon macOS SOCKS5 -> OMTN01 / OMTN01-MUX Encrypted Exit Client.
+note Zero Tailscale, zero Headscale, zero Go, zero C, zero fork. Config via env vars:
+note   OMEGA_EXIT_SRV_IP, OMEGA_EXIT_SRV_PORT, OMEGA_EXIT_KEY, OMEGA_EXIT_PEER,
+note   OMEGA_EXIT_BIND_PORT (default 1080), OMEGA_EXIT_CHECK=1, OMEGA_EXIT_KEYGEN=1, OMEGA_EXIT_INETD=1
+
+const EX_F_OPEN_EXIT ulong 7
+const EX_F_MUX_HELLO ulong 9
+const EX_F_MUX_OPEN ulong 10
+const EX_F_MUX_OPEN_OK ulong 11
+const EX_F_MUX_OPEN_ERR ulong 12
+const EX_F_MUX_DATA ulong 13
+const EX_F_MUX_EOF ulong 14
+const EX_F_MUX_CLOSE ulong 15
+const EX_F_MUX_PING ulong 16
+const EX_F_MUX_PONG ulong 17
+
+const CL_ST_FREE ulong 0
+const CL_ST_GREET ulong 1
+const CL_ST_REQ ulong 2
+const CL_ST_WAIT_OPEN ulong 3
+const CL_ST_OPEN ulong 4
+
+const CL_NO_FD ulong 4294967295
+const CL_RBUF_STRIDE ulong 512
+const CL_WBUF_STRIDE ulong 131072
+const CL_POLL_WIN ulong 1022
+const CL_KEEPALIVE_NS long 30000000000
+
+text ec_env_chk "OMEGA_EXIT_CHECK"
+text ec_env_kgen "OMEGA_EXIT_KEYGEN"
+text ec_env_inetd "OMEGA_EXIT_INETD"
+text ec_env_ip "OMEGA_EXIT_SRV_IP"
+text ec_env_port "OMEGA_EXIT_SRV_PORT"
+text ec_env_key "OMEGA_EXIT_KEY"
+text ec_env_peer "OMEGA_EXIT_PEER"
+text ec_env_bport "OMEGA_EXIT_BIND_PORT"
+text ec_chk_ok "OMEGA-EXIT-MACOS CHECK PASS\n"
+text ec_kgen_s "SEED="
+text ec_kgen_p "\nPUB="
+text ec_kgen_err "omega-exit-macos: keygen failed\n"
+text ec_ready1 "OMEGA-EXIT-MACOS SOCKS5 READY listen=127.0.0.1:"
+text ec_ready2 " server_port="
+text ec_ready_mux " mode=mux\n"
+text ec_err_env "omega-exit-macos: missing OMEGA_EXIT_SRV_IP/PORT/KEY/PEER\n"
+text ec_err_bind "omega-exit-macos: bind failed\n"
+
+global ec_srv_ip ulong 1
+global ec_srv_port ulong 1
+global ec_bind_port ulong 1
+global ec_ping_wait ulong 1
+global ec_oct ulong 4
+global ec_req uchar 300
+global ec_rlen ulong 1
+global ec_tport ulong 1
+global ec_cfgbuf uchar 4096
+
+note Dynamic OMTN01-MUX client stream pools (grown monotonically via pl_realloc, zero hard cap)
+note cl_ptrs: 0=sid 1=fd 2=st 3=tun_eof 4=app_eof 5=rlen 6=wlen 7=woff 8=rbuf 9=wbuf
+global cl_cap ulong 1
+global cl_next_sid ulong 1
+global cl_ptrs ulong 10
+
+fn ec_getenv_cfg name view uchar * cap ulong to long
+pl_set_nm name
+pl_p64 ulong 0 ulong libptr pl_nm 0 256
+p = ulong libcall get pl_fn 17 pl_rg 0 128
+if eq p 0
+ret -1
+end
+pl_p64 ulong 0 p
+n = ulong libcall get pl_fn 19 pl_rg 0 128
+if gt n cap
+n = cap
+end
+if gt n 4096
+n = ulong 4096
+end
+if gt n 0
+pl_p64 ulong 0 ulong libptr ec_cfgbuf 0 4096
+pl_p64 ulong 8 p
+pl_p64 ulong 16 n
+ign = libcall get pl_fn 20 pl_rg 0 128
+end
+ret long n
+end
+
+fn ec_send_io fd int n ulong to bool
+off = ulong 0
+while lt off n bound 65536
+pl_p64 ulong 0 ulong fd
+pl_p64 ulong 8 ulong libptr pl_io off sub n off
+pl_p64 ulong 16 sub n off
+pl_p64 ulong 24 ulong 0
+k = libcall get pl_fn 5 pl_rg 0 128
+if le k 0
+ret false
+end
+off = add off ulong k
+end
+ret true
+end
+
+fn ec_recv_io fd int need ulong tmo_ms long to bool
+got = ulong 0
+while lt got need bound 65536
+put pl_pfd 0 uchar and ulong fd 255
+put pl_pfd 1 uchar and shr ulong fd 8 255
+put pl_pfd 2 uchar and shr ulong fd 16 255
+put pl_pfd 3 uchar and shr ulong fd 24 255
+put pl_pfd 4 1
+put pl_pfd 5 0
+put pl_pfd 6 0
+put pl_pfd 7 0
+pl_p64 ulong 0 ulong libptr pl_pfd 0 64
+pl_p64 ulong 8 ulong 1
+pl_p64 ulong 16 ulong tmo_ms
+pr = libcall get pl_fn 7 pl_rg 0 128
+if le pr 0
+ret false
+end
+pl_p64 ulong 0 ulong fd
+pl_p64 ulong 8 ulong libptr pl_io got sub need got
+pl_p64 ulong 16 sub need got
+pl_p64 ulong 24 ulong 0
+k = libcall get pl_fn 6 pl_rg 0 128
+if le k 0
+ret false
+end
+got = add got ulong k
+end
+ret true
+end
+
+fn ec_parse_ipv4 n ulong to bool
+oi = ulong 0
+acc = ulong 0
+digs = ulong 0
+for i ulong n bound 64
+ch = get ec_cfgbuf i
+if eq ch 46
+if or or ge oi 3 eq digs 0 gt acc 255
+ret false
+end
+put ec_oct oi acc
+oi = add oi 1
+acc = ulong 0
+digs = ulong 0
+else
+if or lt ch 48 gt ch 57
+ret false
+end
+acc = add mul acc 10 ulong sub ch 48
+digs = add digs 1
+if gt digs 3
+ret false
+end
+end
+end
+if or or ne oi 3 eq digs 0 gt acc 255
+ret false
+end
+put ec_oct 3 acc
+ip = shl get ec_oct 0 24
+ip = or ip shl get ec_oct 1 16
+ip = or ip shl get ec_oct 2 8
+ip = or ip get ec_oct 3
+if or eq ip 0 eq ip 4294967295
+ret false
+end
+put ec_srv_ip 0 ip
+ret true
+end
+
+fn ec_parse_u64_cfg n ulong to ulong
+if or eq n 0 gt n 10
+ret 0
+end
+v = ulong 0
+for i ulong n bound 12
+ch = get ec_cfgbuf i
+if or lt ch 48 gt ch 57
+ret 0
+end
+v = add mul v 10 ulong sub ch 48
+end
+ret v
+end
+
+fn ues_pubkey_global to void
+sd = new uchar 32 0
+pk = new uchar 32 0
+for i ulong 32
+put sd i get tn_my_seed i
+end
+ues_pubkey sd pk
+for i ulong 32
+put tn_my_pk i get pk i
+put sd i 0
+end
+end
+
+fn ec_load_hex32_cfg n ulong dst_is_peer bool to bool
+if lt n 64
+for i ulong n bound 4096
+put pl_pbuf i get ec_cfgbuf i
+end
+put pl_pbuf n 0
+pl_p64 ulong 0 ulong libptr pl_pbuf 0 4096
+pl_p64 ulong 8 ulong 0
+pl_p64 ulong 16 ulong 0
+fd = libcall get pl_fn 14 pl_rg 0 128
+if lt fd 0
+ret false
+end
+pl_p64 ulong 0 ulong fd
+pl_p64 ulong 8 ulong libptr ec_cfgbuf 0 4096
+pl_p64 ulong 16 ulong 256
+rn = libcall get pl_fn 15 pl_rg 0 128
+pl_close int fd
+if lt rn 64
+ret false
+end
+end
+for i ulong 32
+h = ul_hex_nibble get ec_cfgbuf mul i 2
+l = ul_hex_nibble get ec_cfgbuf add mul i 2 1
+if or lt h 0 lt l 0
+ret false
+end
+b = uchar or shl ulong h 4 ulong l
+if dst_is_peer
+put tn_allow_pks i b
+else
+put tn_my_seed i b
+end
+end
+if dst_is_peer
+put tn_allow_cnt 0 1
+else
+ues_pubkey_global
+end
+ret true
+end
+
+fn ec_socks_reply fd int rep uchar to void
+for i ulong 10
+put pl_io i 0
+end
+put pl_io 0 5
+put pl_io 1 rep
+put pl_io 3 1
+ign = ec_send_io fd 10
+end
+
+fn ec_socks_handshake cfd int to bool
+if not ec_recv_io cfd 2 10000
+ret false
+end
+if ne get pl_io 0 5
+ret false
+end
+nm = ulong get pl_io 1
+if or eq nm 0 gt nm 255
+ret false
+end
+if not ec_recv_io cfd nm 10000
+ret false
+end
+put pl_io 0 5
+put pl_io 1 0
+if not ec_send_io cfd 2
+ret false
+end
+if not ec_recv_io cfd 4 10000
+ret false
+end
+if or ne get pl_io 0 5 ne get pl_io 1 1
+ec_socks_reply cfd 7
+ret false
+end
+atyp = get pl_io 3
+put ec_req 0 atyp
+if eq atyp 1
+if not ec_recv_io cfd 4 10000
+ret false
+end
+for i ulong 4
+put ec_req add 1 i get pl_io i
+end
+put ec_rlen 0 5
+else
+if eq atyp 3
+if not ec_recv_io cfd 1 10000
+ret false
+end
+dl = ulong get pl_io 0
+if or eq dl 0 gt dl 253
+ec_socks_reply cfd 1
+ret false
+end
+put ec_req 1 uchar dl
+if not ec_recv_io cfd dl 10000
+ret false
+end
+for i ulong dl bound 256
+put ec_req add 2 i get pl_io i
+end
+put ec_rlen 0 add 2 dl
+else
+ec_socks_reply cfd 8
+ret false
+end
+end
+if not ec_recv_io cfd 2 10000
+ret false
+end
+port = or shl ulong get pl_io 0 8 ulong get pl_io 1
+if eq port 0
+ec_socks_reply cfd 1
+ret false
+end
+put ec_tport 0 port
+ret true
+end
+
+fn ec_send_open_exit tfd int to ulong
+req = new uchar 300 0
+rl = get ec_rlen 0
+for i ulong rl bound 300
+put req i get ec_req i
+end
+ret tn_send_frame tfd EX_F_OPEN_EXIT get ec_tport 0 req rl
+end
+
+fn ec_wait_open_ok tfd int to bool
+meta = new ulong 5 0
+pay = new uchar 32768 0
+rc = tn_recv_frame tfd meta pay
+if or ne rc OMTN_OK ne get meta 0 TN_F_OPEN_OK
+ret false
+end
+ret true
+end
+
+fn ec_handle_socks cfd int to void
+pl_set_sock_opts cfd false
+if not ec_socks_handshake cfd
+pl_close cfd
+ret
+end
+tfd = pl_tcp_connect get ec_srv_ip 0 get ec_srv_port 0
+if lt tfd 0
+ec_socks_reply cfd 4
+pl_close cfd
+ret
+end
+pl_set_sock_opts int tfd true
+rc = tn_handshake_client int tfd
+if ne rc OMTN_OK
+ec_socks_reply cfd 1
+pl_close int tfd
+pl_close cfd
+ret
+end
+rc = ec_send_open_exit int tfd
+if ne rc OMTN_OK
+ec_socks_reply cfd 1
+tn_sess_zero
+pl_close int tfd
+pl_close cfd
+ret
+end
+if not ec_wait_open_ok int tfd
+ec_socks_reply cfd 5
+tn_sess_zero
+pl_close int tfd
+pl_close cfd
+ret
+end
+ec_socks_reply cfd 0
+tn_relay_loop int tfd cfd
+pl_close int tfd
+pl_close cfd
+end
+
+note ---- Persistent OMTN01-MUX Client Engine (Zero-Fork, Unbounded Pools) ----
+
+fn cl_get k ulong slot ulong to ulong
+ret pl_u64_get get cl_ptrs k slot
+end
+
+fn cl_set k ulong slot ulong val ulong to void
+pl_u64_put get cl_ptrs k slot val
+end
+
+fn cl_grow_one k ulong old_b ulong new_b ulong to bool
+np = pl_realloc get cl_ptrs k old_b new_b
+if eq np 0
+ret false
+end
+put cl_ptrs k np
+ret true
+end
+
+fn cl_grow_pools new_cap ulong to bool
+old_cap = get cl_cap 0
+if le new_cap old_cap
+ret true
+end
+ob8 = mul old_cap 8
+nb8 = mul new_cap 8
+for k ulong 8
+if not cl_grow_one k ob8 nb8
+ret false
+end
+end
+if not cl_grow_one 8 mul old_cap CL_RBUF_STRIDE mul new_cap CL_RBUF_STRIDE
+ret false
+end
+if not cl_grow_one 9 mul old_cap CL_WBUF_STRIDE mul new_cap CL_WBUF_STRIDE
+ret false
+end
+i = old_cap
+while lt i new_cap bound 9223372036854775807
+cl_set 1 i CL_NO_FD
+cl_set 2 i CL_ST_FREE
+i = add i 1
+end
+put cl_cap 0 new_cap
+ret true
+end
+
+fn cl_find_by_sid sid ulong to long
+cap = get cl_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne cl_get 2 i CL_ST_FREE
+if eq cl_get 0 i sid
+ret long i
+end
+end
+i = add i 1
+end
+ret -1
+end
+
+fn cl_next_free_sid to ulong
+s = get cl_next_sid 0
+for tries ulong 65535
+s = add rem s 65535 1
+if lt cl_find_by_sid s 0
+put cl_next_sid 0 s
+ret s
+end
+end
+ret 0
+end
+
+fn cl_init_slot slot ulong fd int to void
+cl_set 0 slot 0
+cl_set 1 slot ulong fd
+cl_set 2 slot CL_ST_GREET
+cl_set 3 slot 0
+cl_set 4 slot 0
+cl_set 5 slot 0
+cl_set 6 slot 0
+cl_set 7 slot 0
+end
+
+fn cl_alloc_slot fd int to long
+cap = get cl_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if eq cl_get 2 i CL_ST_FREE
+cl_init_slot i fd
+ret long i
+end
+i = add i 1
+end
+ncap = ulong 64
+if gt cap 0
+ncap = mul cap 2
+end
+if not cl_grow_pools ncap
+ret -1
+end
+cl_init_slot cap fd
+ret long cap
+end
+
+fn cl_close_slot slot ulong to void
+ufd = cl_get 1 slot
+if lt ufd CL_NO_FD
+pl_close int ufd
+end
+cl_set 0 slot 0
+cl_set 1 slot CL_NO_FD
+cl_set 2 slot CL_ST_FREE
+cl_set 3 slot 0
+cl_set 4 slot 0
+cl_set 5 slot 0
+cl_set 6 slot 0
+cl_set 7 slot 0
+end
+
+fn cl_close_all to void
+cap = get cl_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne cl_get 2 i CL_ST_FREE
+cl_close_slot i
+end
+i = add i 1
+end
+end
+
+fn cl_flush_wbuf slot ulong to long
+io = new uchar 32768 0
+rem_len = cl_get 6 slot
+if eq rem_len 0
+ret 0
+end
+ufd = cl_get 1 slot
+if ge ufd CL_NO_FD
+ret -1
+end
+off = cl_get 7 slot
+base = add mul slot CL_WBUF_STRIDE off
+chunk = rem_len
+if gt chunk 32768
+chunk = ulong 32768
+end
+pl_mem_read get cl_ptrs 9 base io chunk
+w = pl_sock_send_nb int ufd io 0 chunk
+if gt w 0
+uw = ulong w
+nrem = sub rem_len uw
+if eq nrem 0
+cl_set 6 slot 0
+cl_set 7 slot 0
+else
+cl_set 6 slot nrem
+cl_set 7 slot add off uw
+end
+ret 1
+end
+if or eq w -11 eq w -4
+ret 0
+end
+ret -1
+end
+
+fn cl_queue_write slot ulong pay view uchar * plen ulong to bool
+io = new uchar 32768 0
+if eq plen 0
+ret true
+end
+ufd = cl_get 1 slot
+if ge ufd CL_NO_FD
+ret false
+end
+wlen = cl_get 6 slot
+woff = cl_get 7 slot
+if eq wlen 0
+for i ulong plen bound 32768
+put io i get pay i
+end
+w = pl_sock_send_nb int ufd io 0 plen
+if eq w long plen
+ret true
+end
+if gt w 0
+uw = ulong w
+rem_n = sub plen uw
+for i ulong rem_n bound 32768
+put io i get pay add uw i
+end
+pl_mem_write get cl_ptrs 9 mul slot CL_WBUF_STRIDE io rem_n
+cl_set 7 slot 0
+cl_set 6 slot rem_n
+ret true
+end
+if and ne w -11 ne w -4
+ret false
+end
+end
+if gt add add woff wlen plen CL_WBUF_STRIDE
+if gt add wlen plen CL_WBUF_STRIDE
+ret false
+end
+base = mul slot CL_WBUF_STRIDE
+pl_mem_move get cl_ptrs 9 base add base woff wlen
+woff = ulong 0
+cl_set 7 slot 0
+end
+dst_off = add mul slot CL_WBUF_STRIDE add woff wlen
+pl_mem_write get cl_ptrs 9 dst_off pay plen
+cl_set 6 slot add wlen plen
+ret true
+end
+
+fn cl_queue_s5_rep slot ulong rep uchar to bool
+buf = new uchar 10 0
+put buf 0 5
+put buf 1 rep
+put buf 3 1
+ret cl_queue_write slot buf 10
+end
+
+fn cl_shift_rbuf slot ulong drop_n ulong to void
+rl = cl_get 5 slot
+if ge drop_n rl
+cl_set 5 slot 0
+ret
+end
+rem_n = sub rl drop_n
+base = mul slot CL_RBUF_STRIDE
+pl_mem_move get cl_ptrs 8 base add base drop_n rem_n
+cl_set 5 slot rem_n
+end
+
+fn cl_try_greet slot ulong to long
+rb = new uchar 512 0
+rep = new uchar 2 0
+rl = cl_get 5 slot
+if lt rl 2
+ret 0
+end
+pl_mem_read get cl_ptrs 8 mul slot CL_RBUF_STRIDE rb rl
+if ne get rb 0 5
+ret -1
+end
+nm = ulong get rb 1
+if or eq nm 0 gt nm 255
+ret -1
+end
+need = add 2 nm
+if lt rl need
+ret 0
+end
+put rep 0 5
+put rep 1 0
+if not cl_queue_write slot rep 2
+ret -1
+end
+cl_shift_rbuf slot need
+cl_set 2 slot CL_ST_REQ
+ret 1
+end
+
+fn cl_fs ftype ulong sid ulong to ulong
+ret or and ftype 255 shl and sid 65535 16
+end
+
+fn cl_try_req tfd int slot ulong to long
+rb = new uchar 512 0
+req = new uchar 300 0
+rl = cl_get 5 slot
+if lt rl 4
+ret 0
+end
+pl_mem_read get cl_ptrs 8 mul slot CL_RBUF_STRIDE rb rl
+if or ne get rb 0 5 ne get rb 1 1
+ign = cl_queue_s5_rep slot 7
+ret -1
+end
+atyp = get rb 3
+need = ulong 0
+pay_len = ulong 0
+if eq atyp 1
+need = ulong 10
+pay_len = ulong 5
+else
+if eq atyp 3
+if lt rl 5
+ret 0
+end
+dl = ulong get rb 4
+if or eq dl 0 gt dl 253
+ign = cl_queue_s5_rep slot 1
+ret -1
+end
+need = add 7 dl
+pay_len = add 2 dl
+else
+ign = cl_queue_s5_rep slot 8
+ret -1
+end
+end
+if lt rl need
+ret 0
+end
+tport = or shl ulong get rb sub need 2 8 ulong get rb sub need 1
+if eq tport 0
+ign = cl_queue_s5_rep slot 1
+ret -1
+end
+sid = cl_next_free_sid
+if eq sid 0
+ign = cl_queue_s5_rep slot 1
+ret -1
+end
+for i ulong pay_len bound 300
+put req i get rb add 3 i
+end
+rc = tn_send_frame_sid tfd cl_fs EX_F_MUX_OPEN sid tport req pay_len
+if ne rc OMTN_OK
+ret -2
+end
+cl_set 0 slot sid
+cl_shift_rbuf slot need
+cl_set 2 slot CL_ST_WAIT_OPEN
+ret 1
+end
+
+fn cl_step_slot tfd int slot ulong ev ulong to bool
+io = new uchar 32768 0
+emp = new uchar 1 0
+ufd = cl_get 1 slot
+if ge ufd CL_NO_FD
+cl_close_slot slot
+ret true
+end
+cfd = int ufd
+if ne and ev 32 0
+if ne cl_get 0 slot 0
+ign = tn_send_frame_sid tfd cl_fs EX_F_MUX_CLOSE cl_get 0 slot 0 emp 0
+end
+cl_close_slot slot
+ret true
+end
+if ne and ev 4 0
+fr = cl_flush_wbuf slot
+if lt fr 0
+if ne cl_get 0 slot 0
+ign = tn_send_frame_sid tfd cl_fs EX_F_MUX_CLOSE cl_get 0 slot 0 emp 0
+end
+cl_close_slot slot
+ret true
+end
+if eq cl_get 6 slot 0
+if ne cl_get 3 slot 0
+pl_shutdown_wr cfd
+if ne cl_get 4 slot 0
+cl_close_slot slot
+ret true
+end
+end
+end
+end
+st = cl_get 2 slot
+if and eq cl_get 4 slot 0 ne and ev 25 0
+if lt st CL_ST_OPEN
+rl = cl_get 5 slot
+avail = sub CL_RBUF_STRIDE rl
+if eq avail 0
+cl_close_slot slot
+ret true
+end
+rn = pl_sock_recv_nb cfd io 0 avail
+if le rn 0
+if or eq rn 0 and ne rn -11 ne rn -4
+cl_close_slot slot
+end
+ret true
+end
+base = add mul slot CL_RBUF_STRIDE rl
+pl_mem_write get cl_ptrs 8 base io ulong rn
+cl_set 5 slot add rl ulong rn
+if eq st CL_ST_GREET
+gr = cl_try_greet slot
+if lt gr 0
+cl_close_slot slot
+ret true
+end
+end
+if eq cl_get 2 slot CL_ST_REQ
+rr = cl_try_req tfd slot
+if eq rr -2
+ret false
+end
+if lt rr 0
+cl_close_slot slot
+end
+end
+ret true
+end
+for burst ulong 4
+rn = pl_sock_recv_nb cfd io 0 TN_MAX_CHUNK
+if gt rn 0
+src = tn_send_frame_sid tfd cl_fs EX_F_MUX_DATA cl_get 0 slot 0 io ulong rn
+if ne src OMTN_OK
+ret false
+end
+else
+if eq rn 0
+cl_set 4 slot 1
+src = tn_send_frame_sid tfd cl_fs EX_F_MUX_EOF cl_get 0 slot 0 emp 0
+if ne src OMTN_OK
+ret false
+end
+if ne cl_get 3 slot 0
+if eq cl_get 6 slot 0
+cl_close_slot slot
+end
+end
+break
+else
+if and ne rn -11 ne rn -4
+ign = tn_send_frame_sid tfd cl_fs EX_F_MUX_CLOSE cl_get 0 slot 0 emp 0
+cl_close_slot slot
+end
+break
+end
+end
+end
+end
+ret true
+end
+
+fn cl_handle_open_ok tfd int slot ulong to bool
+io = new uchar 512 0
+emp = new uchar 1 0
+if not cl_queue_s5_rep slot 0
+ign = tn_send_frame_sid tfd cl_fs EX_F_MUX_CLOSE cl_get 0 slot 0 emp 0
+cl_close_slot slot
+ret true
+end
+cl_set 2 slot CL_ST_OPEN
+rl = cl_get 5 slot
+if gt rl 0
+pl_mem_read get cl_ptrs 8 mul slot CL_RBUF_STRIDE io rl
+cl_set 5 slot 0
+src = tn_send_frame_sid tfd cl_fs EX_F_MUX_DATA cl_get 0 slot 0 io rl
+if ne src OMTN_OK
+ret false
+end
+end
+ret true
+end
+
+fn cl_recv_from_tun tfd int to bool
+meta = new ulong 5 0
+pay = new uchar 32768 0
+emp = new uchar 1 0
+rc = tn_recv_frame tfd meta pay
+if ne rc OMTN_OK
+ret false
+end
+put ec_ping_wait 0 0
+ft = get meta 0
+sid = get meta 2
+plen = get meta 4
+if eq ft EX_F_MUX_PONG
+ret true
+end
+if eq ft EX_F_MUX_PING
+prc = tn_send_frame_sid tfd cl_fs EX_F_MUX_PONG 0 get meta 3 emp 0
+if ne prc OMTN_OK
+ret false
+end
+ret true
+end
+sl = cl_find_by_sid sid
+if lt sl 0
+ret true
+end
+slot = ulong sl
+if eq ft EX_F_MUX_OPEN_OK
+ret cl_handle_open_ok tfd slot
+end
+if eq ft EX_F_MUX_OPEN_ERR
+ign = cl_queue_s5_rep slot 5
+cl_close_slot slot
+ret true
+end
+if eq ft EX_F_MUX_DATA
+if not cl_queue_write slot pay plen
+ign = tn_send_frame_sid tfd cl_fs EX_F_MUX_CLOSE sid 0 emp 0
+cl_close_slot slot
+end
+ret true
+end
+if eq ft EX_F_MUX_EOF
+cl_set 3 slot 1
+if eq cl_get 6 slot 0
+ufd = cl_get 1 slot
+if lt ufd CL_NO_FD
+pl_shutdown_wr int ufd
+end
+if ne cl_get 4 slot 0
+cl_close_slot slot
+end
+end
+ret true
+end
+if eq ft EX_F_MUX_CLOSE
+cl_close_slot slot
+ret true
+end
+ret true
+end
+
+fn cl_accept_clients lfd int to void
+while true bound 4096
+cfd = pl_tcp_accept_nb lfd
+if lt cfd 0
+if and ne cfd -11 ne cfd -4
+pl_sleep_ms 10
+end
+break
+end
+pl_set_sock_opts int cfd false
+sl = cl_alloc_slot int cfd
+if lt sl 0
+pl_close int cfd
+end
+end
+end
+
+fn cl_count_active to ulong
+cnt = ulong 0
+cap = get cl_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne cl_get 2 i CL_ST_FREE
+cnt = add cnt 1
+end
+i = add i 1
+end
+ret cnt
+end
+
+fn cl_poll_pass lfd int tfd int tmo_ns long had_act edit ulong 1 to bool
+pfds = new uchar 8192 0
+pslot = new ulong 1024 0
+cap = get cl_cap 0
+idx = ulong 0
+first = true
+while or first lt idx cap bound 9223372036854775807
+n = ulong 0
+if first
+tn_set_pfd pfds 0 lfd 1
+tn_set_pfd pfds 1 tfd 1
+n = ulong 2
+first = false
+end
+while and lt idx cap lt n 1024 bound 9223372036854775807
+st = cl_get 2 idx
+if ne st CL_ST_FREE
+ev = ulong 0
+if eq cl_get 4 idx 0
+if ne st CL_ST_WAIT_OPEN
+ev = or ev 1
+end
+end
+if gt cl_get 6 idx 0
+ev = or ev 4
+end
+if ne ev 0
+ufd = cl_get 1 idx
+if lt ufd CL_NO_FD
+tn_set_pfd pfds n int ufd ev
+put pslot n idx
+n = add n 1
+end
+end
+end
+idx = add idx 1
+end
+if eq n 0
+break
+end
+pr = pl_pollfds pfds mul n 8 tmo_ns
+tmo_ns = long 0
+if eq pr -4
+put had_act 0 1
+ret true
+end
+if lt pr 0
+ret false
+end
+if gt pr 0
+put had_act 0 1
+ulfd = ulong lfd
+utfd = ulong tfd
+k = ulong 0
+while lt k n bound 1024
+rev = ul_get_u16 pfds add mul k 8 6
+if ne rev 0
+fd0 = ul_get_u32 pfds mul k 8
+if eq k 0
+if eq fd0 ulfd
+cl_accept_clients lfd
+else
+sl = get pslot k
+if not cl_step_slot tfd sl rev
+ret false
+end
+end
+else
+if eq k 1
+if eq fd0 utfd
+if not cl_recv_from_tun tfd
+ret false
+end
+else
+sl = get pslot k
+if not cl_step_slot tfd sl rev
+ret false
+end
+end
+else
+sl = get pslot k
+if not cl_step_slot tfd sl rev
+ret false
+end
+end
+end
+end
+k = add k 1
+end
+end
+end
+ret true
+end
+
+fn ec_mux_open_tunnel to long
+emp = new uchar 1 0
+tfd = pl_tcp_connect get ec_srv_ip 0 get ec_srv_port 0
+if lt tfd 0
+ret -1
+end
+pl_set_sock_opts int tfd true
+rc = tn_handshake_client int tfd
+if ne rc OMTN_OK
+pl_close int tfd
+ret -1
+end
+rc = tn_send_frame int tfd EX_F_MUX_HELLO 0 emp 0
+if ne rc OMTN_OK
+tn_sess_zero
+pl_close int tfd
+ret -1
+end
+if not ec_wait_open_ok int tfd
+tn_sess_zero
+pl_close int tfd
+ret -1
+end
+ret tfd
+end
+
+fn ec_mux_loop lfd int to int
+had_act = new ulong 1 0
+emp = new uchar 1 0
+if not cl_grow_pools 64
+ret 3
+end
+while true bound 9223372036854775807
+tfd = ec_mux_open_tunnel
+if lt tfd 0
+pl_sleep_ms 500
+continue
+end
+put ec_ping_wait 0 0
+last_act = ulong 1
+while true bound 9223372036854775807
+put had_act 0 0
+tmo = long 0
+if eq last_act 0
+if le cl_count_active CL_POLL_WIN
+tmo = CL_KEEPALIVE_NS
+else
+tmo = long 50000000
+end
+end
+if not cl_poll_pass lfd int tfd tmo had_act
+break
+end
+last_act = get had_act 0
+if and eq tmo CL_KEEPALIVE_NS eq last_act 0
+if ne get ec_ping_wait 0 0
+break
+end
+put ec_ping_wait 0 1
+prc = tn_send_frame_sid int tfd cl_fs EX_F_MUX_PING 0 0 emp 0
+if ne prc OMTN_OK
+break
+end
+end
+end
+cl_close_all
+tn_sess_zero
+pl_close int tfd
+pl_sleep_ms 250
+end
+ret 0
+end
+
+fn ec_load_config to bool
+n = ec_getenv_cfg ec_env_ip 64
+if le n 0
+ret false
+end
+if not ec_parse_ipv4 ulong n
+ret false
+end
+n = ec_getenv_cfg ec_env_port 16
+if le n 0
+ret false
+end
+p = ec_parse_u64_cfg ulong n
+if or eq p 0 gt p 65535
+ret false
+end
+put ec_srv_port 0 p
+n = ec_getenv_cfg ec_env_key 4090
+if le n 0
+ret false
+end
+if not ec_load_hex32_cfg ulong n false
+ret false
+end
+n = ec_getenv_cfg ec_env_peer 4090
+if le n 0
+ret false
+end
+if not ec_load_hex32_cfg ulong n true
+ret false
+end
+put ec_bind_port 0 1080
+n = ec_getenv_cfg ec_env_bport 16
+if gt n 0
+bp = ec_parse_u64_cfg ulong n
+if and gt bp 0 le bp 65535
+put ec_bind_port 0 bp
+end
+end
+ret true
+end
+
+fn ec_do_keygen to int
+sd = new uchar 32 0
+pk = new uchar 32 0
+if ne pl_random sd 0 32 32
+ul_eputs ec_kgen_err
+ret 3
+end
+ues_pubkey sd pk
+ul_puts ec_kgen_s
+ul_put_hex sd 0 32
+ul_puts ec_kgen_p
+ul_put_hex pk 0 32
+ul_puts ul_nl
+ul_flush 1
+for i ulong 32
+put sd i 0
+end
+for i ulong 4096
+put ul_out i 0
+end
+ret 0
+end
+
+fn main to int
+pl_init
+if gt ec_getenv_cfg ec_env_chk 16 0
+ul_puts ec_chk_ok
+ul_flush 1
+ret 0
+end
+if gt ec_getenv_cfg ec_env_kgen 16 0
+ret ec_do_keygen
+end
+if not ec_load_config
+ul_eputs ec_err_env
+ret 2
+end
+if gt ec_getenv_cfg ec_env_inetd 16 0
+ec_handle_socks 0
+ret 0
+end
+lfd = pl_tcp_listen_nb OMTN_IPV4_LOOPBACK get ec_bind_port 0
+if lt lfd 0
+ul_eputs ec_err_bind
+ret 20
+end
+ul_puts ec_ready1
+ul_put_u64 get ec_bind_port 0
+ul_puts ec_ready2
+ul_put_u64 get ec_srv_port 0
+ul_puts ec_ready_mux
+ul_flush 1
+rc = ec_mux_loop int lfd
+ret rc
+end

@@ -1,0 +1,667 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_dtn_sync.om
+note Pure Seeded OM-2 Encrypted Store-and-Forward Delay-Tolerant Opportunistic Sync (OMDT01):
+note   - 92B header + ChaCha20-Poly1305 ciphertext, file mode 0600 (384), ZERO plaintext on disk:
+note       [0..6)   "OMDT01"
+note       [6..12)  agile: hash_alg_u16=1, suite_u16=1, carrier_id_u16=1
+note       [12..14) hop_u16
+note       [14..16) max_hops_u16
+note       [16..24) expires_s_u64
+note       [24..28) pay_len_u32
+note       [28..32) rsv_u32 (0)
+note       [32..64) bundle_id_sha256 = SHA256("OMDT01-DTN-V1"||0x00||hdr[0..32)||nonce12||ct||tag16)
+note       [64..76) nonce12
+note       [76..92) tag16 (RFC 8439 ChaCha20-Poly1305 over aad="OMDT01-DTN-V1"||0x00||hdr[0..32))
+note       [92..)   ciphertext[pay_len]
+note   - Governed by src/halo_immortal_policy.om (hcp7_dtn_bundle_admit).
+note   - Subcommands: selftest | enqueue | drain
+note Compiles cleanly single-source to a64linux, x86linux, and a64macos (ng).
+
+const DT_HDR_LEN  ulong 92
+const DT_MAX_PAY  ulong 65536
+const DT_MAX_FILE ulong 65628
+
+text dt_use      "usage:\n  omega-halo-dtn selftest\n  omega-halo-dtn enqueue <bundle_file> <psk_hex64> <hop> <max_hops> <expires_s> <in_payload>\n  omega-halo-dtn drain <bundle_file> <psk_hex64> <now_s> <out_payload>\n"
+text dt_c_self   "selftest"
+text dt_c_enq    "enqueue"
+text dt_c_drn    "drain"
+text dt_m_omdt   "OMDT01"
+text dt_d_omdt   "OMDT01-DTN-V1"
+text dt_t_pay    "OMEGA-HALO-M7-DTN-PLAINTEXT-MARKER-998877-CRDT-DELTA"
+text dt_t_mark   "PLAINTEXT-MARKER"
+text dt_ok_self  "OMEGA-HALO-DTN SELFTEST PASS omdt01_hdr=92B zero_plaintext=1 aead=ok tamper=61 expired=62 hop_overflow=64\n"
+text dt_f_self   "OMEGA-HALO-DTN SELFTEST FAIL code="
+text dt_ok_enq1  "OMDT01 ENQUEUED bundle_id="
+text dt_ok_drn1  "OMDT01 DRAINED bundle_id="
+text dt_k_bytes  " bytes="
+text dt_e_io     "omega-halo-dtn: io_or_parse_error\n"
+text dt_e_61     "OMDT01 REFUSED aead_or_bundle_tamper rc=61\n"
+text dt_e_62     "OMDT01 REFUSED expired_ttl rc=62\n"
+text dt_e_64     "OMDT01 REFUSED hop_overflow_or_policy rc=64\n"
+
+global dt_wire uchar 65664
+global dt_pay  uchar 65536
+global dt_bid  uchar 32
+global dt_u    ulong 8
+
+fn dt_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn dt_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn dt_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn dt_read_into_pay path view uchar * to long
+  blk = new uchar 4096 0
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot DT_MAX_PAY bound 32
+    rem_b = sub DT_MAX_PAY tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put dt_pay add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if gt extra 0
+    ret -1
+  end
+  ret long tot
+end
+
+fn dt_read_into_wire path view uchar * to long
+  blk = new uchar 4096 0
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot DT_MAX_FILE bound 32
+    rem_b = sub DT_MAX_FILE tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put dt_wire add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if gt extra 0
+    ret -1
+  end
+  ret long tot
+end
+
+fn dt_write_from_wire path view uchar * n ulong mode int to bool
+  blk = new uchar 4096 0
+  fd = pl_open_wr path mode
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 32
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put blk i get dt_wire add done i
+    end
+    if not ul_write_all_fd int fd blk 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+fn dt_write_from_pay path view uchar * n ulong mode int to bool
+  blk = new uchar 4096 0
+  fd = pl_open_wr path mode
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 32
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put blk i get dt_pay add done i
+    end
+    if not ul_write_all_fd int fd blk 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+note Build 46B AAD: "OMDT01-DTN-V1" (13B) || 0x00 (1B) || dt_wire[0..32)
+fn dt_build_aad aad edit uchar 46 to void
+  for i ulong 13
+    put aad i get dt_d_omdt i
+  end
+  put aad 13 0
+  for i ulong 32
+    put aad add 14 i get dt_wire i
+  end
+end
+
+note Compute bundle_id_sha256 over "OMDT01-DTN-V1"||0x00||hdr[0..32)||nonce12||ct||tag16 into dst[32]
+fn dt_calc_bundle_id plen ulong dst edit uchar 32 to void
+  for i ulong 13
+    put sh_dat i get dt_d_omdt i
+  end
+  put sh_dat 13 0
+  for i ulong 32
+    put sh_dat add 14 i get dt_wire i
+  end
+  for i ulong 12
+    put sh_dat add 46 i get dt_wire add 64 i
+  end
+  for i ulong plen bound 65536
+    put sh_dat add 58 i get dt_wire add DT_HDR_LEN i
+  end
+  tb = add 58 plen
+  for i ulong 16
+    put sh_dat add tb i get dt_wire add 76 i
+  end
+  sh_all add tb 16
+  for i ulong 32
+    put dst i get sh_dig i
+  end
+end
+
+note Encrypt dt_pay[0..plen) into dt_wire[0..92+plen) using params in dt_u[0..2] (hop, max_hops, expires_s)
+fn dt_fill_hdr_and_kn psk view uchar 32 nonce view uchar 12 plen ulong kn edit uchar 44 to void
+  hdr = new uchar 32 0
+  for i ulong 6
+    put hdr i get dt_m_omdt i
+  end
+  ul_put_u16 hdr 6 1
+  ul_put_u16 hdr 8 1
+  ul_put_u16 hdr 10 1
+  ul_put_u16 hdr 12 get dt_u 0
+  ul_put_u16 hdr 14 get dt_u 1
+  ul_put_u64le hdr 16 get dt_u 2
+  ul_put_u32 hdr 24 plen
+  ul_put_u32 hdr 28 0
+  for i ulong 32
+    put dt_wire i get hdr i
+    put kn i get psk i
+  end
+  for i ulong 12
+    put dt_wire add 64 i get nonce i
+    put kn add 32 i get nonce i
+  end
+end
+
+fn dt_copy_pay_to_wrk wrk edit uchar 65552 plen ulong to void
+  for i ulong plen bound 65536
+    put wrk i get dt_pay i
+  end
+  for i ulong 16
+    put wrk add plen i 0
+  end
+end
+
+fn dt_store_sealed_wire wrk edit uchar 65552 plen ulong to void
+  bid = new uchar 32 0
+  for i ulong 16
+    put dt_wire add 76 i get wrk add plen i
+  end
+  for i ulong plen bound 65536
+    put dt_wire add DT_HDR_LEN i get wrk i
+    put wrk i 0
+  end
+  dt_calc_bundle_id plen bid
+  for i ulong 32
+    put dt_wire add 32 i get bid i
+    put dt_bid i get bid i
+  end
+end
+
+fn dt_pack_bundle psk view uchar 32 nonce view uchar 12 plen ulong to bool
+  kn = new uchar 44 0
+  aad = new uchar 46 0
+  wrk = new uchar 65552 0
+  if gt plen DT_MAX_PAY
+    ret false
+  end
+  dt_fill_hdr_and_kn psk nonce plen kn
+  dt_build_aad aad
+  dt_copy_pay_to_wrk wrk plen
+  sr = aead_chacha_seal kn aad part wrk 0 add plen 16
+  for i ulong 44
+    put kn i 0
+  end
+  if ne sr 0
+    for i ulong plen bound 65536
+      put wrk i 0
+    end
+    ret false
+  end
+  dt_store_sealed_wire wrk plen
+  ret true
+end
+
+note Verify magic, sizes, and bundle_id on dt_wire[0..wlen); stores plen in dt_u[4]. Returns 0 ok, 61 bad.
+fn dt_check_wire_frame wlen ulong to ulong
+  hdr = new uchar 32 0
+  exp_bid = new uchar 32 0
+  if or lt wlen DT_HDR_LEN gt wlen DT_MAX_FILE
+    ret 61
+  end
+  for i ulong 32
+    put hdr i get dt_wire i
+  end
+  for i ulong 6
+    if ne get hdr i get dt_m_omdt i
+      ret 61
+    end
+  end
+  plen = ul_get_u32 hdr 24
+  if or gt plen DT_MAX_PAY ne add DT_HDR_LEN plen wlen
+    ret 61
+  end
+  dt_calc_bundle_id plen exp_bid
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get exp_bid i get dt_wire add 32 i
+    put dt_bid i get dt_wire add 32 i
+  end
+  if ne df 0
+    ret 61
+  end
+  put dt_u 0 ul_get_u16 hdr 12
+  put dt_u 1 ul_get_u16 hdr 14
+  put dt_u 2 ul_get_u64le hdr 16
+  put dt_u 4 plen
+  put dt_u 5 ul_get_u16 hdr 6
+  put dt_u 6 ul_get_u16 hdr 8
+  put dt_u 7 ul_get_u16 hdr 10
+  ret 0
+end
+
+fn dt_policy_check_after_aead now_s ulong to ulong
+  if or ne get dt_u 5 1 or ne get dt_u 6 1 ne get dt_u 7 1
+    ret 64
+  end
+  hop = get dt_u 0
+  mhop = get dt_u 1
+  exps = get dt_u 2
+  if or eq mhop 0 or gt mhop HCP7_DTN_MAX_HOPS gt hop mhop
+    ret 64
+  end
+  if gt now_s exps
+    ret 62
+  end
+  if ne hcp7_dtn_bundle_admit 1 hop mhop now_s exps 1
+    ret 64
+  end
+  ret 0
+end
+
+fn dt_load_wire_to_wrk psk view uchar 32 kn edit uchar 44 wrk edit uchar 65552 plen ulong to void
+  for i ulong 32
+    put kn i get psk i
+  end
+  for i ulong 12
+    put kn add 32 i get dt_wire add 64 i
+  end
+  for i ulong plen bound 65536
+    put wrk i get dt_wire add DT_HDR_LEN i
+  end
+  for i ulong 16
+    put wrk add plen i get dt_wire add 76 i
+  end
+end
+
+note Decrypt and enforce hcp7_dtn_bundle_admit on dt_wire[0..wlen); plaintext written to dt_pay[0..plen).
+note Returns 0 ok, 61 tamper/bad-key, 62 expired TTL, 64 hop overflow or invalid agile/policy.
+fn dt_unpack_bundle psk view uchar 32 wlen ulong now_s ulong to ulong
+  kn = new uchar 44 0
+  aad = new uchar 46 0
+  wrk = new uchar 65552 0
+  frc = dt_check_wire_frame wlen
+  if ne frc 0
+    ret frc
+  end
+  plen = get dt_u 4
+  dt_load_wire_to_wrk psk kn wrk plen
+  dt_build_aad aad
+  orc = aead_chacha_open kn aad part wrk 0 add plen 16
+  for i ulong 44
+    put kn i 0
+  end
+  if ne orc 0
+    ret 61
+  end
+  prc = dt_policy_check_after_aead now_s
+  if ne prc 0
+    for i ulong plen bound 65536
+      put wrk i 0
+    end
+    ret prc
+  end
+  for i ulong plen bound 65536
+    put dt_pay i get wrk i
+    put wrk i 0
+  end
+  ret 0
+end
+
+note Scan dt_wire[0..wlen) to confirm dt_t_mark NEVER appears in encrypted bundle
+fn dt_wire_has_marker wlen ulong to bool
+  ml = len dt_t_mark
+  if lt wlen ml
+    ret false
+  end
+  lim = add sub wlen ml 1
+  for o ulong lim bound 65664
+    ok = true
+    for j ulong ml bound 32
+      if ne get dt_wire add o j get dt_t_mark j
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret true
+    end
+  end
+  ret false
+end
+
+fn dt_selftest_neg psk view uchar 32 nonce view uchar 12 plen ulong to ulong
+  wlen = add DT_HDR_LEN plen
+  note 1-bit ciphertext tamper -> rc=61
+  v = get dt_wire add DT_HDR_LEN 5
+  put dt_wire add DT_HDR_LEN 5 xor v uchar 1
+  if ne dt_unpack_bundle psk wlen 1797200100 61
+    ret 4
+  end
+  put dt_wire add DT_HDR_LEN 5 v
+  note 1-bit tag tamper -> rc=61
+  v2 = get dt_wire 80
+  put dt_wire 80 xor v2 uchar 1
+  if ne dt_unpack_bundle psk wlen 1797200100 61
+    ret 5
+  end
+  put dt_wire 80 v2
+  note expired TTL -> rc=62
+  if ne dt_unpack_bundle psk wlen 1797299999 62
+    ret 6
+  end
+  note hop overflow (hop=17, max_hops=16) -> rc=64
+  put dt_u 0 17
+  put dt_u 1 16
+  put dt_u 2 1797205000
+  if not dt_pack_bundle psk nonce plen
+    ret 7
+  end
+  if ne dt_unpack_bundle psk wlen 1797200100 64
+    ret 8
+  end
+  ret 0
+end
+
+fn dt_cmd_selftest d ulong to int
+  psk = new uchar 32 0
+  nonce = new uchar 12 0
+  for i ulong 32
+    put psk i uchar add 33 i
+  end
+  for i ulong 12
+    put nonce i uchar add 77 i
+  end
+  plen = len dt_t_pay
+  for i ulong plen bound 128
+    put dt_pay i get dt_t_pay i
+  end
+  put dt_u 0 2
+  put dt_u 1 8
+  put dt_u 2 1797205000
+  if not dt_pack_bundle psk nonce plen
+    ret 1
+  end
+  wlen = add DT_HDR_LEN plen
+  if dt_wire_has_marker wlen
+    ret 2
+  end
+  for i ulong plen bound 128
+    put dt_pay i 0
+  end
+  if ne dt_unpack_bundle psk wlen 1797200100 0
+    ret 3
+  end
+  for i ulong plen bound 128
+    if ne get dt_pay i get dt_t_pay i
+      ret 9
+    end
+  end
+  nrc = dt_selftest_neg psk nonce plen
+  if ne nrc 0
+    ul_eputs dt_f_self
+    ul_eput_u64 nrc
+    ul_eputs ul_nl
+    ret int nrc
+  end
+  ul_puts dt_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn dt_zero32 buf edit uchar 32 to void
+  for i ulong 32
+    put buf i 0
+  end
+end
+
+fn dt_parse_enq_nums d ulong to int
+  v = new ulong 1 0
+  for idx ulong 3
+    if not dt_parse_arg_u64 add 4 idx v
+      ul_eputs dt_e_io
+      ret 2
+    end
+    put dt_u idx get v 0
+  end
+  hop = get dt_u 0
+  mhop = get dt_u 1
+  if or eq mhop 0 or gt mhop HCP7_DTN_MAX_HOPS gt hop mhop
+    ul_eputs dt_e_64
+    ret 64
+  end
+  ret 0
+end
+
+fn dt_print_bid_bytes is_enq ulong nb ulong to void
+  if eq is_enq 1
+    ul_puts dt_ok_enq1
+  else
+    ul_puts dt_ok_drn1
+  end
+  for j ulong 32
+    ul_put_hex_b get dt_bid j
+  end
+  ul_puts dt_k_bytes
+  ul_put_u64 nb
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn dt_cmd_enqueue argc ulong to int
+  bp = new uchar 4096 0
+  ip = new uchar 4096 0
+  psk = new uchar 32 0
+  nonce = new uchar 12 0
+  if lt argc 8
+    ul_eputs dt_use
+    ret 2
+  end
+  nrc = dt_parse_enq_nums 0
+  if ne nrc 0
+    ret nrc
+  end
+  bl = pl_arg 2 bp
+  il = pl_arg 7 ip
+  if or le bl 0 le il 0
+    ret 2
+  end
+  if not dt_load_hex_arg 3 psk
+    ul_eputs dt_e_io
+    ret 4
+  end
+  pn = dt_read_into_pay part ip 0 ulong il
+  if or lt pn 0 ne pl_random nonce 0 12 12
+    dt_zero32 psk
+    ul_eputs dt_e_io
+    ret 3
+  end
+  ok = dt_pack_bundle psk nonce ulong pn
+  dt_zero32 psk
+  for j ulong ulong pn bound 65536
+    put dt_pay j 0
+  end
+  if not ok
+    ul_eputs dt_e_64
+    ret 64
+  end
+  wlen = add DT_HDR_LEN ulong pn
+  if not dt_write_from_wire part bp 0 ulong bl wlen 384
+    ul_eputs dt_e_io
+    ret 3
+  end
+  dt_print_bid_bytes 1 wlen
+  ret 0
+end
+
+fn dt_cmd_drain argc ulong to int
+  bp = new uchar 4096 0
+  op = new uchar 4096 0
+  psk = new uchar 32 0
+  nv = new ulong 1 0
+  if lt argc 6
+    ul_eputs dt_use
+    ret 2
+  end
+  bl = pl_arg 2 bp
+  ol = pl_arg 5 op
+  if or le bl 0 le ol 0
+    ret 2
+  end
+  if or not dt_load_hex_arg 3 psk not dt_parse_arg_u64 4 nv
+    dt_zero32 psk
+    ul_eputs dt_e_io
+    ret 4
+  end
+  wn = dt_read_into_wire part bp 0 ulong bl
+  if lt wn 0
+    dt_zero32 psk
+    ul_eputs dt_e_io
+    ret 3
+  end
+  rc = dt_unpack_bundle psk ulong wn get nv 0
+  dt_zero32 psk
+  if eq rc 61
+    ul_eputs dt_e_61
+    ret 61
+  end
+  if eq rc 62
+    ul_eputs dt_e_62
+    ret 62
+  end
+  if ne rc 0
+    ul_eputs dt_e_64
+    ret 64
+  end
+  plen = get dt_u 4
+  ok = dt_write_from_pay part op 0 ulong ol plen 384
+  for j ulong plen bound 65536
+    put dt_pay j 0
+  end
+  if not ok
+    ul_eputs dt_e_io
+    ret 3
+  end
+  dt_print_bid_bytes 0 plen
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs dt_use
+    ret 2
+  end
+  if dt_arg_eq 1 dt_c_self
+    ret dt_cmd_selftest 0
+  end
+  if dt_arg_eq 1 dt_c_enq
+    ret dt_cmd_enqueue ulong ac
+  end
+  if dt_arg_eq 1 dt_c_drn
+    ret dt_cmd_drain ulong ac
+  end
+  ul_eputs dt_use
+  ret 2
+end

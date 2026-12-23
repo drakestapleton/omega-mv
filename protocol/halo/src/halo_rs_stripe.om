@@ -1,0 +1,932 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_rs_stripe.om
+note Pure Seeded OM-2 Systematic K-of-N GF(256) Reed-Solomon Erasure Codec (OMST01):
+note   - GF(256) with primitive polynomial 0x11d (x^8 + x^4 + x^3 + x^2 + 1)
+note   - Systematic Identity + Cauchy MDS parity matrix (every KxK submatrix invertible, 1<=K<=N<=16)
+note   - OMST01 64B header: "OMST01"(6) | hash_alg_u16=1(2) | crypto_suite_u16=1(2) |
+note     carrier_id_u16=3(2) | k_u8(1) | n_u8(1) | shard_idx_u8(1) | flags_u8(1) |
+note     burst_id_u64_le(8) | orig_len_u32_le(4) | shard_len_u32_le(4) | orig_sha256(32)
+note   - Cross-platform: a64linux, x86linux, a64macos (uses only sha256.om + plat + util)
+note   - Subcommands: selftest | encode <k> <n> <in_file> <out_dir> | decode <out_file> <shard1> ...
+
+const RS_HDR_LEN      ulong 64
+const RS_MAX_N        ulong 16
+const RS_MAX_ORIG     ulong 1048576
+const RS_MAX_SHARD    ulong 1048576
+const RS_CARRIER_OMST ulong 3
+
+text rs_use "usage:\n  omega-halo-stripe selftest\n  omega-halo-stripe encode <k> <n> <in_file> <out_dir>\n  omega-halo-stripe decode <out_file> <shard1> <shard2> ...\n"
+text rs_c_self "selftest"
+text rs_c_enc  "encode"
+text rs_c_dec  "decode"
+text rs_magic  "OMST01"
+text rs_pfx_sh "/shard_"
+text rs_ext_sh ".omst"
+text rs_ok_e1  "OMST01 ENCODE OK k="
+text rs_ok_d1  "OMST01 DECODE OK k="
+text rs_k_n    " n="
+text rs_k_u    " used="
+text rs_k_ol   " orig_len="
+text rs_k_sl   " shard_len="
+text rs_k_sh   " sha256="
+text rs_s_ok   "OMEGA-HALO-STRIPE SELFTEST PASS gf256=0x11d rs23=3/3 rs46=15/15 tamper=61 under_k=62 bad_agile=64\n"
+text rs_s_fail "OMEGA-HALO-STRIPE SELFTEST FAIL code="
+text rs_e_io   "omega-halo-stripe: io_or_arg_error\n"
+text rs_e_61   "OMST01 REFUSED corrupt_or_tamper rc=61\n"
+text rs_e_62   "OMST01 REFUSED insufficient_shards rc=62\n"
+text rs_e_64   "OMST01 REFUSED bad_agile_tags rc=64\n"
+
+global rs_gf_ready ulong 1
+global rs_exp      uchar 512
+global rs_log      uchar 256
+global rs_aug      uchar 512
+global rs_inv      uchar 256
+global rs_orig     uchar 1048576
+global rs_rec      uchar 1048576
+note Encoded / received shard frames: up to 16 shards x 65600B each (supports up to 1 MiB / K <= 65536B per shard for K=16, or 65536B for K=1)
+const RS_SLOT_STRIDE ulong 65600
+const RS_SLOT_DATA   ulong 65536
+global rs_slots    uchar 1049600
+global rs_s_idx    ulong 16
+global rs_s_meta   ulong 8
+global rs_sha      uchar 32
+global rs_sha2     uchar 32
+global rs_pbuf     uchar 4096
+
+fn rs_gf_init to void
+  if ne get rs_gf_ready 0 0
+    ret
+  end
+  x = ulong 1
+  for i ulong 255
+    put rs_exp i uchar x
+    put rs_exp add i 255 uchar x
+    put rs_log x uchar i
+    x = shl x 1
+    if ne and x 256 0
+      x = xor x 285
+    end
+  end
+  put rs_exp 510 1
+  put rs_exp 511 2
+  put rs_log 0 0
+  put rs_gf_ready 0 1
+end
+
+fn rs_gf_mul a ulong b ulong to ulong
+  if eq a 0
+    ret 0
+  end
+  if eq b 0
+    ret 0
+  end
+  s = add ulong get rs_log a ulong get rs_log b
+  ret ulong get rs_exp s
+end
+
+fn rs_gf_inv a ulong to ulong
+  if eq a 0
+    ret 0
+  end
+  ret ulong get rs_exp sub 255 ulong get rs_log a
+end
+
+note Systematic MDS matrix entry M[row, col] for K data + (N-K) Cauchy parity rows
+fn rs_mat_entry k ulong row ulong col ulong to ulong
+  if lt row k
+    if eq row col
+      ret 1
+    end
+    ret 0
+  end
+  ret rs_gf_inv xor row col
+end
+
+fn rs_inv_build_aug k ulong to void
+  for r ulong k bound 16
+    sidx = get rs_s_idx r
+    row_o = mul r 32
+    for c ulong k bound 16
+      put rs_aug add row_o c uchar rs_mat_entry k sidx c
+      if eq r c
+        put rs_aug add row_o add k c 1
+      else
+        put rs_aug add row_o add k c 0
+      end
+    end
+  end
+end
+
+fn rs_inv_swap_rows k ulong r1 ulong r2 ulong to void
+  if eq r1 r2
+    ret
+  end
+  cols = mul k 2
+  o1 = mul r1 32
+  o2 = mul r2 32
+  for j ulong cols bound 32
+    t = get rs_aug add o1 j
+    put rs_aug add o1 j get rs_aug add o2 j
+    put rs_aug add o2 j t
+  end
+end
+
+fn rs_inv_elim_col k ulong col ulong to bool
+  piv = k
+  r = col
+  while lt r k bound 16
+    if ne get rs_aug add mul r 32 col 0
+      piv = r
+      break
+    end
+    r = add r 1
+  end
+  if eq piv k
+    ret false
+  end
+  rs_inv_swap_rows k col piv
+  cols = mul k 2
+  co = mul col 32
+  invp = rs_gf_inv ulong get rs_aug add co col
+  for j ulong cols bound 32
+    v = rs_gf_mul ulong get rs_aug add co j invp
+    put rs_aug add co j uchar v
+  end
+  for rr ulong k bound 16
+    if ne rr col
+      ro = mul rr 32
+      f = ulong get rs_aug add ro col
+      if ne f 0
+        for j ulong cols bound 32
+          p = rs_gf_mul f ulong get rs_aug add co j
+          put rs_aug add ro j uchar xor ulong get rs_aug add ro j p
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn rs_invert_matrix k ulong to bool
+  rs_inv_build_aug k
+  for col ulong k bound 16
+    if not rs_inv_elim_col k col
+      ret false
+    end
+  end
+  for r ulong k bound 16
+    ro = mul r 32
+    io = mul r 16
+    for c ulong k bound 16
+      put rs_inv add io c get rs_aug add ro add k c
+    end
+  end
+  ret true
+end
+
+fn rs_sha256_orig n ulong dst_is_two bool to void
+  for i ulong n bound 1048576
+    if dst_is_two
+      put sh_dat i get rs_rec i
+    else
+      put sh_dat i get rs_orig i
+    end
+  end
+  sh_all n
+  for i ulong 32
+    if dst_is_two
+      put rs_sha2 i get sh_dig i
+    else
+      put rs_sha i get sh_dig i
+    end
+  end
+end
+
+fn rs_slot_put_u16 o ulong v ulong to void
+  put rs_slots o uchar and v 255
+  put rs_slots add o 1 uchar and shr v 8 255
+end
+
+fn rs_slot_put_u32 o ulong v ulong to void
+  put rs_slots o uchar and v 255
+  put rs_slots add o 1 uchar and shr v 8 255
+  put rs_slots add o 2 uchar and shr v 16 255
+  put rs_slots add o 3 uchar and shr v 24 255
+end
+
+fn rs_slot_put_u64 o ulong v ulong to void
+  for i ulong 8
+    put rs_slots add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn rs_slot_get_u16 o ulong to ulong
+  ret or ulong get rs_slots o shl ulong get rs_slots add o 1 8
+end
+
+fn rs_slot_get_u32 o ulong to ulong
+  b0 = ulong get rs_slots o
+  b1 = shl ulong get rs_slots add o 1 8
+  b2 = shl ulong get rs_slots add o 2 16
+  b3 = shl ulong get rs_slots add o 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn rs_slot_get_u64 o ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get rs_slots add o i mul i 8
+  end
+  ret v
+end
+
+fn rs_write_shard_hdr slot ulong k ulong n ulong burst ulong orig_len ulong slen ulong to void
+  base = mul slot RS_SLOT_STRIDE
+  for i ulong 6
+    put rs_slots add base i get rs_magic i
+  end
+  rs_slot_put_u16 add base 6 1
+  rs_slot_put_u16 add base 8 1
+  rs_slot_put_u16 add base 10 RS_CARRIER_OMST
+  put rs_slots add base 12 uchar k
+  put rs_slots add base 13 uchar n
+  put rs_slots add base 14 uchar slot
+  put rs_slots add base 15 0
+  rs_slot_put_u64 add base 16 burst
+  rs_slot_put_u32 add base 24 orig_len
+  rs_slot_put_u32 add base 28 slen
+  for i ulong 32
+    put rs_slots add add base 32 i get rs_sha i
+  end
+end
+
+fn rs_encode_parity_row slot ulong k ulong slen ulong to void
+  dbase = add mul slot RS_SLOT_STRIDE RS_HDR_LEN
+  for b ulong slen bound 65536
+    put rs_slots add dbase b 0
+  end
+  for c ulong k bound 16
+    coef = rs_mat_entry k slot c
+    if ne coef 0
+      src_base = add mul c RS_SLOT_STRIDE RS_HDR_LEN
+      for b ulong slen bound 65536
+        sv = ulong get rs_slots add src_base b
+        if ne sv 0
+          prod = rs_gf_mul coef sv
+          cur = ulong get rs_slots add dbase b
+          put rs_slots add dbase b uchar xor cur prod
+        end
+      end
+    end
+  end
+end
+
+fn rs_encode_mem k ulong n ulong orig_len ulong burst ulong to ulong
+  rs_gf_init
+  if lt k 1
+    ret 0
+  end
+  if gt k n
+    ret 0
+  end
+  if gt n RS_MAX_N
+    ret 0
+  end
+  if gt orig_len RS_MAX_ORIG
+    ret 0
+  end
+  slen = div add orig_len sub k 1 k
+  if eq slen 0
+    slen = ulong 1
+  end
+  if gt slen RS_SLOT_DATA
+    ret 0
+  end
+  rs_sha256_orig orig_len false
+  for s ulong n bound 16
+    rs_write_shard_hdr s k n burst orig_len slen
+  end
+  for c ulong k bound 16
+    dbase = add mul c RS_SLOT_STRIDE RS_HDR_LEN
+    ostart = mul c slen
+    for b ulong slen bound 65536
+      pos = add ostart b
+      if lt pos orig_len
+        put rs_slots add dbase b get rs_orig pos
+      else
+        put rs_slots add dbase b 0
+      end
+    end
+  end
+  s = k
+  while lt s n bound 16
+    rs_encode_parity_row s k slen
+    s = add s 1
+  end
+  put rs_s_meta 0 k
+  put rs_s_meta 1 n
+  put rs_s_meta 2 orig_len
+  put rs_s_meta 3 slen
+  ret slen
+end
+
+fn rs_validate_slot_hdr slot ulong flen ulong to ulong
+  base = mul slot RS_SLOT_STRIDE
+  if lt flen RS_HDR_LEN
+    ret 61
+  end
+  for i ulong 6
+    if ne get rs_slots add base i get rs_magic i
+      ret 61
+    end
+  end
+  if ne rs_slot_get_u16 add base 6 1
+    ret 64
+  end
+  if ne rs_slot_get_u16 add base 8 1
+    ret 64
+  end
+  if ne rs_slot_get_u16 add base 10 RS_CARRIER_OMST
+    ret 64
+  end
+  k = ulong get rs_slots add base 12
+  n = ulong get rs_slots add base 13
+  sidx = ulong get rs_slots add base 14
+  if lt k 1
+    ret 61
+  end
+  if gt k n
+    ret 61
+  end
+  if gt n RS_MAX_N
+    ret 61
+  end
+  if ge sidx n
+    ret 61
+  end
+  if ne get rs_slots add base 15 0
+    ret 61
+  end
+  slen = rs_slot_get_u32 add base 28
+  if eq slen 0
+    ret 61
+  end
+  if gt slen RS_SLOT_DATA
+    ret 61
+  end
+  if ne flen add RS_HDR_LEN slen
+    ret 61
+  end
+  ret 0
+end
+
+fn rs_check_slot_consistent slot ulong to bool
+  b0 = ulong 0
+  bs = mul slot RS_SLOT_STRIDE
+  for i ulong 2
+    if ne get rs_slots add bs add 12 i get rs_slots add b0 add 12 i
+      ret false
+    end
+  end
+  for i ulong 48
+    if ne get rs_slots add bs add 16 i get rs_slots add b0 add 16 i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rs_reconstruct_data_row d ulong k ulong slen ulong orig_len ulong to void
+  io = mul d 16
+  ostart = mul d slen
+  for b ulong slen bound 65536
+    pos = add ostart b
+    if lt pos orig_len
+      acc = ulong 0
+      for j ulong k bound 16
+        coef = ulong get rs_inv add io j
+        if ne coef 0
+          sv = ulong get rs_slots add add mul j RS_SLOT_STRIDE RS_HDR_LEN b
+          if ne sv 0
+            acc = xor acc rs_gf_mul coef sv
+          end
+        end
+      end
+      put rs_rec pos uchar acc
+    end
+  end
+end
+
+note Decode from slots[0..cnt) already loaded & header-validated; returns 0=ok, 61=tamper/bad, 62=<K
+fn rs_decode_loaded cnt ulong to ulong
+  rs_gf_init
+  if eq cnt 0
+    ret 62
+  end
+  k = ulong get rs_slots 12
+  n = ulong get rs_slots 13
+  orig_len = rs_slot_get_u32 24
+  slen = rs_slot_get_u32 28
+  if gt orig_len RS_MAX_ORIG
+    ret 61
+  end
+  if gt orig_len mul k slen
+    ret 61
+  end
+  for i ulong cnt bound 16
+    if not rs_check_slot_consistent i
+      ret 61
+    end
+    sidx = ulong get rs_slots add mul i RS_SLOT_STRIDE 14
+    for j ulong i bound 16
+      if eq get rs_s_idx j sidx
+        ret 61
+      end
+    end
+    put rs_s_idx i sidx
+  end
+  if lt cnt k
+    ret 62
+  end
+  if not rs_invert_matrix k
+    ret 61
+  end
+  for d ulong k bound 16
+    rs_reconstruct_data_row d k slen orig_len
+  end
+  rs_sha256_orig orig_len true
+  for i ulong 32
+    if ne get rs_sha2 i get rs_slots add 32 i
+      ret 61
+    end
+  end
+  put rs_s_meta 0 k
+  put rs_s_meta 1 n
+  put rs_s_meta 2 orig_len
+  put rs_s_meta 3 slen
+  put rs_s_meta 4 cnt
+  ret 0
+end
+
+fn rs_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn rs_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn rs_read_to_orig path view uchar * to long
+  tmp = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot RS_MAX_ORIG bound 512
+    rem_b = sub RS_MAX_ORIG tot
+    if gt rem_b 4096
+      rem_b = ulong 4096
+    end
+    r = pl_read int fd tmp 0 rem_b
+    if eq r -4
+      continue
+    end
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    rn = ulong r
+    for i ulong rn bound 4096
+      put rs_orig add tot i get tmp i
+    end
+    tot = add tot rn
+  end
+  pl_close int fd
+  ret long tot
+end
+
+fn rs_read_to_slot slot ulong path view uchar * to long
+  tmp = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  base = mul slot RS_SLOT_STRIDE
+  tot = ulong 0
+  while lt tot RS_SLOT_STRIDE bound 32
+    rem_b = sub RS_SLOT_STRIDE tot
+    if gt rem_b 4096
+      rem_b = ulong 4096
+    end
+    r = pl_read int fd tmp 0 rem_b
+    if eq r -4
+      continue
+    end
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    rn = ulong r
+    for i ulong rn bound 4096
+      put rs_slots add add base tot i get tmp i
+    end
+    tot = add tot rn
+  end
+  pl_close int fd
+  ret long tot
+end
+
+fn rs_write_from_slot slot ulong n ulong path view uchar * to bool
+  tmp = new uchar 4096 0
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  base = mul slot RS_SLOT_STRIDE
+  done = ulong 0
+  while lt done n bound 32
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put tmp i get rs_slots add add base done i
+    end
+    if not ul_write_all_fd int fd tmp 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+fn rs_write_from_rec n ulong path view uchar * to bool
+  tmp = new uchar 4096 0
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 512
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put tmp i get rs_rec add done i
+    end
+    if not ul_write_all_fd int fd tmp 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+fn rs_build_shard_path dir view uchar * dlen ulong idx ulong to ulong
+  if gt dlen 4000
+    ret 0
+  end
+  for i ulong dlen bound 4096
+    put rs_pbuf i get dir i
+  end
+  pl = len rs_pfx_sh
+  for i ulong pl bound 16
+    put rs_pbuf add dlen i get rs_pfx_sh i
+  end
+  o = add dlen pl
+  put rs_pbuf o uchar add 48 div idx 10
+  put rs_pbuf add o 1 uchar add 48 rem idx 10
+  o = add o 2
+  el = len rs_ext_sh
+  for i ulong el bound 16
+    put rs_pbuf add o i get rs_ext_sh i
+  end
+  ret add o el
+end
+
+fn rs_write_all_shards dp view uchar 4096 dl ulong n ulong flen ulong to bool
+  pb = new uchar 4096 0
+  for s ulong n bound 16
+    plen = rs_build_shard_path dp dl s
+    for j ulong plen bound 4096
+      put pb j get rs_pbuf j
+    end
+    if not rs_write_from_slot s flen part pb 0 plen
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rs_print_encode_ok k ulong n ulong olen ulong slen ulong to void
+  sh = new uchar 32 0
+  for i ulong 32
+    put sh i get rs_sha i
+  end
+  ul_puts rs_ok_e1
+  ul_put_u64 k
+  ul_puts rs_k_n
+  ul_put_u64 n
+  ul_puts rs_k_ol
+  ul_put_u64 olen
+  ul_puts rs_k_sl
+  ul_put_u64 slen
+  ul_puts rs_k_sh
+  ul_put_hex sh 0 32
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn rs_cmd_encode argc ulong to int
+  kv = new ulong 1 0
+  nv = new ulong 1 0
+  ip = new uchar 4096 0
+  dp = new uchar 4096 0
+  if lt argc 6
+    ul_eputs rs_use
+    ret 2
+  end
+  if not rs_parse_arg_u64 2 kv
+    ret 2
+  end
+  if not rs_parse_arg_u64 3 nv
+    ret 2
+  end
+  il = pl_arg 4 ip
+  dl = pl_arg 5 dp
+  if or le il 0 le dl 0
+    ret 2
+  end
+  olen = rs_read_to_orig part ip 0 ulong il
+  if lt olen 0
+    ul_eputs rs_e_io
+    ret 3
+  end
+  slen = rs_encode_mem get kv 0 get nv 0 ulong olen 1
+  if eq slen 0
+    ul_eputs rs_e_io
+    ret 2
+  end
+  if not rs_write_all_shards dp ulong dl get nv 0 add RS_HDR_LEN slen
+    ul_eputs rs_e_io
+    ret 3
+  end
+  rs_print_encode_ok get kv 0 get nv 0 ulong olen slen
+  ret 0
+end
+
+fn rs_cmd_decode argc ulong to int
+  op = new uchar 4096 0
+  sp = new uchar 4096 0
+  sh = new uchar 32 0
+  if lt argc 4
+    ul_eputs rs_use
+    ret 2
+  end
+  ol = pl_arg 2 op
+  if le ol 0
+    ret 2
+  end
+  cnt = sub argc 3
+  if gt cnt RS_MAX_N
+    cnt = RS_MAX_N
+  end
+  for i ulong cnt bound 16
+    sl = pl_arg add 3 i sp
+    if le sl 0
+      ret 2
+    end
+    fl = rs_read_to_slot i part sp 0 ulong sl
+    if lt fl 0
+      ul_eputs rs_e_io
+      ret 3
+    end
+    vc = rs_validate_slot_hdr i ulong fl
+    if eq vc 64
+      ul_eputs rs_e_64
+      ret 64
+    end
+    if ne vc 0
+      ul_eputs rs_e_61
+      ret 61
+    end
+  end
+  rc = rs_decode_loaded cnt
+  if eq rc 62
+    ul_eputs rs_e_62
+    ret 62
+  end
+  if ne rc 0
+    ul_eputs rs_e_61
+    ret 61
+  end
+  if not rs_write_from_rec get rs_s_meta 2 part op 0 ulong ol
+    ul_eputs rs_e_io
+    ret 3
+  end
+  for i ulong 32
+    put sh i get rs_sha2 i
+  end
+  ul_puts rs_ok_d1
+  ul_put_u64 get rs_s_meta 0
+  ul_puts rs_k_n
+  ul_put_u64 get rs_s_meta 1
+  ul_puts rs_k_u
+  ul_put_u64 get rs_s_meta 4
+  ul_puts rs_k_ol
+  ul_put_u64 get rs_s_meta 2
+  ul_puts rs_k_sh
+  ul_put_hex sh 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn rs_st_copy_slot dst ulong src ulong flen ulong to void
+  db = mul dst RS_SLOT_STRIDE
+  sb = mul src RS_SLOT_STRIDE
+  for i ulong flen bound 65600
+    put rs_slots add db i get rs_slots add sb i
+  end
+end
+
+fn rs_st_verify_rec olen ulong to bool
+  for i ulong olen bound 4096
+    if ne get rs_rec i get rs_orig i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rs_st_test_2of3 to ulong
+  olen = ulong 777
+  for i ulong olen bound 1024
+    put rs_orig i uchar and add mul i 37 13 255
+  end
+  slen = rs_encode_mem 2 3 olen 101
+  if eq slen 0
+    ret 11
+  end
+  flen = add RS_HDR_LEN slen
+  note Backup 3 shards into slots 8..10
+  for s ulong 3
+    rs_st_copy_slot add 8 s s flen
+  end
+  note Test all C(3,2)=3 pairs: (0,1), (0,2), (1,2)
+  for a ulong 3
+    b = add a 1
+    while lt b 3 bound 3
+      rs_st_copy_slot 0 add 8 a flen
+      rs_st_copy_slot 1 add 8 b flen
+      if ne rs_decode_loaded 2 0
+        ret 12
+      end
+      if not rs_st_verify_rec olen
+        ret 13
+      end
+      b = add b 1
+    end
+  end
+  note Under-K refusal (1 of 3) must return 62
+  rs_st_copy_slot 0 8 flen
+  if ne rs_decode_loaded 1 62
+    ret 14
+  end
+  ret 0
+end
+
+fn rs_st_test_4of6_subset a ulong b ulong c ulong d ulong flen ulong olen ulong to bool
+  rs_st_copy_slot 0 add 8 a flen
+  rs_st_copy_slot 1 add 8 b flen
+  rs_st_copy_slot 2 add 8 c flen
+  rs_st_copy_slot 3 add 8 d flen
+  if ne rs_decode_loaded 4 0
+    ret false
+  end
+  ret rs_st_verify_rec olen
+end
+
+fn rs_st_test_4of6 to ulong
+  olen = ulong 1531
+  for i ulong olen bound 2048
+    put rs_orig i uchar and add mul i 53 7 255
+  end
+  slen = rs_encode_mem 4 6 olen 202
+  if eq slen 0
+    ret 21
+  end
+  flen = add RS_HDR_LEN slen
+  for s ulong 6
+    rs_st_copy_slot add 8 s s flen
+  end
+  note Test ALL C(6,4)=15 subsets
+  for a ulong 6
+    b = add a 1
+    while lt b 6 bound 6
+      c = add b 1
+      while lt c 6 bound 6
+        d = add c 1
+        while lt d 6 bound 6
+          if not rs_st_test_4of6_subset a b c d flen olen
+            ret 22
+          end
+          d = add d 1
+        end
+        c = add c 1
+      end
+      b = add b 1
+    end
+  end
+  note Negative controls on 4-of-6: under-K (3 shards -> 62), 1-bit tamper (-> 61), bad agile (-> 64)
+  rs_st_copy_slot 0 8 flen
+  rs_st_copy_slot 1 9 flen
+  rs_st_copy_slot 2 10 flen
+  if ne rs_decode_loaded 3 62
+    ret 23
+  end
+  rs_st_copy_slot 3 13 flen
+  put rs_slots add mul 3 RS_SLOT_STRIDE 70 xor get rs_slots add mul 3 RS_SLOT_STRIDE 70 uchar 1
+  if ne rs_decode_loaded 4 61
+    ret 24
+  end
+  put rs_slots 10 99
+  if ne rs_validate_slot_hdr 0 flen 64
+    ret 25
+  end
+  put rs_slots 10 uchar RS_CARRIER_OMST
+  put rs_slots 6 2
+  if ne rs_validate_slot_hdr 0 flen 64
+    ret 26
+  end
+  ret 0
+end
+
+fn rs_cmd_selftest to int
+  rs_gf_init
+  for a ulong 255
+    x = add a 1
+    if ne rs_gf_mul x rs_gf_inv x 1
+      ul_eputs rs_s_fail
+      ul_eput_u64 10
+      ul_eputs ul_nl
+      ret 10
+    end
+  end
+  rc = rs_st_test_2of3
+  if eq rc 0
+    rc = rs_st_test_4of6
+  end
+  if ne rc 0
+    ul_eputs rs_s_fail
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  ul_puts rs_s_ok
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs rs_use
+    ret 2
+  end
+  argc = ulong ac
+  if rs_arg_eq 1 rs_c_self
+    ret rs_cmd_selftest
+  end
+  if rs_arg_eq 1 rs_c_enc
+    ret rs_cmd_encode argc
+  end
+  if rs_arg_eq 1 rs_c_dec
+    ret rs_cmd_decode argc
+  end
+  ul_eputs rs_use
+  ret 2
+end

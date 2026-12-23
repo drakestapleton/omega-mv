@@ -1,0 +1,912 @@
+note SPDX-License-Identifier: Apache-2.0
+note src/forge_mirror.om
+note Pure seeded OM-2 Zero-Cap Multi-Worker Non-Blocking Event-Loop Interplane Forge & Strand Mirror (x86linux & a64linux).
+note Zero libc, zero C, zero Go, zero nginx, zero 32-child cap, zero fork-per-request.
+note Uses SO_REUSEPORT workers + dynamic runtime pools (enlarge) + chunked pollfds + pread streaming.
+note Strictly read-only (GET/HEAD), refuses '..' traversal (403), closes 0-byte preconnects silently.
+
+const FM_ST_FREE ulong 0
+const FM_ST_READ ulong 1
+const FM_ST_WRITE ulong 2
+
+const FM_REQ_STRIDE ulong 2048
+const FM_HDR_STRIDE ulong 512
+const FM_POLL_WIN ulong 1023
+const FM_IDLE_NS ulong 15000000000
+
+text fm_use "usage: omega-forge-mirror <bind_ip:port> <docroot> <region> [workers]\n"
+text fm_h_200a "HTTP/1.1 200 OK\nContent-Type: "
+text fm_h_200b "\nContent-Length: "
+text fm_h_200c "\nCache-Control: public, max-age=30\nConnection: close\n\n"
+text fm_h_204 "HTTP/1.1 204 No Content\nConnection: close\n\n"
+text fm_h_400 "HTTP/1.1 400 Bad Request\nContent-Length: 11\nConnection: close\n\nBad Request"
+text fm_h_403 "HTTP/1.1 403 Forbidden\nContent-Length: 9\nConnection: close\n\nForbidden"
+text fm_h_404 "HTTP/1.1 404 Not Found\nContent-Length: 9\nConnection: close\n\nNot Found"
+text fm_h_405 "HTTP/1.1 405 Method Not Allowed\nContent-Length: 18\nConnection: close\n\nMethod Not Allowed"
+text fm_ct_html "text/html; charset=utf-8"
+text fm_ct_json "application/json"
+text fm_ct_bin "application/octet-stream"
+text fm_p_health "/healthz"
+text fm_p_fav "/favicon.ico"
+text fm_p_idx "/index.html"
+text fm_hz1 "{\"ok\":true,\"engine\":\"pure-omega-om2\",\"role\":\"interplane-forge-mirror\",\"region\":\""
+text fm_hz2 "\"}\n"
+text fm_l1 "OMEGA-FORGE-MIRROR LISTEN ip="
+text fm_l2 " port="
+text fm_l3 " region="
+text fm_l4 " workers="
+text fm_e_wk "OMEGA_WORKERS="
+
+global fm_root uchar 256
+global fm_rlen ulong 1
+global fm_reg uchar 32
+global fm_reglen ulong 1
+global fm_workers ulong 1
+
+note Dynamic per-connection pools (grown monotonically on demand via enlarge)
+global fm_cap ulong 1
+global fm_cfd int *
+global fm_st ulong *
+global fm_rlen_arr ulong *
+global fm_reqbuf uchar *
+global fm_hdrbuf uchar *
+global fm_hlen_arr ulong *
+global fm_hoff_arr ulong *
+global fm_ffd int *
+global fm_frem ulong *
+global fm_foff ulong *
+global fm_last_ns ulong *
+
+note Single-request parse scratch
+global fm_uri uchar 512
+global fm_ulen ulong 1
+global fm_path uchar 1024
+global fm_hdr uchar 512
+global fm_hlen ulong 1
+
+fn fm_set_pfd pfds edit uchar * idx ulong fd int ev ulong to void
+off = mul idx 8
+if lt fd 0
+put pfds off 255
+put pfds add off 1 255
+put pfds add off 2 255
+put pfds add off 3 255
+else
+ul_put_u32 pfds off ulong fd
+end
+ul_put_u16 pfds add off 4 ev
+ul_put_u16 pfds add off 6 0
+end
+
+fn fm_hput_s s view uchar * to void
+n = len s
+p = get fm_hlen 0
+for i ulong n bound 256
+if ge p 500
+break
+end
+put fm_hdr p get s i
+p = add p 1
+end
+put fm_hlen 0 p
+end
+
+fn fm_hput_bytes b view uchar * n ulong to void
+p = get fm_hlen 0
+for i ulong n bound 256
+if ge p 500
+break
+end
+put fm_hdr p get b i
+p = add p 1
+end
+put fm_hlen 0 p
+end
+
+fn fm_hput_u64 v ulong to void
+dig = new uchar 24 0
+x = v
+k = ulong 24
+for i ulong 20
+k = sub k 1
+put dig k uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+cnt = sub 24 k
+p = get fm_hlen 0
+for j ulong cnt bound 24
+if ge p 500
+break
+end
+put fm_hdr p get dig add k j
+p = add p 1
+end
+put fm_hlen 0 p
+end
+
+fn fm_grow_pools new_cap ulong to bool
+if le new_cap get fm_cap 0
+ret true
+end
+er = enlarge fm_cfd new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_st new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_rlen_arr new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_reqbuf mul new_cap FM_REQ_STRIDE
+if ne er 0
+ret false
+end
+er = enlarge fm_hdrbuf mul new_cap FM_HDR_STRIDE
+if ne er 0
+ret false
+end
+er = enlarge fm_hlen_arr new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_hoff_arr new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_ffd new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_frem new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_foff new_cap
+if ne er 0
+ret false
+end
+er = enlarge fm_last_ns new_cap
+if ne er 0
+ret false
+end
+old_cap = get fm_cap 0
+i = old_cap
+while lt i new_cap bound 9223372036854775807
+put fm_cfd i int -1
+put fm_ffd i int -1
+put fm_st i FM_ST_FREE
+i = add i 1
+end
+put fm_cap 0 new_cap
+ret true
+end
+
+fn fm_alloc_slot fd int now_ns ulong to long
+cap = get fm_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if eq get fm_st i FM_ST_FREE
+put fm_cfd i fd
+put fm_st i FM_ST_READ
+put fm_rlen_arr i 0
+put fm_hlen_arr i 0
+put fm_hoff_arr i 0
+put fm_ffd i int -1
+put fm_frem i 0
+put fm_foff i 0
+put fm_last_ns i now_ns
+ret long i
+end
+i = add i 1
+end
+ncap = ulong 64
+if gt cap 0
+ncap = mul cap 2
+end
+if not fm_grow_pools ncap
+ret -1
+end
+put fm_cfd cap fd
+put fm_st cap FM_ST_READ
+put fm_rlen_arr cap 0
+put fm_hlen_arr cap 0
+put fm_hoff_arr cap 0
+put fm_ffd cap int -1
+put fm_frem cap 0
+put fm_foff cap 0
+put fm_last_ns cap now_ns
+ret long cap
+end
+
+fn fm_close_slot slot ulong to void
+cfd = get fm_cfd slot
+if ge cfd 0
+pl_close cfd
+end
+ffd = get fm_ffd slot
+if ge ffd 0
+pl_close ffd
+end
+put fm_cfd slot int -1
+put fm_ffd slot int -1
+put fm_st slot FM_ST_FREE
+put fm_rlen_arr slot 0
+put fm_hlen_arr slot 0
+put fm_hoff_arr slot 0
+put fm_frem slot 0
+put fm_foff slot 0
+end
+
+fn fm_uri_eq want view uchar * to bool
+ul = get fm_ulen 0
+if ne ul len want
+ret false
+end
+for i ulong ul bound 64
+if ne get fm_uri i get want i
+ret false
+end
+end
+ret true
+end
+
+fn fm_uri_ends suf view uchar * to bool
+ul = get fm_ulen 0
+sl = len suf
+if lt ul sl
+ret false
+end
+base = sub ul sl
+for i ulong sl bound 16
+if ne get fm_uri add base i get suf i
+ret false
+end
+end
+ret true
+end
+
+fn fm_has_eoh slot ulong to bool
+rl = get fm_rlen_arr slot
+if lt rl 4
+ret false
+end
+base = mul slot FM_REQ_STRIDE
+i = ulong 0
+while lt add i 1 rl bound 2048
+if eq get fm_reqbuf add base i 10
+if eq get fm_reqbuf add base add i 1 10
+ret true
+end
+end
+if lt add i 3 rl
+if eq get fm_reqbuf add base i 13
+if eq get fm_reqbuf add base add i 1 10
+if eq get fm_reqbuf add base add i 2 13
+if eq get fm_reqbuf add base add i 3 10
+ret true
+end
+end
+end
+end
+end
+i = add i 1
+end
+ret false
+end
+
+fn fm_parse_uri base ulong rlen ulong uoff ulong to ulong
+if ge uoff rlen
+ret 400
+end
+if ne get fm_reqbuf add base uoff 47
+ret 400
+end
+ulen = ulong 0
+lim = sub rlen uoff
+for i ulong lim bound 512
+c = get fm_reqbuf add base add uoff i
+if or eq c 32 or eq c 13 eq c 10
+break
+end
+if eq c 63
+break
+end
+if or lt c 33 or gt c 126 eq c 92
+ret 403
+end
+if gt ulen 400
+ret 400
+end
+put fm_uri ulen c
+ulen = add ulen 1
+end
+if eq ulen 0
+ret 400
+end
+for j ulong sub ulen 1 bound 400
+if eq get fm_uri j 46
+if eq get fm_uri add j 1 46
+ret 403
+end
+end
+end
+put fm_ulen 0 ulen
+ret 200
+end
+
+fn fm_is_get base ulong to bool
+if ne get fm_reqbuf base 71
+ret false
+end
+if ne get fm_reqbuf add base 1 69
+ret false
+end
+if ne get fm_reqbuf add base 2 84
+ret false
+end
+ret eq get fm_reqbuf add base 3 32
+end
+
+fn fm_is_head base ulong to bool
+if ne get fm_reqbuf base 72
+ret false
+end
+if ne get fm_reqbuf add base 1 69
+ret false
+end
+if ne get fm_reqbuf add base 2 65
+ret false
+end
+if ne get fm_reqbuf add base 3 68
+ret false
+end
+ret eq get fm_reqbuf add base 4 32
+end
+
+fn fm_parse_req slot ulong out_head edit ulong 1 to ulong
+rlen = get fm_rlen_arr slot
+base = mul slot FM_REQ_STRIDE
+if lt rlen 14
+ret 400
+end
+if fm_is_get base
+put out_head 0 0
+ret fm_parse_uri base rlen 4
+end
+if fm_is_head base
+put out_head 0 1
+ret fm_parse_uri base rlen 5
+end
+ret 405
+end
+
+fn fm_set_inline slot ulong msg view uchar * to void
+n = len msg
+if gt n FM_HDR_STRIDE
+n = FM_HDR_STRIDE
+end
+base = mul slot FM_HDR_STRIDE
+for i ulong n bound 512
+put fm_hdrbuf add base i get msg i
+end
+put fm_hlen_arr slot n
+put fm_hoff_arr slot 0
+put fm_ffd slot int -1
+put fm_frem slot 0
+put fm_foff slot 0
+put fm_st slot FM_ST_WRITE
+end
+
+fn fm_set_hdr_from_global slot ulong ffd int fsz ulong to void
+hl = get fm_hlen 0
+base = mul slot FM_HDR_STRIDE
+for i ulong hl bound 512
+put fm_hdrbuf add base i get fm_hdr i
+end
+put fm_hlen_arr slot hl
+put fm_hoff_arr slot 0
+put fm_ffd slot ffd
+put fm_frem slot fsz
+put fm_foff slot 0
+put fm_st slot FM_ST_WRITE
+end
+
+fn fm_prep_healthz slot ulong is_head ulong to void
+body = new uchar 256 0
+bl = ulong 0
+n1 = len fm_hz1
+for i ulong n1 bound 128
+put body bl get fm_hz1 i
+bl = add bl 1
+end
+rl = get fm_reglen 0
+for j ulong rl bound 32
+put body bl get fm_reg j
+bl = add bl 1
+end
+n2 = len fm_hz2
+for k ulong n2 bound 16
+put body bl get fm_hz2 k
+bl = add bl 1
+end
+put fm_hlen 0 0
+fm_hput_s fm_h_200a
+fm_hput_s fm_ct_json
+fm_hput_s fm_h_200b
+fm_hput_u64 bl
+fm_hput_s fm_h_200c
+if eq is_head 0
+fm_hput_bytes body bl
+end
+fm_set_hdr_from_global slot int -1 0
+end
+
+fn fm_build_fs_path to ulong
+p = ulong 0
+rl = get fm_rlen 0
+for i ulong rl bound 256
+put fm_path p get fm_root i
+p = add p 1
+end
+ul = get fm_ulen 0
+if eq ul 1
+il = len fm_p_idx
+for i ulong il bound 32
+put fm_path p get fm_p_idx i
+p = add p 1
+end
+else
+for i ulong ul bound 512
+put fm_path p get fm_uri i
+p = add p 1
+end
+end
+ret p
+end
+
+fn fm_prep_file slot ulong is_head ulong to void
+pb = new uchar 1024 0
+sb = new uchar 144 0
+plen = fm_build_fs_path
+for i ulong plen bound 1024
+put pb i get fm_path i
+end
+ffd = fopen pb 0 plen 655360 0
+if lt ffd 0
+fm_set_inline slot fm_h_404
+ret
+end
+if ne fstat int ffd sb 0 144 0
+pl_close int ffd
+fm_set_inline slot fm_h_404
+ret
+end
+mode = ul_get_u32 sb 16
+if ne and mode 61440 32768
+pl_close int ffd
+fm_set_inline slot fm_h_403
+ret
+end
+fsz = ul_get_u64le sb 48
+put fm_hlen 0 0
+fm_hput_s fm_h_200a
+if or eq get fm_ulen 0 1 fm_uri_ends fm_p_idx
+fm_hput_s fm_ct_html
+else
+fm_hput_s fm_ct_bin
+end
+fm_hput_s fm_h_200b
+fm_hput_u64 fsz
+fm_hput_s fm_h_200c
+if ne is_head 0
+pl_close int ffd
+fm_set_hdr_from_global slot int -1 0
+else
+fm_set_hdr_from_global slot int ffd fsz
+end
+end
+
+fn fm_dispatch_req slot ulong to void
+is_head = new ulong 1 0
+code = fm_parse_req slot is_head
+if eq code 400
+fm_set_inline slot fm_h_400
+ret
+end
+if eq code 403
+fm_set_inline slot fm_h_403
+ret
+end
+if eq code 405
+fm_set_inline slot fm_h_405
+ret
+end
+if fm_uri_eq fm_p_fav
+fm_set_inline slot fm_h_204
+ret
+end
+if fm_uri_eq fm_p_health
+fm_prep_healthz slot get is_head 0
+ret
+end
+fm_prep_file slot get is_head 0
+end
+
+fn fm_step_read slot ulong now_ns ulong to void
+io = new uchar 2048 0
+cfd = get fm_cfd slot
+rl = get fm_rlen_arr slot
+avail = sub FM_REQ_STRIDE rl
+if eq avail 0
+fm_set_inline slot fm_h_400
+ret
+end
+rn = pl_sock_recv_nb cfd io 0 avail
+if gt rn 0
+base = add mul slot FM_REQ_STRIDE rl
+for i ulong ulong rn bound 2048
+put fm_reqbuf add base i get io i
+end
+put fm_rlen_arr slot add rl ulong rn
+put fm_last_ns slot now_ns
+if fm_has_eoh slot
+fm_dispatch_req slot
+end
+ret
+end
+if eq rn 0
+if eq rl 0
+fm_close_slot slot
+else
+fm_dispatch_req slot
+end
+ret
+end
+if and ne rn -11 ne rn -4
+fm_close_slot slot
+end
+end
+
+fn fm_step_write slot ulong now_ns ulong to void
+io = new uchar 16384 0
+cfd = get fm_cfd slot
+hl = get fm_hlen_arr slot
+ho = get fm_hoff_arr slot
+if lt ho hl
+rem_h = sub hl ho
+base = add mul slot FM_HDR_STRIDE ho
+for i ulong rem_h bound 512
+put io i get fm_hdrbuf add base i
+end
+w = pl_sock_send_nb cfd io 0 rem_h
+if gt w 0
+put fm_last_ns slot now_ns
+nho = add ho ulong w
+put fm_hoff_arr slot nho
+if lt nho hl
+ret
+end
+else
+if and ne w -11 ne w -4
+fm_close_slot slot
+end
+ret
+end
+end
+frem = get fm_frem slot
+ffd = get fm_ffd slot
+if or lt ffd 0 eq frem 0
+fm_close_slot slot
+ret
+end
+foff = get fm_foff slot
+want = frem
+if gt want 16384
+want = ulong 16384
+end
+rn = pl_pread ffd io want long foff
+if le rn 0
+fm_close_slot slot
+ret
+end
+w2 = pl_sock_send_nb cfd io 0 ulong rn
+if gt w2 0
+uw = ulong w2
+put fm_last_ns slot now_ns
+put fm_foff slot add foff uw
+if ge uw frem
+fm_close_slot slot
+else
+put fm_frem slot sub frem uw
+end
+ret
+end
+if and ne w2 -11 ne w2 -4
+fm_close_slot slot
+end
+end
+
+fn fm_accept_all lfd int now_ns ulong to void
+while true bound 4096
+cfd = pl_tcp_accept_nb lfd
+if lt cfd 0
+break
+end
+pl_set_sock_opts int cfd false
+sl = fm_alloc_slot int cfd now_ns
+if lt sl 0
+pl_close int cfd
+end
+end
+end
+
+fn fm_sweep_idle now_ns ulong to void
+cap = get fm_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne get fm_st i FM_ST_FREE
+t0 = get fm_last_ns i
+if ge now_ns t0
+if gt sub now_ns t0 FM_IDLE_NS
+fm_close_slot i
+end
+end
+end
+i = add i 1
+end
+end
+
+fn fm_count_active to ulong
+cnt = ulong 0
+cap = get fm_cap 0
+i = ulong 0
+while lt i cap bound 9223372036854775807
+if ne get fm_st i FM_ST_FREE
+cnt = add cnt 1
+end
+i = add i 1
+end
+ret cnt
+end
+
+fn fm_poll_pass lfd int tmo_ns long now_ns ulong had_act edit ulong 1 to void
+pfds = new uchar 8192 0
+pslot = new ulong 1024 0
+cap = get fm_cap 0
+idx = ulong 0
+first = true
+while or first lt idx cap bound 9223372036854775807
+n = ulong 0
+if first
+fm_set_pfd pfds 0 lfd 1
+n = ulong 1
+first = false
+end
+while and lt idx cap lt n 1024 bound 9223372036854775807
+st = get fm_st idx
+if ne st FM_ST_FREE
+ev = ulong 1
+if eq st FM_ST_WRITE
+ev = ulong 4
+end
+fm_set_pfd pfds n get fm_cfd idx ev
+put pslot n idx
+n = add n 1
+end
+idx = add idx 1
+end
+if eq n 0
+break
+end
+pr = pl_pollfds pfds mul n 8 tmo_ns
+tmo_ns = long 0
+if le pr 0
+continue
+end
+put had_act 0 1
+k = ulong 0
+while lt k n bound 1024
+rev = ul_get_u16 pfds add mul k 8 6
+if ne rev 0
+fd0 = ul_get_u32 pfds mul k 8
+if eq k 0
+if eq fd0 ulong lfd
+fm_accept_all lfd now_ns
+else
+sl = get pslot k
+st = get fm_st sl
+if eq st FM_ST_READ
+fm_step_read sl now_ns
+else
+if eq st FM_ST_WRITE
+fm_step_write sl now_ns
+end
+end
+end
+else
+sl = get pslot k
+st = get fm_st sl
+if eq st FM_ST_READ
+fm_step_read sl now_ns
+else
+if eq st FM_ST_WRITE
+fm_step_write sl now_ns
+end
+end
+end
+end
+k = add k 1
+end
+end
+end
+
+fn fm_event_loop lfd int to int
+had_act = new ulong 1 0
+if not fm_grow_pools 64
+ret 3
+end
+last_act = ulong 1
+last_sweep = pl_monons
+while true bound 9223372036854775807
+put had_act 0 0
+now_ns = pl_monons
+tmo = long 0
+if eq last_act 0
+if le fm_count_active FM_POLL_WIN
+tmo = long 1000000000
+else
+tmo = long 50000000
+end
+end
+fm_poll_pass lfd tmo now_ns had_act
+last_act = get had_act 0
+if ge now_ns last_sweep
+if gt sub now_ns last_sweep 1000000000
+fm_sweep_idle now_ns
+last_sweep = now_ns
+end
+end
+end
+ret 0
+end
+
+fn fm_env_starts buf view uchar 256 pre view uchar * n ulong to bool
+pl = len pre
+if lt n pl
+ret false
+end
+for i ulong pl bound 64
+if ne get buf i get pre i
+ret false
+end
+end
+ret true
+end
+
+fn fm_load_workers argc ulong to void
+eb = new uchar 256 0
+wb = new uchar 64 0
+val = new ulong 1 0
+put fm_workers 0 2
+if ge argc 5
+wn = pl_arg 4 wb
+if gt wn 0
+if ul_parse_u64 wb 0 ulong wn val
+if and gt get val 0 0 le get val 0 256
+put fm_workers 0 get val 0
+ret
+end
+end
+end
+end
+ec = envcnt
+if le ec 0
+ret
+end
+pl = len fm_e_wk
+for i ulong ulong ec bound 512
+n = envread i eb 0 256
+if gt n long pl
+if fm_env_starts eb fm_e_wk ulong n
+if ul_parse_u64 eb pl sub ulong n pl val
+if and gt get val 0 0 le get val 0 256
+put fm_workers 0 get val 0
+ret
+end
+end
+end
+end
+end
+end
+
+fn fm_load_root_reg to bool
+rb = new uchar 256 0
+gb = new uchar 64 0
+rn = pl_arg 2 rb
+if or le rn 0 gt rn 240
+ret false
+end
+for i ulong ulong rn bound 240
+put fm_root i get rb i
+end
+put fm_rlen 0 ulong rn
+gn = pl_arg 3 gb
+if or le gn 0 gt gn 30
+ret false
+end
+for j ulong ulong gn bound 30
+put fm_reg j get gb j
+end
+put fm_reglen 0 ulong gn
+ret true
+end
+
+fn main to long
+ab = new uchar 256 0
+bip = new ulong 1 0
+bport = new ulong 1 0
+lport = new ulong 1 0
+pl_init
+ac = pl_argc
+if lt ac 4
+ul_eputs fm_use
+ret 2
+end
+an = pl_arg 1 ab
+if le an 0
+ret 2
+end
+rc = ul_parse_addr ab ulong an bip bport false
+if ne rc OMTN_OK
+ret long rc
+end
+if not fm_load_root_reg
+ret 2
+end
+fm_load_workers ulong ac
+nw = get fm_workers 0
+if gt nw 1
+if eq get bport 0 0
+put fm_workers 0 1
+nw = ulong 1
+end
+end
+if gt nw 1
+w = ulong 1
+while lt w nw bound 256
+wpid = pl_fork
+if eq wpid 0
+lfd_w = pl_tcp_listen_nb_rp get bip 0 get bport 0 lport
+if lt lfd_w 0
+exit 20
+end
+exit fm_event_loop int lfd_w
+end
+w = add w 1
+end
+end
+lfd = pl_tcp_listen_nb_rp get bip 0 get bport 0 lport
+if lt lfd 0
+ret 20
+end
+ul_puts fm_l1
+ul_print_ipv4 get bip 0
+ul_puts fm_l2
+ul_put_u64 get lport 0
+ul_puts fm_l3
+rlen = get fm_reglen 0
+for j ulong rlen bound 32
+ul_putc get fm_reg j
+end
+ul_puts fm_l4
+ul_put_u64 get fm_workers 0
+ul_puts ul_nl
+ul_flush 1
+ret long fm_event_loop int lfd
+end

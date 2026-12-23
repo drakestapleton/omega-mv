@@ -1,0 +1,505 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_ir_cache.om
+note Pure Seeded OM-2 Content-Addressed Portable OSC1IR Capsule (OMIR01) & Local ISA Cache Key Tool:
+note   - OMIR01 wire layout (112B hdr + osc1ir_bytes):
+note       [0..6)   "OMIR01"
+note       [6..8)   hash_alg_u16 = 1 (SHA-256)
+note       [8..10)  crypto_suite_u16 = 1 (Ed25519)
+note       [10..12) carrier_id_u16 = 1 (checked via hcp5_carrier_ok)
+note       [12..16) ir_len_u32
+note       [16..48) ir_sha256
+note       [48..112) Ed25519 sig over "OMIR01-CACHE-V1" || 0x00 || hdr[0..48)
+note   - Deterministic ISA cache key: SHA256("OMIR01-ISA-V1" || ir_sha256 || isa_name)
+note   - Governed by src/halo_carrier_policy.om (hcp5_carrier_ok, hcp5_ir_cache_admit).
+note   - Subcommands: selftest | pack | verify | cache-key
+note Compiles cleanly to a64linux, x86linux, and a64macos (ng).
+
+const IR_HDR_LEN ulong 112
+const IR_MAX_LEN ulong 262144
+
+text ir_use     "usage:\n  omega-halo-ircache selftest\n  omega-halo-ircache pack <issuer.key> <in.oir> <out.omir>\n  omega-halo-ircache verify <issuer.pub> <in.omir>\n  omega-halo-ircache cache-key <in.omir> <isa_name>\n"
+text ir_c_self  "selftest"
+text ir_c_pack  "pack"
+text ir_c_ver   "verify"
+text ir_c_ckey  "cache-key"
+text ir_magic   "OMIR01"
+text ir_dom_sig "OMIR01-CACHE-V1"
+text ir_dom_isa "OMIR01-ISA-V1"
+text ir_t_a64   "a64linux"
+text ir_t_x86   "x86linux"
+text ir_t_pay   "OSC1IR-SYNTHETIC-SELFTEST-PAYLOAD-V1"
+text ir_ok_self "OMEGA-HALO-IRCACHE SELFTEST PASS omir01=112B_hdr ir_tamper=61 sig_tamper=61 bad_agile=64 cache_key=deterministic\n"
+text ir_f_self  "OMEGA-HALO-IRCACHE SELFTEST FAIL code="
+text ir_ok_pk1  "OMIR01 PACK OK ir_len="
+text ir_ok_vr1  "OMIR01 VERIFY PASS ir_len="
+text ir_ok_ck1  "OMIR01 CACHE_KEY isa="
+text ir_k_sha   " ir_sha256="
+text ir_k_ck    " cache_key="
+text ir_e_io    "omega-halo-ircache: io_or_parse_error\n"
+text ir_e_61    "OMIR01 REFUSED bad_sig_or_tamper rc=61\n"
+text ir_e_64    "OMIR01 REFUSED bad_agile_tags rc=64\n"
+
+global ir_buf uchar 262272
+global ir_len ulong 1
+
+fn ir_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn ir_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn ir_bytes_eq32 a view uchar 32 b view uchar 32 to bool
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get a i get b i
+  end
+  ret eq df 0
+end
+
+fn ir_valid_isa s view uchar * n ulong to bool
+  if or eq n 0 gt n 64
+    ret false
+  end
+  for i ulong n bound 64
+    c = get s i
+    ok = false
+    if and ge c 97 le c 122
+      ok = true
+    end
+    if and ge c 65 le c 90
+      ok = true
+    end
+    if and ge c 48 le c 57
+      ok = true
+    end
+    if or eq c 45 eq c 95
+      ok = true
+    end
+    if not ok
+      ret false
+    end
+  end
+  ret true
+end
+
+note Read file into ir_buf[off..cap), returns byte count or -1
+fn ir_read_file_off path view uchar * off ulong cap ulong to long
+  blk = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot cap bound 128
+    rem_b = sub cap tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put ir_buf add off add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  ex = pl_read int fd blk 0 1
+  pl_close int fd
+  if gt ex 0
+    ret -1
+  end
+  ret long tot
+end
+
+fn ir_write_buf path view uchar * n ulong to bool
+  blk = new uchar 4096 0
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 128
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put blk i get ir_buf add done i
+    end
+    if not ul_write_all_fd int fd blk 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+note SHA-256 of ir_buf[off..off+n) into out32
+fn ir_hash_buf off ulong n ulong out32 edit uchar 32 to void
+  for i ulong n bound 262144
+    put sh_dat i get ir_buf add off i
+  end
+  sh_all n
+  for i ulong 32
+    put out32 i get sh_dig i
+  end
+end
+
+note Prepare signing input: "OMIR01-CACHE-V1" || 0x00 || ir_buf[0..48) in 65536B msg
+fn ir_prep_sig_msg msg edit uchar 65536 to ulong
+  dl = len ir_dom_sig
+  for i ulong dl bound 32
+    put msg i get ir_dom_sig i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 48
+    put msg add b0 i get ir_buf i
+  end
+  ret add b0 48
+end
+
+note Build & sign OMIR01 header in ir_buf[0..112) over payload already in ir_buf[112..112+plen)
+fn ir_sign_header seed view uchar 32 plen ulong out_sha edit uchar 32 to void
+  hdr = new uchar 48 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ir_hash_buf IR_HDR_LEN plen out_sha
+  for i ulong 6
+    put hdr i get ir_magic i
+  end
+  ul_put_u16 hdr 6 1
+  ul_put_u16 hdr 8 1
+  ul_put_u16 hdr 10 1
+  ul_put_u32 hdr 12 plen
+  for i ulong 32
+    put hdr add 16 i get out_sha i
+  end
+  for i ulong 48
+    put ir_buf i get hdr i
+  end
+  ml = ir_prep_sig_msg msg
+  ues_sign seed msg ml sg
+  for i ulong 64
+    put ir_buf add 48 i get sg i
+  end
+end
+
+note Check OMIR01 structural + agile + SHA-256 integrity on ir_buf[0..tot); returns 0, 64, or 61
+fn ir_check_struct tot ulong out_plen edit ulong 1 out_sha edit uchar 32 to ulong
+  hdr = new uchar 48 0
+  calc = new uchar 32 0
+  if lt tot IR_HDR_LEN
+    ret 61
+  end
+  for i ulong 48
+    put hdr i get ir_buf i
+  end
+  for i ulong 6
+    if ne get hdr i get ir_magic i
+      ret 61
+    end
+  end
+  ha = ul_get_u16 hdr 6
+  cs = ul_get_u16 hdr 8
+  cid = ul_get_u16 hdr 10
+  if or ne ha 1 or ne cs 1 eq hcp5_carrier_ok cid 0
+    ret 64
+  end
+  plen = ul_get_u32 hdr 12
+  if or eq plen 0 or gt plen IR_MAX_LEN ne add IR_HDR_LEN plen tot
+    ret 61
+  end
+  ir_hash_buf IR_HDR_LEN plen calc
+  for i ulong 32
+    put out_sha i get hdr add 16 i
+  end
+  if not ir_bytes_eq32 calc out_sha
+    ret 61
+  end
+  put out_plen 0 plen
+  ret 0
+end
+
+note Verify full OMIR01 in ir_buf[0..tot) against issuer pubkey; returns 0, 64, or 61
+fn ir_verify_buf pk view uchar 32 tot ulong out_plen edit ulong 1 out_sha edit uchar 32 to ulong
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  rc = ir_check_struct tot out_plen out_sha
+  if ne rc 0
+    ret rc
+  end
+  for i ulong 64
+    put sg i get ir_buf add 48 i
+  end
+  ml = ir_prep_sig_msg msg
+  if ne edverify pk msg ml sg 0 1
+    ret 61
+  end
+  if eq hcp5_ir_cache_admit 1 1 1 1 0
+    ret 61
+  end
+  ret 0
+end
+
+note Derive deterministic ISA cache key: SHA256("OMIR01-ISA-V1" || ir_sha256 || isa_name)
+fn ir_derive_cache_key ir_sha view uchar 32 isa view uchar * ilen ulong out32 edit uchar 32 to void
+  dl = len ir_dom_isa
+  for i ulong dl bound 32
+    put sh_dat i get ir_dom_isa i
+  end
+  for i ulong 32
+    put sh_dat add dl i get ir_sha i
+  end
+  b0 = add dl 32
+  for i ulong ilen bound 64
+    put sh_dat add b0 i get isa i
+  end
+  sh_all add b0 ilen
+  for i ulong 32
+    put out32 i get sh_dig i
+  end
+end
+
+fn ir_flip_byte off ulong to void
+  v = get ir_buf off
+  put ir_buf off xor v uchar 1
+end
+
+fn ir_cmd_selftest d ulong to int
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  sha = new uchar 32 0
+  sha2 = new uchar 32 0
+  ck1 = new uchar 32 0
+  ck2 = new uchar 32 0
+  ck3 = new uchar 32 0
+  pl = new ulong 1 0
+  for i ulong 32
+    put sd i uchar add 19 i
+  end
+  ues_pubkey sd pk
+  plen = len ir_t_pay
+  for i ulong plen bound 64
+    put ir_buf add IR_HDR_LEN i get ir_t_pay i
+  end
+  ir_sign_header sd plen sha
+  tot = add IR_HDR_LEN plen
+  if ne ir_verify_buf pk tot pl sha2 0
+    ul_eputs ir_f_self
+    ul_eput_u64 1
+    ul_eputs ul_nl
+    ret 1
+  end
+  if or ne get pl 0 plen not ir_bytes_eq32 sha sha2
+    ret 2
+  end
+  note 1-bit IR payload tamper -> rc=61
+  ir_flip_byte add IR_HDR_LEN 5
+  if ne ir_verify_buf pk tot pl sha2 61
+    ret 3
+  end
+  ir_flip_byte add IR_HDR_LEN 5
+  note 1-bit signature tamper -> rc=61
+  ir_flip_byte 60
+  if ne ir_verify_buf pk tot pl sha2 61
+    ret 4
+  end
+  ir_flip_byte 60
+  note Bad agile tag (hash_alg=9) -> rc=64
+  put ir_buf 6 9
+  if ne ir_verify_buf pk tot pl sha2 64
+    ret 5
+  end
+  put ir_buf 6 1
+  note Deterministic ISA cache key check
+  ir_derive_cache_key sha ir_t_a64 len ir_t_a64 ck1
+  ir_derive_cache_key sha ir_t_a64 len ir_t_a64 ck2
+  ir_derive_cache_key sha ir_t_x86 len ir_t_x86 ck3
+  if not ir_bytes_eq32 ck1 ck2
+    ret 6
+  end
+  if ir_bytes_eq32 ck1 ck3
+    ret 7
+  end
+  ul_puts ir_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn ir_cmd_pack argc ulong to int
+  sd = new uchar 32 0
+  sha = new uchar 32 0
+  inp = new uchar 4096 0
+  outp = new uchar 4096 0
+  if lt argc 5
+    ul_eputs ir_use
+    ret 2
+  end
+  if not ir_load_hex_arg 2 sd
+    ul_eputs ir_e_io
+    ret 4
+  end
+  il = pl_arg 3 inp
+  ol = pl_arg 4 outp
+  if or le il 0 le ol 0
+    ret 2
+  end
+  n = ir_read_file_off part inp 0 ulong il IR_HDR_LEN IR_MAX_LEN
+  if le n 0
+    for i ulong 32
+      put sd i 0
+    end
+    ul_eputs ir_e_io
+    ret 3
+  end
+  ir_sign_header sd ulong n sha
+  for i ulong 32
+    put sd i 0
+  end
+  if not ir_write_buf part outp 0 ulong ol add IR_HDR_LEN ulong n
+    ul_eputs ir_e_io
+    ret 3
+  end
+  ul_puts ir_ok_pk1
+  ul_put_u64 ulong n
+  ul_puts ir_k_sha
+  ul_put_hex sha 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn ir_cmd_verify argc ulong to int
+  pk = new uchar 32 0
+  sha = new uchar 32 0
+  pl = new ulong 1 0
+  inp = new uchar 4096 0
+  if lt argc 4
+    ul_eputs ir_use
+    ret 2
+  end
+  if not ir_load_hex_arg 2 pk
+    ul_eputs ir_e_io
+    ret 4
+  end
+  il = pl_arg 3 inp
+  if le il 0
+    ret 2
+  end
+  n = ir_read_file_off part inp 0 ulong il 0 262272
+  if lt n long IR_HDR_LEN
+    ul_eputs ir_e_io
+    ret 3
+  end
+  rc = ir_verify_buf pk ulong n pl sha
+  if eq rc 64
+    ul_eputs ir_e_64
+    ret 64
+  end
+  if ne rc 0
+    ul_eputs ir_e_61
+    ret 61
+  end
+  ul_puts ir_ok_vr1
+  ul_put_u64 get pl 0
+  ul_puts ir_k_sha
+  ul_put_hex sha 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn ir_cmd_cache_key argc ulong to int
+  sha = new uchar 32 0
+  ck = new uchar 32 0
+  pl = new ulong 1 0
+  inp = new uchar 4096 0
+  isa = new uchar 128 0
+  if lt argc 4
+    ul_eputs ir_use
+    ret 2
+  end
+  il = pl_arg 2 inp
+  sl = pl_arg 3 isa
+  if or le il 0 le sl 0
+    ret 2
+  end
+  if not ir_valid_isa isa ulong sl
+    ul_eputs ir_e_io
+    ret 2
+  end
+  n = ir_read_file_off part inp 0 ulong il 0 262272
+  if lt n long IR_HDR_LEN
+    ul_eputs ir_e_io
+    ret 3
+  end
+  rc = ir_check_struct ulong n pl sha
+  if eq rc 64
+    ul_eputs ir_e_64
+    ret 64
+  end
+  if ne rc 0
+    ul_eputs ir_e_61
+    ret 61
+  end
+  if eq hcp5_ir_cache_admit 1 1 1 1 0
+    ret 61
+  end
+  ir_derive_cache_key sha part isa 0 ulong sl ulong sl ck
+  ul_puts ir_ok_ck1
+  for i ulong ulong sl bound 64
+    ul_putc get isa i
+  end
+  ul_puts ir_k_sha
+  ul_put_hex sha 0 32
+  ul_puts ir_k_ck
+  ul_put_hex ck 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs ir_use
+    ret 2
+  end
+  if ir_arg_eq 1 ir_c_self
+    ret ir_cmd_selftest 0
+  end
+  if ir_arg_eq 1 ir_c_pack
+    ret ir_cmd_pack ulong ac
+  end
+  if ir_arg_eq 1 ir_c_ver
+    ret ir_cmd_verify ulong ac
+  end
+  if ir_arg_eq 1 ir_c_ckey
+    ret ir_cmd_cache_key ulong ac
+  end
+  ul_eputs ir_use
+  ret 2
+end

@@ -1,0 +1,881 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_upgrade.om
+note Pure Seeded OM-2 Proof-Carrying Timelocked Dual-Gate Self-Upgrade Capsule (OMUP01, 384B):
+note   - 384B OMUP01 wire layout:
+note       [0..6)     "OMUP01"
+note       [6..12)    agile: hash_alg_u16=1, suite_u16=1, carrier_id_u16=1
+note       [12..14)   wit_cnt_u16 (3 for upgrade; 1 for veto cert)
+note       [14..16)   flags_u16 (0 for upgrade; 0x8000 | is_cold for veto cert)
+note       [16..24)   proposed_s_u64 (or reason_u64 for veto)
+note       [24..32)   timelock_s_u64 (>= 86400s)
+note       [32..40)   quorum_stake_ub_u64 (>= 15,000,000 ub)
+note       [40..72)   bin_sha256[32]
+note       [72..104)  omsc_sha256[32]
+note       [104..136) omev_sha256[32]
+note       [136..168) ir_sha256[32]
+note       [168..200) wit1_pub[32] (upgrade signer / veto signer)
+note       [200..232) wit2_pub[32]
+note       [232..264) wit3_pub[32]
+note       [264..296) cold_pub[32]
+note       [296..320) rsv[24] (zero)
+note       [320..384) Ed25519 sig[64] over "OMUP01-UPGRADE-V1"||0x00||body[0..320)
+note                  (or "OMUP01-VETO-V1"||0x00||body[0..320) when flags & 0x8000 != 0)
+note   - Governed by src/halo_immortal_policy.om (hcp7_set_gates, hcp7_set_veto, hcp7_upgrade_eval).
+note   - Subcommands: selftest | mint | veto-mint | apply
+note Compiles cleanly single-source to a64linux, x86linux, and a64macos (ng).
+
+const UP_CAP_LEN  ulong 384
+const UP_BODY_LEN ulong 320
+const UP_MAX_BIN  ulong 16777216
+const UP_FL_VETO  ulong 32768
+
+text up_use      "usage:\n  omega-halo-upgrade selftest\n  omega-halo-upgrade mint <w1.key> <w2_pub> <w3_pub> <cold_pub> <prop_s> <tlock_s> <stake_ub> <cand_bin> <omsc_hex> <omev_hex> <ir_hex> <out.omup>\n  omega-halo-upgrade veto-mint <veto.key> <is_cold_0_or_1> <bin_sha256_hex> <reason_u64> <out.veto>\n  omega-halo-upgrade apply <in.omup> <cand_bin> <target_bin> <now_s> <pin_0_or_1> <owner_ok_0_or_1> <veto_file_or_none>\n"
+text up_c_self   "selftest"
+text up_c_mint   "mint"
+text up_c_vmint  "veto-mint"
+text up_c_apply  "apply"
+text up_none     "none"
+text up_tmp_suf  ".tmp"
+text up_m_omup   "OMUP01"
+text up_d_up     "OMUP01-UPGRADE-V1"
+text up_d_veto   "OMUP01-VETO-V1"
+text up_ok_self  "OMEGA-HALO-UPGRADE SELFTEST PASS omup01=384B veto=63 cold_veto=63 pin=65 timelock=62 gate=64 tamper=61\n"
+text up_f_self   "OMEGA-HALO-UPGRADE SELFTEST FAIL code="
+text up_ok_m1    "OMUP01 MINTED bin_sha256="
+text up_k_stk    " stake_ub="
+text up_k_tl     " tlock_s="
+text up_ok_v1    "OMUP01 VETO MINTED is_cold="
+text up_k_bsha   " bin_sha256="
+text up_ok_a1    "OMUP01 HOTSWAP PASS bin_sha256="
+text up_e_io     "omega-halo-upgrade: io_or_parse_error\n"
+text up_e_61     "OMUP01 REFUSED sig_or_hash_tamper rc=61\n"
+text up_e_62     "OMUP01 REFUSED immature_timelock rc=62\n"
+text up_e_63     "OMUP01 HALTED vetoed rc=63\n"
+text up_e_64     "OMUP01 REFUSED gate_failed rc=64\n"
+text up_e_65     "OMUP01 HALTED local_ompr01_pin rc=65\n"
+
+global up_cap  uchar 384
+global up_vcap uchar 384
+global up_bsha uchar 32
+note up_u: 0=prop_s 1=tlock_s 2=stake_ub 3=now_s 4=pin 5=owner_ok 6=cold_v 7=cproof_v 8=cand_len 9=wit_cnt 10=math_ok
+global up_u    ulong 12
+
+fn up_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn up_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn up_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn up_zero32 buf edit uchar 32 to void
+  for i ulong 32
+    put buf i 0
+  end
+end
+
+fn up_read_exact384 path view uchar * dst edit uchar 384 to bool
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got UP_CAP_LEN bound 16
+    r = pl_read int fd dst got sub UP_CAP_LEN got
+    if le r 0
+      break
+    end
+    got = add got ulong r
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if or ne got UP_CAP_LEN gt extra 0
+    ret false
+  end
+  ret true
+end
+
+fn up_write_exact384 path view uchar * src view uchar 384 to bool
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  ok = ul_write_all_fd int fd src 0 UP_CAP_LEN
+  pl_close int fd
+  ret ok
+end
+
+note Read binary file into sh_dat[0..tot) (up to 16 MiB) and compute SHA-256 into up_bsha; returns size or -1
+fn up_load_and_hash_bin path view uchar * to long
+  blk = new uchar 4096 0
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot UP_MAX_BIN bound 4097
+    rem_b = sub UP_MAX_BIN tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put sh_dat add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if or eq tot 0 gt extra 0
+    ret -1
+  end
+  sh_all tot
+  for i ulong 32
+    put up_bsha i get sh_dig i
+  end
+  ret long tot
+end
+
+note Write sh_dat[0..n) atomically via <target>.tmp (0755) + pl_rename
+fn up_atomic_hotswap dst view uchar * n ulong to bool
+  tmp = new uchar 4096 0
+  blk = new uchar 4096 0
+  dl = len dst
+  if or eq dl 0 gt dl 4080
+    ret false
+  end
+  for i ulong dl bound 4080
+    put tmp i get dst i
+  end
+  for i ulong 4
+    put tmp add dl i get up_tmp_suf i
+  end
+  tl = add dl 4
+  fd = pl_open_wr part tmp 0 tl 493
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 4097
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put blk i get sh_dat add done i
+    end
+    if not ul_write_all_fd int fd blk 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret eq pl_rename part tmp 0 tl dst 0
+end
+
+fn up_is_nonzero32_cap off ulong to bool
+  nz = ulong 0
+  for i ulong 32
+    nz = or nz ulong get up_cap add off i
+  end
+  ret ne nz 0
+end
+
+fn up_eq32_cap o1 ulong o2 ulong to bool
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get up_cap add o1 i get up_cap add o2 i
+  end
+  ret eq df 0
+end
+
+fn up_witnesses_distinct d ulong to bool
+  if or not up_is_nonzero32_cap 168 or not up_is_nonzero32_cap 200 not up_is_nonzero32_cap 232
+    ret false
+  end
+  if or up_eq32_cap 168 200 or up_eq32_cap 168 232 up_eq32_cap 200 232
+    ret false
+  end
+  ret true
+end
+
+fn up_prep_sig_msg is_veto ulong msg edit uchar 65536 to ulong
+  dl = len up_d_up
+  if eq is_veto 1
+    dl = len up_d_veto
+    for i ulong dl bound 32
+      put msg i get up_d_veto i
+    end
+  else
+    for i ulong dl bound 32
+      put msg i get up_d_up i
+    end
+  end
+  put msg dl 0
+  b0 = add dl 1
+  if eq is_veto 1
+    for i ulong UP_BODY_LEN
+      put msg add b0 i get up_vcap i
+    end
+  else
+    for i ulong UP_BODY_LEN
+      put msg add b0 i get up_cap i
+    end
+  end
+  ret add b0 UP_BODY_LEN
+end
+
+fn up_sign_cap is_veto ulong seed view uchar 32 to void
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ml = up_prep_sig_msg is_veto msg
+  ues_sign seed msg ml sg
+  if eq is_veto 1
+    for i ulong 64
+      put up_vcap add UP_BODY_LEN i get sg i
+    end
+  else
+    for i ulong 64
+      put up_cap add UP_BODY_LEN i get sg i
+    end
+  end
+end
+
+fn up_verify_cap_sig is_veto ulong to bool
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  if eq is_veto 1
+    for i ulong 32
+      put pk i get up_vcap add 168 i
+    end
+    for i ulong 64
+      put sg i get up_vcap add UP_BODY_LEN i
+    end
+  else
+    for i ulong 32
+      put pk i get up_cap add 168 i
+    end
+    for i ulong 64
+      put sg i get up_cap add UP_BODY_LEN i
+    end
+  end
+  ml = up_prep_sig_msg is_veto msg
+  ret eq edverify pk msg ml sg 0 1
+end
+
+fn up_init_common_hdr dst_veto ulong wit_cnt ulong fl ulong to void
+  hdr = new uchar 40 0
+  for i ulong 6
+    put hdr i get up_m_omup i
+  end
+  ul_put_u16 hdr 6 1
+  ul_put_u16 hdr 8 1
+  ul_put_u16 hdr 10 1
+  ul_put_u16 hdr 12 wit_cnt
+  ul_put_u16 hdr 14 fl
+  ul_put_u64le hdr 16 get up_u 0
+  ul_put_u64le hdr 24 get up_u 1
+  ul_put_u64le hdr 32 get up_u 2
+  if eq dst_veto 1
+    for i ulong UP_CAP_LEN
+      put up_vcap i 0
+    end
+    for i ulong 40
+      put up_vcap i get hdr i
+    end
+  else
+    for i ulong UP_CAP_LEN
+      put up_cap i 0
+    end
+    for i ulong 40
+      put up_cap i get hdr i
+    end
+  end
+end
+
+note Verify 384B upgrade capsule in up_cap; loads up_u[0..2], up_u[9]=wit_cnt, up_u[10]=math_ok.
+note Returns 0 ok, 61 bad magic/sig, 64 bad agile/flags.
+fn up_verify_upgrade_cap d ulong to ulong
+  hdr = new uchar 40 0
+  for i ulong 40
+    put hdr i get up_cap i
+  end
+  for i ulong 6
+    if ne get hdr i get up_m_omup i
+      ret 61
+    end
+  end
+  if or ne ul_get_u16 hdr 6 1 or ne ul_get_u16 hdr 8 1 ne ul_get_u16 hdr 10 1
+    ret 64
+  end
+  fl = ul_get_u16 hdr 14
+  if ne and fl UP_FL_VETO 0
+    ret 64
+  end
+  if not up_verify_cap_sig 0
+    ret 61
+  end
+  wc = ul_get_u16 hdr 12
+  if not up_witnesses_distinct 0
+    wc = ulong 0
+  end
+  mok = ulong 0
+  if and up_is_nonzero32_cap 72 and up_is_nonzero32_cap 104 up_is_nonzero32_cap 136
+    mok = ulong 1
+  end
+  put up_u 0 ul_get_u64le hdr 16
+  put up_u 1 ul_get_u64le hdr 24
+  put up_u 2 ul_get_u64le hdr 32
+  put up_u 9 wc
+  put up_u 10 mok
+  ret 0
+end
+
+note Verify 384B veto capsule in up_vcap against up_cap; sets up_u[6]=cold_veto or up_u[7]=cproof_veto.
+note Returns 0 ok, 61 invalid/mismatched veto.
+fn up_verify_veto_cap d ulong to ulong
+  hdr = new uchar 16 0
+  for i ulong 16
+    put hdr i get up_vcap i
+  end
+  for i ulong 6
+    if ne get hdr i get up_m_omup i
+      ret 61
+    end
+  end
+  if or ne ul_get_u16 hdr 6 1 or ne ul_get_u16 hdr 8 1 ne ul_get_u16 hdr 10 1
+    ret 61
+  end
+  fl = ul_get_u16 hdr 14
+  if eq and fl UP_FL_VETO 0
+    ret 61
+  end
+  if not up_verify_cap_sig 1
+    ret 61
+  end
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get up_vcap add 40 i get up_cap add 40 i
+  end
+  if ne df 0
+    ret 61
+  end
+  if eq and fl 1 1
+    cdf = ulong 0
+    for i ulong 32
+      cdf = or cdf ulong xor get up_vcap add 168 i get up_cap add 264 i
+    end
+    if ne cdf 0
+      ret 61
+    end
+    put up_u 6 1
+  else
+    put up_u 7 1
+  end
+  ret 0
+end
+
+fn up_eval_policy_rc d ulong to int
+  mok = get up_u 10
+  hcp7_set_gates mok mok mok mok get up_u 9 get up_u 2
+  hcp7_set_veto get up_u 3 get up_u 0 get up_u 1 get up_u 6 get up_u 7
+  ev = hcp7_upgrade_eval get up_u 4 get up_u 5
+  if eq ev HCP7_RC_ADMIT
+    ret 0
+  end
+  if eq ev HCP7_RC_VETOED
+    ret 63
+  end
+  if eq ev HCP7_RC_PINNED
+    ret 65
+  end
+  if eq ev HCP7_RC_REFUSE_TLOCK
+    ret 62
+  end
+  ret 64
+end
+
+fn up_build_veto_mem seed view uchar 32 is_cold ulong bsha view uchar 32 reason ulong to void
+  vpk = new uchar 32 0
+  ues_pubkey seed vpk
+  put up_u 0 reason
+  put up_u 1 0
+  put up_u 2 0
+  up_init_common_hdr 1 1 or UP_FL_VETO and is_cold 1
+  for i ulong 32
+    put up_vcap add 40 i get bsha i
+    put up_vcap add 168 i get vpk i
+    if eq and is_cold 1 1
+      put up_vcap add 264 i get vpk i
+    end
+  end
+  up_sign_cap 1 seed
+end
+
+fn up_selftest_build_cap w1 view uchar 32 cold_sd view uchar 32 to void
+  pk1 = new uchar 32 0
+  cpk = new uchar 32 0
+  ues_pubkey w1 pk1
+  ues_pubkey cold_sd cpk
+  put up_u 0 1797000000
+  put up_u 1 86400
+  put up_u 2 20000000
+  up_init_common_hdr 0 3 0
+  for i ulong 32
+    put up_cap add 40 i uchar add 11 i
+    put up_cap add 72 i uchar add 22 i
+    put up_cap add 104 i uchar add 33 i
+    put up_cap add 136 i uchar add 44 i
+    put up_cap add 168 i get pk1 i
+    put up_cap add 200 i uchar add 66 i
+    put up_cap add 232 i uchar add 77 i
+    put up_cap add 264 i get cpk i
+  end
+  up_sign_cap 0 w1
+end
+
+fn up_selftest_gates cold_sd view uchar 32 watch_sd view uchar 32 to ulong
+  bsha = new uchar 32 0
+  for i ulong 32
+    put bsha i get up_cap add 40 i
+  end
+  if ne up_verify_upgrade_cap 0 0
+    ret 1
+  end
+  put up_u 3 1797100000
+  put up_u 4 0
+  put up_u 5 1
+  put up_u 6 0
+  put up_u 7 0
+  if ne up_eval_policy_rc 0 0
+    ret 2
+  end
+  note Immature timelock -> 62
+  put up_u 3 1797010000
+  if ne up_eval_policy_rc 0 62
+    ret 3
+  end
+  put up_u 3 1797100000
+  note Local OMPR01 pin (pin=1, owner_ok=0) -> 65
+  put up_u 4 1
+  put up_u 5 0
+  if ne up_eval_policy_rc 0 65
+    ret 4
+  end
+  put up_u 4 0
+  put up_u 5 1
+  note Counter-proof veto -> 63
+  up_build_veto_mem watch_sd 0 bsha 1
+  if ne up_verify_veto_cap 0 0
+    ret 5
+  end
+  if ne up_eval_policy_rc 0 63
+    ret 6
+  end
+  put up_u 7 0
+  note COLD_GUARDIAN veto -> 63
+  up_build_veto_mem cold_sd 1 bsha 2
+  if ne up_verify_veto_cap 0 0
+    ret 7
+  end
+  if ne up_eval_policy_rc 0 63
+    ret 8
+  end
+  put up_u 6 0
+  note Weak quorum / math -> 64
+  put up_u 2 5000000
+  if ne up_eval_policy_rc 0 64
+    ret 9
+  end
+  put up_u 2 20000000
+  put up_u 10 0
+  if ne up_eval_policy_rc 0 64
+    ret 10
+  end
+  ret 0
+end
+
+fn up_cmd_selftest d ulong to int
+  w1 = new uchar 32 0
+  csd = new uchar 32 0
+  wsd = new uchar 32 0
+  for i ulong 32
+    put w1 i uchar add 13 i
+    put csd i uchar add 51 i
+    put wsd i uchar add 89 i
+  end
+  up_selftest_build_cap w1 csd
+  grc = up_selftest_gates csd wsd
+  if ne grc 0
+    ul_eputs up_f_self
+    ul_eput_u64 grc
+    ul_eputs ul_nl
+    ret int grc
+  end
+  v = get up_cap 340
+  put up_cap 340 xor v uchar 1
+  if ne up_verify_upgrade_cap 0 61
+    ret 11
+  end
+  ul_puts up_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn up_mint_load_keys d ulong to bool
+  tmp = new uchar 32 0
+  if not up_load_hex_arg 3 tmp
+    ret false
+  end
+  for i ulong 32
+    put up_cap add 200 i get tmp i
+  end
+  if not up_load_hex_arg 4 tmp
+    ret false
+  end
+  for i ulong 32
+    put up_cap add 232 i get tmp i
+  end
+  if not up_load_hex_arg 5 tmp
+    ret false
+  end
+  for i ulong 32
+    put up_cap add 264 i get tmp i
+  end
+  ret true
+end
+
+fn up_mint_load_proofs d ulong to bool
+  tmp = new uchar 32 0
+  if not up_load_hex_arg 10 tmp
+    ret false
+  end
+  for i ulong 32
+    put up_cap add 72 i get tmp i
+  end
+  if not up_load_hex_arg 11 tmp
+    ret false
+  end
+  for i ulong 32
+    put up_cap add 104 i get tmp i
+  end
+  if not up_load_hex_arg 12 tmp
+    ret false
+  end
+  for i ulong 32
+    put up_cap add 136 i get tmp i
+  end
+  ret true
+end
+
+fn up_mint_parse_nums d ulong to bool
+  v = new ulong 1 0
+  for idx ulong 3
+    if not up_parse_arg_u64 add 6 idx v
+      ret false
+    end
+    put up_u idx get v 0
+  end
+  ret true
+end
+
+fn up_cmd_mint argc ulong to int
+  w1 = new uchar 32 0
+  pk1 = new uchar 32 0
+  cp = new uchar 4096 0
+  op = new uchar 4096 0
+  cap = new uchar 384 0
+  if lt argc 14
+    ul_eputs up_use
+    ret 2
+  end
+  cl = pl_arg 9 cp
+  ol = pl_arg 13 op
+  if or le cl 0 le ol 0
+    ret 2
+  end
+  if not up_mint_parse_nums 0
+    ul_eputs up_e_io
+    ret 2
+  end
+  up_init_common_hdr 0 3 0
+  if or not up_mint_load_keys 0 not up_mint_load_proofs 0
+    ul_eputs up_e_io
+    ret 4
+  end
+  if not up_load_hex_arg 2 w1
+    ul_eputs up_e_io
+    ret 4
+  end
+  ues_pubkey w1 pk1
+  for i ulong 32
+    put up_cap add 168 i get pk1 i
+  end
+  if not up_witnesses_distinct 0
+    up_zero32 w1
+    ul_eputs up_e_64
+    ret 64
+  end
+  if lt up_load_and_hash_bin part cp 0 ulong cl 0
+    up_zero32 w1
+    ul_eputs up_e_io
+    ret 3
+  end
+  for i ulong 32
+    put up_cap add 40 i get up_bsha i
+  end
+  up_sign_cap 0 w1
+  up_zero32 w1
+  for i ulong UP_CAP_LEN
+    put cap i get up_cap i
+  end
+  if not up_write_exact384 part op 0 ulong ol cap
+    ul_eputs up_e_io
+    ret 3
+  end
+  ul_puts up_ok_m1
+  for i ulong 32
+    ul_put_hex_b get up_bsha i
+  end
+  ul_puts up_k_stk
+  ul_put_u64 get up_u 2
+  ul_puts up_k_tl
+  ul_put_u64 get up_u 1
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn up_cmd_veto_mint argc ulong to int
+  vsd = new uchar 32 0
+  bsha = new uchar 32 0
+  op = new uchar 4096 0
+  cap = new uchar 384 0
+  cv = new ulong 1 0
+  rv = new ulong 1 0
+  if lt argc 7
+    ul_eputs up_use
+    ret 2
+  end
+  ol = pl_arg 6 op
+  if le ol 0
+    ret 2
+  end
+  if or not up_parse_arg_u64 3 cv not up_parse_arg_u64 5 rv
+    ul_eputs up_e_io
+    ret 2
+  end
+  isc = get cv 0
+  if gt isc 1
+    ul_eputs up_e_64
+    ret 64
+  end
+  if or not up_load_hex_arg 2 vsd not up_load_hex_arg 4 bsha
+    up_zero32 vsd
+    ul_eputs up_e_io
+    ret 4
+  end
+  up_build_veto_mem vsd isc bsha get rv 0
+  up_zero32 vsd
+  for i ulong UP_CAP_LEN
+    put cap i get up_vcap i
+  end
+  if not up_write_exact384 part op 0 ulong ol cap
+    ul_eputs up_e_io
+    ret 3
+  end
+  ul_puts up_ok_v1
+  ul_put_u64 isc
+  ul_puts up_k_bsha
+  ul_put_hex bsha 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn up_apply_load_and_check argc ulong to int
+  ip = new uchar 4096 0
+  cp = new uchar 4096 0
+  cap = new uchar 384 0
+  il = pl_arg 2 ip
+  cl = pl_arg 3 cp
+  if or le il 0 le cl 0
+    ret 2
+  end
+  if not up_read_exact384 part ip 0 ulong il cap
+    ul_eputs up_e_61
+    ret 61
+  end
+  for i ulong UP_CAP_LEN
+    put up_cap i get cap i
+  end
+  urc = up_verify_upgrade_cap 0
+  if ne urc 0
+    if eq urc 64
+      ul_eputs up_e_64
+    else
+      ul_eputs up_e_61
+    end
+    ret int urc
+  end
+  bn = up_load_and_hash_bin part cp 0 ulong cl
+  if lt bn 0
+    ul_eputs up_e_io
+    ret 3
+  end
+  put up_u 8 ulong bn
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get up_bsha i get up_cap add 40 i
+  end
+  if ne df 0
+    ul_eputs up_e_61
+    ret 61
+  end
+  ret 0
+end
+
+fn up_apply_check_veto d ulong to int
+  vp = new uchar 4096 0
+  vcap = new uchar 384 0
+  put up_u 6 0
+  put up_u 7 0
+  if up_arg_eq 8 up_none
+    ret 0
+  end
+  vl = pl_arg 8 vp
+  if le vl 0
+    ret 2
+  end
+  if not up_read_exact384 part vp 0 ulong vl vcap
+    ul_eputs up_e_61
+    ret 61
+  end
+  for i ulong UP_CAP_LEN
+    put up_vcap i get vcap i
+  end
+  vrc = up_verify_veto_cap 0
+  if ne vrc 0
+    ul_eputs up_e_61
+    ret 61
+  end
+  ret 0
+end
+
+fn up_apply_parse_flags d ulong to bool
+  v = new ulong 1 0
+  for idx ulong 3
+    if not up_parse_arg_u64 add 5 idx v
+      ret false
+    end
+    put up_u add 3 idx get v 0
+  end
+  ret true
+end
+
+fn up_cmd_apply argc ulong to int
+  tp = new uchar 4096 0
+  if lt argc 9
+    ul_eputs up_use
+    ret 2
+  end
+  if not up_apply_parse_flags 0
+    ul_eputs up_e_io
+    ret 2
+  end
+  lrc = up_apply_load_and_check argc
+  if ne lrc 0
+    ret lrc
+  end
+  vrc = up_apply_check_veto 0
+  if ne vrc 0
+    ret vrc
+  end
+  prc = up_eval_policy_rc 0
+  if eq prc 63
+    ul_eputs up_e_63
+    ret 63
+  end
+  if eq prc 65
+    ul_eputs up_e_65
+    ret 65
+  end
+  if eq prc 62
+    ul_eputs up_e_62
+    ret 62
+  end
+  if ne prc 0
+    ul_eputs up_e_64
+    ret 64
+  end
+  tl = pl_arg 4 tp
+  if le tl 0
+    ret 2
+  end
+  if not up_atomic_hotswap part tp 0 ulong tl get up_u 8
+    ul_eputs up_e_io
+    ret 3
+  end
+  ul_puts up_ok_a1
+  for i ulong 32
+    ul_put_hex_b get up_bsha i
+  end
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs up_use
+    ret 2
+  end
+  if up_arg_eq 1 up_c_self
+    ret up_cmd_selftest 0
+  end
+  if up_arg_eq 1 up_c_mint
+    ret up_cmd_mint ulong ac
+  end
+  if up_arg_eq 1 up_c_vmint
+    ret up_cmd_veto_mint ulong ac
+  end
+  if up_arg_eq 1 up_c_apply
+    ret up_cmd_apply ulong ac
+  end
+  ul_eputs up_use
+  ret 2
+end

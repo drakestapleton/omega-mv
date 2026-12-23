@@ -1,0 +1,840 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_compute_grid.om
+note Pure Seeded OM-2 Verifiable Compute Grid Envelope (OMSW01, 160B hdr + payload),
+note Exact Turing Conservation Settlement, 1-Strike OMQT01 Slashing & Optimal Specialist Scheduler:
+note   - OMSW01 160B header layout:
+note       [0..6)   "OMSW01"
+note       [6..12)  agile: hash_alg=1(2), suite=1(2), carrier_id=1(2)
+note       [12..14) job_kind_u16 (1=OSC1IR_SCIENCE,2=OMUM01_BLIND_REPL,3=OMLOOM01_CERT,4=OH_INFER_DET)
+note       [14..16) scope_u16 (0=PERSONAL_OMPR01, 1=PUBLIC_OPTIN)
+note       [16..24) cost_ub_u64 (>= 1000000)
+note       [24..32) epoch_u64
+note       [32..64) req_pub[32]
+note       [64..96) payload_sha256[32]
+note       [96..160) Ed25519 sig over "OMSW01-GRID-V1" || 0x00 || hdr[0..96)
+note   - Governed by src/halo_compute_policy.om (hcp6_*).
+note   - Subcommands: selftest | dispatch | verify | settle | plan-schedule
+note Compiles cleanly single-source to a64linux, x86linux, and a64macos (ng).
+
+const CG_OMSW_HDR ulong 160
+const CG_OMIF_LEN ulong 256
+const CG_OMQT_LEN ulong 176
+const CG_MAX_PAY  ulong 65536
+
+text cg_use      "usage:\n  omega-halo-grid selftest\n  omega-halo-grid dispatch <req.key> <job_kind> <scope> <opt_in> <fw_clean> <cost_ub> <epoch_s> <payload_file> <out.omsw>\n  omega-halo-grid verify <in.omsw> <payload_file>\n  omega-halo-grid settle <in.omsw> <in.omif> <spot_match> <req_ub> <wrk_ub> <wrk_stake> <auditor.key> <out_slash.omqt>\n  omega-halo-grid plan-schedule <S> <P> <C> <F_shared> <K_spec>\n"
+text cg_c_self   "selftest"
+text cg_c_disp   "dispatch"
+text cg_c_ver    "verify"
+text cg_c_set    "settle"
+text cg_c_plan   "plan-schedule"
+text cg_m_omsw   "OMSW01"
+text cg_m_omif   "OMIF01"
+text cg_m_omqt   "OMQT01"
+text cg_d_omsw   "OMSW01-GRID-V1"
+text cg_d_omif   "OMIF01-INFER-V1"
+text cg_d_omqt   "OMQT01-QUAR-V1"
+text cg_t_pay    "omega-halo-m6-omsw01-selftest-payload"
+text cg_ok_self  "OMEGA-HALO-GRID SELFTEST PASS omsw01=160B adr47_zero_turing=64 privacy_fw=61 conserve=ok slash=63_omqt176 sched_17_8_3=49 tamper=61\n"
+text cg_f_self   "OMEGA-HALO-GRID SELFTEST FAIL code="
+text cg_ok_d1    "OMSW01 DISPATCH OK job_kind="
+text cg_ok_v1    "OMSW01 VERIFY PASS job_kind="
+text cg_k_sc     " scope="
+text cg_k_cost   " cost_ub="
+text cg_k_psha   " payload_sha256="
+text cg_ok_s1    "OMSW01 SETTLED req_out="
+text cg_k_wout   " wrk_out="
+text cg_k_stk    " stake_out="
+text cg_k_cons   " conserved=1\n"
+text cg_sl_s1    "OMSW01 SLASHED req_refund="
+text cg_k_sl2    " stake_out=0 omqt01=176\n"
+text cg_p1       "OMSW01 SCHEDULE l_min="
+text cg_p2       " grouped="
+text cg_p3       " indep="
+text cg_p4       " actual_loads="
+text cg_p5       " pairs="
+text cg_p6       " w_shared="
+text cg_p7       " w_indep="
+text cg_p8       " optimal="
+text cg_e_io     "omega-halo-grid: io_or_parse_error\n"
+text cg_e_61     "OMSW01 REFUSED policy_or_sig_tamper rc=61\n"
+text cg_e_64     "OMSW01 REFUSED invalid_param_or_adr47 rc=64\n"
+
+global cg_buf  uchar 65792
+global cg_omif uchar 256
+global cg_omqt uchar 176
+global cg_u    ulong 12
+
+fn cg_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn cg_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn cg_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn cg_read_file_off path view uchar * off ulong cap ulong to long
+  blk = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot cap bound 32
+    rem_b = sub cap tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put cg_buf add off add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  pl_close int fd
+  ret long tot
+end
+
+fn cg_read_exact path view uchar * dst edit uchar * want ulong to bool
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got want bound 32
+    r = pl_read int fd dst got sub want got
+    if le r 0
+      break
+    end
+    got = add got ulong r
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if or ne got want gt extra 0
+    ret false
+  end
+  ret true
+end
+
+fn cg_write_exact path view uchar * data view uchar * n ulong to bool
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  ok = ul_write_all_fd int fd data 0 n
+  pl_close int fd
+  ret ok
+end
+
+fn cg_write_buf path view uchar * n ulong to bool
+  blk = new uchar 4096 0
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 32
+    ch = sub n done
+    if gt ch 4096
+      ch = ulong 4096
+    end
+    for i ulong ch bound 4096
+      put blk i get cg_buf add done i
+    end
+    if not ul_write_all_fd int fd blk 0 ch
+      pl_close int fd
+      ret false
+    end
+    done = add done ch
+  end
+  pl_close int fd
+  ret true
+end
+
+fn cg_sha256_buf off ulong n ulong dst edit uchar 32 to void
+  for i ulong n bound 65536
+    put sh_dat i get cg_buf add off i
+  end
+  sh_all n
+  for i ulong 32
+    put dst i get sh_dig i
+  end
+end
+
+fn cg_prep_omsw_msg msg edit uchar 65536 to ulong
+  dl = len cg_d_omsw
+  for i ulong dl bound 32
+    put msg i get cg_d_omsw i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 96
+    put msg add b0 i get cg_buf i
+  end
+  ret add b0 96
+end
+
+fn cg_fill_omsw_hdr rpk view uchar 32 psha view uchar 32 to void
+  hdr = new uchar 96 0
+  for i ulong 6
+    put hdr i get cg_m_omsw i
+  end
+  ul_put_u16 hdr 6 1
+  ul_put_u16 hdr 8 1
+  ul_put_u16 hdr 10 1
+  ul_put_u16 hdr 12 get cg_u 0
+  ul_put_u16 hdr 14 get cg_u 1
+  ul_put_u64le hdr 16 get cg_u 2
+  ul_put_u64le hdr 24 get cg_u 3
+  for i ulong 32
+    put hdr add 32 i get rpk i
+    put hdr add 64 i get psha i
+  end
+  for i ulong 96
+    put cg_buf i get hdr i
+  end
+end
+
+note Sign 160B OMSW01 header in cg_buf[0..160) using job params in cg_u[0..3]
+fn cg_sign_omsw rseed view uchar 32 psha view uchar 32 to void
+  rpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey rseed rpk
+  cg_fill_omsw_hdr rpk psha
+  ml = cg_prep_omsw_msg msg
+  ues_sign rseed msg ml sg
+  for i ulong 64
+    put cg_buf add 96 i get sg i
+  end
+end
+
+note Verify 160B OMSW01 header in cg_buf[0..160); writes job_kind/scope/cost/epoch to cg_u[0..3]
+fn cg_verify_omsw_hdr d ulong to ulong
+  hdr = new uchar 96 0
+  rpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 96
+    put hdr i get cg_buf i
+  end
+  for i ulong 6
+    if ne get hdr i get cg_m_omsw i
+      ret 61
+    end
+  end
+  if or ne ul_get_u16 hdr 6 1 or ne ul_get_u16 hdr 8 1 ne ul_get_u16 hdr 10 1
+    ret 64
+  end
+  jk = ul_get_u16 hdr 12
+  sc = ul_get_u16 hdr 14
+  cost = ul_get_u64le hdr 16
+  ep = ul_get_u64le hdr 24
+  if or eq hcp6_job_kind_ok jk 0 or gt sc 1 lt cost HCP6_MIN_COST_UB
+    ret 64
+  end
+  for i ulong 32
+    put rpk i get hdr add 32 i
+  end
+  for i ulong 64
+    put sg i get cg_buf add 96 i
+  end
+  ml = cg_prep_omsw_msg msg
+  if ne edverify rpk msg ml sg 0 1
+    ret 61
+  end
+  put cg_u 0 jk
+  put cg_u 1 sc
+  put cg_u 2 cost
+  put cg_u 3 ep
+  ret 0
+end
+
+note Verify 256B OMIF01 in cg_omif[0..256); returns 0 ok, 64 bad agile, 61 bad sig
+fn cg_verify_omif_buf d ulong to ulong
+  hdr = new uchar 192 0
+  wpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 192
+    put hdr i get cg_omif i
+  end
+  for i ulong 6
+    if ne get hdr i get cg_m_omif i
+      ret 61
+    end
+  end
+  if or ne ul_get_u16 hdr 6 1 or ne ul_get_u16 hdr 8 1 ne ul_get_u16 hdr 10 1
+    ret 64
+  end
+  for i ulong 32
+    put wpk i get hdr add 152 i
+  end
+  for i ulong 64
+    put sg i get cg_omif add 192 i
+  end
+  dl = len cg_d_omif
+  for i ulong dl bound 32
+    put msg i get cg_d_omif i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 192
+    put msg add b0 i get hdr i
+  end
+  if ne edverify wpk msg add b0 192 sg 0 1
+    ret 61
+  end
+  ret 0
+end
+
+fn cg_fill_omqt_hdr apk view uchar 32 to void
+  qt = new uchar 112 0
+  for i ulong 256
+    put sh_dat i get cg_omif i
+  end
+  sh_all 256
+  for i ulong 6
+    put qt i get cg_m_omqt i
+  end
+  put qt 6 1
+  put qt 7 2
+  for i ulong 32
+    put qt add 8 i get cg_omif add 152 i
+    put qt add 40 i get apk i
+    put qt add 80 i get sh_dig i
+  end
+  for i ulong 8
+    put qt add 72 i get cg_omif add 184 i
+  end
+  for i ulong 112
+    put cg_omqt i get qt i
+  end
+end
+
+fn cg_mint_omqt aud_seed view uchar 32 to void
+  apk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey aud_seed apk
+  cg_fill_omqt_hdr apk
+  dl = len cg_d_omqt
+  for i ulong dl bound 32
+    put msg i get cg_d_omqt i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 112
+    put msg add b0 i get cg_omqt i
+  end
+  ues_sign aud_seed msg add b0 112 sg
+  for i ulong 64
+    put cg_omqt add 112 i get sg i
+  end
+end
+
+note Simulate optimal alternating-direction grouped specialist schedule for (S, P, C).
+note Stores actual_loads in cg_u[8] and covered pairs in cg_u[9]. Returns 1 iff optimal.
+fn cg_sim_schedule s ulong p ulong c ulong to ulong
+  lmin = hcp6_min_specialist_loads s p c
+  if eq lmin 0
+    ret 0
+  end
+  groups = div sub add p c 1 c
+  cur_spec = ulong 0xffffffffffffffff
+  loads = ulong 0
+  pairs = ulong 0
+  rem_p = p
+  for g ulong groups bound 65535
+    gp = c
+    if lt rem_p gp
+      gp = rem_p
+    end
+    rem_p = sub rem_p gp
+    for st ulong s bound 65535
+      spec = st
+      if eq and g 1 1
+        spec = sub sub s 1 st
+      end
+      if ne spec cur_spec
+        loads = add loads 1
+        cur_spec = spec
+      end
+      pairs = add pairs gp
+    end
+  end
+  put cg_u 8 loads
+  put cg_u 9 pairs
+  if and eq hcp6_schedule_budget_ok loads s p c 1 eq pairs mul s p
+    ret 1
+  end
+  ret 0
+end
+
+fn cg_selftest_policy d ulong to ulong
+  note ADR 0047 zero-Turing refusal & privacy/firewall refusals
+  if ne hcp6_adr47_compute_admit 0 10000000 2000000 0 5000000 0
+    ret 1
+  end
+  if ne hcp6_privacy_route_admit 1 0 1 1 0
+    ret 2
+  end
+  if ne hcp6_privacy_route_admit 1 1 0 1 0
+    ret 3
+  end
+  if ne hcp6_privacy_route_admit 0 0 0 0 0
+    ret 4
+  end
+  if ne hcp6_privacy_route_admit 0 0 0 1 1
+    ret 5
+  end
+  note Optimal specialist schedule check (S=17, P=8, C=3, F=8, K=2 -> L_min=49, W_shared=42)
+  if ne cg_sim_schedule 17 8 3 1
+    ret 6
+  end
+  if or ne get cg_u 8 49 ne get cg_u 9 136
+    ret 7
+  end
+  if or ne hcp6_shared_trunk_layers 17 8 2 42 ne hcp6_schedule_budget_ok 48 17 8 3 0
+    ret 8
+  end
+  if ne hcp6_schedule_budget_ok 51 17 8 3 0
+    ret 9
+  end
+  ret 0
+end
+
+fn cg_selftest_settle d ulong to ulong
+  admit = hcp6_adr47_compute_admit 1 10000000 2000000 0 5000000
+  if ne admit 1
+    ret 10
+  end
+  hcp6_set_balances 10000000 3000000 5000000 2000000
+  if ne hcp6_settle_spot_audit admit 1 1 HCP6_SETTLE_OK
+    ret 11
+  end
+  if ne add get hcp6_out 0 get hcp6_out 1 13000000
+    ret 12
+  end
+  if or ne get hcp6_out 0 8000000 ne get hcp6_out 1 5000000
+    ret 13
+  end
+  hcp6_set_balances 10000000 3000000 5000000 2000000
+  if ne hcp6_settle_spot_audit admit 1 0 HCP6_SETTLE_SLASH
+    ret 14
+  end
+  if or ne get hcp6_out 0 10000000 or ne get hcp6_out 2 0 ne get hcp6_out 3 1
+    ret 15
+  end
+  ret 0
+end
+
+fn cg_cmd_selftest d ulong to int
+  rsd = new uchar 32 0
+  asd = new uchar 32 0
+  psha = new uchar 32 0
+  rc = cg_selftest_policy 0
+  if ne rc 0
+    ul_eputs cg_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  rc = cg_selftest_settle 0
+  if ne rc 0
+    ul_eputs cg_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  for i ulong 32
+    put rsd i uchar add 17 i
+    put asd i uchar add 53 i
+  end
+  pl = len cg_t_pay
+  for i ulong pl bound 64
+    put cg_buf add CG_OMSW_HDR i get cg_t_pay i
+  end
+  cg_sha256_buf CG_OMSW_HDR pl psha
+  put cg_u 0 4
+  put cg_u 1 1
+  put cg_u 2 2000000
+  put cg_u 3 1797200000
+  cg_sign_omsw rsd psha
+  if ne cg_verify_omsw_hdr 0 0
+    ret 16
+  end
+  v = get cg_buf 120
+  put cg_buf 120 xor v uchar 1
+  if ne cg_verify_omsw_hdr 0 61
+    ret 17
+  end
+  put cg_buf 120 v
+  cg_mint_omqt asd
+  if or ne get cg_omqt 0 79 ne get cg_omqt 7 2
+    ret 18
+  end
+  ul_puts cg_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn cg_parse_dispatch_nums argc ulong to bool
+  v = new ulong 1 0
+  for idx ulong 6
+    if not cg_parse_arg_u64 add 3 idx v
+      ret false
+    end
+    put cg_u idx get v 0
+  end
+  ret true
+end
+
+fn cg_dispatch_check d ulong to int
+  jk = get cg_u 0
+  sc = get cg_u 1
+  opt = get cg_u 2
+  fwc = get cg_u 3
+  cost = get cg_u 4
+  if or eq hcp6_job_kind_ok jk 0 lt cost HCP6_MIN_COST_UB
+    ul_eputs cg_e_64
+    ret 64
+  end
+  if eq hcp6_privacy_route_admit sc opt fwc 1 0
+    ul_eputs cg_e_61
+    ret 61
+  end
+  put cg_u 2 cost
+  put cg_u 3 get cg_u 5
+  ret 0
+end
+
+fn cg_cmd_dispatch argc ulong to int
+  rsd = new uchar 32 0
+  psha = new uchar 32 0
+  payp = new uchar 4096 0
+  outp = new uchar 4096 0
+  if lt argc 11
+    ul_eputs cg_use
+    ret 2
+  end
+  if not cg_parse_dispatch_nums argc
+    ul_eputs cg_e_io
+    ret 4
+  end
+  crc = cg_dispatch_check 0
+  if ne crc 0
+    ret crc
+  end
+  if not cg_load_hex_arg 2 rsd
+    ul_eputs cg_e_io
+    ret 4
+  end
+  pl = pl_arg 9 payp
+  ol = pl_arg 10 outp
+  if or le pl 0 le ol 0
+    for i ulong 32
+      put rsd i 0
+    end
+    ret 2
+  end
+  pn = cg_read_file_off part payp 0 ulong pl CG_OMSW_HDR CG_MAX_PAY
+  if lt pn 0
+    for i ulong 32
+      put rsd i 0
+    end
+    ul_eputs cg_e_io
+    ret 3
+  end
+  cg_sha256_buf CG_OMSW_HDR ulong pn psha
+  cg_sign_omsw rsd psha
+  for i ulong 32
+    put rsd i 0
+  end
+  if not cg_write_buf part outp 0 ulong ol add CG_OMSW_HDR ulong pn
+    ul_eputs cg_e_io
+    ret 3
+  end
+  ul_puts cg_ok_d1
+  ul_put_u64 get cg_u 0
+  ul_puts cg_k_sc
+  ul_put_u64 get cg_u 1
+  ul_puts cg_k_cost
+  ul_put_u64 get cg_u 2
+  ul_puts cg_k_psha
+  ul_put_hex psha 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn cg_cmd_verify argc ulong to int
+  swp = new uchar 4096 0
+  payp = new uchar 4096 0
+  psha = new uchar 32 0
+  if lt argc 4
+    ul_eputs cg_use
+    ret 2
+  end
+  sl = pl_arg 2 swp
+  pl = pl_arg 3 payp
+  if or le sl 0 le pl 0
+    ret 2
+  end
+  sn = cg_read_file_off part swp 0 ulong sl 0 65792
+  if lt sn long CG_OMSW_HDR
+    ul_eputs cg_e_io
+    ret 3
+  end
+  vrc = cg_verify_omsw_hdr 0
+  if eq vrc 64
+    ul_eputs cg_e_64
+    ret 64
+  end
+  if ne vrc 0
+    ul_eputs cg_e_61
+    ret 61
+  end
+  pn = cg_read_file_off part payp 0 ulong pl CG_OMSW_HDR CG_MAX_PAY
+  if lt pn 0
+    ul_eputs cg_e_io
+    ret 3
+  end
+  cg_sha256_buf CG_OMSW_HDR ulong pn psha
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get psha i get cg_buf add 64 i
+  end
+  if ne df 0
+    ul_eputs cg_e_61
+    ret 61
+  end
+  ul_puts cg_ok_v1
+  ul_put_u64 get cg_u 0
+  ul_puts cg_k_cost
+  ul_put_u64 get cg_u 2
+  ul_puts cg_k_psha
+  ul_put_hex psha 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn cg_settle_load_inputs argc ulong to int
+  swp = new uchar 4096 0
+  ifp = new uchar 4096 0
+  ib = new uchar 256 0
+  sl = pl_arg 2 swp
+  il = pl_arg 3 ifp
+  if or le sl 0 le il 0
+    ret 2
+  end
+  sn = cg_read_file_off part swp 0 ulong sl 0 65792
+  if lt sn long CG_OMSW_HDR
+    ul_eputs cg_e_io
+    ret 3
+  end
+  v1 = cg_verify_omsw_hdr 0
+  if ne v1 0
+    ul_eputs cg_e_61
+    ret int v1
+  end
+  if not cg_read_exact part ifp 0 ulong il ib CG_OMIF_LEN
+    ul_eputs cg_e_io
+    ret 3
+  end
+  for i ulong 256
+    put cg_omif i get ib i
+  end
+  v2 = cg_verify_omif_buf 0
+  if ne v2 0
+    ul_eputs cg_e_61
+    ret int v2
+  end
+  ret 0
+end
+
+fn cg_settle_write_slash argc ulong to int
+  asd = new uchar 32 0
+  sp = new uchar 4096 0
+  qt = new uchar 176 0
+  if not cg_load_hex_arg 8 asd
+    ul_eputs cg_e_io
+    ret 4
+  end
+  sl = pl_arg 9 sp
+  if le sl 0
+    for i ulong 32
+      put asd i 0
+    end
+    ret 2
+  end
+  cg_mint_omqt asd
+  for i ulong 32
+    put asd i 0
+  end
+  for i ulong 176
+    put qt i get cg_omqt i
+  end
+  if not cg_write_exact part sp 0 ulong sl qt CG_OMQT_LEN
+    ul_eputs cg_e_io
+    ret 3
+  end
+  ul_puts cg_sl_s1
+  ul_put_u64 get hcp6_out 0
+  ul_puts cg_k_wout
+  ul_put_u64 get hcp6_out 1
+  ul_puts cg_k_sl2
+  ul_flush 1
+  ret 63
+end
+
+fn cg_cmd_settle argc ulong to int
+  v = new ulong 1 0
+  if lt argc 10
+    ul_eputs cg_use
+    ret 2
+  end
+  lrc = cg_settle_load_inputs argc
+  if ne lrc 0
+    ret lrc
+  end
+  for idx ulong 4
+    if not cg_parse_arg_u64 add 4 idx v
+      ul_eputs cg_e_io
+      ret 2
+    end
+    put cg_u add 4 idx get v 0
+  end
+  sm = get cg_u 4
+  rub = get cg_u 5
+  wub = get cg_u 6
+  wstk = get cg_u 7
+  cost = get cg_u 2
+  admit = hcp6_adr47_compute_admit 1 rub cost 0 wstk
+  hcp6_set_balances rub wub wstk cost
+  res = hcp6_settle_spot_audit admit 1 sm
+  if eq res HCP6_SETTLE_OK
+    if ne add get hcp6_out 0 get hcp6_out 1 add rub wub
+      ret 61
+    end
+    ul_puts cg_ok_s1
+    ul_put_u64 get hcp6_out 0
+    ul_puts cg_k_wout
+    ul_put_u64 get hcp6_out 1
+    ul_puts cg_k_stk
+    ul_put_u64 get hcp6_out 2
+    ul_puts cg_k_cons
+    ul_flush 1
+    ret 0
+  end
+  if eq res HCP6_SETTLE_SLASH
+    ret cg_settle_write_slash argc
+  end
+  ul_eputs cg_e_64
+  ret 64
+end
+
+fn cg_cmd_plan_schedule argc ulong to int
+  v = new ulong 1 0
+  if lt argc 7
+    ul_eputs cg_use
+    ret 2
+  end
+  for idx ulong 5
+    if not cg_parse_arg_u64 add 2 idx v
+      ul_eputs cg_e_io
+      ret 2
+    end
+    put cg_u idx get v 0
+  end
+  s = get cg_u 0
+  p = get cg_u 1
+  c = get cg_u 2
+  fs = get cg_u 3
+  ks = get cg_u 4
+  lmin = hcp6_min_specialist_loads s p c
+  wsh = hcp6_shared_trunk_layers s fs ks
+  if or eq lmin 0 eq wsh 0
+    ul_eputs cg_e_64
+    ret 64
+  end
+  opt = cg_sim_schedule s p c
+  grp = mul s div sub add p c 1 c
+  ul_puts cg_p1
+  ul_put_u64 lmin
+  ul_puts cg_p2
+  ul_put_u64 grp
+  ul_puts cg_p3
+  ul_put_u64 mul s p
+  ul_puts cg_p4
+  ul_put_u64 get cg_u 8
+  ul_puts cg_p5
+  ul_put_u64 get cg_u 9
+  ul_puts cg_p6
+  ul_put_u64 wsh
+  ul_puts cg_p7
+  ul_put_u64 mul s add fs ks
+  ul_puts cg_p8
+  ul_put_u64 opt
+  ul_puts ul_nl
+  ul_flush 1
+  if ne opt 1
+    ret 64
+  end
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs cg_use
+    ret 2
+  end
+  if cg_arg_eq 1 cg_c_self
+    ret cg_cmd_selftest 0
+  end
+  if cg_arg_eq 1 cg_c_disp
+    ret cg_cmd_dispatch ulong ac
+  end
+  if cg_arg_eq 1 cg_c_ver
+    ret cg_cmd_verify ulong ac
+  end
+  if cg_arg_eq 1 cg_c_set
+    ret cg_cmd_settle ulong ac
+  end
+  if cg_arg_eq 1 cg_c_plan
+    ret cg_cmd_plan_schedule ulong ac
+  end
+  ul_eputs cg_use
+  ret 2
+end

@@ -1,0 +1,933 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_pq_crypto.om
+note Pure Seeded OM-2 Milestone 4 Post-Quantum Hybrid Crypto & OMDH01 Dual-Hash Bridge Tool:
+note   - FIPS 202 SHA3-256 / SHAKE128 / SHAKE256
+note   - Hybrid KEM: FIPS 203 ML-KEM-1024 + X25519 combined via
+note       SHA3-256("OMPQ02-KEM-V1" || ss_mlkem || ss_x25519 || pk_x25519 || sha3(ct_mlkem))
+note   - Hybrid Signature: FIPS 204 ML-DSA-65 + Ed25519 (both must verify; 1-bit tamper -> rc=61)
+note   - 192B OMDH01 Dual-Hash Lineage Bridge (SHA-256 -> SHA3-256) governed by src/halo_crypto_policy.om
+note   - Subcommands: selftest | bridge-mint | bridge-verify | kem-bench
+note Compiles cleanly to a64linux, x86linux, and a64macos (ng).
+
+const PQ_OMDH_LEN   ulong 192
+
+text pq_use      "usage:\n  omega-halo-pq selftest\n  omega-halo-pq bridge-mint <hot.key> <prev_sha256_hex> <payload_file> <epoch_s> <out.omdh>\n  omega-halo-pq bridge-verify <hot.pub> <in.omdh>\n  omega-halo-pq kem-bench\n"
+text pq_c_self   "selftest"
+text pq_c_bmint  "bridge-mint"
+text pq_c_bver   "bridge-verify"
+text pq_c_bench  "kem-bench"
+text pq_m_omdh   "OMDH01"
+text pq_d_omdh   "OMDH01-HASHBRIDGE-V1"
+text pq_d_kem    "OMPQ02-KEM-V1"
+text pq_d_sig    "OMPQ02-SIG-V1"
+text pq_t_abc    "abc"
+text pq_t_smsg   "omega-halo-m4-hybrid-pq-sig-test-vector-v1"
+text pq_v_empty  "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+text pq_v_abc    "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+text pq_ok_self  "OMEGA-HALO-PQ SELFTEST PASS sha3=fips202 omdh01=192B_61_64 hybrid_kem=mlkem1024+x25519_implicit_rej hybrid_sig=mldsa65+ed25519_61\n"
+text pq_f_self   "OMEGA-HALO-PQ SELFTEST FAIL code="
+text pq_ok_bm1   "OMDH01 BRIDGE MINT OK epoch="
+text pq_ok_bv1   "OMDH01 BRIDGE VERIFY PASS epoch="
+text pq_k_suite  " suite="
+text pq_k_prev   " prev_sha256="
+text pq_k_new    " new_sha3="
+text pq_b1       "OMEGA-HALO-PQ BENCH hybrid_kem_encaps_us="
+text pq_b2       " hybrid_kem_decaps_us="
+text pq_b3       " hybrid_sig_sign_us="
+text pq_b4       " hybrid_sig_verify_us="
+text pq_b5       " iters=5\n"
+text pq_e_io     "omega-halo-pq: io_or_parse_error\n"
+text pq_e_61     "OMDH01 REFUSED bad_sig_or_tamper rc=61\n"
+text pq_e_64     "OMDH01 REFUSED alg_or_downgrade rc=64\n"
+
+note Packed scratch buffer pq_buf (24576 B) for KEM/sig keys & state (zeroed on wipe):
+note   0..192       omdh
+note   256..512     dom_msg (<= 256 B)
+note   512..2080    ek[1568]
+note   2080..5248   dk[3168]
+note   5248..6816   ct[1568]
+note   6816..8768   dpk[1952]
+note   8768..12800  dsk[4032]
+note   12800..16109 dsig[3309]
+note   16384..16416 xsk_r[32]
+note   16416..16448 xpk_r[32]
+note   16448..16480 xsk_e[32]
+note   16480..16512 xpk_e[32]
+note   16512..16544 ss_mk1[32]
+note   16544..16576 hyb1[32]
+note   16576..16608 ed_sd[32]
+note   16608..16640 ed_pk[32]
+note   16640..16704 ed_sg[64]
+note   16704..16736 prev_arg[32]
+note   16736..16768 new3[32]
+const PQ_O_OMDH   ulong 0
+const PQ_O_DMSG   ulong 256
+const PQ_O_EK     ulong 512
+const PQ_O_DK     ulong 2080
+const PQ_O_CT     ulong 5248
+const PQ_O_DPK    ulong 6816
+const PQ_O_DSK    ulong 8768
+const PQ_O_DSIG   ulong 12800
+const PQ_O_XSKR   ulong 16384
+const PQ_O_XPKR   ulong 16416
+const PQ_O_XSKE   ulong 16448
+const PQ_O_XPKE   ulong 16480
+const PQ_O_SSMK1  ulong 16512
+const PQ_O_HYB1   ulong 16544
+const PQ_O_EDSD   ulong 16576
+const PQ_O_EDPK   ulong 16608
+const PQ_O_EDSG   ulong 16640
+const PQ_O_PREV   ulong 16704
+const PQ_O_NEW3   ulong 16736
+
+global pq_buf uchar 20480
+
+fn pq_wipe d ulong to void
+  for i ulong 20480
+    put pq_buf i 0
+  end
+end
+
+fn pq_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn pq_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn pq_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn pq_bytes_eq32 a view uchar 32 b view uchar 32 to bool
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get a i get b i
+  end
+  ret eq df 0
+end
+
+fn pq_write_exact path view uchar * data view uchar * n ulong to bool
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  ok = ul_write_all_fd int fd data 0 n
+  pl_close int fd
+  ret ok
+end
+
+fn pq_read_exact path view uchar * dst edit uchar * want ulong to bool
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got want bound 64
+    r = pl_read int fd dst got sub want got
+    if le r 0
+      break
+    end
+    got = add got ulong r
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if or ne got want gt extra 0
+    ret false
+  end
+  ret true
+end
+
+note Stream-hash payload file into both SHA-256 (shs_*) and SHA3-256 (sha3_*)
+fn pq_hash_payload_file path view uchar * out_sha256 edit uchar 32 out_sha3 edit uchar 32 to bool
+  c3 = new ulong 29 0
+  blk = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  shs_init
+  sha3_256_init c3
+  tot = ulong 0
+  while lt tot 67108864 bound 16384
+    r = pl_read int fd blk 0 4096
+    if lt r 0
+      pl_close int fd
+      ret false
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    shs_update blk 0 ru
+    sha3_absorb c3 part blk 0 ru
+    tot = add tot ru
+  end
+  pl_close int fd
+  shs_final out_sha256
+  sha3_squeeze c3 out_sha3
+  ret true
+end
+
+note Prepare OMDH01 signing input in 65536B msg: "OMDH01-HASHBRIDGE-V1" || 0x00 || omdh[0..128)
+fn pq_omdh_prep_msg omdh view uchar 192 msg edit uchar 65536 to ulong
+  dl = len pq_d_omdh
+  for i ulong dl bound 32
+    put msg i get pq_d_omdh i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 128
+    put msg add b0 i get omdh i
+  end
+  ret add b0 128
+end
+
+note Build & sign 192B OMDH01 Dual-Hash Lineage Bridge (SHA-256 -> SHA3-256, suite=2)
+fn pq_omdh_sign seed view uchar 32 prev256 view uchar 32 new3 view uchar 32 epoch ulong omdh edit uchar 192 to void
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey seed pk
+  for i ulong 192
+    put omdh i 0
+  end
+  for i ulong 6
+    put omdh i get pq_m_omdh i
+  end
+  ul_put_u16 omdh 6 HKP_HASH_SHA256
+  ul_put_u16 omdh 8 HKP_HASH_SHA3_256
+  ul_put_u16 omdh 10 HKP_SUITE_PQ_HYBRID
+  for i ulong 32
+    put omdh add 16 i get prev256 i
+    put omdh add 48 i get new3 i
+    put omdh add 88 i get pk i
+  end
+  ul_put_u64le omdh 80 epoch
+  ml = pq_omdh_prep_msg omdh msg
+  ues_sign seed msg ml sg
+  for i ulong 64
+    put omdh add 128 i get sg i
+  end
+end
+
+note Verify 192B OMDH01: returns 0 PASS, 64 bad alg/downgrade, 61 bad magic/rsv/pub/sig
+fn pq_omdh_verify exp_pk view uchar 32 omdh view uchar 192 to ulong
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 6
+    if ne get omdh i get pq_m_omdh i
+      ret 61
+    end
+  end
+  old_a = ul_get_u16 omdh 6
+  new_a = ul_get_u16 omdh 8
+  suite = ul_get_u16 omdh 10
+  if or eq hkp_hash_alg_ok old_a 0 eq hkp_hash_alg_ok new_a 0
+    ret 64
+  end
+  if or ne old_a HKP_HASH_SHA256 ne new_a HKP_HASH_SHA3_256
+    ret 64
+  end
+  if eq hkp_suite_upgrade_ok HKP_SUITE_CLASSIC_V1 suite 0
+    ret 64
+  end
+  for i ulong 4
+    if ne get omdh add 12 i 0
+      ret 61
+    end
+  end
+  for i ulong 8
+    if ne get omdh add 120 i 0
+      ret 61
+    end
+  end
+  for i ulong 32
+    if ne get omdh add 88 i get exp_pk i
+      ret 61
+    end
+  end
+  for i ulong 64
+    put sg i get omdh add 128 i
+  end
+  ml = pq_omdh_prep_msg omdh msg
+  sig_ok = ulong 0
+  if eq edverify exp_pk msg ml sg 0 1
+    sig_ok = ulong 1
+  end
+  if eq hkp_dual_hash_bridge_ok old_a new_a 1 sig_ok 0
+    ret 61
+  end
+  ret 0
+end
+
+note Hybrid KEM combiner: SHA3-256("OMPQ02-KEM-V1" || ss_mlkem || ss_x25519 || pk_x25519 || sha3(ct))
+fn pq_kem_combine ss_mk view uchar 32 ss_x view uchar 32 pk_x view uchar 32 ct_h view uchar 32 dst edit uchar 32 to void
+  inb = new uchar 141 0
+  for i ulong 13
+    put inb i get pq_d_kem i
+  end
+  for i ulong 32
+    put inb add 13 i get ss_mk i
+    put inb add 45 i get ss_x i
+    put inb add 77 i get pk_x i
+    put inb add 109 i get ct_h i
+  end
+  sha3_256 inb dst
+  for i ulong 141
+    put inb i 0
+  end
+end
+
+fn pq_kem_setup_keys seed_off ulong to ulong
+  sd = new uchar 64 0
+  ek = new uchar 1568 0
+  dk = new uchar 3168 0
+  xsk = new uchar 32 0
+  xpk = new uchar 32 0
+  for i ulong 64
+    put sd i uchar add seed_off i
+  end
+  if ne mlkem_keygen_seed sd ek dk 0
+    ret 31
+  end
+  for i ulong 1568
+    put pq_buf add PQ_O_EK i get ek i
+  end
+  for i ulong 3168
+    put pq_buf add PQ_O_DK i get dk i
+  end
+  for i ulong 32
+    put xsk i uchar add 91 add seed_off i
+  end
+  if ne x25519_base xsk xpk 1
+    ret 32
+  end
+  for i ulong 32
+    put pq_buf add PQ_O_XSKR i get xsk i
+    put pq_buf add PQ_O_XPKR i get xpk i
+    put xsk i uchar add 131 add seed_off i
+  end
+  if ne x25519_base xsk xpk 1
+    ret 33
+  end
+  for i ulong 32
+    put pq_buf add PQ_O_XSKE i get xsk i
+    put pq_buf add PQ_O_XPKE i get xpk i
+  end
+  ret 0
+end
+
+fn pq_kem_enc_mk m_base ulong to ulong
+  ek = new uchar 1568 0
+  ct = new uchar 1568 0
+  m = new uchar 32 0
+  ss_mk = new uchar 32 0
+  for i ulong 1568
+    put ek i get pq_buf add PQ_O_EK i
+  end
+  for i ulong 32
+    put m i uchar add m_base i
+  end
+  if ne mlkem_encaps ek m ct ss_mk 0
+    ret 34
+  end
+  for i ulong 1568
+    put pq_buf add PQ_O_CT i get ct i
+  end
+  for i ulong 32
+    put pq_buf add PQ_O_SSMK1 i get ss_mk i
+  end
+  ret 0
+end
+
+fn pq_kem_do_encaps m_base ulong to ulong
+  ct = new uchar 1568 0
+  xsk = new uchar 32 0
+  xpk_r = new uchar 32 0
+  xpk_e = new uchar 32 0
+  ss_mk = new uchar 32 0
+  ss_x = new uchar 32 0
+  ct_h = new uchar 32 0
+  hyb = new uchar 32 0
+  rc = pq_kem_enc_mk m_base
+  if ne rc 0
+    ret rc
+  end
+  for i ulong 1568
+    put ct i get pq_buf add PQ_O_CT i
+  end
+  for i ulong 32
+    put ss_mk i get pq_buf add PQ_O_SSMK1 i
+    put xsk i get pq_buf add PQ_O_XSKE i
+    put xpk_r i get pq_buf add PQ_O_XPKR i
+    put xpk_e i get pq_buf add PQ_O_XPKE i
+  end
+  if ne x25519_scalarmult xsk xpk_r ss_x 1
+    ret 35
+  end
+  sha3_256 ct ct_h
+  pq_kem_combine ss_mk ss_x xpk_e ct_h hyb
+  for i ulong 32
+    put pq_buf add PQ_O_HYB1 i get hyb i
+  end
+  ret 0
+end
+
+fn pq_kem_do_decaps out_mk edit uchar 32 out_hyb edit uchar 32 to ulong
+  dk = new uchar 3168 0
+  ct = new uchar 1568 0
+  xsk_r = new uchar 32 0
+  xpk_e = new uchar 32 0
+  ss_x = new uchar 32 0
+  ct_h = new uchar 32 0
+  for i ulong 3168
+    put dk i get pq_buf add PQ_O_DK i
+  end
+  for i ulong 1568
+    put ct i get pq_buf add PQ_O_CT i
+  end
+  for i ulong 32
+    put xsk_r i get pq_buf add PQ_O_XSKR i
+    put xpk_e i get pq_buf add PQ_O_XPKE i
+  end
+  if ne mlkem_decaps dk ct out_mk 0
+    ret 36
+  end
+  if ne x25519_scalarmult xsk_r xpk_e ss_x 1
+    ret 37
+  end
+  sha3_256 ct ct_h
+  pq_kem_combine out_mk ss_x xpk_e ct_h out_hyb
+  ret 0
+end
+
+fn pq_flip_buf off ulong to void
+  v = get pq_buf off
+  put pq_buf off xor v uchar 1
+end
+
+fn pq_test_hybrid_kem d ulong to ulong
+  ss_mk1 = new uchar 32 0
+  hyb1 = new uchar 32 0
+  ss_mk2 = new uchar 32 0
+  hyb2 = new uchar 32 0
+  rc = pq_kem_setup_keys 17
+  if ne rc 0
+    ret rc
+  end
+  rc = pq_kem_do_encaps 61
+  if ne rc 0
+    ret rc
+  end
+  for i ulong 32
+    put ss_mk1 i get pq_buf add PQ_O_SSMK1 i
+    put hyb1 i get pq_buf add PQ_O_HYB1 i
+  end
+  rc = pq_kem_do_decaps ss_mk2 hyb2
+  if ne rc 0
+    ret rc
+  end
+  if not pq_bytes_eq32 hyb1 hyb2
+    ret 38
+  end
+  note 1-bit CT tamper: mlkem_decaps returns 0 (constant-time implicit rejection) with distinct shared secret
+  pq_flip_buf add PQ_O_CT 512
+  rc = pq_kem_do_decaps ss_mk2 hyb2
+  if ne rc 0
+    ret 39
+  end
+  if pq_bytes_eq32 ss_mk1 ss_mk2
+    ret 40
+  end
+  if pq_bytes_eq32 hyb1 hyb2
+    ret 41
+  end
+  ret 0
+end
+
+note Prepare domain-bound hybrid signature message in pq_buf[PQ_O_DMSG..]: "OMPQ02-SIG-V1" || 0x00 || msg
+fn pq_hsig_prep_buf msg view uchar * to ulong
+  dl = len pq_d_sig
+  ml = len msg
+  for i ulong dl bound 32
+    put pq_buf add PQ_O_DMSG i get pq_d_sig i
+  end
+  put pq_buf add PQ_O_DMSG dl 0
+  b0 = add dl 1
+  for i ulong ml bound 200
+    put pq_buf add PQ_O_DMSG add b0 i get msg i
+  end
+  ret add b0 ml
+end
+
+fn pq_hsig_keygen seed_off ulong to ulong
+  ed_sd = new uchar 32 0
+  ed_pk = new uchar 32 0
+  xi = new uchar 32 0
+  dpk = new uchar 1952 0
+  dsk = new uchar 4032 0
+  for i ulong 32
+    put ed_sd i uchar add seed_off i
+    put xi i uchar add 47 add seed_off i
+  end
+  ues_pubkey ed_sd ed_pk
+  if ne mldsa_keygen xi dpk dsk 0
+    ret 51
+  end
+  for i ulong 32
+    put pq_buf add PQ_O_EDSD i get ed_sd i
+    put pq_buf add PQ_O_EDPK i get ed_pk i
+  end
+  for i ulong 1952
+    put pq_buf add PQ_O_DPK i get dpk i
+  end
+  for i ulong 4032
+    put pq_buf add PQ_O_DSK i get dsk i
+  end
+  ret 0
+end
+
+fn pq_hsig_sign_buf dml ulong to ulong
+  ed_sd = new uchar 32 0
+  ed_sg = new uchar 64 0
+  dsk = new uchar 4032 0
+  dsg = new uchar 3309 0
+  msg = new uchar 65536 0
+  for i ulong 32
+    put ed_sd i get pq_buf add PQ_O_EDSD i
+  end
+  for i ulong 4032
+    put dsk i get pq_buf add PQ_O_DSK i
+  end
+  for i ulong dml bound 256
+    put msg i get pq_buf add PQ_O_DMSG i
+  end
+  ues_sign ed_sd msg dml ed_sg
+  if ne mldsa_sign dsk part msg 0 dml dsg 0
+    ret 52
+  end
+  for i ulong 64
+    put pq_buf add PQ_O_EDSG i get ed_sg i
+  end
+  for i ulong 3309
+    put pq_buf add PQ_O_DSIG i get dsg i
+  end
+  ret 0
+end
+
+fn pq_hsig_setup_and_sign seed_off ulong dml ulong to ulong
+  rc = pq_hsig_keygen seed_off
+  if ne rc 0
+    ret rc
+  end
+  ret pq_hsig_sign_buf dml
+end
+
+fn pq_hsig_verify_buf dml ulong to ulong
+  ed_pk = new uchar 32 0
+  ed_sg = new uchar 64 0
+  dpk = new uchar 1952 0
+  dsg = new uchar 3309 0
+  msg = new uchar 65536 0
+  for i ulong 32
+    put ed_pk i get pq_buf add PQ_O_EDPK i
+  end
+  for i ulong 64
+    put ed_sg i get pq_buf add PQ_O_EDSG i
+  end
+  for i ulong 1952
+    put dpk i get pq_buf add PQ_O_DPK i
+  end
+  for i ulong 3309
+    put dsg i get pq_buf add PQ_O_DSIG i
+  end
+  for i ulong dml bound 256
+    put msg i get pq_buf add PQ_O_DMSG i
+  end
+  if ne edverify ed_pk msg dml ed_sg 0 1
+    ret 61
+  end
+  if ne mldsa_verify dpk part msg 0 dml dsg 0
+    ret 61
+  end
+  ret 0
+end
+
+fn pq_test_hybrid_sig d ulong to ulong
+  dml = pq_hsig_prep_buf pq_t_smsg
+  rc = pq_hsig_setup_and_sign 23 dml
+  if ne rc 0
+    ret rc
+  end
+  if ne pq_hsig_verify_buf dml 0
+    ret 53
+  end
+  note Negative control 1: 1-bit flip in Ed25519 signature -> rc=61
+  pq_flip_buf add PQ_O_EDSG 10
+  if ne pq_hsig_verify_buf dml 61
+    ret 54
+  end
+  pq_flip_buf add PQ_O_EDSG 10
+  note Negative control 2: 1-bit flip in ML-DSA-65 signature -> rc=61
+  pq_flip_buf add PQ_O_DSIG 200
+  if ne pq_hsig_verify_buf dml 61
+    ret 55
+  end
+  pq_flip_buf add PQ_O_DSIG 200
+  note Negative control 3: 1-bit flip in message -> rc=61
+  pq_flip_buf add PQ_O_DMSG 20
+  if ne pq_hsig_verify_buf dml 61
+    ret 56
+  end
+  ret 0
+end
+
+note Verify FIPS 202 SHA3-256 exact NIST vectors (empty & "abc")
+fn pq_test_sha3 d ulong to ulong
+  em = new uchar 1 0
+  d0 = new uchar 32 0
+  d1 = new uchar 32 0
+  e0 = new uchar 32 0
+  e1 = new uchar 32 0
+  if not ul_hex_decode_32 pq_v_empty 0 e0
+    ret 11
+  end
+  if not ul_hex_decode_32 pq_v_abc 0 e1
+    ret 12
+  end
+  sha3_256 part em 0 0 d0
+  if not pq_bytes_eq32 d0 e0
+    ret 13
+  end
+  sha3_256 pq_t_abc d1
+  if not pq_bytes_eq32 d1 e1
+    ret 14
+  end
+  ret 0
+end
+
+note Verify OMDH01 valid + 1-bit body/sig tamper (rc=61) + downgrade refusal (rc=64)
+fn pq_test_omdh d ulong to ulong
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  p256 = new uchar 32 0
+  n3 = new uchar 32 0
+  omdh = new uchar 192 0
+  for i ulong 32
+    put sd i uchar add 5 i
+    put p256 i uchar add 41 i
+    put n3 i uchar add 83 i
+  end
+  ues_pubkey sd pk
+  pq_omdh_sign sd p256 n3 1797200000 omdh
+  if ne pq_omdh_verify pk omdh 0
+    ret 21
+  end
+  put omdh 40 xor get omdh 40 uchar 1
+  if ne pq_omdh_verify pk omdh 61
+    ret 22
+  end
+  put omdh 40 xor get omdh 40 uchar 1
+  put omdh 150 xor get omdh 150 uchar 1
+  if ne pq_omdh_verify pk omdh 61
+    ret 23
+  end
+  put omdh 150 xor get omdh 150 uchar 1
+  ul_put_u16 omdh 8 1
+  if ne pq_omdh_verify pk omdh 64
+    ret 24
+  end
+  ul_put_u16 omdh 8 2
+  if ne hkp_suite_upgrade_ok 2 1 0
+    ret 25
+  end
+  ret 0
+end
+
+fn pq_cmd_selftest d ulong to int
+  rc = pq_test_sha3 0
+  if ne rc 0
+    ul_eputs pq_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  rc = pq_test_omdh 0
+  if ne rc 0
+    ul_eputs pq_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  rc = pq_test_hybrid_kem 0
+  if ne rc 0
+    ul_eputs pq_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  rc = pq_test_hybrid_sig 0
+  if ne rc 0
+    ul_eputs pq_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  pq_wipe 0
+  ul_puts pq_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn pq_mint_check_payload pay_p view uchar * pl ulong prev_arg view uchar 32 out_new3 edit uchar 32 to int
+  prev_calc = new uchar 32 0
+  if not pq_hash_payload_file part pay_p 0 pl prev_calc out_new3
+    ul_eputs pq_e_io
+    ret 3
+  end
+  pm = ulong 0
+  if pq_bytes_eq32 prev_arg prev_calc
+    pm = ulong 1
+  end
+  if eq hkp_dual_hash_bridge_ok HKP_HASH_SHA256 HKP_HASH_SHA3_256 pm 1 0
+    ul_eputs pq_e_61
+    ret 61
+  end
+  ret 0
+end
+
+fn pq_mint_write_and_print out_p view uchar * ol ulong epoch ulong to int
+  sd = new uchar 32 0
+  prev_arg = new uchar 32 0
+  new3 = new uchar 32 0
+  omdh = new uchar 192 0
+  for i ulong 32
+    put sd i get pq_buf add PQ_O_EDSD i
+    put prev_arg i get pq_buf add PQ_O_PREV i
+    put new3 i get pq_buf add PQ_O_NEW3 i
+  end
+  pq_omdh_sign sd prev_arg new3 epoch omdh
+  for i ulong 32
+    put sd i 0
+    put pq_buf add PQ_O_EDSD i 0
+  end
+  if not pq_write_exact part out_p 0 ol omdh PQ_OMDH_LEN
+    ul_eputs pq_e_io
+    ret 3
+  end
+  ul_puts pq_ok_bm1
+  ul_put_u64 epoch
+  ul_puts pq_k_prev
+  ul_put_hex prev_arg 0 32
+  ul_puts pq_k_new
+  ul_put_hex new3 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn pq_cmd_bridge_mint argc ulong to int
+  sd = new uchar 32 0
+  prev_arg = new uchar 32 0
+  new3 = new uchar 32 0
+  pay_p = new uchar 4096 0
+  out_p = new uchar 4096 0
+  ep = new ulong 1 0
+  if lt argc 7
+    ul_eputs pq_use
+    ret 2
+  end
+  if or not pq_load_hex_arg 2 sd not pq_load_hex_arg 3 prev_arg
+    ul_eputs pq_e_io
+    ret 4
+  end
+  pl = pl_arg 4 pay_p
+  ol = pl_arg 6 out_p
+  if or le pl 0 or le ol 0 not pq_parse_arg_u64 5 ep
+    ret 2
+  end
+  mrc = pq_mint_check_payload pay_p ulong pl prev_arg new3
+  if ne mrc 0
+    for i ulong 32
+      put sd i 0
+    end
+    ret mrc
+  end
+  for i ulong 32
+    put pq_buf add PQ_O_EDSD i get sd i
+    put pq_buf add PQ_O_PREV i get prev_arg i
+    put pq_buf add PQ_O_NEW3 i get new3 i
+    put sd i 0
+  end
+  ret pq_mint_write_and_print out_p ulong ol get ep 0
+end
+
+fn pq_cmd_bridge_verify argc ulong to int
+  pk = new uchar 32 0
+  in_p = new uchar 4096 0
+  omdh = new uchar 192 0
+  if lt argc 4
+    ul_eputs pq_use
+    ret 2
+  end
+  if not pq_load_hex_arg 2 pk
+    ul_eputs pq_e_io
+    ret 4
+  end
+  il = pl_arg 3 in_p
+  if le il 0
+    ret 2
+  end
+  if not pq_read_exact part in_p 0 ulong il omdh PQ_OMDH_LEN
+    ul_eputs pq_e_io
+    ret 3
+  end
+  rc = pq_omdh_verify pk omdh
+  if eq rc 64
+    ul_eputs pq_e_64
+    ret 64
+  end
+  if ne rc 0
+    ul_eputs pq_e_61
+    ret 61
+  end
+  ul_puts pq_ok_bv1
+  ul_put_u64 ul_get_u64le omdh 80
+  ul_puts pq_k_suite
+  ul_put_u64 ul_get_u16 omdh 10
+  ul_puts pq_k_prev
+  ul_put_hex omdh 16 32
+  ul_puts pq_k_new
+  ul_put_hex omdh 48 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn pq_bench_kem_run out_us edit ulong 2 to bool
+  ss_mk = new uchar 32 0
+  hyb = new uchar 32 0
+  if ne pq_kem_setup_keys 3 0
+    ret false
+  end
+  t0 = pl_monons
+  for it ulong 5
+    ign1 = pq_kem_do_encaps add 9 it
+  end
+  t1 = pl_monons
+  for it ulong 5
+    ign2 = pq_kem_do_decaps ss_mk hyb
+  end
+  t2 = pl_monons
+  put out_us 0 div sub t1 t0 5000
+  put out_us 1 div sub t2 t1 5000
+  ret true
+end
+
+fn pq_bench_sig_once dml ulong to void
+  ed_sd = new uchar 32 0
+  ed_sg = new uchar 64 0
+  dsk = new uchar 4032 0
+  dsg = new uchar 3309 0
+  msg = new uchar 65536 0
+  for i ulong 32
+    put ed_sd i get pq_buf add PQ_O_EDSD i
+  end
+  for i ulong 4032
+    put dsk i get pq_buf add PQ_O_DSK i
+  end
+  for i ulong dml bound 256
+    put msg i get pq_buf add PQ_O_DMSG i
+  end
+  ues_sign ed_sd msg dml ed_sg
+  ign = mldsa_sign dsk part msg 0 dml dsg
+  for i ulong 64
+    put pq_buf add PQ_O_EDSG i get ed_sg i
+  end
+  for i ulong 3309
+    put pq_buf add PQ_O_DSIG i get dsg i
+  end
+end
+
+fn pq_bench_sig_run out_us edit ulong 2 to bool
+  dml = pq_hsig_prep_buf pq_t_smsg
+  if ne pq_hsig_setup_and_sign 13 dml 0
+    ret false
+  end
+  t0 = pl_monons
+  for it ulong 5
+    pq_bench_sig_once dml
+  end
+  t1 = pl_monons
+  for it ulong 5
+    ign = pq_hsig_verify_buf dml
+  end
+  t2 = pl_monons
+  put out_us 0 div sub t1 t0 5000
+  put out_us 1 div sub t2 t1 5000
+  ret true
+end
+
+fn pq_cmd_bench d ulong to int
+  ku = new ulong 2 0
+  su = new ulong 2 0
+  if not pq_bench_kem_run ku
+    ret 1
+  end
+  if not pq_bench_sig_run su
+    ret 1
+  end
+  pq_wipe 0
+  ul_puts pq_b1
+  ul_put_u64 get ku 0
+  ul_puts pq_b2
+  ul_put_u64 get ku 1
+  ul_puts pq_b3
+  ul_put_u64 get su 0
+  ul_puts pq_b4
+  ul_put_u64 get su 1
+  ul_puts pq_b5
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs pq_use
+    ret 2
+  end
+  if pq_arg_eq 1 pq_c_self
+    ret pq_cmd_selftest 0
+  end
+  if pq_arg_eq 1 pq_c_bmint
+    ret pq_cmd_bridge_mint ulong ac
+  end
+  if pq_arg_eq 1 pq_c_bver
+    ret pq_cmd_bridge_verify ulong ac
+  end
+  if pq_arg_eq 1 pq_c_bench
+    ret pq_cmd_bench 0
+  end
+  ul_eputs pq_use
+  ret 2
+end

@@ -1,0 +1,1525 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_wormhole.om
+note Pure Seeded OM-2 Personal OMPR01 Blind-Relay Wormhole (OMWH01):
+note   - Zero SSH, zero open home firewall ports, zero plaintext visible to relay
+note   - Mutual X25519 ephemeral ECDH + Ed25519 + 192B OMPR01 same-root verification (hcp_wormhole_admit)
+note   - RFC 8439 ChaCha20-Poly1305 bidirectional encrypted pipe with authenticated half-close
+note   - Foreign-root droids refused fail-closed with rc=61 and 0 bytes sent to local target
+note   - Single-source cross-platform: a64linux, x86linux, a64macos
+note   - Modes: selftest | relay | expose | dial
+
+const WH_HDR_LEN     ulong 16
+const WH_OMPR_LEN    ulong 192
+const WH_HELLO_LEN   ulong 304
+const WH_MAX_PT      ulong 16384
+const WH_MAX_FRAME   ulong 16416
+const WH_REPLAY_CAP  ulong 256
+
+const WH_MT_EXPOSE   ulong 1
+const WH_MT_DIAL     ulong 2
+const WH_MT_PAIRED   ulong 3
+const WH_MT_ERR      ulong 4
+const WH_MT_CLI_HS   ulong 10
+const WH_MT_SRV_HS   ulong 11
+const WH_MT_REJECT   ulong 12
+const WH_MT_DATA     ulong 20
+const WH_MT_EOF      ulong 21
+
+note Packed offsets in wh_b (1024B)
+const WH_O_ROOT      ulong 0
+const WH_O_MYSD      ulong 32
+const WH_O_MYPK      ulong 64
+const WH_O_PIN       ulong 96
+const WH_O_MYCERT    ulong 128
+const WH_O_PCERT     ulong 320
+const WH_O_EPRIV     ulong 512
+const WH_O_ECPUB     ulong 544
+const WH_O_ESPUB     ulong 576
+const WH_O_CNC       ulong 608
+const WH_O_SNC       ulong 624
+const WH_O_CLIPK     ulong 640
+const WH_O_SRVPK     ulong 672
+const WH_O_SS        ulong 704
+const WH_O_TH        ulong 736
+const WH_O_TXK       ulong 768
+const WH_O_TXIV      ulong 800
+const WH_O_RXK       ulong 816
+const WH_O_RXIV      ulong 848
+
+note Packed offsets in wh_io (49344B): tx=0, rx=16448, pt=32896
+const WH_IO_TX       ulong 0
+const WH_IO_RX       ulong 16448
+const WH_IO_PT       ulong 32896
+
+text wh_use "usage:\n  omega-halo-wormhole selftest\n  omega-halo-wormhole relay <bind_ip:port>\n  omega-halo-wormhole expose <local_ip:port> --relay <relay_ip:port> --root <owner.pub> --key <droid.key> --cert <droid.ompr> [--max-sessions N]\n  omega-halo-wormhole dial <local_listen_ip:port> --relay <relay_ip:port> --peer-pub <target.pub> --root <owner.pub> --key <client.key> --cert <client.ompr> [--direct <lan_ip:port>] [--once] [--check-handshake]\n"
+text wh_c_self  "selftest"
+text wh_c_rel   "relay"
+text wh_c_exp   "expose"
+text wh_c_dial  "dial"
+text wh_f_rel   "--relay"
+text wh_f_root  "--root"
+text wh_f_key   "--key"
+text wh_f_cert  "--cert"
+text wh_f_ppub  "--peer-pub"
+text wh_f_dir   "--direct"
+text wh_f_mses  "--max-sessions"
+text wh_f_once  "--once"
+text wh_f_chk   "--check-handshake"
+text wh_magic   "OMWH01"
+text wh_m_ompr  "OMPR01"
+text wh_d_ompr  "OMPR01-REALM-V1"
+text wh_d_wh    "OMWH01-WORMHOLE-V1"
+text wh_d_th    "OMWH01-TH-V1"
+text wh_d_kc2s  "OMWH01-K-C2S"
+text wh_d_ic2s  "OMWH01-I-C2S"
+text wh_d_ks2c  "OMWH01-K-S2C"
+text wh_d_is2c  "OMWH01-I-S2C"
+text wh_ok_rel  "OMWH01 RELAY LISTEN port="
+text wh_ok_exp  "OMWH01 EXPOSE READY droid="
+text wh_ok_dial "OMWH01 DIAL LISTEN port="
+text wh_ok_chk  "OMWH01 HANDSHAKE PASS peer="
+text wh_e_61    "OMWH01 REFUSED foreign_root_or_bad_cert rc=61\n"
+text wh_e_io    "omega-halo-wormhole: io_or_config_error\n"
+text wh_s_ok    "OMEGA-HALO-WORMHOLE SELFTEST PASS ompr01_mutual=ok foreign_root=61 tamper=61 replay=61 aead=ok\n"
+text wh_s_fail  "OMEGA-HALO-WORMHOLE SELFTEST FAIL code="
+
+note Compact 5-global layout for ng front-ir macOS region headroom:
+note   wh_b  : 1024B keys/certs/ephemeral/AEAD state
+note   wh_u  : 84 ulongs (0..11 cfg, 12 tx_seq, 13 rx_seq, 14 rp_cnt, 15 rp_cur, 16..47 w_fd, 48..79 w_act)
+note   wh_tbl: 5120B (0..4095 replay ring 256x16B, 4096..5119 relay wait pubs 32x32B)
+note   wh_io : 49344B (0..16447 tx, 16448..32895 rx, 32896..49343 pt)
+note   wh_msg: 65536B Ed25519 signing scratch
+global wh_b    uchar 1024
+global wh_u    ulong 84
+global wh_tbl  uchar 5120
+global wh_io   uchar 49344
+global wh_msg  uchar 65536
+
+fn wh_zero_sess d ulong to void
+  for i ulong 352
+    put wh_b add WH_O_EPRIV i 0
+  end
+  put wh_u 12 d
+  put wh_u 13 d
+end
+
+fn wh_init_defaults d ulong to void
+  for i ulong 84
+    put wh_u i d
+  end
+  wh_zero_sess d
+end
+
+fn wh_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn wh_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn wh_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 4096 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  if eq n 64
+    if ul_hex_decode_32 b 0 dst
+      ret true
+    end
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn wh_read_exact_file path view uchar * dst edit uchar * n ulong to bool
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got n bound 32
+    r = pl_read int fd dst got sub n got
+    if eq r -4
+      continue
+    end
+    if le r 0
+      pl_close int fd
+      ret false
+    end
+    got = add got ulong r
+  end
+  pl_close int fd
+  ret eq got n
+end
+
+fn wh_parse_host_port idx ulong o_ip edit ulong 1 o_pt edit ulong 1 to bool
+  b = new uchar 256 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  rc = ul_parse_server_addr b ulong n o_ip o_pt false
+  ret eq rc OMTN_OK
+end
+
+fn wh_replay_check_add nc view uchar 16 to ulong
+  cnt = get wh_u 14
+  for s ulong cnt bound 256
+    base = mul s 16
+    same = true
+    for i ulong 16
+      if ne get wh_tbl add base i get nc i
+        same = false
+        break
+      end
+    end
+    if same
+      ret 1
+    end
+  end
+  cur = get wh_u 15
+  base = mul cur 16
+  for i ulong 16
+    put wh_tbl add base i get nc i
+  end
+  put wh_u 15 rem add cur 1 WH_REPLAY_CAP
+  if lt cnt WH_REPLAY_CAP
+    put wh_u 14 add cnt 1
+  end
+  ret 0
+end
+
+fn wh_put_tx_hdr mtype ulong plen ulong to void
+  for i ulong 6
+    put wh_io i get wh_magic i
+  end
+  put wh_io 6 1
+  put wh_io 7 0
+  put wh_io 8 1
+  put wh_io 9 0
+  put wh_io 10 1
+  put wh_io 11 0
+  put wh_io 12 uchar and mtype 255
+  put wh_io 13 uchar and shr mtype 8 255
+  put wh_io 14 uchar and plen 255
+  put wh_io 15 uchar and shr plen 8 255
+end
+
+fn wh_send_all fd int n ulong to bool
+  tmp = new uchar 16448 0
+  if gt n 16448
+    ret false
+  end
+  for i ulong n bound 16448
+    put tmp i get wh_io i
+  end
+  done = ulong 0
+  while lt done n bound 256
+    w = pl_sock_send fd tmp done sub n done
+    if eq w -4
+      continue
+    end
+    if le w 0
+      ret false
+    end
+    done = add done ulong w
+  end
+  ret true
+end
+
+fn wh_recv_exact fd int off ulong n ulong timeout_ms long to bool
+  tmp = new uchar 16448 0
+  if gt add off n 16448
+    ret false
+  end
+  got = ulong 0
+  while lt got n bound 256
+    r = pl_sock_recv fd tmp got sub n got timeout_ms
+    if eq r -4
+      continue
+    end
+    if le r 0
+      ret false
+    end
+    got = add got ulong r
+  end
+  base = add WH_IO_RX off
+  for i ulong n bound 16448
+    put wh_io add base i get tmp i
+  end
+  ret true
+end
+
+fn wh_recv_frame fd int timeout_ms long out_mt edit ulong 1 out_pl edit ulong 1 to bool
+  if not wh_recv_exact fd 0 WH_HDR_LEN timeout_ms
+    ret false
+  end
+  for i ulong 6
+    if ne get wh_io add WH_IO_RX i get wh_magic i
+      ret false
+    end
+  end
+  if ne or ulong get wh_io add WH_IO_RX 6 shl ulong get wh_io add WH_IO_RX 7 8 1
+    ret false
+  end
+  if ne or ulong get wh_io add WH_IO_RX 8 shl ulong get wh_io add WH_IO_RX 9 8 1
+    ret false
+  end
+  if ne or ulong get wh_io add WH_IO_RX 10 shl ulong get wh_io add WH_IO_RX 11 8 1
+    ret false
+  end
+  mt = or ulong get wh_io add WH_IO_RX 12 shl ulong get wh_io add WH_IO_RX 13 8
+  pl = or ulong get wh_io add WH_IO_RX 14 shl ulong get wh_io add WH_IO_RX 15 8
+  if gt pl WH_MAX_FRAME
+    ret false
+  end
+  if gt pl 0
+    if not wh_recv_exact fd WH_HDR_LEN pl timeout_ms
+      ret false
+    end
+  end
+  put out_mt 0 mt
+  put out_pl 0 pl
+  ret true
+end
+
+note Verify 192B OMPR01 certificate in wh_b[WH_O_PCERT..] against wh_b[WH_O_ROOT..]
+fn wh_verify_peer_ompr out_v edit ulong 2 to void
+  rpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  put out_v 0 0
+  put out_v 1 0
+  for i ulong 6
+    if ne get wh_b add WH_O_PCERT i get wh_m_ompr i
+      ret
+    end
+  end
+  if or ne get wh_b add WH_O_PCERT 6 1 ne get wh_b add WH_O_PCERT 7 0
+    ret
+  end
+  for i ulong 24
+    if ne get wh_b add add WH_O_PCERT 104 i 0
+      ret
+    end
+  end
+  same_r = ulong 1
+  for i ulong 32
+    put rpk i get wh_b add WH_O_ROOT i
+    if ne get wh_b add add WH_O_PCERT 40 i get wh_b add WH_O_ROOT i
+      same_r = ulong 0
+    end
+  end
+  put out_v 0 same_r
+  if eq same_r 0
+    ret
+  end
+  dl = len wh_d_ompr
+  for i ulong dl bound 32
+    put msg i get wh_d_ompr i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 128
+    put msg add b0 i get wh_b add WH_O_PCERT i
+  end
+  for i ulong 64
+    put sg i get wh_b add add WH_O_PCERT 128 i
+  end
+  if eq edverify rpk msg add b0 128 sg ulong 0 ulong 1
+    put out_v 1 1
+  end
+end
+
+fn wh_prep_hs_msg is_srv bool from_rx bool to ulong
+  dl = len wh_d_wh
+  for i ulong dl bound 32
+    put wh_msg i get wh_d_wh i
+  end
+  put wh_msg dl 0
+  o = add dl 1
+  if is_srv
+    put wh_msg o 2
+  else
+    put wh_msg o 1
+  end
+  o = add o 1
+  src_base = ulong 16
+  if from_rx
+    src_base = add WH_IO_RX 16
+  end
+  for i ulong 240
+    put wh_msg add o i get wh_io add src_base i
+  end
+  o = add o 240
+  if is_srv
+    for i ulong 16
+      put wh_msg add o i get wh_b add WH_O_CNC i
+    end
+    o = add o 16
+  end
+  ret o
+end
+
+fn wh_sign_msg ml ulong sg edit uchar 64 to void
+  sd = new uchar 32 0
+  m = new uchar 65536 0
+  for i ulong 32
+    put sd i get wh_b add WH_O_MYSD i
+  end
+  for i ulong ml bound 512
+    put m i get wh_msg i
+  end
+  ues_sign sd m ml sg
+  for i ulong 32
+    put sd i 0
+  end
+end
+
+fn wh_verify_msg pk view uchar 32 ml ulong sg view uchar 64 to bool
+  m = new uchar 65536 0
+  for i ulong ml bound 512
+    put m i get wh_msg i
+  end
+  ret eq edverify pk m ml sg ulong 0 ulong 1
+end
+
+fn wh_kdf_one dom view uchar * dst_off ulong dst_len ulong to void
+  dl = len dom
+  for i ulong dl bound 32
+    put sh_dat i get dom i
+  end
+  put sh_dat dl 0
+  b0 = add dl 1
+  for i ulong 32
+    put sh_dat add b0 i get wh_b add WH_O_TH i
+  end
+  sh_all add b0 32
+  for i ulong dst_len bound 32
+    put wh_b add dst_off i get sh_dig i
+  end
+end
+
+fn wh_derive_keys is_client bool to bool
+  ep = new uchar 32 0
+  pp = new uchar 32 0
+  ss = new uchar 32 0
+  for i ulong 32
+    put ep i get wh_b add WH_O_EPRIV i
+    if is_client
+      put pp i get wh_b add WH_O_ESPUB i
+    else
+      put pp i get wh_b add WH_O_ECPUB i
+    end
+  end
+  rc = x25519_scalarmult ep pp ss
+  for i ulong 32
+    put ep i 0
+  end
+  if ne rc 1
+    ret false
+  end
+  for i ulong 32
+    put wh_b add WH_O_SS i get ss i
+  end
+  dl = len wh_d_th
+  for i ulong dl bound 32
+    put sh_dat i get wh_d_th i
+  end
+  put sh_dat dl 0
+  o = add dl 1
+  for i ulong 32
+    put sh_dat add o i get wh_b add WH_O_SS i
+    put sh_dat add add o 32 i get wh_b add WH_O_ECPUB i
+    put sh_dat add add o 64 i get wh_b add WH_O_ESPUB i
+    put sh_dat add add o 128 i get wh_b add WH_O_CLIPK i
+    put sh_dat add add o 160 i get wh_b add WH_O_SRVPK i
+  end
+  for i ulong 16
+    put sh_dat add add o 96 i get wh_b add WH_O_CNC i
+    put sh_dat add add o 112 i get wh_b add WH_O_SNC i
+  end
+  sh_all add o 192
+  for i ulong 32
+    put wh_b add WH_O_TH i get sh_dig i
+  end
+  if is_client
+    wh_kdf_one wh_d_kc2s WH_O_TXK 32
+    wh_kdf_one wh_d_ic2s WH_O_TXIV 12
+    wh_kdf_one wh_d_ks2c WH_O_RXK 32
+    wh_kdf_one wh_d_is2c WH_O_RXIV 12
+  else
+    wh_kdf_one wh_d_ks2c WH_O_TXK 32
+    wh_kdf_one wh_d_is2c WH_O_TXIV 12
+    wh_kdf_one wh_d_kc2s WH_O_RXK 32
+    wh_kdf_one wh_d_ic2s WH_O_RXIV 12
+  end
+  put wh_u 12 0
+  put wh_u 13 0
+  ret true
+end
+
+fn wh_build_hello is_srv bool to ulong
+  ep = new uchar 32 0
+  epub = new uchar 32 0
+  nc = new uchar 16 0
+  sg = new uchar 64 0
+  if ne pl_random ep 0 32 32
+    ret 0
+  end
+  if ne pl_random nc 0 16 16
+    ret 0
+  end
+  if ne x25519_base ep epub 1
+    ret 0
+  end
+  for i ulong 32
+    put wh_b add WH_O_EPRIV i get ep i
+    put ep i 0
+    if is_srv
+      put wh_b add WH_O_ESPUB i get epub i
+      put wh_b add WH_O_SRVPK i get wh_b add WH_O_MYPK i
+    else
+      put wh_b add WH_O_ECPUB i get epub i
+      put wh_b add WH_O_CLIPK i get wh_b add WH_O_MYPK i
+    end
+  end
+  for i ulong 16
+    if is_srv
+      put wh_b add WH_O_SNC i get nc i
+    else
+      put wh_b add WH_O_CNC i get nc i
+    end
+  end
+  if is_srv
+    wh_put_tx_hdr WH_MT_SRV_HS WH_HELLO_LEN
+  else
+    wh_put_tx_hdr WH_MT_CLI_HS WH_HELLO_LEN
+  end
+  for i ulong 192
+    put wh_io add 16 i get wh_b add WH_O_MYCERT i
+  end
+  for i ulong 32
+    put wh_io add 208 i get epub i
+  end
+  for i ulong 16
+    put wh_io add 240 i get nc i
+  end
+  ml = wh_prep_hs_msg is_srv false
+  wh_sign_msg ml sg
+  for i ulong 64
+    put wh_io add 256 i get sg i
+  end
+  ret add WH_HDR_LEN WH_HELLO_LEN
+end
+
+note Validate received hello in wh_io[WH_IO_RX..]; returns 0=admitted, 61=refused
+fn wh_verify_hello expect_srv bool check_pin bool to ulong
+  ov = new ulong 2 0
+  dpk = new uchar 32 0
+  nc = new uchar 16 0
+  sg = new uchar 64 0
+  for i ulong 192
+    put wh_b add WH_O_PCERT i get wh_io add add WH_IO_RX 16 i
+  end
+  for i ulong 32
+    put dpk i get wh_b add add WH_O_PCERT 8 i
+  end
+  for i ulong 16
+    put nc i get wh_io add add WH_IO_RX 240 i
+  end
+  wh_verify_peer_ompr ov
+  rep = ulong 0
+  if not expect_srv
+    rep = wh_replay_check_add nc
+  end
+  if ne hcp_wormhole_admit get ov 0 get ov 1 0 rep 1
+    ret 61
+  end
+  if check_pin
+    for i ulong 32
+      if ne get dpk i get wh_b add WH_O_PIN i
+        ret 61
+      end
+    end
+  end
+  for i ulong 64
+    put sg i get wh_io add add WH_IO_RX 256 i
+  end
+  ml = wh_prep_hs_msg expect_srv true
+  if not wh_verify_msg dpk ml sg
+    ret 61
+  end
+  for i ulong 32
+    if expect_srv
+      put wh_b add WH_O_ESPUB i get wh_io add add WH_IO_RX 208 i
+      put wh_b add WH_O_SRVPK i get dpk i
+    else
+      put wh_b add WH_O_ECPUB i get wh_io add add WH_IO_RX 208 i
+      put wh_b add WH_O_CLIPK i get dpk i
+    end
+  end
+  for i ulong 16
+    if expect_srv
+      put wh_b add WH_O_SNC i get nc i
+    else
+      put wh_b add WH_O_CNC i get nc i
+    end
+  end
+  ret 0
+end
+
+fn wh_make_kn is_tx bool seq ulong kn edit uchar 44 to void
+  ko = WH_O_RXK
+  ivo = WH_O_RXIV
+  if is_tx
+    ko = WH_O_TXK
+    ivo = WH_O_TXIV
+  end
+  for i ulong 32
+    put kn i get wh_b add ko i
+  end
+  for i ulong 4
+    put kn add 32 i get wh_b add ivo i
+  end
+  for i ulong 8
+    ivb = get wh_b add add ivo 4 i
+    sb = uchar and shr seq mul i 8 255
+    put kn add 36 i xor ivb sb
+  end
+end
+
+fn wh_seal_frame mtype ulong pt_len ulong to ulong
+  kn = new uchar 44 0
+  aad = new uchar 16 0
+  buf = new uchar 16400 0
+  if gt pt_len WH_MAX_PT
+    ret 0
+  end
+  ct_len = add pt_len 16
+  wh_put_tx_hdr mtype ct_len
+  for i ulong 16
+    put aad i get wh_io i
+  end
+  for i ulong pt_len bound 16384
+    put buf i get wh_io add WH_IO_PT i
+  end
+  for i ulong 16
+    put buf add pt_len i 0
+  end
+  seq = get wh_u 12
+  put wh_u 12 add seq 1
+  wh_make_kn true seq kn
+  if ne aead_chacha_seal kn aad part buf 0 ct_len 0
+    ret 0
+  end
+  for i ulong ct_len bound 16400
+    put wh_io add WH_HDR_LEN i get buf i
+  end
+  ret add WH_HDR_LEN ct_len
+end
+
+fn wh_open_frame ct_len ulong to long
+  kn = new uchar 44 0
+  aad = new uchar 16 0
+  buf = new uchar 16400 0
+  if or lt ct_len 16 gt ct_len 16400
+    ret -1
+  end
+  for i ulong 16
+    put aad i get wh_io add WH_IO_RX i
+  end
+  for i ulong ct_len bound 16400
+    put buf i get wh_io add add WH_IO_RX WH_HDR_LEN i
+  end
+  seq = get wh_u 13
+  put wh_u 13 add seq 1
+  wh_make_kn false seq kn
+  if ne aead_chacha_open kn aad part buf 0 ct_len 0
+    ret -1
+  end
+  pt_len = sub ct_len 16
+  for i ulong pt_len bound 16384
+    put wh_io add WH_IO_PT i get buf i
+  end
+  ret long pt_len
+end
+
+fn wh_send_reject fd int code ulong to void
+  wh_put_tx_hdr WH_MT_REJECT 2
+  put wh_io 16 uchar and code 255
+  put wh_io 17 uchar and shr code 8 255
+  ign = wh_send_all fd 18
+end
+
+fn wh_write_local fd int n ulong to bool
+  tmp = new uchar 16384 0
+  for i ulong n bound 16384
+    put tmp i get wh_io add WH_IO_PT i
+  end
+  done = ulong 0
+  while lt done n bound 256
+    w = pl_sock_send fd tmp done sub n done
+    if eq w -4
+      continue
+    end
+    if le w 0
+      ret false
+    end
+    done = add done ulong w
+  end
+  ret true
+end
+
+fn wh_pump_loc_to_wire loc_fd int wire_fd int to ulong
+  rbuf = new uchar 16384 0
+  rn = pl_sock_recv_once loc_fd rbuf WH_MAX_PT
+  if gt rn 0
+    for i ulong ulong rn bound 16384
+      put wh_io add WH_IO_PT i get rbuf i
+    end
+    fn_len = wh_seal_frame WH_MT_DATA ulong rn
+    if eq fn_len 0
+      ret 2
+    end
+    if not wh_send_all wire_fd fn_len
+      ret 2
+    end
+    ret 0
+  end
+  fn_eof = wh_seal_frame WH_MT_EOF 0
+  if gt fn_eof 0
+    ign = wh_send_all wire_fd fn_eof
+  end
+  ret 1
+end
+
+fn wh_pump_wire_to_loc loc_fd int wire_fd int timeout_ms long to ulong
+  mt = new ulong 1 0
+  pl = new ulong 1 0
+  if not wh_recv_frame wire_fd timeout_ms mt pl
+    ret 2
+  end
+  ptl = wh_open_frame get pl 0
+  if lt ptl 0
+    ret 2
+  end
+  if eq get mt 0 WH_MT_DATA
+    if gt ptl 0
+      if not wh_write_local loc_fd ulong ptl
+        ret 2
+      end
+    end
+    ret 0
+  end
+  if eq get mt 0 WH_MT_EOF
+    pl_shutdown_wr loc_fd
+    ret 1
+  end
+  ret 2
+end
+
+fn wh_pump_encrypted loc_fd int wire_fd int to void
+  pfds = new uchar 16 0
+  loc_eof = ulong 0
+  wir_eof = ulong 0
+  while and eq loc_eof 0 eq wir_eof 0 bound 9223372036854775807
+    ul_put_u32 pfds 0 ulong loc_fd
+    ul_put_u16 pfds 4 1
+    ul_put_u16 pfds 6 0
+    ul_put_u32 pfds 8 ulong wire_fd
+    ul_put_u16 pfds 12 1
+    ul_put_u16 pfds 14 0
+    pr = pl_pollfds pfds 16 30000000000
+    if le pr 0
+      break
+    end
+    r0 = ul_get_u16 pfds 6
+    r1 = ul_get_u16 pfds 14
+    if ne and r0 25 0
+      st = wh_pump_loc_to_wire loc_fd wire_fd
+      if eq st 2
+        break
+      end
+      if eq st 1
+        loc_eof = ulong 1
+      end
+    end
+    if ne and r1 25 0
+      st2 = wh_pump_wire_to_loc loc_fd wire_fd 10000
+      if eq st2 2
+        break
+      end
+      if eq st2 1
+        wir_eof = ulong 1
+      end
+    end
+  end
+  while and eq loc_eof 1 eq wir_eof 0 bound 1000000
+    if ne wh_pump_wire_to_loc loc_fd wire_fd 15000 0
+      break
+    end
+  end
+end
+
+fn wh_relay_fwd_chunk src_fd int dst_fd int to ulong
+  buf = new uchar 16384 0
+  rn = pl_sock_recv_once src_fd buf 16384
+  if le rn 0
+    pl_shutdown_wr dst_fd
+    ret 1
+  end
+  done = ulong 0
+  while lt done ulong rn bound 256
+    w = pl_sock_send dst_fd buf done sub ulong rn done
+    if eq w -4
+      continue
+    end
+    if le w 0
+      ret 2
+    end
+    done = add done ulong w
+  end
+  ret 0
+end
+
+note Blind relay opaque raw-byte pump (sees ZERO plaintext, ZERO OMPR01 keys)
+fn wh_relay_pump fd_a int fd_b int to void
+  pfds = new uchar 16 0
+  ea = ulong 0
+  eb = ulong 0
+  while or eq ea 0 eq eb 0 bound 9223372036854775807
+    ul_put_u32 pfds 0 ulong fd_a
+    if eq ea 0
+      ul_put_u16 pfds 4 1
+    else
+      ul_put_u16 pfds 4 0
+    end
+    ul_put_u16 pfds 6 0
+    ul_put_u32 pfds 8 ulong fd_b
+    if eq eb 0
+      ul_put_u16 pfds 12 1
+    else
+      ul_put_u16 pfds 12 0
+    end
+    ul_put_u16 pfds 14 0
+    pr = pl_pollfds pfds 16 60000000000
+    if le pr 0
+      break
+    end
+    ra = ul_get_u16 pfds 6
+    rb = ul_get_u16 pfds 14
+    if and eq ea 0 ne and ra 25 0
+      sa = wh_relay_fwd_chunk fd_a fd_b
+      if eq sa 2
+        break
+      end
+      if eq sa 1
+        ea = ulong 1
+      end
+    end
+    if and eq eb 0 ne and rb 25 0
+      sb = wh_relay_fwd_chunk fd_b fd_a
+      if eq sb 2
+        break
+      end
+      if eq sb 1
+        eb = ulong 1
+      end
+    end
+  end
+  pl_close fd_a
+  pl_close fd_b
+end
+
+fn wh_relay_find_wait pub view uchar 32 to long
+  for s ulong 32
+    if ne get wh_u add 48 s 0
+      base = add 4096 mul s 32
+      ok = true
+      for i ulong 32
+        if ne get wh_tbl add base i get pub i
+          ok = false
+          break
+        end
+      end
+      if ok
+        ret long s
+      end
+    end
+  end
+  ret -1
+end
+
+fn wh_relay_store_wait fd int pub view uchar 32 to bool
+  for s ulong 32
+    if eq get wh_u add 48 s 0
+      put wh_u add 16 s ulong fd
+      put wh_u add 48 s 1
+      base = add 4096 mul s 32
+      for i ulong 32
+        put wh_tbl add base i get pub i
+      end
+      ret true
+    end
+  end
+  ret false
+end
+
+fn wh_relay_handle_conn cfd int to bool
+  mt = new ulong 1 0
+  pl = new ulong 1 0
+  pub = new uchar 32 0
+  if not wh_recv_frame cfd 5000 mt pl
+    pl_close cfd
+    ret false
+  end
+  if ne get pl 0 32
+    pl_close cfd
+    ret false
+  end
+  for i ulong 32
+    put pub i get wh_io add add WH_IO_RX 16 i
+  end
+  if eq get mt 0 WH_MT_EXPOSE
+    if not wh_relay_store_wait cfd pub
+      wh_put_tx_hdr WH_MT_ERR 0
+      ign = wh_send_all cfd WH_HDR_LEN
+      pl_close cfd
+    end
+    ret false
+  end
+  if eq get mt 0 WH_MT_DIAL
+    idx = wh_relay_find_wait pub
+    if lt idx 0
+      wh_put_tx_hdr WH_MT_ERR 0
+      ign = wh_send_all cfd WH_HDR_LEN
+      pl_close cfd
+      ret false
+    end
+    efd = int get wh_u add 16 ulong idx
+    put wh_u add 48 ulong idx 0
+    put wh_u add 16 ulong idx 0
+    wh_put_tx_hdr WH_MT_PAIRED 0
+    ok1 = wh_send_all efd WH_HDR_LEN
+    ok2 = wh_send_all cfd WH_HDR_LEN
+    if and ok1 ok2
+      pid = pl_fork
+      if eq pid 0
+        wh_relay_pump efd cfd
+        ret true
+      end
+    end
+    pl_close efd
+    pl_close cfd
+    ret false
+  end
+  pl_close cfd
+  ret false
+end
+
+fn wh_cmd_relay argc ulong to int
+  ip = new ulong 1 0
+  pt = new ulong 1 0
+  bp = new ulong 1 0
+  if lt argc 3
+    ul_eputs wh_use
+    ret 2
+  end
+  wh_init_defaults 0
+  if not wh_parse_host_port 2 ip pt
+    ul_eputs wh_e_io
+    ret 12
+  end
+  lfd = pl_tcp_listen_port get ip 0 get pt 0 bp
+  if lt lfd 0
+    ul_eputs wh_e_io
+    ret 20
+  end
+  ul_puts wh_ok_rel
+  ul_put_u64 get bp 0
+  ul_puts ul_nl
+  ul_flush 1
+  while true bound 9223372036854775807
+    while true bound 32
+      if le pl_wait_wnohang 0
+        break
+      end
+    end
+    cfd = pl_tcp_accept_now int lfd
+    if lt cfd 0
+      continue
+    end
+    pl_set_sock_opts int cfd false
+    if wh_relay_handle_conn int cfd
+      ret 0
+    end
+  end
+  ret 0
+end
+
+fn wh_expose_run_session wfd int to int
+  mt = new ulong 1 0
+  pl = new ulong 1 0
+  if not wh_recv_frame wfd 10000 mt pl
+    ret 21
+  end
+  if or ne get mt 0 WH_MT_CLI_HS ne get pl 0 WH_HELLO_LEN
+    ret 21
+  end
+  if ne wh_verify_hello false false 0
+    wh_send_reject wfd 61
+    ret 61
+  end
+  hn = wh_build_hello true
+  if eq hn 0
+    ret 21
+  end
+  if not wh_send_all wfd hn
+    ret 21
+  end
+  if not wh_derive_keys false
+    ret 21
+  end
+  note Connect to local target ONLY AFTER mutual OMPR01 verified (0 bytes on foreign root!)
+  lfd = pl_tcp_connect get wh_u 0 get wh_u 1
+  if lt lfd 0
+    ret 30
+  end
+  pl_set_sock_opts int lfd false
+  wh_pump_encrypted int lfd wfd
+  pl_close int lfd
+  wh_zero_sess 0
+  ret 0
+end
+
+fn wh_dial_connect_transport to long
+  pfd = new uchar 8 0
+  mt = new ulong 1 0
+  pl = new ulong 1 0
+  if ne get wh_u 6 0
+    dfd = pl_tcp_connect_nb get wh_u 4 get wh_u 5
+    if ge dfd 0
+      ul_put_u32 pfd 0 ulong dfd
+      ul_put_u16 pfd 4 4
+      ul_put_u16 pfd 6 0
+      pr = pl_pollfds pfd 8 800000000
+      if gt pr 0
+        if eq and ul_get_u16 pfd 6 24 0
+          ret dfd
+        end
+      end
+      pl_close int dfd
+    end
+  end
+  rfd = pl_tcp_connect get wh_u 2 get wh_u 3
+  if lt rfd 0
+    ret -20
+  end
+  pl_set_sock_opts int rfd false
+  wh_put_tx_hdr WH_MT_DIAL 32
+  for i ulong 32
+    put wh_io add 16 i get wh_b add WH_O_PIN i
+  end
+  if not wh_send_all int rfd 48
+    pl_close int rfd
+    ret -21
+  end
+  if not wh_recv_frame int rfd 10000 mt pl
+    pl_close int rfd
+    ret -21
+  end
+  if ne get mt 0 WH_MT_PAIRED
+    pl_close int rfd
+    ret -30
+  end
+  ret rfd
+end
+
+fn wh_dial_handshake wfd int to int
+  mt = new ulong 1 0
+  pl = new ulong 1 0
+  hn = wh_build_hello false
+  if eq hn 0
+    ret 21
+  end
+  if not wh_send_all wfd hn
+    ret 21
+  end
+  if not wh_recv_frame wfd 10000 mt pl
+    ret 21
+  end
+  if eq get mt 0 WH_MT_REJECT
+    ret 61
+  end
+  if or ne get mt 0 WH_MT_SRV_HS ne get pl 0 WH_HELLO_LEN
+    ret 21
+  end
+  cpin = eq get wh_u 10 1
+  if ne wh_verify_hello true cpin 0
+    ret 61
+  end
+  if not wh_derive_keys true
+    ret 21
+  end
+  ret 0
+end
+
+fn wh_parse_endpoint_flag i ulong argc ulong to ulong
+  ip = new ulong 1 0
+  pt = new ulong 1 0
+  v = new ulong 1 0
+  if wh_arg_eq i wh_f_once
+    put wh_u 7 1
+    ret 1
+  end
+  if wh_arg_eq i wh_f_chk
+    put wh_u 8 1
+    ret 1
+  end
+  if ge add i 1 argc
+    ret 0
+  end
+  if wh_arg_eq i wh_f_rel
+    if not wh_parse_host_port add i 1 ip pt
+      ret 0
+    end
+    put wh_u 2 get ip 0
+    put wh_u 3 get pt 0
+    put wh_u 11 or get wh_u 11 1
+    ret 2
+  end
+  if wh_arg_eq i wh_f_dir
+    if not wh_parse_host_port add i 1 ip pt
+      ret 0
+    end
+    put wh_u 4 get ip 0
+    put wh_u 5 get pt 0
+    put wh_u 6 1
+    ret 2
+  end
+  if wh_arg_eq i wh_f_mses
+    if not wh_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put wh_u 9 get v 0
+    ret 2
+  end
+  ret 3
+end
+
+fn wh_parse_cred_flag i ulong argc ulong to ulong
+  b = new uchar 32 0
+  pk = new uchar 32 0
+  cb = new uchar 192 0
+  cp = new uchar 4096 0
+  if ge add i 1 argc
+    ret 0
+  end
+  if wh_arg_eq i wh_f_root
+    if not wh_load_hex_arg add i 1 b
+      ret 0
+    end
+    for j ulong 32
+      put wh_b add WH_O_ROOT j get b j
+    end
+    put wh_u 11 or get wh_u 11 2
+    ret 2
+  end
+  if wh_arg_eq i wh_f_key
+    if not wh_load_hex_arg add i 1 b
+      ret 0
+    end
+    for j ulong 32
+      put wh_b add WH_O_MYSD j get b j
+    end
+    ues_pubkey b pk
+    for j ulong 32
+      put wh_b add WH_O_MYPK j get pk j
+    end
+    put wh_u 11 or get wh_u 11 4
+    ret 2
+  end
+  if wh_arg_eq i wh_f_cert
+    cl = pl_arg add i 1 cp
+    if le cl 0
+      ret 0
+    end
+    if not wh_read_exact_file part cp 0 ulong cl cb WH_OMPR_LEN
+      ret 0
+    end
+    for j ulong 192
+      put wh_b add WH_O_MYCERT j get cb j
+    end
+    put wh_u 11 or get wh_u 11 8
+    ret 2
+  end
+  if wh_arg_eq i wh_f_ppub
+    if not wh_load_hex_arg add i 1 b
+      ret 0
+    end
+    for j ulong 32
+      put wh_b add WH_O_PIN j get b j
+    end
+    put wh_u 10 1
+    ret 2
+  end
+  ret 0
+end
+
+fn wh_parse_common_flags start ulong argc ulong to bool
+  i = start
+  while lt i argc bound 64
+    adv = wh_parse_endpoint_flag i argc
+    if eq adv 3
+      adv = wh_parse_cred_flag i argc
+    end
+    if eq adv 0
+      ret false
+    end
+    i = add i adv
+  end
+  ret eq and get wh_u 11 15 15
+end
+
+fn wh_cmd_expose argc ulong to int
+  ip = new ulong 1 0
+  pt = new ulong 1 0
+  pk = new uchar 32 0
+  mt = new ulong 1 0
+  pl = new ulong 1 0
+  if lt argc 11
+    ul_eputs wh_use
+    ret 2
+  end
+  wh_init_defaults 0
+  if not wh_parse_host_port 2 ip pt
+    ul_eputs wh_e_io
+    ret 2
+  end
+  put wh_u 0 get ip 0
+  put wh_u 1 get pt 0
+  if not wh_parse_common_flags 3 argc
+    ul_eputs wh_e_io
+    ret 4
+  end
+  for i ulong 32
+    put pk i get wh_b add WH_O_MYPK i
+  end
+  ul_puts wh_ok_exp
+  ul_put_hex pk 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ses = ulong 0
+  max_s = get wh_u 9
+  while true bound 9223372036854775807
+    while true bound 32
+      if le pl_wait_wnohang 0
+        break
+      end
+    end
+    if and gt max_s 0 ge ses max_s
+      break
+    end
+    rfd = pl_tcp_connect get wh_u 2 get wh_u 3
+    if lt rfd 0
+      ret 20
+    end
+    pl_set_sock_opts int rfd false
+    wh_put_tx_hdr WH_MT_EXPOSE 32
+    for i ulong 32
+      put wh_io add 16 i get wh_b add WH_O_MYPK i
+    end
+    if not wh_send_all int rfd 48
+      pl_close int rfd
+      ret 21
+    end
+    if not wh_recv_frame int rfd 300000 mt pl
+      pl_close int rfd
+      continue
+    end
+    if ne get mt 0 WH_MT_PAIRED
+      pl_close int rfd
+      continue
+    end
+    ses = add ses 1
+    if eq max_s 1
+      rc = wh_expose_run_session int rfd
+      pl_close int rfd
+      ret rc
+    end
+    pid = pl_fork
+    if eq pid 0
+      rc = wh_expose_run_session int rfd
+      pl_close int rfd
+      ret rc
+    end
+    pl_close int rfd
+  end
+  ret 0
+end
+
+fn wh_cmd_dial_check to int
+  pk = new uchar 32 0
+  wfd = wh_dial_connect_transport
+  if lt wfd 0
+    ul_eputs wh_e_io
+    ret 20
+  end
+  rc = wh_dial_handshake int wfd
+  for i ulong 32
+    put pk i get wh_b add WH_O_SRVPK i
+  end
+  pl_close int wfd
+  wh_zero_sess 0
+  if eq rc 61
+    ul_eputs wh_e_61
+    ret 61
+  end
+  if ne rc 0
+    ul_eputs wh_e_io
+    ret rc
+  end
+  ul_puts wh_ok_chk
+  ul_put_hex pk 0 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn wh_dial_handle_local cfd int to int
+  wfd = wh_dial_connect_transport
+  if lt wfd 0
+    pl_close cfd
+    ret 20
+  end
+  rc = wh_dial_handshake int wfd
+  if ne rc 0
+    pl_close int wfd
+    pl_close cfd
+    wh_zero_sess 0
+    ret rc
+  end
+  wh_pump_encrypted cfd int wfd
+  pl_close int wfd
+  pl_close cfd
+  wh_zero_sess 0
+  ret 0
+end
+
+fn wh_cmd_dial argc ulong to int
+  ip = new ulong 1 0
+  pt = new ulong 1 0
+  bp = new ulong 1 0
+  if lt argc 11
+    ul_eputs wh_use
+    ret 2
+  end
+  wh_init_defaults 0
+  if not wh_parse_host_port 2 ip pt
+    ul_eputs wh_e_io
+    ret 2
+  end
+  if not wh_parse_common_flags 3 argc
+    ul_eputs wh_e_io
+    ret 4
+  end
+  if ne get wh_u 8 0
+    ret wh_cmd_dial_check
+  end
+  lfd = pl_tcp_listen_port get ip 0 get pt 0 bp
+  if lt lfd 0
+    ul_eputs wh_e_io
+    ret 20
+  end
+  ul_puts wh_ok_dial
+  ul_put_u64 get bp 0
+  ul_puts ul_nl
+  ul_flush 1
+  while true bound 9223372036854775807
+    while true bound 32
+      if le pl_wait_wnohang 0
+        break
+      end
+    end
+    cfd = pl_tcp_accept_now int lfd
+    if lt cfd 0
+      continue
+    end
+    pl_set_sock_opts int cfd false
+    if ne get wh_u 7 0
+      rc = wh_dial_handle_local int cfd
+      pl_close int lfd
+      ret rc
+    end
+    pid = pl_fork
+    if eq pid 0
+      rc = wh_dial_handle_local int cfd
+      ret rc
+    end
+    pl_close int cfd
+  end
+  ret 0
+end
+
+fn wh_st_mint_ompr rsd view uchar 32 dpk view uchar 32 to void
+  rpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey rsd rpk
+  for i ulong 192
+    put wh_b add WH_O_MYCERT i 0
+  end
+  for i ulong 6
+    put wh_b add WH_O_MYCERT i get wh_m_ompr i
+  end
+  put wh_b add WH_O_MYCERT 6 1
+  for i ulong 32
+    put wh_b add add WH_O_MYCERT 8 i get dpk i
+    put wh_b add add WH_O_MYCERT 40 i get rpk i
+  end
+  dl = len wh_d_ompr
+  for i ulong dl bound 32
+    put msg i get wh_d_ompr i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 128
+    put msg add b0 i get wh_b add WH_O_MYCERT i
+  end
+  ues_sign rsd msg add b0 128 sg
+  for i ulong 64
+    put wh_b add add WH_O_MYCERT 128 i get sg i
+  end
+end
+
+fn wh_st_copy_tx_to_rx n ulong to void
+  for i ulong n bound 16448
+    put wh_io add WH_IO_RX i get wh_io i
+  end
+end
+
+fn wh_st_check_aead to ulong
+  for i ulong 32
+    put wh_io add WH_IO_PT i uchar add 65 i
+  end
+  fn_l = wh_seal_frame WH_MT_DATA 32
+  if ne fn_l 64
+    ret 30
+  end
+  wh_st_copy_tx_to_rx fn_l
+  for i ulong 32
+    put wh_b add WH_O_RXK i get wh_b add WH_O_TXK i
+  end
+  for i ulong 12
+    put wh_b add WH_O_RXIV i get wh_b add WH_O_TXIV i
+  end
+  put wh_u 13 0
+  if ne wh_open_frame 48 32
+    ret 31
+  end
+  for i ulong 32
+    if ne get wh_io add WH_IO_PT i uchar add 65 i
+      ret 32
+    end
+  end
+  put wh_io add WH_IO_RX 20 xor get wh_io add WH_IO_RX 20 uchar 1
+  put wh_u 13 0
+  if ge wh_open_frame 48 0
+    ret 33
+  end
+  ret 0
+end
+
+fn wh_cmd_selftest to int
+  rsd = new uchar 32 0
+  fsd = new uchar 32 0
+  dsd = new uchar 32 0
+  dpk = new uchar 32 0
+  rpk = new uchar 32 0
+  wh_init_defaults 0
+  put rsd 0 7
+  put fsd 0 9
+  put dsd 0 11
+  ues_pubkey rsd rpk
+  ues_pubkey dsd dpk
+  for i ulong 32
+    put wh_b add WH_O_ROOT i get rpk i
+    put wh_b add WH_O_MYSD i get dsd i
+    put wh_b add WH_O_MYPK i get dpk i
+  end
+  wh_st_mint_ompr rsd dpk
+  hn = wh_build_hello false
+  if ne hn 320
+    ret 10
+  end
+  wh_st_copy_tx_to_rx hn
+  if ne wh_verify_hello false false 0
+    ret 11
+  end
+  if ne wh_verify_hello false false 61
+    ret 12
+  end
+  put wh_u 14 0
+  put wh_io add WH_IO_RX 26 xor get wh_io add WH_IO_RX 26 uchar 1
+  if ne wh_verify_hello false false 61
+    ret 13
+  end
+  wh_st_mint_ompr fsd dpk
+  hn2 = wh_build_hello false
+  wh_st_copy_tx_to_rx hn2
+  if ne wh_verify_hello false false 61
+    ret 14
+  end
+  for i ulong 32
+    put wh_b add WH_O_ESPUB i get wh_b add WH_O_ECPUB i
+  end
+  if not wh_derive_keys true
+    ret 15
+  end
+  rc = wh_st_check_aead
+  if ne rc 0
+    ul_eputs wh_s_fail
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  ul_puts wh_s_ok
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs wh_use
+    ret 2
+  end
+  argc = ulong ac
+  if wh_arg_eq 1 wh_c_self
+    ret wh_cmd_selftest
+  end
+  if wh_arg_eq 1 wh_c_rel
+    ret wh_cmd_relay argc
+  end
+  if wh_arg_eq 1 wh_c_exp
+    ret wh_cmd_expose argc
+  end
+  if wh_arg_eq 1 wh_c_dial
+    ret wh_cmd_dial argc
+  end
+  ul_eputs wh_use
+  ret 2
+end

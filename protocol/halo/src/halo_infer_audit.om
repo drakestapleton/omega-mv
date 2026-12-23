@@ -1,0 +1,740 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_infer_audit.om
+note Pure Seeded OM-2 Deterministic Inference Checkpoint Receipt (OMIF01, 256B) & Spot-Audit Slasher:
+note   - OMIF01 wire layout (256B):
+note       [0..6)    "OMIF01"
+note       [6..12)   agile: hash_alg=1(2), suite=1(2), carrier_id=1(2)
+note       [12..14)  stride_u16
+note       [14..16)  token_cnt_u16 (chunk count)
+note       [16..18)  backend_id_u16
+note       [18..24)  rsv[6] = 0
+note       [24..56)  model_sha256[32]
+note       [56..88)  prompt_sha256[32]
+note       [88..120) output_sha256[32]
+note       [120..152) logit_merkle_root[32]
+note       [152..184) worker_pub[32]
+note       [184..192) epoch_u64
+note       [192..256) Ed25519 sig over "OMIF01-INFER-V1" || 0x00 || body[0..192)
+note   - On any output/prompt/Merkle mismatch in audit: emits signed 176B OMQT01 (reason=2)
+note     compatible with omega-halo-crdt slash and returns rc=63.
+note   - Subcommands: selftest | commit | audit
+note Compiles cleanly single-source to a64linux, x86linux, and a64macos (ng).
+
+const IF_OMIF_LEN ulong 256
+const IF_OMQT_LEN ulong 176
+const IF_MAX_FILE ulong 65536
+
+text if_use     "usage:\n  omega-halo-infer selftest\n  omega-halo-infer commit <worker.key> <backend_id> <model_id_str> <prompt_file> <output_file> <stride> <epoch_s> <out.omif>\n  omega-halo-infer audit <in.omif> <prompt_file> <ref_output_file> <auditor.key> <out_slash.omqt>\n"
+text if_c_self  "selftest"
+text if_c_com   "commit"
+text if_c_aud   "audit"
+text if_m_omif  "OMIF01"
+text if_m_omqt  "OMQT01"
+text if_d_omif  "OMIF01-INFER-V1"
+text if_d_omqt  "OMQT01-QUAR-V1"
+text if_d_chk   "OMIF01-CHK-V1"
+text if_d_nod   "OMIF01-NODE-V1"
+text if_t_mod   "omega-llm-15.8m-om2"
+text if_t_prm   "selftest deterministic prompt"
+text if_t_o1    "deterministic inference checkpoint reference output stream alpha"
+text if_t_o2    "deterministic inference checkpoint reference output stream omega"
+text if_ok_self "OMEGA-HALO-INFER SELFTEST PASS omif01=256B merkle_stride=4 exact_audit=ok forged_swap=63_omqt176 sig_tamper=61\n"
+text if_f_self  "OMEGA-HALO-INFER SELFTEST FAIL code="
+text if_ok_c1   "OMIF01 COMMIT OK backend="
+text if_k_str   " stride="
+text if_k_chk   " chunks="
+text if_k_osha  " output_sha256="
+text if_k_mkr   " logit_merkle_root="
+text if_ok_a1   "OMIF01 AUDIT PASS worker="
+text if_sl_a1   "OMIF01 AUDIT MISMATCH SLASHED worker="
+text if_k_qt    " omqt01=176\n"
+text if_e_io    "omega-halo-infer: io_or_parse_error\n"
+text if_e_61    "OMIF01 REFUSED bad_sig_or_tamper rc=61\n"
+text if_e_64    "OMIF01 REFUSED bad_agile_tags rc=64\n"
+
+global if_buf  uchar 65536
+global if_mk   uchar 4096
+global if_omif uchar 256
+global if_omqt uchar 176
+global if_h    uchar 128
+
+fn if_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn if_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn if_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn if_eq32 a view uchar 32 b view uchar 32 to bool
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get a i get b i
+  end
+  ret eq df 0
+end
+
+fn if_read_file_buf path view uchar * to long
+  blk = new uchar 4096 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot IF_MAX_FILE bound 32
+    rem_b = sub IF_MAX_FILE tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put if_buf add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  pl_close int fd
+  ret long tot
+end
+
+fn if_read_exact path view uchar * dst edit uchar * want ulong to bool
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got want bound 32
+    r = pl_read int fd dst got sub want got
+    if le r 0
+      break
+    end
+    got = add got ulong r
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if or ne got want gt extra 0
+    ret false
+  end
+  ret true
+end
+
+fn if_write_exact path view uchar * data view uchar * n ulong to bool
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  ok = ul_write_all_fd int fd data 0 n
+  pl_close int fd
+  ret ok
+end
+
+fn if_sha256_buf n ulong dst edit uchar 32 to void
+  for i ulong n bound 65536
+    put sh_dat i get if_buf i
+  end
+  sh_all n
+  for i ulong 32
+    put dst i get sh_dig i
+  end
+end
+
+fn if_sha256_slice s view uchar * n ulong dst edit uchar 32 to void
+  for i ulong n bound 4096
+    put sh_dat i get s i
+  end
+  sh_all n
+  for i ulong 32
+    put dst i get sh_dig i
+  end
+end
+
+note Hash one checkpoint leaf into if_mk[idx*32..+32]: SHA256("OMIF01-CHK-V1" || u32_le(idx) || chunk)
+fn if_hash_chunk_leaf idx ulong off ulong clen ulong to void
+  idxb = new uchar 4 0
+  dl = len if_d_chk
+  for i ulong dl bound 32
+    put sh_dat i get if_d_chk i
+  end
+  ul_put_u32 idxb 0 idx
+  for i ulong 4
+    put sh_dat add dl i get idxb i
+  end
+  b0 = add dl 4
+  for i ulong clen bound 65536
+    put sh_dat add b0 i get if_buf add off i
+  end
+  sh_all add b0 clen
+  mo = mul idx 32
+  for i ulong 32
+    put if_mk add mo i get sh_dig i
+  end
+end
+
+fn if_fold_merkle_pair lidx ulong ridx ulong dst_idx ulong to void
+  dl = len if_d_nod
+  for i ulong dl bound 32
+    put sh_dat i get if_d_nod i
+  end
+  lo = mul lidx 32
+  ro = mul ridx 32
+  for i ulong 32
+    put sh_dat add dl i get if_mk add lo i
+    put sh_dat add add dl 32 i get if_mk add ro i
+  end
+  sh_all add dl 64
+  doff = mul dst_idx 32
+  for i ulong 32
+    put if_mk add doff i get sh_dig i
+  end
+end
+
+note Compute stride-K checkpoint Merkle root over if_buf[0..tot); returns chunk count (>=1)
+fn if_compute_merkle tot ulong stride ulong out_root edit uchar 32 to ulong
+  st = stride
+  if eq st 0
+    st = ulong 1
+  end
+  nchk = ulong 0
+  if eq tot 0
+    if_hash_chunk_leaf 0 0 0
+    nchk = ulong 1
+  else
+    pos = ulong 0
+    while and lt pos tot lt nchk 64 bound 64
+      clen = sub tot pos
+      if and lt nchk 63 gt clen st
+        clen = st
+      end
+      if_hash_chunk_leaf nchk pos clen
+      pos = add pos clen
+      nchk = add nchk 1
+    end
+  end
+  cnt = nchk
+  while gt cnt 1 bound 10
+    nxt = ulong 0
+    i = ulong 0
+    while lt i cnt bound 64
+      r = add i 1
+      if ge r cnt
+        r = i
+      end
+      if_fold_merkle_pair i r nxt
+      nxt = add nxt 1
+      i = add i 2
+    end
+    cnt = nxt
+  end
+  for i ulong 32
+    put out_root i get if_mk i
+  end
+  ret nchk
+end
+
+fn if_prep_omif_msg msg edit uchar 65536 to ulong
+  dl = len if_d_omif
+  for i ulong dl bound 32
+    put msg i get if_d_omif i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 192
+    put msg add b0 i get if_omif i
+  end
+  ret add b0 192
+end
+
+fn if_fill_omif_hdr wpk view uchar 32 backend ulong stride ulong nchk ulong epoch ulong to void
+  hdr = new uchar 192 0
+  for i ulong 6
+    put hdr i get if_m_omif i
+  end
+  ul_put_u16 hdr 6 1
+  ul_put_u16 hdr 8 1
+  ul_put_u16 hdr 10 1
+  ul_put_u16 hdr 12 stride
+  ul_put_u16 hdr 14 nchk
+  ul_put_u16 hdr 16 backend
+  for i ulong 32
+    put hdr add 24 i get if_h i
+    put hdr add 56 i get if_h add 32 i
+    put hdr add 88 i get if_h add 64 i
+    put hdr add 120 i get if_h add 96 i
+    put hdr add 152 i get wpk i
+  end
+  ul_put_u64le hdr 184 epoch
+  for i ulong 192
+    put if_omif i get hdr i
+  end
+end
+
+note Build & sign 256B OMIF01 in if_omif; hashes live in if_h (0=model, 32=prompt, 64=output, 96=merkle)
+fn if_sign_omif wseed view uchar 32 backend ulong stride ulong nchk ulong epoch ulong to void
+  wpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey wseed wpk
+  if_fill_omif_hdr wpk backend stride nchk epoch
+  ml = if_prep_omif_msg msg
+  ues_sign wseed msg ml sg
+  for i ulong 64
+    put if_omif add 192 i get sg i
+  end
+end
+
+note Verify 256B OMIF01 structure, agile tags, and Ed25519 signature; returns 0, 64, or 61
+fn if_verify_omif_sig d ulong to ulong
+  hdr = new uchar 192 0
+  wpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 192
+    put hdr i get if_omif i
+  end
+  for i ulong 6
+    if ne get hdr i get if_m_omif i
+      ret 61
+    end
+  end
+  if or ne ul_get_u16 hdr 6 1 or ne ul_get_u16 hdr 8 1 ne ul_get_u16 hdr 10 1
+    ret 64
+  end
+  if eq ul_get_u16 hdr 12 0
+    ret 61
+  end
+  for i ulong 6
+    if ne get hdr add 18 i 0
+      ret 61
+    end
+  end
+  for i ulong 32
+    put wpk i get hdr add 152 i
+  end
+  for i ulong 64
+    put sg i get if_omif add 192 i
+  end
+  ml = if_prep_omif_msg msg
+  if ne edverify wpk msg ml sg 0 1
+    ret 61
+  end
+  ret 0
+end
+
+fn if_fill_omqt_hdr apk view uchar 32 to void
+  qt = new uchar 112 0
+  for i ulong 256
+    put sh_dat i get if_omif i
+  end
+  sh_all 256
+  for i ulong 6
+    put qt i get if_m_omqt i
+  end
+  put qt 6 1
+  put qt 7 2
+  for i ulong 32
+    put qt add 8 i get if_omif add 152 i
+    put qt add 40 i get apk i
+    put qt add 80 i get sh_dig i
+  end
+  for i ulong 8
+    put qt add 72 i get if_omif add 184 i
+  end
+  for i ulong 112
+    put if_omqt i get qt i
+  end
+end
+
+note Mint signed 176B OMQT01 (reason=2 fraud 1-strike slash) into if_omqt
+fn if_mint_omqt aud_seed view uchar 32 to void
+  apk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey aud_seed apk
+  if_fill_omqt_hdr apk
+  dl = len if_d_omqt
+  for i ulong dl bound 32
+    put msg i get if_d_omqt i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 112
+    put msg add b0 i get if_omqt i
+  end
+  ues_sign aud_seed msg add b0 112 sg
+  for i ulong 64
+    put if_omqt add 112 i get sg i
+  end
+end
+
+fn if_check_audit_match psha view uchar 32 osha view uchar 32 mk view uchar 32 to bool
+  for i ulong 32
+    if ne get if_omif add 56 i get psha i
+      ret false
+    end
+    if ne get if_omif add 88 i get osha i
+      ret false
+    end
+    if ne get if_omif add 120 i get mk i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn if_self_check_neg asd view uchar 32 h2 view uchar 32 to ulong
+  h1 = new uchar 32 0
+  h3 = new uchar 32 0
+  n2 = len if_t_o2
+  for i ulong n2 bound 256
+    put if_buf i get if_t_o2 i
+  end
+  if_sha256_buf n2 h3
+  ign = if_compute_merkle n2 4 h1
+  if if_check_audit_match h2 h3 h1
+    ret 3
+  end
+  if_mint_omqt asd
+  if or ne get if_omqt 0 79 ne get if_omqt 7 2
+    ret 4
+  end
+  v = get if_omif 220
+  put if_omif 220 xor v uchar 1
+  if ne if_verify_omif_sig 0 61
+    ret 5
+  end
+  put if_omif 220 v
+  ret 0
+end
+
+fn if_cmd_selftest d ulong to int
+  wsd = new uchar 32 0
+  asd = new uchar 32 0
+  h1 = new uchar 32 0
+  h2 = new uchar 32 0
+  h3 = new uchar 32 0
+  for i ulong 32
+    put wsd i uchar add 31 i
+    put asd i uchar add 89 i
+  end
+  if_sha256_slice if_t_mod len if_t_mod h1
+  if_sha256_slice if_t_prm len if_t_prm h2
+  n1 = len if_t_o1
+  for i ulong n1 bound 256
+    put if_buf i get if_t_o1 i
+  end
+  if_sha256_buf n1 h3
+  for i ulong 32
+    put if_h i get h1 i
+    put if_h add 32 i get h2 i
+    put if_h add 64 i get h3 i
+  end
+  nchk = if_compute_merkle n1 4 h1
+  for i ulong 32
+    put if_h add 96 i get h1 i
+  end
+  if_sign_omif wsd 1 4 nchk 1797200000
+  if ne if_verify_omif_sig 0 0
+    ul_eputs if_f_self
+    ul_eput_u64 1
+    ul_eputs ul_nl
+    ret 1
+  end
+  if not if_check_audit_match h2 h3 h1
+    ret 2
+  end
+  nrc = if_self_check_neg asd h2
+  if ne nrc 0
+    ul_eputs if_f_self
+    ul_eput_u64 nrc
+    ul_eputs ul_nl
+    ret int nrc
+  end
+  ul_puts if_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn if_hash_arg_file idx ulong h_off ulong to long
+  p = new uchar 4096 0
+  h = new uchar 32 0
+  pl = pl_arg idx p
+  if le pl 0
+    ret -1
+  end
+  n = if_read_file_buf part p 0 ulong pl
+  if lt n 0
+    ret -1
+  end
+  if_sha256_buf ulong n h
+  for i ulong 32
+    put if_h add h_off i get h i
+  end
+  ret n
+end
+
+fn if_commit_load_hashes argc ulong to ulong
+  mod = new uchar 256 0
+  h = new uchar 32 0
+  st = new ulong 1 0
+  ml = pl_arg 4 mod
+  if or le ml 0 not if_parse_arg_u64 7 st
+    ret 0
+  end
+  if_sha256_slice mod ulong ml h
+  for i ulong 32
+    put if_h i get h i
+  end
+  if lt if_hash_arg_file 5 32 0
+    ret 0
+  end
+  on = if_hash_arg_file 6 64
+  if lt on 0
+    ret 0
+  end
+  nchk = if_compute_merkle ulong on get st 0 h
+  for i ulong 32
+    put if_h add 96 i get h i
+  end
+  ret nchk
+end
+
+fn if_commit_write_print outp view uchar * ol ulong bid ulong st ulong nchk ulong to int
+  ob = new uchar 256 0
+  for i ulong 256
+    put ob i get if_omif i
+  end
+  if not if_write_exact part outp 0 ol ob IF_OMIF_LEN
+    ul_eputs if_e_io
+    ret 3
+  end
+  ul_puts if_ok_c1
+  ul_put_u64 bid
+  ul_puts if_k_str
+  ul_put_u64 st
+  ul_puts if_k_chk
+  ul_put_u64 nchk
+  ul_puts if_k_osha
+  ul_put_hex ob 88 32
+  ul_puts if_k_mkr
+  ul_put_hex ob 120 32
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn if_cmd_commit argc ulong to int
+  wsd = new uchar 32 0
+  bid = new ulong 1 0
+  st = new ulong 1 0
+  ep = new ulong 1 0
+  outp = new uchar 4096 0
+  if lt argc 10
+    ul_eputs if_use
+    ret 2
+  end
+  if or not if_load_hex_arg 2 wsd not if_parse_arg_u64 3 bid
+    ul_eputs if_e_io
+    ret 4
+  end
+  if or not if_parse_arg_u64 7 st not if_parse_arg_u64 8 ep
+    ul_eputs if_e_io
+    ret 2
+  end
+  ol = pl_arg 9 outp
+  if or le ol 0 eq get st 0 0
+    ret 2
+  end
+  nchk = if_commit_load_hashes argc
+  if eq nchk 0
+    for i ulong 32
+      put wsd i 0
+    end
+    ul_eputs if_e_io
+    ret 3
+  end
+  if_sign_omif wsd get bid 0 get st 0 nchk get ep 0
+  for i ulong 32
+    put wsd i 0
+  end
+  ret if_commit_write_print outp ulong ol get bid 0 get st 0 nchk
+end
+
+fn if_audit_hash_files argc ulong stride ulong to bool
+  pp = new uchar 4096 0
+  op = new uchar 4096 0
+  h = new uchar 32 0
+  pl = pl_arg 3 pp
+  ol = pl_arg 4 op
+  if or le pl 0 le ol 0
+    ret false
+  end
+  pn = if_read_file_buf part pp 0 ulong pl
+  if lt pn 0
+    ret false
+  end
+  if_sha256_buf ulong pn h
+  for i ulong 32
+    put if_h add 32 i get h i
+  end
+  on = if_read_file_buf part op 0 ulong ol
+  if lt on 0
+    ret false
+  end
+  if_sha256_buf ulong on h
+  for i ulong 32
+    put if_h add 64 i get h i
+  end
+  ign = if_compute_merkle ulong on stride h
+  for i ulong 32
+    put if_h add 96 i get h i
+  end
+  ret true
+end
+
+fn if_audit_emit_slash argc ulong to int
+  asd = new uchar 32 0
+  sp = new uchar 4096 0
+  qt = new uchar 176 0
+  wpk = new uchar 32 0
+  if not if_load_hex_arg 5 asd
+    ul_eputs if_e_io
+    ret 4
+  end
+  sl = pl_arg 6 sp
+  if le sl 0
+    for i ulong 32
+      put asd i 0
+    end
+    ret 2
+  end
+  if_mint_omqt asd
+  for i ulong 32
+    put asd i 0
+    put wpk i get if_omif add 152 i
+  end
+  for i ulong 176
+    put qt i get if_omqt i
+  end
+  if not if_write_exact part sp 0 ulong sl qt IF_OMQT_LEN
+    ul_eputs if_e_io
+    ret 3
+  end
+  ul_puts if_sl_a1
+  ul_put_hex wpk 0 4
+  ul_puts if_k_qt
+  ul_flush 1
+  ret 63
+end
+
+fn if_audit_print_ok d ulong to void
+  wpk = new uchar 32 0
+  osha = new uchar 32 0
+  mk = new uchar 32 0
+  for i ulong 32
+    put wpk i get if_omif add 152 i
+    put osha i get if_h add 64 i
+    put mk i get if_h add 96 i
+  end
+  ul_puts if_ok_a1
+  ul_put_hex wpk 0 4
+  ul_puts if_k_osha
+  ul_put_hex osha 0 32
+  ul_puts if_k_mkr
+  ul_put_hex mk 0 32
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn if_cmd_audit argc ulong to int
+  ip = new uchar 4096 0
+  ib = new uchar 256 0
+  psha = new uchar 32 0
+  osha = new uchar 32 0
+  mk = new uchar 32 0
+  if lt argc 7
+    ul_eputs if_use
+    ret 2
+  end
+  il = pl_arg 2 ip
+  if le il 0
+    ret 2
+  end
+  if not if_read_exact part ip 0 ulong il ib IF_OMIF_LEN
+    ul_eputs if_e_io
+    ret 3
+  end
+  for i ulong 256
+    put if_omif i get ib i
+  end
+  vrc = if_verify_omif_sig 0
+  if eq vrc 64
+    ul_eputs if_e_64
+    ret 64
+  end
+  if ne vrc 0
+    ul_eputs if_e_61
+    ret 61
+  end
+  if not if_audit_hash_files argc ul_get_u16 ib 12
+    ul_eputs if_e_io
+    ret 3
+  end
+  for i ulong 32
+    put psha i get if_h add 32 i
+    put osha i get if_h add 64 i
+    put mk i get if_h add 96 i
+  end
+  if not if_check_audit_match psha osha mk
+    ret if_audit_emit_slash argc
+  end
+  if_audit_print_ok 0
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs if_use
+    ret 2
+  end
+  if if_arg_eq 1 if_c_self
+    ret if_cmd_selftest 0
+  end
+  if if_arg_eq 1 if_c_com
+    ret if_cmd_commit ulong ac
+  end
+  if if_arg_eq 1 if_c_aud
+    ret if_cmd_audit ulong ac
+  end
+  ul_eputs if_use
+  ret 2
+end

@@ -1,0 +1,197 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_enroll_policy.om
+note Pure Seeded OM-2 platform-neutral enrollment & projection policy core for Omega Halo M2:
+note   1. Agile Envelope Prefix gate (hash_alg=1 SHA-256, crypto_suite=1 Classic V1, carrier_id=1 TCP/OMTN01)
+note   2. Challenge nonce & validity window law (fresh nonce + issued_s <= now_s <= expires_s)
+note   3. Anti-Sybil /24 prefix rate & active base-lease cap law (defaults max_prefix=2, max_base=100)
+note   4. Dual-Tier Useful Science Gate (Base 5120 MiB vs Express +delta_ub >= 1M ub; 3-strike OMQT01 quarantine)
+note   5. Monotonic Quarantine sync projection law (Owner always preserved; quarantined non-owner NEVER admitted)
+note   6. Zero-PII status emission gate (refuses any IP or secret key field)
+note Compiles cleanly via omc (a64linux/x86linux) and lowers to canonical OSC1IR via ng front-ir + ngcheck.
+
+const HEP_HASH_SHA256       ulong 1
+const HEP_SUITE_CLASSIC_V1  ulong 1
+const HEP_CARRIER_TCP_OMTN  ulong 1
+const HEP_DEFAULT_MAX_PFX   ulong 2
+const HEP_DEFAULT_MAX_BASE  ulong 100
+const HEP_BASE_DAILY_MIB    ulong 5120
+const HEP_TURING_UNIT_UB    ulong 1000000
+const HEP_TURING_BONUS_MIB  ulong 256
+const HEP_MAX_TURING_UB     ulong 1000000000000
+const HEP_MAX_BONUS_TURINGS ulong 1000000
+const HEP_MAX_STRIKES       ulong 3
+
+const HEP_RC_OK_BASE        ulong 0
+const HEP_RC_OK_EXPRESS     ulong 1
+const HEP_RC_REFUSE_ENV     ulong 2
+const HEP_RC_REFUSE_CHAL    ulong 3
+const HEP_RC_REFUSE_RATE    ulong 4
+const HEP_RC_REFUSE_WIT     ulong 5
+const HEP_RC_QUARANTINE     ulong 6
+
+note hep_peer slots: 0=cur_strikes 1=cur_ub
+global hep_peer ulong 2
+
+note hep_out slots: 0=next_strikes 1=next_ub 2=lane 3=quota_mib 4=quarantined
+global hep_out ulong 5
+
+note 0. Set prior peer ledger state (cur_strikes, cur_ub) before hep_eval_submit
+fn hep_peer_set cur_strikes ulong cur_ub ulong to void
+  put hep_peer 0 cur_strikes
+  put hep_peer 1 cur_ub
+end
+
+note 1. Write all 5 result slots of hep_out atomically
+fn hep_write_out next_strikes ulong next_ub ulong lane ulong quota_mib ulong quarantined ulong to void
+  put hep_out 0 next_strikes
+  put hep_out 1 next_ub
+  put hep_out 2 lane
+  put hep_out 3 quota_mib
+  put hep_out 4 quarantined
+end
+
+note 2. Overflow-safe Turing addition capped at HEP_MAX_TURING_UB (matching halo_policy_core)
+fn hep_turing_add_cap cur_ub ulong delta_ub ulong to ulong
+  if ge cur_ub HEP_MAX_TURING_UB
+    ret HEP_MAX_TURING_UB
+  end
+  rem_ub = sub HEP_MAX_TURING_UB cur_ub
+  if gt delta_ub rem_ub
+    ret HEP_MAX_TURING_UB
+  end
+  ret add cur_ub delta_ub
+end
+
+note 3. Daily egress quota in MiB: 0 if quarantined, else 5120 + 256 * min(turing_ub / 1e6, 1e6)
+fn hep_daily_quota_mib turing_ub ulong quarantined ulong to ulong
+  if ne quarantined ulong 0
+    ret ulong 0
+  end
+  t = div turing_ub HEP_TURING_UNIT_UB
+  if gt t HEP_MAX_BONUS_TURINGS
+    t = HEP_MAX_BONUS_TURINGS
+  end
+  ret add HEP_BASE_DAILY_MIB mul t HEP_TURING_BONUS_MIB
+end
+
+note 4. Agile Envelope Prefix gate: returns 1 iff (hash_alg=1, crypto_suite=1, carrier_id=1)
+fn hep_envelope_ok hash_alg ulong crypto_suite ulong carrier_id ulong to ulong
+  if ne hash_alg HEP_HASH_SHA256
+    ret ulong 0
+  end
+  if ne crypto_suite HEP_SUITE_CLASSIC_V1
+    ret ulong 0
+  end
+  if ne carrier_id HEP_CARRIER_TCP_OMTN
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 5. Challenge freshness & replay gate: returns 1 iff nonce_seen==0 && issued_s <= now_s <= expires_s
+fn hep_challenge_ok now_s ulong issued_s ulong expires_s ulong nonce_seen ulong to ulong
+  if ne nonce_seen ulong 0
+    ret ulong 0
+  end
+  if lt now_s issued_s
+    ret ulong 0
+  end
+  if gt now_s expires_s
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 6. Anti-Sybil rate & base-lease cap gate: returns 1 iff prefix_count < max_prefix && active_base < max_base
+fn hep_rate_ok prefix_count ulong active_base ulong max_prefix ulong max_base ulong to ulong
+  if ge prefix_count max_prefix
+    ret ulong 0
+  end
+  if ge active_base max_base
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 7a. Witness & tier evaluation helper (called once envelope, challenge, rate, and prior quarantine pass)
+fn hep_eval_witness cur_strikes ulong cur_ub ulong wit_ok ulong omrc_ok ulong delta_ub ulong to ulong
+  if ne wit_ok ulong 1
+    ns = add cur_strikes ulong 1
+    if ge ns HEP_MAX_STRIKES
+      hep_write_out ns cur_ub ulong 0 ulong 0 ulong 1
+      ret HEP_RC_QUARANTINE
+    end
+    hep_write_out ns cur_ub ulong 0 ulong 0 ulong 0
+    ret HEP_RC_REFUSE_WIT
+  end
+  if and eq omrc_ok ulong 1 ge delta_ub HEP_TURING_UNIT_UB
+    nub = hep_turing_add_cap cur_ub delta_ub
+    qmib = hep_daily_quota_mib nub ulong 0
+    hep_write_out cur_strikes nub ulong 2 qmib ulong 0
+    ret HEP_RC_OK_EXPRESS
+  end
+  qmib = hep_daily_quota_mib cur_ub ulong 0
+  if ge cur_ub HEP_TURING_UNIT_UB
+    hep_write_out cur_strikes cur_ub ulong 2 qmib ulong 0
+    ret HEP_RC_OK_EXPRESS
+  end
+  hep_write_out cur_strikes cur_ub ulong 1 qmib ulong 0
+  ret HEP_RC_OK_BASE
+end
+
+note 7b. Dual-Tier Useful Science Gate & 3-Strike OMQT01 evaluator (reads cur_strikes/cur_ub from hep_peer, writes hep_out[0..4])
+note     Returns: 0=OK_BASE 1=OK_EXPRESS 2=REFUSE_ENV 3=REFUSE_CHAL 4=REFUSE_RATE 5=REFUSE_WIT_STRIKE 6=QUARANTINE_OMQT01
+fn hep_eval_submit env_ok ulong chal_ok ulong rate_ok ulong wit_ok ulong omrc_ok ulong delta_ub ulong to ulong
+  cur_strikes = get hep_peer 0
+  cur_ub = get hep_peer 1
+  cur_qt = ulong 0
+  if ge cur_strikes HEP_MAX_STRIKES
+    cur_qt = ulong 1
+  end
+  if ne env_ok ulong 1
+    hep_write_out cur_strikes cur_ub ulong 0 ulong 0 cur_qt
+    ret HEP_RC_REFUSE_ENV
+  end
+  if ne chal_ok ulong 1
+    hep_write_out cur_strikes cur_ub ulong 0 ulong 0 cur_qt
+    ret HEP_RC_REFUSE_CHAL
+  end
+  if ne rate_ok ulong 1
+    hep_write_out cur_strikes cur_ub ulong 0 ulong 0 cur_qt
+    ret HEP_RC_REFUSE_RATE
+  end
+  if ne cur_qt ulong 0
+    hep_write_out cur_strikes cur_ub ulong 0 ulong 0 ulong 1
+    ret HEP_RC_QUARANTINE
+  end
+  ret hep_eval_witness cur_strikes cur_ub wit_ok omrc_ok delta_ub
+end
+
+note 8. Monotonic Quarantine & Sync Projection Admission Law:
+note    Owner (is_owner==1) is ALWAYS admitted; non-owner with quarantined!=0 is NEVER admitted.
+fn hep_sync_project_admit is_owner ulong quarantined ulong now_s ulong expires_s ulong lane ulong to ulong
+  if eq is_owner ulong 1
+    ret ulong 1
+  end
+  if ne quarantined ulong 0
+    ret ulong 0
+  end
+  if gt now_s expires_s
+    ret ulong 0
+  end
+  if or eq lane ulong 1 eq lane ulong 2
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+note 9. Zero-PII Status Emission Gate: returns 1 iff has_ip_field==0 && has_key_field==0
+fn hep_status_zero_pii_ok has_ip_field ulong has_key_field ulong to ulong
+  if ne has_ip_field ulong 0
+    ret ulong 0
+  end
+  if ne has_key_field ulong 0
+    ret ulong 0
+  end
+  ret ulong 1
+end

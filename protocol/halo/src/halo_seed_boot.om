@@ -1,0 +1,600 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_seed_boot.om
+note Pure Seeded OM-2 Air-Gapped Zero-Lean Immortal Seed Manifest Sealer & Verifier:
+note   - Manifest format (immortal_seed.tsv): lines "<role>\t<sha256_hex>\t<rel_path>"
+note   - Required roles: omc, omev_kernel, ompt01 (optional: source, espec)
+note   - Enforces src/halo_immortal_policy.om (hcp7_no_lean_bootstrap_ok):
+note       * STRICTLY rejects any URL ("://"), parent traversal (".."), or leading "/" (rc=64, net_deps>0)
+note       * Re-hashes EVERY file under <root_dir>/<rel_path> up to 16 MiB against declared SHA-256 (rc=61)
+note       * Signs/verifies 64B Ed25519 signature over "OMUP01-SEED-V1" || 0x00 || SHA256(manifest)
+note   - Subcommands: selftest | seal | verify
+note Compiles cleanly single-source to a64linux, x86linux, and a64macos (ng).
+
+const SB_MAX_MAN  ulong 65536
+const SB_MAX_FILE ulong 16777216
+
+text sb_use      "usage:\n  omega-halo-seed selftest\n  omega-halo-seed seal <owner.key> <root_dir> <manifest.tsv> <out.sig>\n  omega-halo-seed verify <owner.pub> <root_dir> <manifest.tsv> <in.sig>\n"
+text sb_c_self   "selftest"
+text sb_c_seal   "seal"
+text sb_c_ver    "verify"
+text sb_d_seed   "OMUP01-SEED-V1"
+text sb_r_omc    "omc"
+text sb_r_omev   "omev_kernel"
+text sb_r_ompt   "ompt01"
+text sb_r_src    "source"
+text sb_r_esp    "espec"
+text sb_t_good   "omc\t0000000000000000000000000000000000000000000000000000000000000000\ttools/omc\nomev_kernel\t0000000000000000000000000000000000000000000000000000000000000000\ttools/evidentia_kernel\nompt01\t0000000000000000000000000000000000000000000000000000000000000000\tdata/patterns.ompt01\n"
+text sb_t_url    "https://example.invalid/cloud.om"
+text sb_t_trav   "../escape/omc"
+text sb_t_abs    "/etc/passwd"
+text sb_t_okp    "src/halo_upgrade.om"
+text sb_ok_self  "OMEGA-HALO-SEED SELFTEST PASS no_lean=ok net_deps_zero=1 tamper=61 url_refused=64\n"
+text sb_f_self   "OMEGA-HALO-SEED SELFTEST FAIL code="
+text sb_ok_s1    "IMMORTAL SEED SEALED files="
+text sb_ok_v1    "IMMORTAL SEED VERIFY PASS files="
+text sb_k_nd     " net_deps=0"
+text sb_k_sha    " sha256="
+text sb_e_io     "omega-halo-seed: io_or_parse_error\n"
+text sb_e_61     "IMMORTAL SEED REFUSED sig_or_file_tamper rc=61\n"
+text sb_e_64     "IMMORTAL SEED REFUSED net_deps_or_policy rc=64\n"
+
+global sb_man   uchar 65536
+global sb_root  uchar 4096
+global sb_full  uchar 4096
+global sb_rel   uchar 1024
+global sb_role  uchar 64
+global sb_ehash uchar 32
+global sb_msha  uchar 32
+note sb_st: 0=root_len 1=man_len 2=has_omc 3=has_omev 4=has_ompt 5=net_deps 6=files 7=check_disk
+global sb_st    ulong 8
+
+fn sb_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn sb_load_hex_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn sb_read_man path view uchar * to long
+  blk = new uchar 4096 0
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot SB_MAX_MAN bound 32
+    rem_b = sub SB_MAX_MAN tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put sb_man add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if gt extra 0
+    ret -1
+  end
+  ret long tot
+end
+
+fn sb_read_sig path view uchar * dst edit uchar 64 to bool
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got 64 bound 16
+    r = pl_read int fd dst got sub 64 got
+    if le r 0
+      break
+    end
+    got = add got ulong r
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if or ne got 64 gt extra 0
+    ret false
+  end
+  ret true
+end
+
+fn sb_write_sig path view uchar * sg view uchar 64 to bool
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  ok = ul_write_all_fd int fd sg 0 64
+  pl_close int fd
+  ret ok
+end
+
+fn sb_hash_man mlen ulong to void
+  for i ulong mlen bound 65536
+    put sh_dat i get sb_man i
+  end
+  sh_all mlen
+  for i ulong 32
+    put sb_msha i get sh_dig i
+  end
+end
+
+fn sb_hash_file_sh path view uchar * dst edit uchar 32 to bool
+  blk = new uchar 4096 0
+  ex = new uchar 1 0
+  fd = pl_open_rd path
+  if lt fd 0
+    ret false
+  end
+  tot = ulong 0
+  while lt tot SB_MAX_FILE bound 4097
+    rem_b = sub SB_MAX_FILE tot
+    want = ulong 4096
+    if lt rem_b want
+      want = rem_b
+    end
+    r = pl_read int fd blk 0 want
+    if lt r 0
+      pl_close int fd
+      ret false
+    end
+    if eq r 0
+      break
+    end
+    ru = ulong r
+    for i ulong ru bound 4096
+      put sh_dat add tot i get blk i
+    end
+    tot = add tot ru
+  end
+  extra = pl_read int fd ex 0 1
+  pl_close int fd
+  if gt extra 0
+    ret false
+  end
+  sh_all tot
+  for i ulong 32
+    put dst i get sh_dig i
+  end
+  ret true
+end
+
+note Check relative path safety: rejects empty, leading '/', "..", "://", NUL, whitespace
+fn sb_rel_path_safe p view uchar * plen ulong to bool
+  if or eq plen 0 gt plen 1000
+    ret false
+  end
+  if eq get p 0 47
+    ret false
+  end
+  for i ulong plen bound 1024
+    c = get p i
+    if or le c 32 eq c 127
+      ret false
+    end
+    if and eq c 46 lt add i 1 plen
+      if eq get p add i 1 46
+        ret false
+      end
+    end
+    if and eq c 58 lt add i 2 plen
+      if and eq get p add i 1 47 eq get p add i 2 47
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+note Classify role in sb_role[0..rlen): returns 1 valid, 0 invalid; updates sb_st[2..4]
+fn sb_classify_role rlen ulong to ulong
+  rb = new uchar 64 0
+  for i ulong rlen bound 64
+    put rb i get sb_role i
+  end
+  if ul_streq rb rlen sb_r_omc
+    put sb_st 2 1
+    ret 1
+  end
+  if ul_streq rb rlen sb_r_omev
+    put sb_st 3 1
+    ret 1
+  end
+  if ul_streq rb rlen sb_r_ompt
+    put sb_st 4 1
+    ret 1
+  end
+  if or ul_streq rb rlen sb_r_src ul_streq rb rlen sb_r_esp
+    ret 1
+  end
+  ret 0
+end
+
+note Join sb_root[0..rlen) + "/" + sb_rel[0..plen) into sb_full and verify SHA-256 against sb_ehash
+fn sb_check_disk_file plen ulong to ulong
+  got = new uchar 32 0
+  fp = new uchar 4096 0
+  rl = get sb_st 0
+  if gt add rl add plen 2 4090
+    ret 64
+  end
+  for i ulong rl bound 3000
+    put fp i get sb_root i
+  end
+  off = rl
+  if and gt off 0 ne get fp sub off 1 47
+    put fp off 47
+    off = add off 1
+  end
+  for i ulong plen bound 1024
+    put fp add off i get sb_rel i
+  end
+  tot = add off plen
+  if not sb_hash_file_sh part fp 0 tot got
+    ret 61
+  end
+  df = ulong 0
+  for i ulong 32
+    df = or df ulong xor get got i get sb_ehash i
+  end
+  if ne df 0
+    ret 61
+  end
+  ret 0
+end
+
+note Parse and verify one non-empty manifest line sb_man[s..e). Returns 0 ok, 61 hash/io, 64 policy/url.
+fn sb_parse_line s ulong e ulong to ulong
+  hx = new uchar 64 0
+  eh = new uchar 32 0
+  rp = new uchar 1024 0
+  t1 = ulong e
+  for i ulong sub e s bound 2048
+    if eq get sb_man add s i 9
+      t1 = add s i
+      break
+    end
+  end
+  if or eq t1 e ge add t1 66 e
+    ret 64
+  end
+  if ne get sb_man add t1 65 9
+    ret 64
+  end
+  rlen = sub t1 s
+  if or eq rlen 0 gt rlen 60
+    ret 64
+  end
+  for i ulong rlen bound 64
+    put sb_role i get sb_man add s i
+  end
+  if eq sb_classify_role rlen 0
+    ret 64
+  end
+  for i ulong 64
+    put hx i get sb_man add add t1 1 i
+  end
+  if not ul_hex_decode_32 hx 0 eh
+    ret 64
+  end
+  for i ulong 32
+    put sb_ehash i get eh i
+  end
+  ps = add t1 66
+  plen = sub e ps
+  if or eq plen 0 gt plen 1000
+    put sb_st 5 1
+    ret 64
+  end
+  for i ulong plen bound 1024
+    c = get sb_man add ps i
+    put rp i c
+    put sb_rel i c
+  end
+  if not sb_rel_path_safe rp plen
+    put sb_st 5 1
+    ret 64
+  end
+  put sb_st 6 add get sb_st 6 1
+  if eq get sb_st 7 1
+    ret sb_check_disk_file plen
+  end
+  ret 0
+end
+
+note Scan entire manifest sb_man[0..mlen); enforces hcp7_no_lean_bootstrap_ok.
+fn sb_verify_manifest mlen ulong check_disk ulong to ulong
+  put sb_st 2 0
+  put sb_st 3 0
+  put sb_st 4 0
+  put sb_st 5 0
+  put sb_st 6 0
+  put sb_st 7 check_disk
+  p = ulong 0
+  while lt p mlen bound 2048
+    s = p
+    while lt p mlen bound 2048
+      if eq get sb_man p 10
+        break
+      end
+      p = add p 1
+    end
+    e = p
+    if lt p mlen
+      p = add p 1
+    end
+    if and gt e s eq get sb_man sub e 1 13
+      e = sub e 1
+    end
+    if or eq e s eq get sb_man s 35
+      continue
+    end
+    lrc = sb_parse_line s e
+    if ne lrc 0
+      ret lrc
+    end
+  end
+  if eq get sb_st 6 0
+    ret 64
+  end
+  if ne hcp7_no_lean_bootstrap_ok get sb_st 2 get sb_st 3 get sb_st 4 get sb_st 5 1
+    ret 64
+  end
+  ret 0
+end
+
+fn sb_prep_sig_msg msg edit uchar 65536 to ulong
+  dl = len sb_d_seed
+  for i ulong dl bound 32
+    put msg i get sb_d_seed i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 32
+    put msg add b0 i get sb_msha i
+  end
+  ret add b0 32
+end
+
+fn sb_sign_msha seed view uchar 32 sg edit uchar 64 to void
+  msg = new uchar 65536 0
+  ml = sb_prep_sig_msg msg
+  ues_sign seed msg ml sg
+end
+
+fn sb_verify_msha pk view uchar 32 sg view uchar 64 to bool
+  msg = new uchar 65536 0
+  ml = sb_prep_sig_msg msg
+  ret eq edverify pk msg ml sg 0 1
+end
+
+fn sb_selftest_paths d ulong to ulong
+  if sb_rel_path_safe sb_t_url len sb_t_url
+    ret 1
+  end
+  if sb_rel_path_safe sb_t_trav len sb_t_trav
+    ret 2
+  end
+  if sb_rel_path_safe sb_t_abs len sb_t_abs
+    ret 3
+  end
+  if not sb_rel_path_safe sb_t_okp len sb_t_okp
+    ret 4
+  end
+  if ne hcp7_no_lean_bootstrap_ok 1 1 1 0 1
+    ret 5
+  end
+  if ne hcp7_no_lean_bootstrap_ok 1 1 1 1 0
+    ret 6
+  end
+  if ne hcp7_no_lean_bootstrap_ok 1 0 1 0 0
+    ret 7
+  end
+  ret 0
+end
+
+fn sb_cmd_selftest d ulong to int
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  sg = new uchar 64 0
+  prc = sb_selftest_paths 0
+  if ne prc 0
+    ul_eputs sb_f_self
+    ul_eput_u64 prc
+    ul_eputs ul_nl
+    ret int prc
+  end
+  for i ulong 32
+    put sd i uchar add 41 i
+  end
+  ues_pubkey sd pk
+  ml = len sb_t_good
+  for i ulong ml bound 512
+    put sb_man i get sb_t_good i
+  end
+  if ne sb_verify_manifest ml 0 0
+    ret 8
+  end
+  sb_hash_man ml
+  sb_sign_msha sd sg
+  if not sb_verify_msha pk sg
+    ret 9
+  end
+  v = get sg 12
+  put sg 12 xor v uchar 1
+  if sb_verify_msha pk sg
+    ret 10
+  end
+  put sg 12 v
+  v2 = get sb_msha 3
+  put sb_msha 3 xor v2 uchar 1
+  if sb_verify_msha pk sg
+    ret 11
+  end
+  ul_puts sb_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn sb_load_root_and_man idx_root ulong idx_man ulong to long
+  rp = new uchar 4096 0
+  mp = new uchar 4096 0
+  rl = pl_arg idx_root rp
+  ml = pl_arg idx_man mp
+  if or le rl 0 le ml 0
+    ret -2
+  end
+  for i ulong ulong rl bound 4096
+    put sb_root i get rp i
+  end
+  put sb_st 0 ulong rl
+  mn = sb_read_man part mp 0 ulong ml
+  if le mn 0
+    ret -3
+  end
+  put sb_st 1 ulong mn
+  ret mn
+end
+
+fn sb_cmd_seal argc ulong to int
+  sd = new uchar 32 0
+  sg = new uchar 64 0
+  sp = new uchar 4096 0
+  if lt argc 6
+    ul_eputs sb_use
+    ret 2
+  end
+  sl = pl_arg 5 sp
+  if le sl 0
+    ret 2
+  end
+  mn = sb_load_root_and_man 3 4
+  if lt mn 0
+    ul_eputs sb_e_io
+    ret 3
+  end
+  vrc = sb_verify_manifest ulong mn 1
+  if eq vrc 64
+    ul_eputs sb_e_64
+    ret 64
+  end
+  if ne vrc 0
+    ul_eputs sb_e_61
+    ret 61
+  end
+  if not sb_load_hex_arg 2 sd
+    ul_eputs sb_e_io
+    ret 4
+  end
+  sb_hash_man ulong mn
+  sb_sign_msha sd sg
+  for i ulong 32
+    put sd i 0
+  end
+  if not sb_write_sig part sp 0 ulong sl sg
+    ul_eputs sb_e_io
+    ret 3
+  end
+  ul_puts sb_ok_s1
+  ul_put_u64 get sb_st 6
+  ul_puts sb_k_nd
+  ul_puts sb_k_sha
+  for i ulong 32
+    ul_put_hex_b get sb_msha i
+  end
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn sb_cmd_verify argc ulong to int
+  pk = new uchar 32 0
+  sg = new uchar 64 0
+  sp = new uchar 4096 0
+  if lt argc 6
+    ul_eputs sb_use
+    ret 2
+  end
+  sl = pl_arg 5 sp
+  if le sl 0
+    ret 2
+  end
+  if not sb_load_hex_arg 2 pk
+    ul_eputs sb_e_io
+    ret 4
+  end
+  if not sb_read_sig part sp 0 ulong sl sg
+    ul_eputs sb_e_61
+    ret 61
+  end
+  mn = sb_load_root_and_man 3 4
+  if lt mn 0
+    ul_eputs sb_e_io
+    ret 3
+  end
+  sb_hash_man ulong mn
+  if not sb_verify_msha pk sg
+    ul_eputs sb_e_61
+    ret 61
+  end
+  vrc = sb_verify_manifest ulong mn 1
+  if eq vrc 64
+    ul_eputs sb_e_64
+    ret 64
+  end
+  if ne vrc 0
+    ul_eputs sb_e_61
+    ret 61
+  end
+  ul_puts sb_ok_v1
+  ul_put_u64 get sb_st 6
+  ul_puts sb_k_nd
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs sb_use
+    ret 2
+  end
+  if sb_arg_eq 1 sb_c_self
+    ret sb_cmd_selftest 0
+  end
+  if sb_arg_eq 1 sb_c_seal
+    ret sb_cmd_seal ulong ac
+  end
+  if sb_arg_eq 1 sb_c_ver
+    ret sb_cmd_verify ulong ac
+  end
+  ul_eputs sb_use
+  ret 2
+end

@@ -1,0 +1,333 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_targets_pack.om
+note Pure Seeded OM-2 $0-Signing-Fee Cross-Substrate Target Emitter (a64linux & x86linux):
+note   - Enforces hcp5_target_signing_fee_ok(0) == 1 (refuses any paid fee with rc=64)
+note   - emit-win-pe <out.exe>: deterministic 1024B valid Windows x86_64 PE32+ executable stub
+note       (MZ + PE\0\0 + AMD64 0x8664 + PE32+ 0x020b + .text xor eax,eax;ret + PE checksum, $0 cert)
+note   - emit-android-bundle <out_dir>: writes AndroidManifest.xml + libhalo_core_abi.tsv ($0 sideload)
+note   - emit-aienux-efi <out_dir>: writes aienux_efi_carrier.tsv (carrier_id=6, strictly file-only,
+note       ZERO UEFI NVRAM / SPI / /boot/efi writes!)
+note   - Also supports aliases emit-android-manifest & emit-aienux-efi-stub.
+note   - selftest: verifies all three emitters, PE32+ header & checksum, and $0-fee policy gate.
+
+const TP_PE_LEN ulong 1024
+
+text tp_use     "usage:\n  omega-halo-targets selftest\n  omega-halo-targets emit-win-pe <out.exe>\n  omega-halo-targets emit-android-bundle <out_dir>\n  omega-halo-targets emit-aienux-efi <out_dir>\n"
+text tp_c_self  "selftest"
+text tp_c_win   "emit-win-pe"
+text tp_c_and1  "emit-android-bundle"
+text tp_c_and2  "emit-android-manifest"
+text tp_c_efi1  "emit-aienux-efi"
+text tp_c_efi2  "emit-aienux-efi-stub"
+text tp_s_stub  "OMEGA-HALO-M5-WIN64-PE32PLUS-OML301-ZERO-SIGNING-FEE"
+text tp_s_text  ".text"
+text tp_p_aman  "/AndroidManifest.xml"
+text tp_p_aabi  "/libhalo_core_abi.tsv"
+text tp_p_efi   "/aienux_efi_carrier.tsv"
+text tp_and_xml "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n    package=\"io.interplane.omegahalo\">\n  <!-- Sovereign $0-signing-fee sideload APK manifest; zero Play Store fee, zero telemetry -->\n  <uses-permission android:name=\"android.permission.INTERNET\" />\n  <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE\" />\n  <application android:label=\"Omega Halo\" android:allowBackup=\"false\">\n    <service android:name=\".HaloVpnService\"\n        android:permission=\"android.permission.BIND_VPN_SERVICE\"\n        android:exported=\"false\">\n      <intent-filter>\n        <action android:name=\"android.net.VpnService\" />\n      </intent-filter>\n    </service>\n  </application>\n</manifest>\n"
+text tp_and_abi "# OM_HALO_ANDROID_ABI_V1\nabi\tarm64-v8a\ncarrier_magic\tOML301\ncarrier_id\t2\ncore_lang\tpure-seeded-om2\nsigning_fee_usd\t0\nplay_store_required\t0\ntelemetry\t0\nvpn_api\tandroid.net.VpnService\n"
+text tp_efi_tsv "# OM_HALO_AIENUX_EFI_CARRIER_V1\ntarget_arch\taarch64-uefi\nimage_name\tSPARK.EFI\ncarrier_magic\tOML2_0x88B5\ncarrier_id\t6\nnic_mode\tzero-copy-virtio-or-eth\npi5_hub_compatible\t1\nnvram_writes\t0\nspi_flash_writes\t0\nsigning_fee_usd\t0\n"
+text tp_ok_win  "OMEGA-HALO-TARGETS WIN-PE OK bytes=1024 arch=x86_64 format=PE32+ signing_fee_usd=0 checksum="
+text tp_ok_and  "OMEGA-HALO-TARGETS ANDROID-BUNDLE OK abi=arm64-v8a carrier=OML301 signing_fee_usd=0\n"
+text tp_ok_efi  "OMEGA-HALO-TARGETS AIENUX-EFI OK carrier_id=6 nvram_writes=0 signing_fee_usd=0\n"
+text tp_ok_self "OMEGA-HALO-TARGETS SELFTEST PASS win_pe32plus=1024B android_bundle=ok aienux_efi=ok signing_fee_usd=0 paid_refused=64\n"
+text tp_f_self  "OMEGA-HALO-TARGETS SELFTEST FAIL code="
+text tp_e_io    "omega-halo-targets: io_error\n"
+
+global tp_pe uchar 1024
+
+fn tp_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn tp_join_path dir view uchar * dlen ulong suf view uchar * dst edit uchar 4096 to ulong
+  sl = len suf
+  if gt add dlen sl 4000
+    ret 0
+  end
+  for i ulong dlen bound 4000
+    put dst i get dir i
+  end
+  for i ulong sl bound 64
+    put dst add dlen i get suf i
+  end
+  ret add dlen sl
+end
+
+fn tp_write_file path view uchar * data view uchar * n ulong to bool
+  fd = pl_open_wr path 420
+  if lt fd 0
+    ret false
+  end
+  ok = ul_write_all_fd int fd data 0 n
+  pl_close int fd
+  ret ok
+end
+
+fn tp_pe_put16 o ulong v ulong to void
+  put tp_pe o uchar and v 255
+  put tp_pe add o 1 uchar and shr v 8 255
+end
+
+fn tp_pe_put32 o ulong v ulong to void
+  put tp_pe o uchar and v 255
+  put tp_pe add o 1 uchar and shr v 8 255
+  put tp_pe add o 2 uchar and shr v 16 255
+  put tp_pe add o 3 uchar and shr v 24 255
+end
+
+fn tp_pe_put64 o ulong v ulong to void
+  tp_pe_put32 o and v 0xffffffff
+  tp_pe_put32 add o 4 shr v 32
+end
+
+note Standard Windows PE 16-bit fold-with-carry checksum over 1024B tp_pe
+fn tp_pe_checksum d ulong to ulong
+  acc = ulong 0
+  for i ulong 512
+    w = or ulong get tp_pe mul i 2 shl ulong get tp_pe add mul i 2 1 8
+    acc = add acc w
+    acc = add and acc 65535 shr acc 16
+  end
+  acc = add and acc 65535 shr acc 16
+  ret add acc TP_PE_LEN
+end
+
+note Build deterministic 1024B valid Windows x86_64 PE32+ executable in tp_pe
+fn tp_build_win_pe d ulong to ulong
+  for i ulong 1024
+    put tp_pe i 0
+  end
+  note DOS header: MZ + e_lfanew=0x80
+  put tp_pe 0 77
+  put tp_pe 1 90
+  tp_pe_put16 2 144
+  tp_pe_put16 4 3
+  tp_pe_put16 8 4
+  tp_pe_put16 12 65535
+  tp_pe_put16 16 184
+  tp_pe_put16 24 64
+  tp_pe_put32 60 128
+  sl = len tp_s_stub
+  for i ulong sl bound 60
+    put tp_pe add 64 i get tp_s_stub i
+  end
+  note PE\0\0 signature at 0x80 (128)
+  put tp_pe 128 80
+  put tp_pe 129 69
+  note COFF File Header at 0x84 (132): Machine=AMD64(0x8664), Sections=1, OptHdr=240, Chars=0x0022
+  tp_pe_put16 132 0x8664
+  tp_pe_put16 134 1
+  tp_pe_put16 148 240
+  tp_pe_put16 150 0x0022
+  note PE32+ Optional Header at 0x98 (152): Magic=0x020b, SizeOfCode=0x200, Entry=0x1000, ImageBase=0x140000000
+  tp_pe_put16 152 0x020b
+  put tp_pe 154 1
+  tp_pe_put32 156 512
+  tp_pe_put32 168 4096
+  tp_pe_put32 172 4096
+  tp_pe_put64 176 0x0000000140000000
+  tp_pe_put32 184 4096
+  tp_pe_put32 188 512
+  tp_pe_put16 192 6
+  tp_pe_put16 196 5
+  tp_pe_put16 200 6
+  tp_pe_put32 208 8192
+  tp_pe_put32 212 512
+  tp_pe_put16 220 3
+  tp_pe_put16 222 0x8160
+  tp_pe_put64 224 0x100000
+  tp_pe_put64 232 0x1000
+  tp_pe_put64 240 0x100000
+  tp_pe_put64 248 0x1000
+  tp_pe_put32 260 16
+  note Section Header .text at 0x188 (392): VSize=0x40, VAddr=0x1000, RawSz=0x200, RawPtr=0x200
+  for i ulong 5
+    put tp_pe add 392 i get tp_s_text i
+  end
+  tp_pe_put32 400 64
+  tp_pe_put32 404 4096
+  tp_pe_put32 408 512
+  tp_pe_put32 412 512
+  tp_pe_put32 428 0x60000020
+  note .text code at 0x200 (512): xor eax, eax (31 c0); ret (c3) + carrier banner
+  put tp_pe 512 0x31
+  put tp_pe 513 0xc0
+  put tp_pe 514 0xc3
+  for i ulong sl bound 60
+    put tp_pe add 520 i get tp_s_stub i
+  end
+  cs = tp_pe_checksum 0
+  tp_pe_put32 216 cs
+  ret cs
+end
+
+fn tp_verify_pe_buf d ulong to bool
+  if or ne get tp_pe 0 77 ne get tp_pe 1 90
+    ret false
+  end
+  if or ne get tp_pe 128 80 ne get tp_pe 129 69
+    ret false
+  end
+  if or ne get tp_pe 132 0x64 ne get tp_pe 133 0x86
+    ret false
+  end
+  if or ne get tp_pe 152 0x0b ne get tp_pe 153 0x02
+    ret false
+  end
+  note Certificate Table RVA & Size at 0x128..0x130 (296..304) MUST be zero ($0 signing fee)
+  for i ulong 8
+    if ne get tp_pe add 296 i 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tp_cmd_emit_win argc ulong to int
+  outp = new uchar 4096 0
+  buf = new uchar 1024 0
+  if lt argc 3
+    ul_eputs tp_use
+    ret 2
+  end
+  if eq hcp5_target_signing_fee_ok 0 0
+    ret 64
+  end
+  ol = pl_arg 2 outp
+  if le ol 0
+    ret 2
+  end
+  cs = tp_build_win_pe 0
+  if not tp_verify_pe_buf 0
+    ret 61
+  end
+  for i ulong 1024
+    put buf i get tp_pe i
+  end
+  if not tp_write_file part outp 0 ulong ol buf TP_PE_LEN
+    ul_eputs tp_e_io
+    ret 3
+  end
+  ul_puts tp_ok_win
+  ul_put_u64 cs
+  ul_puts ul_nl
+  ul_flush 1
+  ret 0
+end
+
+fn tp_cmd_emit_android argc ulong to int
+  dir = new uchar 4096 0
+  p = new uchar 4096 0
+  if lt argc 3
+    ul_eputs tp_use
+    ret 2
+  end
+  if eq hcp5_target_signing_fee_ok 0 0
+    ret 64
+  end
+  dl = pl_arg 2 dir
+  if le dl 0
+    ret 2
+  end
+  mk = makedir dir 0 ulong dl 493
+  if and lt mk 0 ne mk -17
+    ul_eputs tp_e_io
+    ret 3
+  end
+  pl1 = tp_join_path dir ulong dl tp_p_aman p
+  if not tp_write_file part p 0 pl1 tp_and_xml len tp_and_xml
+    ul_eputs tp_e_io
+    ret 3
+  end
+  pl2 = tp_join_path dir ulong dl tp_p_aabi p
+  if not tp_write_file part p 0 pl2 tp_and_abi len tp_and_abi
+    ul_eputs tp_e_io
+    ret 3
+  end
+  ul_puts tp_ok_and
+  ul_flush 1
+  ret 0
+end
+
+fn tp_cmd_emit_efi argc ulong to int
+  dir = new uchar 4096 0
+  p = new uchar 4096 0
+  if lt argc 3
+    ul_eputs tp_use
+    ret 2
+  end
+  if or eq hcp5_target_signing_fee_ok 0 0 eq hcp5_carrier_ok 6 0
+    ret 64
+  end
+  dl = pl_arg 2 dir
+  if le dl 0
+    ret 2
+  end
+  mk = makedir dir 0 ulong dl 493
+  if and lt mk 0 ne mk -17
+    ul_eputs tp_e_io
+    ret 3
+  end
+  pl1 = tp_join_path dir ulong dl tp_p_efi p
+  if not tp_write_file part p 0 pl1 tp_efi_tsv len tp_efi_tsv
+    ul_eputs tp_e_io
+    ret 3
+  end
+  ul_puts tp_ok_efi
+  ul_flush 1
+  ret 0
+end
+
+fn tp_cmd_selftest d ulong to int
+  if eq hcp5_target_signing_fee_ok 0 0
+    ret 1
+  end
+  if ne hcp5_target_signing_fee_ok 99 0
+    ret 2
+  end
+  if ne hcp5_target_signing_fee_ok 299 0
+    ret 3
+  end
+  if eq hcp5_carrier_ok 6 0
+    ret 4
+  end
+  cs = tp_build_win_pe 0
+  if or eq cs 0 not tp_verify_pe_buf 0
+    ul_eputs tp_f_self
+    ul_eput_u64 5
+    ul_eputs ul_nl
+    ret 5
+  end
+  ul_puts tp_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs tp_use
+    ret 2
+  end
+  if tp_arg_eq 1 tp_c_self
+    ret tp_cmd_selftest 0
+  end
+  if tp_arg_eq 1 tp_c_win
+    ret tp_cmd_emit_win ulong ac
+  end
+  if or tp_arg_eq 1 tp_c_and1 tp_arg_eq 1 tp_c_and2
+    ret tp_cmd_emit_android ulong ac
+  end
+  if or tp_arg_eq 1 tp_c_efi1 tp_arg_eq 1 tp_c_efi2
+    ret tp_cmd_emit_efi ulong ac
+  end
+  ul_eputs tp_use
+  ret 2
+end

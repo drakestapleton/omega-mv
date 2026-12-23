@@ -1,0 +1,190 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_compute_policy.om
+note Pure Seeded OM-2 platform-neutral Milestone 6 policy core for Omega Halo:
+note   1. OMSW01 compute job kind gate (1=OSC1IR_SCIENCE, 2=OMUM01_BLIND_REPL, 3=OMLOOM01_CERT, 4=OH_INFER_DET)
+note   2. Personal-default privacy & Personal Data Firewall routing gate (is_public=0 -> same_root; is_public=1 -> opt_in && fw_clean)
+note   3. ADR 0047 strict public compute admission gate (OMRC01 T>0 required, cost>=1M ub, worker fraud==0 & stake>=5M ub)
+note   4. Exact Turing-conservation settlement & 1-strike spot-audit slashing (OMIF01 -> OMQT01 slash + full requester refund)
+note   5. Cortex-disconnected blind mechanism replication isolation gate (zero raw weights, zero private cell touch, blind panel)
+note   6. Optimal alternating-direction specialist schedule lower bound L_min = 1 + (S - 1) * ceil(P / C) & shared-trunk layer work W_shared = F + N * K
+note Compiles cleanly via omc (a64linux/x86linux) and lowers to canonical OSC1IR via ng front-ir + ngcheck.
+
+const HCP6_JOB_MIN      ulong 1
+const HCP6_JOB_MAX      ulong 4
+const HCP6_MIN_COST_UB  ulong 1000000
+const HCP6_MIN_STAKE_UB ulong 5000000
+const HCP6_MAX_BAL_UB   ulong 1000000000000
+const HCP6_SCHED_MAX    ulong 65535
+
+const HCP6_SETTLE_REF   ulong 0
+const HCP6_SETTLE_OK    ulong 1
+const HCP6_SETTLE_SLASH ulong 2
+
+note hcp6_esc slots: 0=req_ub 1=wrk_ub 2=wrk_stake 3=cost_ub
+global hcp6_esc ulong 4
+
+note hcp6_out slots: 0=req_out 1=wrk_out 2=stake_out 3=slashed 4=settled
+global hcp6_out ulong 5
+
+note 0. Load escrow balances and job cost into hcp6_esc[0..3]
+fn hcp6_set_balances req_ub ulong wrk_ub ulong wrk_stake ulong cost_ub ulong to void
+  put hcp6_esc 0 req_ub
+  put hcp6_esc 1 wrk_ub
+  put hcp6_esc 2 wrk_stake
+  put hcp6_esc 3 cost_ub
+end
+
+note 1. Write all 5 settlement output slots of hcp6_out[0..4] atomically
+fn hcp6_write_out req_out ulong wrk_out ulong stake_out ulong slashed ulong settled ulong to void
+  put hcp6_out 0 req_out
+  put hcp6_out 1 wrk_out
+  put hcp6_out 2 stake_out
+  put hcp6_out 3 slashed
+  put hcp6_out 4 settled
+end
+
+note 2. OMSW01 job kind gate: returns 1 iff 1 <= job_kind <= 4
+fn hcp6_job_kind_ok job_kind ulong to ulong
+  if lt job_kind HCP6_JOB_MIN
+    ret ulong 0
+  end
+  if gt job_kind HCP6_JOB_MAX
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 3. Personal-default privacy routing gate:
+note    Personal (is_public==0): admits iff same_root==1;
+note    Public (is_public==1): admits iff opt_in==1 && fw_clean==1; else 0.
+fn hcp6_privacy_route_admit is_public ulong opt_in ulong fw_clean ulong same_root ulong to ulong
+  if eq is_public ulong 0
+    if eq same_root ulong 1
+      ret ulong 1
+    end
+    ret ulong 0
+  end
+  if eq is_public ulong 1
+    if and eq opt_in ulong 1 eq fw_clean ulong 1
+      ret ulong 1
+    end
+    ret ulong 0
+  end
+  ret ulong 0
+end
+
+note 4. ADR 0047 public compute admission gate:
+note    Returns 1 iff has_omrc_turing==1 && req_ub>=cost_ub && cost_ub>=1000000 && req_ub<=HCP6_MAX_BAL_UB && wrk_fraud==0 && wrk_stake_ub>=5000000
+fn hcp6_adr47_compute_admit has_omrc_turing ulong req_ub ulong cost_ub ulong wrk_fraud ulong wrk_stake_ub ulong to ulong
+  if ne has_omrc_turing ulong 1
+    ret ulong 0
+  end
+  if lt cost_ub HCP6_MIN_COST_UB
+    ret ulong 0
+  end
+  if lt req_ub cost_ub
+    ret ulong 0
+  end
+  if gt req_ub HCP6_MAX_BAL_UB
+    ret ulong 0
+  end
+  if ne wrk_fraud ulong 0
+    ret ulong 0
+  end
+  if lt wrk_stake_ub HCP6_MIN_STAKE_UB
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 5. Turing-conserving settlement & 1-strike spot-audit slashing:
+note    Reads hcp6_esc[0..3], writes hcp6_out[0..4].
+note    Returns: 0=REFUSED (balances preserved), 1=SETTLED (exact conservation), 2=SLASHED (stake=0, requester refunded).
+fn hcp6_settle_spot_audit admit_ok ulong rcpt_sig_ok ulong spot_match ulong to ulong
+  req_ub = get hcp6_esc 0
+  wrk_ub = get hcp6_esc 1
+  wrk_stake = get hcp6_esc 2
+  cost_ub = get hcp6_esc 3
+  if or ne admit_ok ulong 1 ne rcpt_sig_ok ulong 1
+    hcp6_write_out req_ub wrk_ub wrk_stake ulong 0 ulong 0
+    ret HCP6_SETTLE_REF
+  end
+  if eq spot_match ulong 1
+    if or lt req_ub cost_ub gt wrk_ub HCP6_MAX_BAL_UB
+      hcp6_write_out req_ub wrk_ub wrk_stake ulong 0 ulong 0
+      ret HCP6_SETTLE_REF
+    end
+    rem_ub = sub HCP6_MAX_BAL_UB wrk_ub
+    if gt cost_ub rem_ub
+      hcp6_write_out req_ub wrk_ub wrk_stake ulong 0 ulong 0
+      ret HCP6_SETTLE_REF
+    end
+    hcp6_write_out sub req_ub cost_ub add wrk_ub cost_ub wrk_stake ulong 0 ulong 1
+    ret HCP6_SETTLE_OK
+  end
+  if eq spot_match ulong 0
+    hcp6_write_out req_ub wrk_ub ulong 0 ulong 1 ulong 0
+    ret HCP6_SETTLE_SLASH
+  end
+  hcp6_write_out req_ub wrk_ub wrk_stake ulong 0 ulong 0
+  ret HCP6_SETTLE_REF
+end
+
+note 6. Cortex-disconnected blind mechanism replication isolation gate:
+note    Returns 1 iff uses_raw_weights==0 && touches_private_cell==0 && blind_panel_ok==1
+fn hcp6_cortex_isolation_ok uses_raw_weights ulong touches_private_cell ulong blind_panel_ok ulong to ulong
+  if ne uses_raw_weights ulong 0
+    ret ulong 0
+  end
+  if ne touches_private_cell ulong 0
+    ret ulong 0
+  end
+  if ne blind_panel_ok ulong 1
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+note 7. Optimal alternating-direction specialist schedule lower bound:
+note    L_min = 1 + (S - 1) * ceil(P / C) for 1 <= S, P, C <= 65535; returns 0 on invalid/out-of-range inputs.
+fn hcp6_min_specialist_loads s ulong p ulong c ulong to ulong
+  if or eq s ulong 0 gt s HCP6_SCHED_MAX
+    ret ulong 0
+  end
+  if or eq p ulong 0 gt p HCP6_SCHED_MAX
+    ret ulong 0
+  end
+  if or eq c ulong 0 gt c HCP6_SCHED_MAX
+    ret ulong 0
+  end
+  groups = div sub add p c ulong 1 c
+  ret add ulong 1 mul sub s ulong 1 groups
+end
+
+note 8. Shared-foundation trunk layer work:
+note    W_shared = F_shared + N * K_spec for 1 <= N <= 65535 and F_shared, K_spec <= 65535; returns 0 otherwise.
+fn hcp6_shared_trunk_layers n ulong f_shared ulong k_spec ulong to ulong
+  if or eq n ulong 0 gt n HCP6_SCHED_MAX
+    ret ulong 0
+  end
+  if gt f_shared HCP6_SCHED_MAX
+    ret ulong 0
+  end
+  if gt k_spec HCP6_SCHED_MAX
+    ret ulong 0
+  end
+  ret add f_shared mul n k_spec
+end
+
+note 9. Exact optimal specialist schedule budget verifier:
+note    Returns 1 iff lmin > 0 && claimed_loads == lmin (refuses impossible < lmin and wasteful > lmin billing).
+fn hcp6_schedule_budget_ok claimed_loads ulong s ulong p ulong c ulong to ulong
+  lmin = hcp6_min_specialist_loads s p c
+  if eq lmin ulong 0
+    ret ulong 0
+  end
+  if ne claimed_loads lmin
+    ret ulong 0
+  end
+  ret ulong 1
+end

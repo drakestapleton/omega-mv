@@ -1,0 +1,1269 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_p2p_carrier.om
+note Pure Seeded OM-2 Mutual-OMPR01 Direct P2P UDP Hole-Punch Carrier (OMP2P1) +
+note Automatic K-of-N Fallback + L2 Raw Ethernet EtherType 0x88B5 Codec:
+note   - OMP2P1 wire layout (192B) + attached 192B OMPR01 cert = 384B UDP datagram:
+note       [0..6)    "OMP2P1"
+note       [6..8)    hash_alg_u16 = 1 (SHA-256)
+note       [8..10)   crypto_suite_u16 = 1 (Ed25519)
+note       [10..12)  carrier_id_u16 = 4 (checked via hcp5_carrier_ok)
+note       [12..14)  role_u16 (1=PING, 2=PONG, 3=REFUSE_FOREIGN)
+note       [14..16)  rsv_u16 = 0
+note       [16..32)  nonce[16]
+note       [32..64)  droid_pub[32]
+note       [64..96)  root_pub[32]
+note       [96..104) epoch_u64
+note       [104..112) rtt_us_u64
+note       [112..116) reply_ip_u32_le (authenticated reply target inside rsv2)
+note       [116..118) reply_port_u16_le
+note       [118..128) rsv2_pad[10] = 0
+note       [128..192) Ed25519 sig over "OMP2P1-PUNCH-V1" || 0x00 || pkt[0..128)
+note       [192..384) sender 192B OMPR01 Personal Realm Certificate
+note   - L2 Raw Ethernet EtherType 0x88B5 frame codec (carrier_id=5):
+note       [dst_mac(6) | src_mac(6) | 0x88 0xB5 | "OML2"(4) | cid=5(2) |
+note        pay_len(2) | seq_u64(8) | payload | sha256_tag16(16)]
+note   - Governed by src/halo_carrier_policy.om (hcp5_carrier_ok, hcp5_p2p_select).
+note   - Subcommands: selftest | listen | race
+note Single-source across a64linux, x86linux, and a64macos (ng).
+
+const P2_PKT_LEN     ulong 192
+const P2_OMPR_LEN    ulong 192
+const P2_DGRAM_LEN   ulong 384
+const P2_L2_HDR      ulong 30
+const P2_L2_TAG      ulong 16
+const P2_L2_MIN      ulong 46
+const P2_L2_MAX_PAY  ulong 464
+
+const P2_ROLE_PING   ulong 1
+const P2_ROLE_PONG   ulong 2
+const P2_ROLE_REFUSE ulong 3
+
+note Packed offsets in p2_k (512B)
+const P2_O_ROOT      ulong 0
+const P2_O_SEED      ulong 32
+const P2_O_MYPK      ulong 64
+const P2_O_NONCE     ulong 96
+const P2_O_MYCERT    ulong 128
+const P2_O_TMP1      ulong 320
+const P2_O_TMP2      ulong 352
+const P2_O_TMP3      ulong 384
+
+note Packed offsets in p2_io (2048B)
+const P2_IO_TX       ulong 0
+const P2_IO_RX       ulong 512
+const P2_IO_L2       ulong 1024
+const P2_IO_OUT      ulong 1536
+
+note Indices in p2_u (16 ulongs)
+const P2_U_IP        ulong 0
+const P2_U_PORT      ulong 1
+const P2_U_RELAY_MS  ulong 2
+const P2_U_TMO_MS    ulong 3
+const P2_U_ONCE      ulong 4
+const P2_U_HAS_ADDR  ulong 5
+const P2_U_HAS_ROOT  ulong 6
+const P2_U_HAS_KEY   ulong 7
+const P2_U_HAS_CERT  ulong 8
+const P2_U_REP_IP    ulong 9
+const P2_U_REP_PORT  ulong 10
+const P2_U_RX_ROLE   ulong 11
+const P2_U_T0        ulong 12
+
+text p2_use     "usage:\n  omega-halo-p2p selftest\n  omega-halo-p2p listen <bind_ip:port> --root <owner.pub> --key <droid.key> --cert <droid.ompr> [--once]\n  omega-halo-p2p race --direct <peer_ip:port> --relay-rtt-ms <N> --root <owner.pub> --key <client.key> --cert <client.ompr> [--timeout-ms 400]\n"
+text p2_c_self  "selftest"
+text p2_c_list  "listen"
+text p2_c_race  "race"
+text p2_f_dir   "--direct"
+text p2_f_rrtt  "--relay-rtt-ms"
+text p2_f_root  "--root"
+text p2_f_key   "--key"
+text p2_f_cert  "--cert"
+text p2_f_tmo   "--timeout-ms"
+text p2_f_once  "--once"
+text p2_m_p2p   "OMP2P1"
+text p2_m_ompr  "OMPR01"
+text p2_m_l2    "OML2"
+text p2_d_p2p   "OMP2P1-PUNCH-V1"
+text p2_d_ompr  "OMPR01-REALM-V1"
+text p2_d_l2    "OML2-88B5-V1"
+text p2_ok_self "OMEGA-HALO-P2P SELFTEST PASS omp2p1=192B same_root=direct foreign_root=61 fallback=k_of_n l2_88b5=ok_61\n"
+text p2_f_self  "OMEGA-HALO-P2P SELFTEST FAIL code="
+text p2_ok_lst  "OMP2P1 LISTEN port="
+text p2_ok_pong "OMP2P1 PONG SENT peer="
+text p2_ref_srv "OMP2P1 REFUSED foreign_root rc=61\n"
+text p2_ref_cli "OMP2P1 REFUSED foreign_root_or_bad_cert rc=61\n"
+text p2_rm_dir  "ROUTE_MODE=DIRECT_P2P direct_rtt_us="
+text p2_rm_fb   "ROUTE_MODE=K_OF_N_FALLBACK direct_rtt_us="
+text p2_k_rel   " relay_rtt_ms="
+text p2_k_peer  " peer="
+text p2_k_drd   " droid="
+text p2_e_io    "omega-halo-p2p: io_or_config_error\n"
+
+global p2_k  uchar 512
+global p2_io uchar 2048
+global p2_u  ulong 16
+
+fn p2_reset_cfg d ulong to void
+  for i ulong 16
+    put p2_u i d
+  end
+  put p2_u P2_U_RELAY_MS 50
+  put p2_u P2_U_TMO_MS 400
+end
+
+fn p2_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn p2_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn p2_load_hex_arg idx ulong k_off ulong to bool
+  b = new uchar 512 0
+  dst = new uchar 32 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  if not ul_load_hex32 b ulong n dst
+    ret false
+  end
+  for i ulong 32
+    put p2_k add k_off i get dst i
+    put dst i 0
+  end
+  ret true
+end
+
+fn p2_read_cert_arg idx ulong to bool
+  p = new uchar 4096 0
+  buf = new uchar 192 0
+  ex = new uchar 1 0
+  n = pl_arg idx p
+  if le n 0
+    ret false
+  end
+  fd = pl_open_rd part p 0 ulong n
+  if lt fd 0
+    ret false
+  end
+  got = ulong 0
+  while lt got P2_OMPR_LEN bound 32
+    r = pl_read int fd buf got sub P2_OMPR_LEN got
+    if eq r -4
+      continue
+    end
+    if le r 0
+      pl_close int fd
+      ret false
+    end
+    got = add got ulong r
+  end
+  tr = pl_read int fd ex 0 1
+  pl_close int fd
+  if ne got P2_OMPR_LEN
+    ret false
+  end
+  if gt tr 0
+    ret false
+  end
+  for i ulong 192
+    put p2_k add P2_O_MYCERT i get buf i
+  end
+  ret true
+end
+
+fn p2_parse_addr_arg idx ulong allow_any bool to bool
+  b = new uchar 256 0
+  ip = new ulong 1 0
+  pt = new ulong 1 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  rc = ul_parse_server_addr b ulong n ip pt allow_any
+  if eq rc OMTN_OK
+    put p2_u P2_U_IP get ip 0
+    put p2_u P2_U_PORT get pt 0
+    ret true
+  end
+  if allow_any
+    if eq rc OMTN_ERR_WILDCARD_BIND
+      if eq get ip 0 0
+        put p2_u P2_U_IP 0
+        put p2_u P2_U_PORT get pt 0
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn p2_eq_k_io k_off ulong io_off ulong n ulong to bool
+  df = ulong 0
+  for i ulong n bound 64
+    df = or df ulong xor get p2_k add k_off i get p2_io add io_off i
+  end
+  ret eq df 0
+end
+
+fn p2_eq_io_io a_off ulong b_off ulong n ulong to bool
+  df = ulong 0
+  for i ulong n bound 256
+    df = or df ulong xor get p2_io add a_off i get p2_io add b_off i
+  end
+  ret eq df 0
+end
+
+fn p2_put_hex8_io io_off ulong to void
+  b = new uchar 4 0
+  for i ulong 4
+    put b i get p2_io add io_off i
+  end
+  ul_put_hex b 0 4
+end
+
+fn p2_put_hex8_k k_off ulong to void
+  b = new uchar 4 0
+  for i ulong 4
+    put b i get p2_k add k_off i
+  end
+  ul_put_hex b 0 4
+end
+
+fn p2_print_fallback direct_us ulong relay_ms ulong to void
+  ul_puts p2_rm_fb
+  ul_put_u64 direct_us
+  ul_puts p2_k_rel
+  ul_put_u64 relay_ms
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn p2_print_direct direct_us ulong relay_ms ulong peer_iooff ulong to void
+  ul_puts p2_rm_dir
+  ul_put_u64 direct_us
+  ul_puts p2_k_rel
+  ul_put_u64 relay_ms
+  ul_puts p2_k_peer
+  p2_put_hex8_io peer_iooff
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn p2_check_ompr_hdr io_off ulong root_koff ulong exp_droid_io ulong to ulong
+  for i ulong 6
+    if ne get p2_io add io_off i get p2_m_ompr i
+      ret 61
+    end
+  end
+  if ne get p2_io add io_off 6 1
+    ret 61
+  end
+  if ne get p2_io add io_off 7 0
+    ret 61
+  end
+  for i ulong 24
+    if ne get p2_io add add io_off 104 i 0
+      ret 61
+    end
+  end
+  if not p2_eq_io_io add io_off 8 exp_droid_io 32
+    ret 61
+  end
+  if not p2_eq_k_io root_koff add io_off 40 32
+    ret 61
+  end
+  ret 0
+end
+
+note Verify 192B OMPR01 cert at p2_io[io_off..+192) against root at p2_k[root_koff..+32)
+note and expected droid_pub at p2_io[exp_droid_io..+32). Returns 0 if valid, 61 otherwise.
+fn p2_verify_ompr_at io_off ulong root_koff ulong exp_droid_io ulong to ulong
+  rpk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  if ne p2_check_ompr_hdr io_off root_koff exp_droid_io 0
+    ret 61
+  end
+  for i ulong 32
+    put rpk i get p2_k add root_koff i
+  end
+  dl = len p2_d_ompr
+  for i ulong dl bound 32
+    put msg i get p2_d_ompr i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 128
+    put msg add b0 i get p2_io add io_off i
+  end
+  for i ulong 64
+    put sg i get p2_io add add io_off 128 i
+  end
+  if eq edverify rpk msg add b0 128 sg 0 1
+    ret 0
+  end
+  ret 61
+end
+
+note Derive my_pk from my_seed and verify my_cert against my_root; returns 0 or 61
+fn p2_finalize_identity d ulong to int
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for i ulong 32
+    put sd i get p2_k add P2_O_SEED i
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put sd i 0
+    put p2_k add P2_O_MYPK i get pk i
+    put p2_io add P2_IO_RX i get pk i
+  end
+  for i ulong 192
+    put p2_io add add P2_IO_RX 192 i get p2_k add P2_O_MYCERT i
+  end
+  if ne p2_verify_ompr_at add P2_IO_RX 192 P2_O_ROOT P2_IO_RX 0
+    ret 61
+  end
+  if ne d 0
+    ret 0
+  end
+  ret 0
+end
+
+fn p2_fill_tx_hdr role ulong rep_ip ulong rep_port ulong rtt_us ulong to void
+  hdr = new uchar 128 0
+  for i ulong 6
+    put hdr i get p2_m_p2p i
+  end
+  ul_put_u16 hdr 6 1
+  ul_put_u16 hdr 8 1
+  ul_put_u16 hdr 10 4
+  ul_put_u16 hdr 12 role
+  ul_put_u16 hdr 14 0
+  for i ulong 16
+    put hdr add 16 i get p2_k add P2_O_NONCE i
+  end
+  for i ulong 32
+    put hdr add 32 i get p2_k add P2_O_MYPK i
+    put hdr add 64 i get p2_k add P2_O_ROOT i
+  end
+  ul_put_u64le hdr 96 pl_now_sec
+  ul_put_u64le hdr 104 rtt_us
+  ul_put_u32 hdr 112 rep_ip
+  ul_put_u16 hdr 116 rep_port
+  for i ulong 128
+    put p2_io add P2_IO_TX i get hdr i
+  end
+end
+
+fn p2_sign_tx_dgram d ulong to void
+  sd = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  dl = len p2_d_p2p
+  for i ulong dl bound 32
+    put msg i get p2_d_p2p i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 128
+    put msg add b0 i get p2_io add P2_IO_TX i
+  end
+  for i ulong 32
+    put sd i get p2_k add P2_O_SEED i
+  end
+  ues_sign sd msg add b0 128 sg
+  for i ulong 32
+    put sd i 0
+  end
+  for i ulong 64
+    put p2_io add add P2_IO_TX 128 i get sg i
+  end
+  for i ulong 192
+    put p2_io add add P2_IO_TX 192 i get p2_k add P2_O_MYCERT i
+  end
+  if ne d 0
+    ret
+  end
+end
+
+note Build signed 384B OMP2P1 || OMPR01 datagram into p2_io[P2_IO_TX..+384)
+fn p2_build_dgram role ulong rep_ip ulong rep_port ulong rtt_us ulong to void
+  p2_fill_tx_hdr role rep_ip rep_port rtt_us
+  p2_sign_tx_dgram 0
+end
+
+note Verify OMP2P1 header structure & agile fields at p2_io[io_off..+128); returns 0, 64, or 61
+fn p2_check_omp2p1_hdr io_off ulong to ulong
+  hdr = new uchar 128 0
+  for i ulong 128
+    put hdr i get p2_io add io_off i
+  end
+  for i ulong 6
+    if ne get hdr i get p2_m_p2p i
+      ret 61
+    end
+  end
+  ha = ul_get_u16 hdr 6
+  if ne ha 1
+    ret 64
+  end
+  cs = ul_get_u16 hdr 8
+  if ne cs 1
+    ret 64
+  end
+  cid = ul_get_u16 hdr 10
+  if eq hcp5_carrier_ok cid 0
+    ret 64
+  end
+  if ne cid 4
+    if ne cid 5
+      ret 64
+    end
+  end
+  role = ul_get_u16 hdr 12
+  if lt role 1
+    ret 61
+  end
+  if gt role 3
+    ret 61
+  end
+  if ne ul_get_u16 hdr 14 0
+    ret 61
+  end
+  for i ulong 10
+    if ne get hdr add 118 i 0
+      ret 61
+    end
+  end
+  put p2_u P2_U_RX_ROLE role
+  put p2_u P2_U_REP_IP ul_get_u32 hdr 112
+  put p2_u P2_U_REP_PORT ul_get_u16 hdr 116
+  ret 0
+end
+
+note Verify OMP2P1 Ed25519 signature at p2_io[io_off..+192); returns 0 or 61
+fn p2_check_omp2p1_sig io_off ulong to ulong
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32
+    put pk i get p2_io add add io_off 32 i
+  end
+  dl = len p2_d_p2p
+  for i ulong dl bound 32
+    put msg i get p2_d_p2p i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 128
+    put msg add b0 i get p2_io add io_off i
+  end
+  for i ulong 64
+    put sg i get p2_io add add io_off 128 i
+  end
+  if eq edverify pk msg add b0 128 sg 0 1
+    ret 0
+  end
+  ret 61
+end
+
+note Evaluate 384B OMP2P1 || OMPR01 datagram at p2_io[io_off..+384) against p2_k[P2_O_ROOT..+32).
+note Sets out_sc[0] = same_root, out_sc[1] = cert_ok. Returns 0 if envelope valid, 64 bad agile, 61 bad sig/nonce.
+fn p2_eval_peer_trust io_off ulong check_nonce bool want_role ulong out_sc edit ulong 2 to ulong
+  put out_sc 0 0
+  put out_sc 1 0
+  rc = p2_check_omp2p1_hdr io_off
+  if ne rc 0
+    ret rc
+  end
+  rc = p2_check_omp2p1_sig io_off
+  if ne rc 0
+    ret rc
+  end
+  if check_nonce
+    if not p2_eq_k_io P2_O_NONCE add io_off 16 16
+      ret 61
+    end
+  end
+  same_r = ulong 0
+  if eq get p2_u P2_U_RX_ROLE want_role
+    if p2_eq_k_io P2_O_ROOT add io_off 64 32
+      if p2_eq_k_io P2_O_ROOT add io_off 232 32
+        same_r = ulong 1
+      end
+    end
+  end
+  put out_sc 0 same_r
+  if eq same_r 1
+    if eq p2_verify_ompr_at add io_off 192 P2_O_ROOT add io_off 32 0
+      put out_sc 1 1
+    end
+  end
+  ret 0
+end
+
+note Send 384B p2_io[P2_IO_TX..+384) via symmetric UDP from bound (bind_ip, bind_port) to ip:port
+fn p2_udp_send_tx ip ulong port ulong to long
+  buf = new uchar 384 0
+  for i ulong 384
+    put buf i get p2_io add P2_IO_TX i
+  end
+  fd = pl_udp_connect_from get p2_u P2_U_IP get p2_u P2_U_PORT ip port
+  if lt fd 0
+    ret fd
+  end
+  sn = pl_udp_send int fd buf 0 384
+  pl_close int fd
+  ret sn
+end
+
+note Send 384B p2_io[P2_IO_TX..+384) directly over an already-connected UDP fd
+fn p2_udp_send_tx_fd fd int to long
+  buf = new uchar 384 0
+  for i ulong 384
+    put buf i get p2_io add P2_IO_TX i
+  end
+  ret pl_udp_send fd buf 0 384
+end
+
+note Receive up to 512B UDP datagram into p2_io[P2_IO_RX..+512)
+fn p2_udp_recv_rx fd int tmo_ms long to long
+  buf = new uchar 512 0
+  r = pl_udp_recv fd buf 0 512 tmo_ms
+  if gt r 0
+    ru = ulong r
+    if gt ru 512
+      ru = ulong 512
+    end
+    for i ulong ru bound 512
+      put p2_io add P2_IO_RX i get buf i
+    end
+  end
+  ret r
+end
+
+note Compute 16B truncated SHA-256 tag over "OML2-88B5-V1" || p2_io[P2_IO_L2..+pre_len)
+fn p2_l2_tag pre_len ulong out_tag edit uchar 16 to void
+  dl = len p2_d_l2
+  for i ulong dl bound 32
+    put sh_dat i get p2_d_l2 i
+  end
+  for i ulong pre_len bound 512
+    put sh_dat add dl i get p2_io add P2_IO_L2 i
+  end
+  sh_all add dl pre_len
+  for i ulong 16
+    put out_tag i get sh_dig i
+  end
+end
+
+note Pack L2 Raw Ethernet EtherType 0x88B5 frame into p2_io[P2_IO_L2..), payload from p2_io[pay_io..+pay_len)
+fn p2_l2_pack dst_mac view uchar 6 src_mac view uchar 6 seq ulong pay_io ulong pay_len ulong to ulong
+  hdr = new uchar 30 0
+  tag = new uchar 16 0
+  if eq hcp5_carrier_ok 5 0
+    ret 0
+  end
+  if gt pay_len P2_L2_MAX_PAY
+    ret 0
+  end
+  for i ulong 6
+    put hdr i get dst_mac i
+    put hdr add 6 i get src_mac i
+  end
+  put hdr 12 0x88
+  put hdr 13 0xb5
+  for i ulong 4
+    put hdr add 14 i get p2_m_l2 i
+  end
+  ul_put_u16 hdr 18 5
+  ul_put_u16 hdr 20 pay_len
+  ul_put_u64le hdr 22 seq
+  for i ulong 30
+    put p2_io add P2_IO_L2 i get hdr i
+  end
+  for i ulong pay_len bound 464
+    put p2_io add add P2_IO_L2 30 i get p2_io add pay_io i
+  end
+  pre = add 30 pay_len
+  p2_l2_tag pre tag
+  for i ulong 16
+    put p2_io add P2_IO_L2 add pre i get tag i
+  end
+  ret add pre 16
+end
+
+note Unpack & verify L2 0x88B5 frame in p2_io[P2_IO_L2..+flen) into p2_io[P2_IO_OUT..).
+note Returns 0 valid, 64 wrong EtherType or bad carrier_id, 61 bad magic/len/tag tamper.
+fn p2_l2_unpack flen ulong out_plen edit ulong 1 out_seq edit ulong 1 to ulong
+  hdr = new uchar 30 0
+  tag = new uchar 16 0
+  if lt flen P2_L2_MIN
+    ret 61
+  end
+  if gt flen 512
+    ret 61
+  end
+  for i ulong 30
+    put hdr i get p2_io add P2_IO_L2 i
+  end
+  if ne get hdr 12 0x88
+    ret 64
+  end
+  if ne get hdr 13 0xb5
+    ret 64
+  end
+  for i ulong 4
+    if ne get hdr add 14 i get p2_m_l2 i
+      ret 61
+    end
+  end
+  cid = ul_get_u16 hdr 18
+  if eq hcp5_carrier_ok cid 0
+    ret 64
+  end
+  if ne cid 5
+    ret 64
+  end
+  plen = ul_get_u16 hdr 20
+  if gt plen P2_L2_MAX_PAY
+    ret 61
+  end
+  if ne add 46 plen flen
+    ret 61
+  end
+  pre = add 30 plen
+  p2_l2_tag pre tag
+  df = ulong 0
+  for i ulong 16
+    df = or df ulong xor get tag i get p2_io add P2_IO_L2 add pre i
+  end
+  if ne df 0
+    ret 61
+  end
+  for i ulong plen bound 464
+    put p2_io add P2_IO_OUT i get p2_io add add P2_IO_L2 30 i
+  end
+  put out_plen 0 plen
+  put out_seq 0 ul_get_u64le hdr 22
+  ret 0
+end
+
+note Fill unsigned 128B OMPR01 body in p2_io[dst_io..+192) for selftest
+fn p2_self_fill_ompr root_koff ulong droid_koff ulong dst_io ulong to void
+  sd = new uchar 32 0
+  rpk = new uchar 32 0
+  for i ulong 32
+    put sd i get p2_k add root_koff i
+  end
+  ues_pubkey sd rpk
+  for i ulong 192
+    put p2_io add dst_io i 0
+  end
+  for i ulong 6
+    put p2_io add dst_io i get p2_m_ompr i
+  end
+  put p2_io add dst_io 6 1
+  for i ulong 32
+    put p2_io add add dst_io 8 i get p2_k add droid_koff i
+    put p2_io add add dst_io 40 i get rpk i
+  end
+end
+
+note Mint 192B OMPR01 cert in memory for selftest: root seed at root_koff, droid pub at droid_koff -> dst_io
+fn p2_self_mint_ompr root_koff ulong droid_koff ulong dst_io ulong to void
+  sd = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  p2_self_fill_ompr root_koff droid_koff dst_io
+  for i ulong 32
+    put sd i get p2_k add root_koff i
+  end
+  dl = len p2_d_ompr
+  for i ulong dl bound 32
+    put msg i get p2_d_ompr i
+  end
+  put msg dl 0
+  b0 = add dl 1
+  for i ulong 128
+    put msg add b0 i get p2_io add dst_io i
+  end
+  ues_sign sd msg add b0 128 sg
+  for i ulong 64
+    put p2_io add add dst_io 128 i get sg i
+  end
+end
+
+fn p2_self_policy d ulong to ulong
+  if ne hcp5_carrier_ok 4 1
+    ret 1
+  end
+  if ne hcp5_carrier_ok 5 1
+    ret 1
+  end
+  if ne hcp5_carrier_ok 0 0
+    ret 2
+  end
+  if ne hcp5_carrier_ok 7 0
+    ret 2
+  end
+  if ne hcp5_p2p_select 1 1 1 2 50 HCP5_P2P_DIRECT
+    ret 3
+  end
+  if ne hcp5_p2p_select 1 1 0 0 50 HCP5_P2P_FALLBACK
+    ret 4
+  end
+  if ne hcp5_p2p_select 1 1 1 80 50 HCP5_P2P_FALLBACK
+    ret 5
+  end
+  if ne hcp5_p2p_select 0 1 1 1 50 HCP5_P2P_REFUSE
+    ret 6
+  end
+  if ne hcp5_p2p_select 1 0 1 1 50 HCP5_P2P_REFUSE
+    ret 7
+  end
+  if ne d 0
+    ret 0
+  end
+  ret 0
+end
+
+fn p2_self_setup_keys d ulong to void
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for i ulong 32
+    put sd i uchar add 11 i
+    put p2_k add P2_O_TMP1 i get sd i
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put p2_k add P2_O_ROOT i get pk i
+  end
+  for i ulong 32
+    put sd i uchar add 41 i
+    put p2_k add P2_O_SEED i get sd i
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put p2_k add P2_O_MYPK i get pk i
+  end
+  p2_self_mint_ompr P2_O_TMP1 P2_O_MYPK P2_IO_RX
+  for i ulong 192
+    put p2_k add P2_O_MYCERT i get p2_io add P2_IO_RX i
+  end
+  for i ulong 16
+    put p2_k add P2_O_NONCE i uchar add 77 i
+  end
+  if ne d 0
+    ret
+  end
+end
+
+fn p2_self_omp2p1_pos d ulong to ulong
+  sc = new ulong 2 0
+  p2_self_setup_keys d
+  p2_build_dgram P2_ROLE_PING 2130706433 19985 0
+  if ne p2_eval_peer_trust P2_IO_TX true P2_ROLE_PING sc 0
+    ret 10
+  end
+  if ne hcp5_p2p_select get sc 0 get sc 1 1 2 50 HCP5_P2P_DIRECT
+    ret 11
+  end
+  if ne get p2_u P2_U_REP_IP 2130706433
+    ret 12
+  end
+  if ne get p2_u P2_U_REP_PORT 19985
+    ret 12
+  end
+  if ne hcp5_p2p_select get sc 0 get sc 1 1 90 50 HCP5_P2P_FALLBACK
+    ret 13
+  end
+  put p2_io add P2_IO_TX 116 xor get p2_io add P2_IO_TX 116 uchar 1
+  if ne p2_eval_peer_trust P2_IO_TX true P2_ROLE_PING sc 61
+    ret 14
+  end
+  put p2_io add P2_IO_TX 116 xor get p2_io add P2_IO_TX 116 uchar 1
+  put p2_io add P2_IO_TX 200 xor get p2_io add P2_IO_TX 200 uchar 1
+  if ne p2_eval_peer_trust P2_IO_TX true P2_ROLE_PING sc 0
+    ret 15
+  end
+  if ne hcp5_p2p_select get sc 0 get sc 1 1 1 50 HCP5_P2P_REFUSE
+    ret 16
+  end
+  put p2_io add P2_IO_TX 200 xor get p2_io add P2_IO_TX 200 uchar 1
+  put p2_io add P2_IO_TX 10 99
+  if ne p2_eval_peer_trust P2_IO_TX true P2_ROLE_PING sc 64
+    ret 17
+  end
+  put p2_io add P2_IO_TX 10 4
+  ret 0
+end
+
+fn p2_self_omp2p1_foreign d ulong to ulong
+  sc = new ulong 2 0
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for i ulong 32
+    put sd i uchar add 91 i
+    put p2_k add P2_O_TMP2 i get sd i
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put p2_k add P2_O_TMP3 i get pk i
+    put sd i uchar add 131 i
+    put p2_k add P2_O_SEED i get sd i
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put p2_k add P2_O_MYPK i get pk i
+    put p2_k add P2_O_ROOT i get p2_k add P2_O_TMP3 i
+  end
+  p2_self_mint_ompr P2_O_TMP2 P2_O_MYPK P2_IO_RX
+  for i ulong 192
+    put p2_k add P2_O_MYCERT i get p2_io add P2_IO_RX i
+  end
+  p2_build_dgram P2_ROLE_PING 2130706433 19985 0
+  for i ulong 32
+    put sd i get p2_k add P2_O_TMP1 i
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put p2_k add P2_O_ROOT i get pk i
+  end
+  if ne p2_eval_peer_trust P2_IO_TX true P2_ROLE_PING sc 0
+    ret 18
+  end
+  if ne hcp5_p2p_select get sc 0 get sc 1 1 1 50 HCP5_P2P_REFUSE
+    ret 19
+  end
+  if ne d 0
+    ret 0
+  end
+  ret 0
+end
+
+fn p2_self_l2 d ulong to ulong
+  dmac = new uchar 6 0
+  smac = new uchar 6 0
+  pl = new ulong 1 0
+  sq = new ulong 1 0
+  for i ulong 6
+    put dmac i uchar add 0x02 i
+    put smac i uchar add 0x22 i
+  end
+  flen = p2_l2_pack dmac smac 42 P2_IO_TX P2_PKT_LEN
+  if ne flen add 46 P2_PKT_LEN
+    ret 20
+  end
+  if ne p2_l2_unpack flen pl sq 0
+    ret 21
+  end
+  if ne get pl 0 P2_PKT_LEN
+    ret 22
+  end
+  if ne get sq 0 42
+    ret 22
+  end
+  if not p2_eq_io_io P2_IO_TX P2_IO_OUT P2_PKT_LEN
+    ret 23
+  end
+  put p2_io add P2_IO_L2 35 xor get p2_io add P2_IO_L2 35 uchar 1
+  if ne p2_l2_unpack flen pl sq 61
+    ret 24
+  end
+  put p2_io add P2_IO_L2 35 xor get p2_io add P2_IO_L2 35 uchar 1
+  put p2_io add P2_IO_L2 12 0x08
+  if ne p2_l2_unpack flen pl sq 64
+    ret 25
+  end
+  put p2_io add P2_IO_L2 12 0x88
+  if ne d 0
+    ret 0
+  end
+  ret 0
+end
+
+fn p2_cmd_selftest d ulong to int
+  rc = p2_self_policy d
+  if ne rc 0
+    ul_eputs p2_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  rc = p2_self_omp2p1_pos d
+  if ne rc 0
+    ul_eputs p2_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  rc = p2_self_omp2p1_foreign d
+  if ne rc 0
+    ul_eputs p2_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  rc = p2_self_l2 d
+  if ne rc 0
+    ul_eputs p2_f_self
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  ul_puts p2_ok_self
+  ul_flush 1
+  ret 0
+end
+
+fn p2_parse_listen_args argc ulong to bool
+  if lt argc 9
+    ret false
+  end
+  p2_reset_cfg 0
+  if not p2_parse_addr_arg 2 true
+    ret false
+  end
+  put p2_u P2_U_HAS_ADDR 1
+  i = ulong 3
+  while lt i argc bound 64
+    if p2_arg_eq i p2_f_once
+      put p2_u P2_U_ONCE 1
+      i = add i 1
+      continue
+    end
+    if ge add i 1 argc
+      ret false
+    end
+    if p2_arg_eq i p2_f_root
+      if not p2_load_hex_arg add i 1 P2_O_ROOT
+        ret false
+      end
+      put p2_u P2_U_HAS_ROOT 1
+      i = add i 2
+      continue
+    end
+    if p2_arg_eq i p2_f_key
+      if not p2_load_hex_arg add i 1 P2_O_SEED
+        ret false
+      end
+      put p2_u P2_U_HAS_KEY 1
+      i = add i 2
+      continue
+    end
+    if p2_arg_eq i p2_f_cert
+      if not p2_read_cert_arg add i 1
+        ret false
+      end
+      put p2_u P2_U_HAS_CERT 1
+      i = add i 2
+      continue
+    end
+    ret false
+  end
+  if eq get p2_u P2_U_HAS_ROOT 0
+    ret false
+  end
+  if eq get p2_u P2_U_HAS_KEY 0
+    ret false
+  end
+  if eq get p2_u P2_U_HAS_CERT 0
+    ret false
+  end
+  ret true
+end
+
+fn p2_listen_handle_rx d ulong to int
+  sc = new ulong 2 0
+  if ne p2_eval_peer_trust P2_IO_RX false P2_ROLE_PING sc 0
+    ret -1
+  end
+  rep_ip = get p2_u P2_U_REP_IP
+  rep_pt = get p2_u P2_U_REP_PORT
+  if not ul_ip_is_bindable_server rep_ip
+    ret -1
+  end
+  if eq rep_pt 0
+    ret -1
+  end
+  for j ulong 16
+    put p2_k add P2_O_NONCE j get p2_io add add P2_IO_RX 16 j
+  end
+  sel = hcp5_p2p_select get sc 0 get sc 1 1 0 0
+  if eq sel HCP5_P2P_DIRECT
+    p2_build_dgram P2_ROLE_PONG 0 0 0
+    ign = p2_udp_send_tx rep_ip rep_pt
+    ul_puts p2_ok_pong
+    p2_put_hex8_io add P2_IO_RX 32
+    ul_puts ul_nl
+    ul_flush 1
+    if ne d 0
+      ret 0
+    end
+    ret 0
+  end
+  p2_build_dgram P2_ROLE_REFUSE 0 0 0
+  ign2 = p2_udp_send_tx rep_ip rep_pt
+  ul_puts p2_ref_srv
+  ul_flush 1
+  ret 61
+end
+
+fn p2_cmd_listen argc ulong to int
+  out_pt = new ulong 1 0
+  if not p2_parse_listen_args argc
+    ul_eputs p2_use
+    ret 2
+  end
+  if ne p2_finalize_identity 0 0
+    ul_puts p2_ref_cli
+    ul_flush 1
+    ret 61
+  end
+  lfd = pl_udp_bind get p2_u P2_U_IP get p2_u P2_U_PORT out_pt
+  if lt lfd 0
+    ul_eputs p2_e_io
+    ret 20
+  end
+  put p2_u P2_U_PORT get out_pt 0
+  ul_puts p2_ok_lst
+  ul_put_u64 get out_pt 0
+  ul_puts p2_k_drd
+  p2_put_hex8_k P2_O_MYPK
+  ul_puts ul_nl
+  ul_flush 1
+  while true bound 1000000
+    rn = p2_udp_recv_rx int lfd 60000
+    if eq rn -4
+      continue
+    end
+    if eq rn -11
+      continue
+    end
+    if lt rn 0
+      pl_close int lfd
+      ret 20
+    end
+    if ne rn long P2_DGRAM_LEN
+      continue
+    end
+    hrc = p2_listen_handle_rx 0
+    if lt hrc 0
+      continue
+    end
+    if eq get p2_u P2_U_ONCE 1
+      pl_close int lfd
+      ret hrc
+    end
+  end
+  pl_close int lfd
+  ret 0
+end
+
+fn p2_parse_race_args argc ulong to bool
+  tmp = new ulong 1 0
+  if lt argc 10
+    ret false
+  end
+  p2_reset_cfg 0
+  i = ulong 2
+  while lt i argc bound 64
+    if ge add i 1 argc
+      ret false
+    end
+    if p2_arg_eq i p2_f_dir
+      if not p2_parse_addr_arg add i 1 false
+        ret false
+      end
+      put p2_u P2_U_HAS_ADDR 1
+      i = add i 2
+      continue
+    end
+    if p2_arg_eq i p2_f_rrtt
+      if not p2_parse_arg_u64 add i 1 tmp
+        ret false
+      end
+      put p2_u P2_U_RELAY_MS get tmp 0
+      i = add i 2
+      continue
+    end
+    if p2_arg_eq i p2_f_tmo
+      if not p2_parse_arg_u64 add i 1 tmp
+        ret false
+      end
+      put p2_u P2_U_TMO_MS get tmp 0
+      i = add i 2
+      continue
+    end
+    if p2_arg_eq i p2_f_root
+      if not p2_load_hex_arg add i 1 P2_O_ROOT
+        ret false
+      end
+      put p2_u P2_U_HAS_ROOT 1
+      i = add i 2
+      continue
+    end
+    if p2_arg_eq i p2_f_key
+      if not p2_load_hex_arg add i 1 P2_O_SEED
+        ret false
+      end
+      put p2_u P2_U_HAS_KEY 1
+      i = add i 2
+      continue
+    end
+    if p2_arg_eq i p2_f_cert
+      if not p2_read_cert_arg add i 1
+        ret false
+      end
+      put p2_u P2_U_HAS_CERT 1
+      i = add i 2
+      continue
+    end
+    ret false
+  end
+  if eq get p2_u P2_U_HAS_ADDR 0
+    ret false
+  end
+  if eq get p2_u P2_U_HAS_ROOT 0
+    ret false
+  end
+  if eq get p2_u P2_U_HAS_KEY 0
+    ret false
+  end
+  if eq get p2_u P2_U_HAS_CERT 0
+    ret false
+  end
+  ret true
+end
+
+note Prepare & transmit signed OMP2P1 PING over one symmetric connected UDP socket.
+note Returns connected fd >= 0, -1 for immediate fallback, -2 on fatal IO.
+fn p2_race_send_probe d ulong to long
+  lip = new ulong 1 0
+  lpt = new ulong 1 0
+  nc = new uchar 16 0
+  fd = pl_udp_connect get p2_u P2_U_IP get p2_u P2_U_PORT lip lpt
+  if lt fd 0
+    ret -1
+  end
+  if ne pl_random nc 0 16 16
+    pl_close int fd
+    ret -2
+  end
+  for i ulong 16
+    put p2_k add P2_O_NONCE i get nc i
+  end
+  p2_build_dgram P2_ROLE_PING get lip 0 get lpt 0 d
+  put p2_u P2_U_T0 pl_monons
+  sn = p2_udp_send_tx_fd int fd
+  if ne sn long P2_DGRAM_LEN
+    pl_close int fd
+    ret -1
+  end
+  ret fd
+end
+
+fn p2_race_eval rn long dt ulong to int
+  sc = new ulong 2 0
+  rel_ms = get p2_u P2_U_RELAY_MS
+  rtt_us = div dt 1000
+  rtt_ms = div rtt_us 1000
+  same_r = ulong 0
+  cert_ok = ulong 0
+  if eq rn long P2_DGRAM_LEN
+    if eq p2_eval_peer_trust P2_IO_RX true P2_ROLE_PONG sc 0
+      same_r = get sc 0
+      cert_ok = get sc 1
+    end
+  end
+  sel = hcp5_p2p_select same_r cert_ok 1 rtt_ms rel_ms
+  if eq sel HCP5_P2P_REFUSE
+    ul_puts p2_ref_cli
+    ul_flush 1
+    ret 61
+  end
+  if eq sel HCP5_P2P_DIRECT
+    p2_print_direct rtt_us rel_ms add P2_IO_RX 32
+    ret 0
+  end
+  p2_print_fallback rtt_us rel_ms
+  ret 0
+end
+
+fn p2_cmd_race argc ulong to int
+  if not p2_parse_race_args argc
+    ul_eputs p2_use
+    ret 2
+  end
+  if ne p2_finalize_identity 0 0
+    ul_puts p2_ref_cli
+    ul_flush 1
+    ret 61
+  end
+  rel_ms = get p2_u P2_U_RELAY_MS
+  rfd = p2_race_send_probe 0
+  if eq rfd -2
+    ul_eputs p2_e_io
+    ret 20
+  end
+  if lt rfd 0
+    ign = hcp5_p2p_select 1 1 0 0 rel_ms
+    p2_print_fallback 0 rel_ms
+    ret 0
+  end
+  rn = long -11
+  for tries ulong 8
+    rn = p2_udp_recv_rx int rfd long get p2_u P2_U_TMO_MS
+    if ne rn -4
+      break
+    end
+  end
+  t1 = pl_monons
+  pl_close int rfd
+  if le rn 0
+    ign = hcp5_p2p_select 1 1 0 0 rel_ms
+    p2_print_fallback 0 rel_ms
+    ret 0
+  end
+  t0 = get p2_u P2_U_T0
+  dt = ulong 0
+  if ge t1 t0
+    dt = sub t1 t0
+  end
+  ret p2_race_eval rn dt
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs p2_use
+    ret 2
+  end
+  if p2_arg_eq 1 p2_c_self
+    ret p2_cmd_selftest 0
+  end
+  if p2_arg_eq 1 p2_c_list
+    ret p2_cmd_listen ulong ac
+  end
+  if p2_arg_eq 1 p2_c_race
+    ret p2_cmd_race ulong ac
+  end
+  ul_eputs p2_use
+  ret 2
+end

@@ -1,0 +1,2394 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/halo_enroll_server.om
+note Pure Seeded OM-2 OMEN01 Framed TCP Admission Server (a64linux & x86linux static ELF):
+note   - Framed OMEN01 wire: [magic "OMEN01"(6) | hash_alg_u16(2) | crypto_suite_u16(2) |
+note     carrier_id_u16(2) | msg_type_u16(2) | payload_len_u16(2) | payload]
+note   - Msg 1 CHALLENGE_REQ -> Msg 2 CHALLENGE_RESP (signed "OMEN01-CHAL-V1"||0x00||droid_pub||body)
+note   - Msg 3 SUBMIT_REQ -> Msg 4 SUBMIT_RESP (verifies droid_sig, 1-time nonce, /24 RAM bucket,
+note     base cap, hs_verify_shard, hep_eval_submit; mints 192B OMHLV1 or 176B OMQT01)
+note   - Msg 5 STATUS_REQ -> Msg 6 STATUS_RESP (64B zero-PII 8x u64 aggregate counters)
+note   - Persists canonical state.tsv + local allow_peers.pub + leases.tsv + status.json atomically
+note     and fires optional --on-admit hook non-blocking via fork + execprog.
+
+const EN_HDR_LEN      ulong 16
+const EN_MAX_PAY      ulong 2304
+const EN_PFX_CAP      ulong 512
+const EN_NONCE_CAP    ulong 512
+const EN_PEER_CAP     ulong 512
+const EN_PFX_WIN_S    ulong 86400
+const EN_OMHL_LEN     ulong 192
+const EN_OMQT_LEN     ulong 176
+const EN_RC_SIG       ulong 7
+
+text en_use "usage:\n  omega-halo-enroll selftest\n  omega-halo-enroll serve <bind_ip:port> --key <hot.key> --state <state.tsv> [--owner <owner.pub|hex>] [--allow <allow_peers.pub>] [--leases <leases.tsv>] [--on-admit <hook_cmd>] [--status-json <status.json>] [--nonce-journal <nonces.tsv>] [--verified-credits <credits.tsv>] [--max-prefix N] [--max-base N] [--shard-kind 1|2] [--param-a N] [--param-b N] [--lease-ttl S] [--chal-ttl S]\n"
+text en_c_self  "selftest"
+text en_c_srv   "serve"
+text en_f_key   "--key"
+text en_f_state "--state"
+text en_f_owner "--owner"
+text en_f_allow "--allow"
+text en_f_lease "--leases"
+text en_f_hook  "--on-admit"
+text en_f_sjson "--status-json"
+text en_f_ncj   "--nonce-journal"
+text en_f_vcred "--verified-credits"
+text en_f_mpfx  "--max-prefix"
+text en_f_mbase "--max-base"
+text en_f_skind "--shard-kind"
+text en_f_pa    "--param-a"
+text en_f_pb    "--param-b"
+text en_f_lttl  "--lease-ttl"
+text en_f_cttl  "--chal-ttl"
+text en_nc_suf  ".nonces"
+text en_nc_hdr  "# pub_hex\tnonce_hex\tkind\tpa\tpb\tissued_s\texpires_s\tseen\n"
+text en_m_omen  "OMEN01"
+text en_m_omhl  "OMHLV1"
+text en_m_omqt  "OMQT01"
+text en_d_chal  "OMEN01-CHAL-V1"
+text en_d_sub   "OMEN01-SUB-V1"
+text en_d_omhl  "OMHLV1-LEASE-V1"
+text en_d_omqt  "OMQT01-QUAR-V1"
+text en_d_salt  "OMEN01-PFX24-SALT"
+text en_tmp_suf ".tmp"
+text en_st_hdr  "# pub_hex\tlane\tturing_ub\tstrikes\tquarantined\tissued_s\texpires_s\n"
+text en_j1      "{\"active_base\":"
+text en_j2      ",\"active_express\":"
+text en_j3      ",\"shards_ok\":"
+text en_j4      ",\"turings_ub\":"
+text en_j5      ",\"quarantined\":"
+text en_j6      ",\"base_cap_max\":"
+text en_j7      ",\"sync_push_ok\":"
+text en_j8      ",\"uptime_s\":"
+text en_j9      "}\n"
+text en_l_ok1   "OMEGA-HALO-ENROLL LISTEN port="
+text en_l_ok2   " pub="
+text en_l_ok3   " max_prefix="
+text en_l_ok4   " max_base="
+text en_s_pass  "OMEGA-HALO-ENROLL SELFTEST PASS wire=OMEN01 omhlv1=192 omqt01=176 replay=refused rate24=enforced zero_pii=ok\n"
+text en_s_fail  "OMEGA-HALO-ENROLL SELFTEST FAIL code="
+text en_e_io    "omega-halo-enroll: config_or_io_error\n"
+
+global en_hot_sd     uchar 32
+global en_hot_pk     uchar 32
+global en_owner_pk   uchar 32
+global en_has_owner  ulong 1
+global en_ram_salt   uchar 32
+
+global en_state_path uchar 4096
+global en_state_plen ulong 1
+global en_allow_path uchar 4096
+global en_allow_plen ulong 1
+global en_lease_path uchar 4096
+global en_lease_plen ulong 1
+global en_hook_path  uchar 4096
+global en_hook_plen  ulong 1
+global en_stat_path  uchar 4096
+global en_stat_plen  ulong 1
+global en_ncj_path   uchar 4096
+global en_ncj_plen   ulong 1
+global en_cred_path  uchar 4096
+global en_cred_plen  ulong 1
+global en_wst        uchar 4
+
+note Server-side verified Turing credits (256 slots, loaded from --verified-credits; NEVER client-declared)
+global en_cr_pub     uchar 8192
+global en_cr_ub      ulong 256
+global en_cr_used    ulong 256
+global en_cr_cnt     ulong 1
+
+note en_cfg: 0=max_pfx 1=max_base 2=skind 3=pa 4=pb 5=lease_ttl 6=chal_ttl 7=start_mono_s 8=shards_ok 9=sync_push_ok 10=chal_seq
+global en_cfg        ulong 12
+global en_bind       ulong 2
+
+note Volatile RAM-only salted /24 prefix bucket (ZERO raw IPs stored or written to disk)
+global en_pfx_tag    ulong 512
+global en_pfx_cnt    ulong 512
+global en_pfx_win    ulong 512
+global en_pfx_n      ulong 1
+
+note 1-time nonce replay table (512 ring slots)
+global en_nc_pub     uchar 16384
+global en_nc_val     uchar 8192
+global en_nc_meta    ulong 3072
+global en_nc_cur     ulong 1
+
+note Canonical peer state ledger (512 peers)
+global en_pr_pub     uchar 16384
+global en_pr_meta    ulong 3072
+global en_pr_cnt     ulong 1
+
+note Wire, crypto & atomic I/O scratch buffers
+global en_rx         uchar 4096
+global en_tx         uchar 4096
+global en_io         uchar 131072
+global en_iolen      ulong 1
+global en_pkt        uchar 4096
+global en_tmp_p1     uchar 4096
+global en_tmp_p2     uchar 4096
+global en_line       uchar 512
+global en_tok        uchar 128
+global en_tlen       ulong 1
+global en_sig_msg    uchar 65536
+global en_wit        uchar 2048
+global en_ev_hash    uchar 32
+global en_sub_m      ulong 12
+global en_stat_v     ulong 8
+
+fn en_now_s to ulong
+  t = realns
+  if lt t 0
+    ret 0
+  end
+  ret div ulong t 1000000000
+end
+
+fn en_mono_s to ulong
+  t = pl_monons
+  ret div t 1000000000
+end
+
+fn en_init_defaults to void
+  put en_has_owner 0 0
+  put en_state_plen 0 0
+  put en_allow_plen 0 0
+  put en_lease_plen 0 0
+  put en_hook_plen 0 0
+  put en_stat_plen 0 0
+  put en_ncj_plen 0 0
+  put en_cred_plen 0 0
+  put en_cr_cnt 0 0
+  put en_cfg 0 HEP_DEFAULT_MAX_PFX
+  put en_cfg 1 HEP_DEFAULT_MAX_BASE
+  put en_cfg 2 0
+  put en_cfg 3 0
+  put en_cfg 4 0
+  put en_cfg 5 86400
+  put en_cfg 6 300
+  put en_cfg 7 en_mono_s
+  put en_cfg 8 0
+  put en_cfg 9 0
+  put en_cfg 10 0
+  put en_pfx_n 0 0
+  put en_nc_cur 0 0
+  put en_pr_cnt 0 0
+  for i ulong EN_NONCE_CAP
+    put en_nc_meta add mul i 6 5 2
+  end
+  rb = new uchar 32 0
+  ign = pl_random rb 0 32
+  for i ulong 32
+    put en_ram_salt i get rb i
+  end
+end
+
+fn en_arg_eq idx ulong want view uchar * to bool
+  b = new uchar 512 0
+  n = pl_arg idx b
+  if lt n 0
+    ret false
+  end
+  ret ul_streq b ulong n want
+end
+
+fn en_parse_arg_u64 idx ulong dst edit ulong 1 to bool
+  b = new uchar 64 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  ret ul_parse_u64 b 0 ulong n dst
+end
+
+fn en_load_key_arg idx ulong dst edit uchar 32 to bool
+  b = new uchar 4096 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  if eq n 64
+    if ul_hex_decode_32 b 0 dst
+      ret true
+    end
+  end
+  ret ul_load_hex32 b ulong n dst
+end
+
+fn en_save_path_arg idx ulong which ulong to bool
+  b = new uchar 4096 0
+  n = pl_arg idx b
+  if le n 0
+    ret false
+  end
+  if gt n 4000
+    ret false
+  end
+  nu = ulong n
+  if eq which 0
+    for i ulong nu bound 4096
+      put en_state_path i get b i
+    end
+    put en_state_plen 0 nu
+    ret true
+  end
+  if eq which 1
+    for i ulong nu bound 4096
+      put en_allow_path i get b i
+    end
+    put en_allow_plen 0 nu
+    ret true
+  end
+  if eq which 2
+    for i ulong nu bound 4096
+      put en_lease_path i get b i
+    end
+    put en_lease_plen 0 nu
+    ret true
+  end
+  if eq which 3
+    for i ulong nu bound 4096
+      put en_hook_path i get b i
+    end
+    put en_hook_plen 0 nu
+    ret true
+  end
+  if eq which 4
+    for i ulong nu bound 4096
+      put en_stat_path i get b i
+    end
+    put en_stat_plen 0 nu
+    ret true
+  end
+  if eq which 5
+    for i ulong nu bound 4096
+      put en_ncj_path i get b i
+    end
+    put en_ncj_plen 0 nu
+    ret true
+  end
+  if eq which 6
+    for i ulong nu bound 4096
+      put en_cred_path i get b i
+    end
+    put en_cred_plen 0 nu
+    ret true
+  end
+  ret false
+end
+
+fn en_io_reset to void
+  put en_iolen 0 0
+end
+
+fn en_io_putc ch uchar to void
+  p = get en_iolen 0
+  if lt p 130000
+    put en_io p ch
+    put en_iolen 0 add p 1
+  end
+end
+
+fn en_io_puts s view uchar * to void
+  n = len s
+  for i ulong n bound 256
+    en_io_putc get s i
+  end
+end
+
+fn en_io_put_u64 v ulong to void
+  b = new uchar 24 0
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put b p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  cnt = sub 24 p
+  for j ulong cnt bound 24
+    en_io_putc get b add p j
+  end
+end
+
+fn en_io_put_hex32_from_pr idx ulong to void
+  base = mul idx 32
+  for i ulong 32
+    bv = ulong get en_pr_pub add base i
+    hi = shr bv 4
+    lo = and bv 15
+    if lt hi 10
+      en_io_putc uchar add 48 hi
+    else
+      en_io_putc uchar add 87 hi
+    end
+    if lt lo 10
+      en_io_putc uchar add 48 lo
+    else
+      en_io_putc uchar add 87 lo
+    end
+  end
+end
+
+fn en_io_put_hex32_owner to void
+  for i ulong 32
+    bv = ulong get en_owner_pk i
+    hi = shr bv 4
+    lo = and bv 15
+    if lt hi 10
+      en_io_putc uchar add 48 hi
+    else
+      en_io_putc uchar add 87 hi
+    end
+    if lt lo 10
+      en_io_putc uchar add 48 lo
+    else
+      en_io_putc uchar add 87 lo
+    end
+  end
+end
+
+fn en_atomic_rename slen ulong dlen ulong to bool
+  if eq slen 0
+    ret false
+  end
+  if eq dlen 0
+    ret false
+  end
+  tot = add 6 add slen dlen
+  if gt tot 4090
+    ret false
+  end
+  put en_pkt 0 2
+  put en_pkt 1 0
+  put en_pkt 2 uchar and slen 255
+  put en_pkt 3 uchar and shr slen 8 255
+  for i ulong slen bound 2048
+    put en_pkt add 4 i get en_tmp_p1 i
+  end
+  o2 = add 4 slen
+  put en_pkt o2 uchar and dlen 255
+  put en_pkt add o2 1 uchar and shr dlen 8 255
+  for i ulong dlen bound 2048
+    put en_pkt add add o2 2 i get en_tmp_p2 i
+  end
+  r = renames en_pkt 0 tot 0
+  ret eq r 0
+end
+
+fn en_write_io_atomic dlen ulong mode int to bool
+  if eq dlen 0
+    ret false
+  end
+  if gt dlen 2000
+    ret false
+  end
+  for i ulong dlen bound 2048
+    put en_tmp_p1 i get en_tmp_p2 i
+  end
+  for i ulong 4
+    put en_tmp_p1 add dlen i get en_tmp_suf i
+  end
+  tlen = add dlen 4
+  fd = fopen en_tmp_p1 0 tlen 524865 mode
+  if lt fd 0
+    ret false
+  end
+  ign0 = fchmod int fd mode
+  n = get en_iolen 0
+  done = ulong 0
+  while lt done n bound 131072
+    w = write int fd en_io done sub n done
+    if eq w -4
+      continue
+    end
+    if le w 0
+      pl_close int fd
+      ret false
+    end
+    done = add done ulong w
+  end
+  ign1 = fsync int fd
+  pl_close int fd
+  ret en_atomic_rename tlen dlen
+end
+
+fn en_copy_path_to_p2 which ulong to ulong
+  if eq which 0
+    n = get en_state_plen 0
+    for i ulong n bound 2048
+      put en_tmp_p2 i get en_state_path i
+    end
+    ret n
+  end
+  if eq which 1
+    n = get en_allow_plen 0
+    for i ulong n bound 2048
+      put en_tmp_p2 i get en_allow_path i
+    end
+    ret n
+  end
+  if eq which 2
+    n = get en_lease_plen 0
+    for i ulong n bound 2048
+      put en_tmp_p2 i get en_lease_path i
+    end
+    ret n
+  end
+  if eq which 4
+    n = get en_stat_plen 0
+    for i ulong n bound 2048
+      put en_tmp_p2 i get en_stat_path i
+    end
+    ret n
+  end
+  if eq which 5
+    n = get en_ncj_plen 0
+    for i ulong n bound 2048
+      put en_tmp_p2 i get en_ncj_path i
+    end
+    ret n
+  end
+  if eq which 6
+    n = get en_cred_plen 0
+    for i ulong n bound 2048
+      put en_tmp_p2 i get en_cred_path i
+    end
+    ret n
+  end
+  ret 0
+end
+
+fn en_pack_hook_argv to ulong
+  hlen = get en_hook_plen 0
+  if eq hlen 0
+    ret 0
+  end
+  cnt = ulong 0
+  pos = ulong 2
+  p = ulong 0
+  while lt p hlen bound 4096
+    while lt p hlen bound 4096
+      if ne get en_hook_path p 32
+        break
+      end
+      p = add p 1
+    end
+    if ge p hlen
+      break
+    end
+    s = p
+    while lt p hlen bound 4096
+      if eq get en_hook_path p 32
+        break
+      end
+      p = add p 1
+    end
+    rl = sub p s
+    if gt add add pos 2 rl 4090
+      ret 0
+    end
+    if ge cnt 32
+      ret 0
+    end
+    put en_pkt pos uchar and rl 255
+    put en_pkt add pos 1 uchar and shr rl 8 255
+    pos = add pos 2
+    for i ulong rl bound 2048
+      put en_pkt add pos i get en_hook_path add s i
+    end
+    pos = add pos rl
+    cnt = add cnt 1
+  end
+  if eq cnt 0
+    ret 0
+  end
+  put en_pkt 0 uchar and cnt 255
+  put en_pkt 1 uchar and shr cnt 8 255
+  ret pos
+end
+
+fn en_fire_hook to void
+  if eq get en_hook_plen 0 0
+    ret
+  end
+  plen = en_pack_hook_argv
+  if eq plen 0
+    ret
+  end
+  pid = pl_fork
+  if lt pid 0
+    ret
+  end
+  if eq pid 0
+    ign = execprog en_pkt 0 plen
+    exit 127
+  end
+  put en_wst 0 255
+  put en_wst 1 255
+  put en_wst 2 0
+  put en_wst 3 0
+  wr = long -1
+  while true bound 64
+    wr = waitpid int pid en_wst 0 4 0
+    if eq wr -4
+      continue
+    end
+    break
+  end
+  if and eq wr pid eq ul_get_u32 en_wst 0 0
+    put en_cfg 9 add get en_cfg 9 1
+  end
+end
+
+fn en_reap_children to void
+  while true bound 64
+    pid = pl_wait_wnohang
+    if le pid 0
+      break
+    end
+  end
+end
+
+fn en_pfx_hash pfx24 ulong to ulong
+  for i ulong 17
+    put sh_dat i get en_d_salt i
+  end
+  for i ulong 32
+    put sh_dat add 17 i get en_ram_salt i
+  end
+  put sh_dat 49 uchar and pfx24 255
+  put sh_dat 50 uchar and shr pfx24 8 255
+  put sh_dat 51 uchar and shr pfx24 16 255
+  sh_all 52
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get sh_dig i mul i 8
+  end
+  if eq v 0
+    v = ulong 1
+  end
+  ret v
+end
+
+fn en_pfx_get_count tag ulong now_s ulong to ulong
+  n = get en_pfx_n 0
+  for i ulong n bound 512
+    if eq get en_pfx_tag i tag
+      ws = get en_pfx_win i
+      if ge now_s add ws EN_PFX_WIN_S
+        put en_pfx_cnt i 0
+        put en_pfx_win i now_s
+        ret 0
+      end
+      ret get en_pfx_cnt i
+    end
+  end
+  ret 0
+end
+
+fn en_pfx_inc tag ulong now_s ulong to void
+  n = get en_pfx_n 0
+  for i ulong n bound 512
+    if eq get en_pfx_tag i tag
+      ws = get en_pfx_win i
+      if ge now_s add ws EN_PFX_WIN_S
+        put en_pfx_win i now_s
+        put en_pfx_cnt i 1
+      else
+        put en_pfx_cnt i add get en_pfx_cnt i 1
+      end
+      ret
+    end
+  end
+  if lt n EN_PFX_CAP
+    put en_pfx_tag n tag
+    put en_pfx_cnt n 1
+    put en_pfx_win n now_s
+    put en_pfx_n 0 add n 1
+    ret
+  end
+  oldest = ulong 0
+  old_t = get en_pfx_win 0
+  for i ulong EN_PFX_CAP
+    t = get en_pfx_win i
+    if lt t old_t
+      old_t = t
+      oldest = i
+    end
+  end
+  put en_pfx_tag oldest tag
+  put en_pfx_cnt oldest 1
+  put en_pfx_win oldest now_s
+end
+
+fn en_peer_find pk view uchar 32 to long
+  cnt = get en_pr_cnt 0
+  for i ulong cnt bound 512
+    base = mul i 32
+    eqp = true
+    for j ulong 32
+      if ne get en_pr_pub add base j get pk j
+        eqp = false
+        break
+      end
+    end
+    if eqp
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn en_peer_eq_owner idx ulong to bool
+  if eq get en_has_owner 0 0
+    ret false
+  end
+  base = mul idx 32
+  for j ulong 32
+    if ne get en_pr_pub add base j get en_owner_pk j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn en_peer_upsert pk view uchar 32 lane ulong ub ulong strikes ulong qt ulong to long
+  idx = en_peer_find pk
+  if lt idx 0
+    cnt = get en_pr_cnt 0
+    if ge cnt EN_PEER_CAP
+      ret -1
+    end
+    base = mul cnt 32
+    for j ulong 32
+      put en_pr_pub add base j get pk j
+    end
+    put en_pr_cnt 0 add cnt 1
+    idx = long cnt
+  end
+  mb = mul ulong idx 6
+  put en_pr_meta mb lane
+  put en_pr_meta add mb 1 ub
+  put en_pr_meta add mb 2 strikes
+  put en_pr_meta add mb 3 qt
+  ret idx
+end
+
+fn en_peer_set_times idx ulong iss ulong exp ulong to void
+  mb = mul idx 6
+  put en_pr_meta add mb 4 iss
+  put en_pr_meta add mb 5 exp
+end
+
+fn en_compute_stats now_s ulong to void
+  ab = ulong 0
+  ae = ulong 0
+  tb = ulong 0
+  qt = ulong 0
+  cnt = get en_pr_cnt 0
+  for i ulong cnt bound 512
+    mb = mul i 6
+    if ne get en_pr_meta add mb 3 0
+      qt = add qt 1
+    else
+      if le now_s get en_pr_meta add mb 5
+        ln = get en_pr_meta mb
+        if eq ln 1
+          ab = add ab 1
+        end
+        if eq ln 2
+          ae = add ae 1
+        end
+      end
+      tb = add tb get en_pr_meta add mb 1
+    end
+  end
+  up = ulong 0
+  cm = en_mono_s
+  if ge cm get en_cfg 7
+    up = sub cm get en_cfg 7
+  end
+  put en_stat_v 0 ab
+  put en_stat_v 1 ae
+  put en_stat_v 2 get en_cfg 8
+  put en_stat_v 3 tb
+  put en_stat_v 4 qt
+  put en_stat_v 5 get en_cfg 1
+  put en_stat_v 6 get en_cfg 9
+  put en_stat_v 7 up
+end
+
+fn en_save_state_file to void
+  dlen = en_copy_path_to_p2 0
+  if eq dlen 0
+    ret
+  end
+  en_io_reset
+  en_io_puts en_st_hdr
+  cnt = get en_pr_cnt 0
+  for i ulong cnt bound 512
+    mb = mul i 6
+    en_io_put_hex32_from_pr i
+    en_io_putc 9
+    en_io_put_u64 get en_pr_meta mb
+    en_io_putc 9
+    en_io_put_u64 get en_pr_meta add mb 1
+    en_io_putc 9
+    en_io_put_u64 get en_pr_meta add mb 2
+    en_io_putc 9
+    en_io_put_u64 get en_pr_meta add mb 3
+    en_io_putc 9
+    en_io_put_u64 get en_pr_meta add mb 4
+    en_io_putc 9
+    en_io_put_u64 get en_pr_meta add mb 5
+    en_io_putc 10
+  end
+  ign = en_write_io_atomic dlen 420
+end
+
+fn en_project_allow_file now_s ulong to void
+  alen = en_copy_path_to_p2 1
+  if eq alen 0
+    ret
+  end
+  en_io_reset
+  if ne get en_has_owner 0 0
+    en_io_put_hex32_owner
+    en_io_putc 10
+  end
+  cnt = get en_pr_cnt 0
+  for i ulong cnt bound 512
+    if not en_peer_eq_owner i
+      mb = mul i 6
+      if eq hep_sync_project_admit 0 get en_pr_meta add mb 3 now_s get en_pr_meta add mb 5 get en_pr_meta mb 1
+        en_io_put_hex32_from_pr i
+        en_io_putc 10
+      end
+    end
+  end
+  ign = en_write_io_atomic alen 420
+end
+
+fn en_project_leases_file now_s ulong to void
+  llen = en_copy_path_to_p2 2
+  if eq llen 0
+    ret
+  end
+  en_io_reset
+  cnt = get en_pr_cnt 0
+  for i ulong cnt bound 512
+    mb = mul i 6
+    is_own = ulong 0
+    if en_peer_eq_owner i
+      is_own = ulong 1
+    end
+    if eq hep_sync_project_admit is_own get en_pr_meta add mb 3 now_s get en_pr_meta add mb 5 get en_pr_meta mb 1
+      en_io_put_hex32_from_pr i
+      en_io_putc 9
+      en_io_put_u64 get en_pr_meta add mb 1
+      en_io_putc 9
+      en_io_put_u64 get en_pr_meta add mb 2
+      en_io_putc 9
+      en_io_put_u64 get en_pr_meta add mb 3
+      en_io_putc 10
+    end
+  end
+  ign = en_write_io_atomic llen 420
+end
+
+fn en_project_local_files now_s ulong to void
+  en_project_allow_file now_s
+  en_project_leases_file now_s
+end
+
+fn en_save_status_json now_s ulong to void
+  slen = en_copy_path_to_p2 4
+  if eq slen 0
+    ret
+  end
+  if ne hep_status_zero_pii_ok 0 0 1
+    ret
+  end
+  en_compute_stats now_s
+  en_io_reset
+  en_io_puts en_j1
+  en_io_put_u64 get en_stat_v 0
+  en_io_puts en_j2
+  en_io_put_u64 get en_stat_v 1
+  en_io_puts en_j3
+  en_io_put_u64 get en_stat_v 2
+  en_io_puts en_j4
+  en_io_put_u64 get en_stat_v 3
+  en_io_puts en_j5
+  en_io_put_u64 get en_stat_v 4
+  en_io_puts en_j6
+  en_io_put_u64 get en_stat_v 5
+  en_io_puts en_j7
+  en_io_put_u64 get en_stat_v 6
+  en_io_puts en_j8
+  en_io_put_u64 get en_stat_v 7
+  en_io_puts en_j9
+  ign = en_write_io_atomic slen 420
+end
+
+fn en_next_tok pos ulong llen ulong to ulong
+  p = pos
+  while lt p llen bound 512
+    c = get en_line p
+    if and ne c 32 and ne c 9 ne c 13
+      break
+    end
+    p = add p 1
+  end
+  tl = ulong 0
+  while lt p llen bound 512
+    c = get en_line p
+    if or eq c 32 or eq c 9 eq c 13
+      break
+    end
+    if lt tl 120
+      put en_tok tl c
+      tl = add tl 1
+    end
+    p = add p 1
+  end
+  put en_tlen 0 tl
+  ret p
+end
+
+fn en_tok_u64 dst edit ulong 1 to bool
+  tl = get en_tlen 0
+  if eq tl 0
+    ret false
+  end
+  if gt tl 19
+    ret false
+  end
+  v = ulong 0
+  for i ulong tl bound 20
+    c = get en_tok i
+    if lt c 48
+      ret false
+    end
+    if gt c 57
+      ret false
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  put dst 0 v
+  ret true
+end
+
+fn en_parse_state_line llen ulong to void
+  pk = new uchar 32 0
+  tb = new uchar 64 0
+  vs = new ulong 6 0
+  v = new ulong 1 0
+  p = en_next_tok 0 llen
+  if ne get en_tlen 0 64
+    ret
+  end
+  if eq get en_tok 0 35
+    ret
+  end
+  for i ulong 64
+    put tb i get en_tok i
+  end
+  if not ul_hex_decode_32 tb 0 pk
+    ret
+  end
+  for f ulong 6
+    p = en_next_tok p llen
+    if not en_tok_u64 v
+      ret
+    end
+    put vs f get v 0
+  end
+  idx = en_peer_upsert pk get vs 0 get vs 1 get vs 2 get vs 3
+  if ge idx 0
+    en_peer_set_times ulong idx get vs 4 get vs 5
+  end
+end
+
+fn en_load_state_file to void
+  dlen = en_copy_path_to_p2 0
+  if eq dlen 0
+    ret
+  end
+  fd = fopen en_tmp_p2 0 dlen 524288 0
+  if lt fd 0
+    ret
+  end
+  tot = ulong 0
+  while lt tot 130000 bound 256
+    r = read int fd en_io tot sub 130000 tot
+    if eq r -4
+      continue
+    end
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  pl_close int fd
+  ll = ulong 0
+  p = ulong 0
+  while lt p tot bound 131072
+    c = get en_io p
+    if eq c 10
+      if gt ll 0
+        en_parse_state_line ll
+        ll = ulong 0
+      end
+    else
+      if lt ll 510
+        put en_line ll c
+        ll = add ll 1
+      end
+    end
+    p = add p 1
+  end
+  if gt ll 0
+    en_parse_state_line ll
+  end
+end
+
+fn en_io_put_hex_byte bv ulong to void
+  hi = shr bv 4
+  lo = and bv 15
+  if lt hi 10
+    en_io_putc uchar add 48 hi
+  else
+    en_io_putc uchar add 87 hi
+  end
+  if lt lo 10
+    en_io_putc uchar add 48 lo
+  else
+    en_io_putc uchar add 87 lo
+  end
+end
+
+fn en_save_nonces_file to void
+  dlen = en_copy_path_to_p2 5
+  if eq dlen 0
+    ret
+  end
+  en_io_reset
+  en_io_puts en_nc_hdr
+  for s ulong EN_NONCE_CAP
+    mb = mul s 6
+    st = get en_nc_meta add mb 5
+    if ne st 2
+      pb = mul s 32
+      for i ulong 32
+        en_io_put_hex_byte ulong get en_nc_pub add pb i
+      end
+      en_io_putc 9
+      nb = mul s 16
+      for i ulong 16
+        en_io_put_hex_byte ulong get en_nc_val add nb i
+      end
+      for k ulong 6
+        en_io_putc 9
+        en_io_put_u64 get en_nc_meta add mb k
+      end
+      en_io_putc 10
+    end
+  end
+  ign = en_write_io_atomic dlen 384
+end
+
+fn en_decode_tok_hex16 nc edit uchar 16 to bool
+  if ne get en_tlen 0 32
+    ret false
+  end
+  for i ulong 16
+    h = ul_hex_nibble get en_tok mul i 2
+    l = ul_hex_nibble get en_tok add mul i 2 1
+    if or lt h 0 lt l 0
+      ret false
+    end
+    put nc i uchar or shl ulong h 4 ulong l
+  end
+  ret true
+end
+
+fn en_insert_nonce_slot pk view uchar 32 nc view uchar 16 vs view ulong 6 to void
+  slot = get en_nc_cur 0
+  put en_nc_cur 0 rem add slot 1 EN_NONCE_CAP
+  pb = mul slot 32
+  nb = mul slot 16
+  mb = mul slot 6
+  for i ulong 32
+    put en_nc_pub add pb i get pk i
+  end
+  for i ulong 16
+    put en_nc_val add nb i get nc i
+  end
+  for f ulong 6
+    put en_nc_meta add mb f get vs f
+  end
+end
+
+fn en_parse_nonce_line llen ulong to void
+  pk = new uchar 32 0
+  tb = new uchar 64 0
+  nc = new uchar 16 0
+  vs = new ulong 6 0
+  v = new ulong 1 0
+  p = en_next_tok 0 llen
+  if or ne get en_tlen 0 64 eq get en_tok 0 35
+    ret
+  end
+  for i ulong 64
+    put tb i get en_tok i
+  end
+  if not ul_hex_decode_32 tb 0 pk
+    ret
+  end
+  p = en_next_tok p llen
+  if not en_decode_tok_hex16 nc
+    ret
+  end
+  for f ulong 6
+    p = en_next_tok p llen
+    if not en_tok_u64 v
+      ret
+    end
+    put vs f get v 0
+  end
+  en_insert_nonce_slot pk nc vs
+end
+
+fn en_load_nonces_file to void
+  dlen = en_copy_path_to_p2 5
+  if eq dlen 0
+    ret
+  end
+  fd = fopen en_tmp_p2 0 dlen 524288 0
+  if lt fd 0
+    ret
+  end
+  tot = ulong 0
+  while lt tot 130000 bound 256
+    r = read int fd en_io tot sub 130000 tot
+    if eq r -4
+      continue
+    end
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  pl_close int fd
+  ll = ulong 0
+  p = ulong 0
+  while lt p tot bound 131072
+    c = get en_io p
+    if eq c 10
+      if gt ll 0
+        en_parse_nonce_line ll
+        ll = ulong 0
+      end
+    else
+      if lt ll 510
+        put en_line ll c
+        ll = add ll 1
+      end
+    end
+    p = add p 1
+  end
+  if gt ll 0
+    en_parse_nonce_line ll
+  end
+end
+
+fn en_parse_cred_line llen ulong to void
+  pk = new uchar 32 0
+  tb = new uchar 64 0
+  v = new ulong 1 0
+  p = en_next_tok 0 llen
+  if ne get en_tlen 0 64
+    ret
+  end
+  if eq get en_tok 0 35
+    ret
+  end
+  for i ulong 64
+    put tb i get en_tok i
+  end
+  if not ul_hex_decode_32 tb 0 pk
+    ret
+  end
+  p = en_next_tok p llen
+  if not en_tok_u64 v
+    ret
+  end
+  cnt = get en_cr_cnt 0
+  if ge cnt 256
+    ret
+  end
+  base = mul cnt 32
+  for i ulong 32
+    put en_cr_pub add base i get pk i
+  end
+  put en_cr_ub cnt get v 0
+  put en_cr_used cnt 0
+  put en_cr_cnt 0 add cnt 1
+end
+
+fn en_load_credits_file to void
+  put en_cr_cnt 0 0
+  dlen = en_copy_path_to_p2 6
+  if eq dlen 0
+    ret
+  end
+  fd = fopen en_tmp_p2 0 dlen 524288 0
+  if lt fd 0
+    ret
+  end
+  tot = ulong 0
+  while lt tot 130000 bound 256
+    r = read int fd en_io tot sub 130000 tot
+    if eq r -4
+      continue
+    end
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  pl_close int fd
+  ll = ulong 0
+  p = ulong 0
+  while lt p tot bound 131072
+    c = get en_io p
+    if eq c 10
+      if gt ll 0
+        en_parse_cred_line ll
+        ll = ulong 0
+      end
+    else
+      if lt ll 510
+        put en_line ll c
+        ll = add ll 1
+      end
+    end
+    p = add p 1
+  end
+  if gt ll 0
+    en_parse_cred_line ll
+  end
+end
+
+fn en_lookup_verified_credit pk view uchar 32 out_idx edit long 1 to ulong
+  put out_idx 0 -1
+  if gt get en_cred_plen 0 0
+    en_load_credits_file
+  end
+  cnt = get en_cr_cnt 0
+  for i ulong cnt bound 256
+    if eq get en_cr_used i 0
+      base = mul i 32
+      eqp = true
+      for j ulong 32
+        if ne get en_cr_pub add base j get pk j
+          eqp = false
+          break
+        end
+      end
+      if eqp
+        put out_idx 0 long i
+        ret get en_cr_ub i
+      end
+    end
+  end
+  ret 0
+end
+
+fn en_consume_verified_credit cidx long to void
+  if lt cidx 0
+    ret
+  end
+  put en_cr_used ulong cidx 1
+  dlen = en_copy_path_to_p2 6
+  if eq dlen 0
+    ret
+  end
+  en_io_reset
+  cnt = get en_cr_cnt 0
+  for i ulong cnt bound 256
+    if eq get en_cr_used i 0
+      base = mul i 32
+      for j ulong 32
+        en_io_put_hex_byte ulong get en_cr_pub add base j
+      end
+      en_io_putc 9
+      en_io_put_u64 get en_cr_ub i
+      en_io_putc 10
+    end
+  end
+  ign = en_write_io_atomic dlen 384
+end
+
+fn en_prep_sig_dom dom view uchar * pay_off ulong pay_len ulong to ulong
+  dl = len dom
+  for i ulong dl bound 32
+    put en_sig_msg i get dom i
+  end
+  put en_sig_msg dl 0
+  base = add dl 1
+  for j ulong pay_len bound 4096
+    put en_sig_msg add base j get en_rx add pay_off j
+  end
+  ret add base pay_len
+end
+
+fn en_sign_msg_global ml ulong sg edit uchar 64 to void
+  sd = new uchar 32 0
+  msg = new uchar 65536 0
+  for i ulong 32
+    put sd i get en_hot_sd i
+  end
+  for i ulong ml bound 4096
+    put msg i get en_sig_msg i
+  end
+  ues_sign sd msg ml sg
+  for i ulong 32
+    put sd i 0
+  end
+end
+
+fn en_verify_msg_global pk view uchar 32 ml ulong sg view uchar 64 to bool
+  msg = new uchar 65536 0
+  for i ulong ml bound 4096
+    put msg i get en_sig_msg i
+  end
+  ret eq edverify pk msg ml sg ulong 0 ulong 1
+end
+
+fn en_put_frame_hdr mtype ulong plen ulong to void
+  for i ulong 6
+    put en_tx i get en_m_omen i
+  end
+  put en_tx 6 1
+  put en_tx 7 0
+  put en_tx 8 1
+  put en_tx 9 0
+  put en_tx 10 1
+  put en_tx 11 0
+  put en_tx 12 uchar and mtype 255
+  put en_tx 13 uchar and shr mtype 8 255
+  put en_tx 14 uchar and plen 255
+  put en_tx 15 uchar and shr plen 8 255
+end
+
+fn en_tx_u16 o ulong v ulong to void
+  put en_tx o uchar and v 255
+  put en_tx add o 1 uchar and shr v 8 255
+end
+
+fn en_tx_u64 o ulong v ulong to void
+  for i ulong 8
+    put en_tx add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn en_rx_u16 o ulong to ulong
+  ret or ulong get en_rx o shl ulong get en_rx add o 1 8
+end
+
+fn en_rx_u64 o ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get en_rx add o i mul i 8
+  end
+  ret v
+end
+
+fn en_pick_challenge out_p edit ulong 3 to void
+  sk = get en_cfg 2
+  seq = get en_cfg 10
+  put en_cfg 10 add seq 1
+  kind = sk
+  if eq kind 0
+    if eq and seq 1 0
+      kind = HS_KIND_LABS
+    else
+      kind = HS_KIND_CA
+    end
+  end
+  pa = get en_cfg 3
+  pb = get en_cfg 4
+  if eq kind HS_KIND_LABS
+    if eq pa 0
+      pa = ulong 29
+    end
+    if eq pb 0
+      pb = ulong 300
+    end
+  else
+    kind = HS_KIND_CA
+    if eq pa 0
+      pa = ulong 16
+    end
+    if eq pb 0
+      pb = ulong 9
+    end
+  end
+  put out_p 0 kind
+  put out_p 1 pa
+  put out_p 2 pb
+end
+
+fn en_store_nonce pk view uchar 32 nc view uchar 16 ch view ulong 3 iss ulong exp ulong to void
+  slot = get en_nc_cur 0
+  put en_nc_cur 0 rem add slot 1 EN_NONCE_CAP
+  pb = mul slot 32
+  nb = mul slot 16
+  mb = mul slot 6
+  for i ulong 32
+    put en_nc_pub add pb i get pk i
+  end
+  for i ulong 16
+    put en_nc_val add nb i get nc i
+  end
+  put en_nc_meta mb get ch 0
+  put en_nc_meta add mb 1 get ch 1
+  put en_nc_meta add mb 2 get ch 2
+  put en_nc_meta add mb 3 iss
+  put en_nc_meta add mb 4 exp
+  put en_nc_meta add mb 5 0
+end
+
+fn en_find_nonce pk view uchar 32 nc view uchar 16 to long
+  for s ulong EN_NONCE_CAP
+    mb = mul s 6
+    if ne get en_nc_meta add mb 5 2
+      nb = mul s 16
+      ok = true
+      for i ulong 16
+        if ne get en_nc_val add nb i get nc i
+          ok = false
+          break
+        end
+      end
+      if ok
+        pb = mul s 32
+        for i ulong 32
+          if ne get en_nc_pub add pb i get pk i
+            ok = false
+            break
+          end
+        end
+        if ok
+          ret long s
+        end
+      end
+    end
+  end
+  ret -1
+end
+
+fn en_handle_chal_req now_s ulong to ulong
+  pk = new uchar 32 0
+  nc = new uchar 16 0
+  ch = new ulong 3 0
+  sg = new uchar 64 0
+  for i ulong 32
+    put pk i get en_rx add 16 i
+  end
+  if ne pl_random nc 0 16 16
+    ret 0
+  end
+  en_pick_challenge ch
+  exp = add now_s get en_cfg 6
+  en_store_nonce pk nc ch now_s exp
+  en_save_nonces_file
+  en_put_frame_hdr 2 102
+  for i ulong 16
+    put en_tx add 16 i get nc i
+  end
+  en_tx_u16 32 get ch 0
+  en_tx_u16 34 get ch 1
+  en_tx_u16 36 get ch 2
+  en_tx_u64 38 now_s
+  en_tx_u64 46 exp
+  dl = len en_d_chal
+  for i ulong dl bound 32
+    put en_sig_msg i get en_d_chal i
+  end
+  put en_sig_msg dl 0
+  b0 = add dl 1
+  for i ulong 32
+    put en_sig_msg add b0 i get pk i
+  end
+  b1 = add b0 32
+  for i ulong 38
+    put en_sig_msg add b1 i get en_tx add 16 i
+  end
+  en_sign_msg_global add b1 38 sg
+  for i ulong 64
+    put en_tx add 54 i get sg i
+  end
+  ret 118
+end
+
+fn en_sign_tx_capsule dom view uchar * tx_off ulong body_len ulong sig_off ulong to void
+  sg = new uchar 64 0
+  dl = len dom
+  for i ulong dl bound 32
+    put en_sig_msg i get dom i
+  end
+  put en_sig_msg dl 0
+  b0 = add dl 1
+  for i ulong body_len bound 256
+    put en_sig_msg add b0 i get en_tx add tx_off i
+  end
+  en_sign_msg_global add b0 body_len sg
+  for i ulong 64
+    put en_tx add sig_off i get sg i
+  end
+end
+
+fn en_mint_omhlv1_into_tx pk view uchar 32 iss ulong exp ulong ub ulong strikes ulong to void
+  for i ulong 6
+    put en_tx add 40 i get en_m_omhl i
+  end
+  put en_tx 46 1
+  put en_tx 47 0
+  for i ulong 32
+    put en_tx add 48 i get pk i
+    put en_tx add 80 i get en_hot_pk i
+  end
+  en_tx_u64 112 iss
+  en_tx_u64 120 exp
+  en_tx_u64 128 ub
+  en_tx_u64 136 hp_daily_quota_mib 0 1 ub 0
+  en_tx_u64 144 hp_lane_class 0 1 ub 0
+  en_tx_u64 152 strikes
+  en_tx_u64 160 0
+  en_sign_tx_capsule en_d_omhl 40 128 168
+end
+
+fn en_mint_omqt01_into_tx pk view uchar 32 iss ulong to void
+  for i ulong 6
+    put en_tx add 40 i get en_m_omqt i
+  end
+  put en_tx 46 1
+  put en_tx 47 1
+  for i ulong 32
+    put en_tx add 48 i get pk i
+    put en_tx add 80 i get en_hot_pk i
+  end
+  en_tx_u64 112 iss
+  for i ulong 32
+    put en_tx add 120 i get en_ev_hash i
+  end
+  en_sign_tx_capsule en_d_omqt 40 112 152
+end
+
+fn en_emit_sub_resp_hdr st ulong strikes ulong lane ulong qmib ulong ub ulong pay_len ulong to ulong
+  en_put_frame_hdr 4 pay_len
+  en_tx_u16 16 st
+  en_tx_u16 18 strikes
+  en_tx_u16 20 lane
+  en_tx_u16 22 0
+  en_tx_u64 24 qmib
+  en_tx_u64 32 ub
+  ret add EN_HDR_LEN pay_len
+end
+
+fn en_parse_and_verify_sub plen ulong pk edit uchar 32 nc edit uchar 16 to bool
+  sg = new uchar 64 0
+  if lt plen 130
+    ret false
+  end
+  wl = en_rx_u16 80
+  if gt wl HS_WIT_CAP
+    ret false
+  end
+  if ne plen add 130 wl
+    ret false
+  end
+  for i ulong 32
+    put pk i get en_rx add 16 i
+  end
+  for i ulong 16
+    put nc i get en_rx add 48 i
+  end
+  body_len = add 66 wl
+  for i ulong 64
+    put sg i get en_rx add add 16 body_len i
+  end
+  ml = en_prep_sig_dom en_d_sub 16 body_len
+  if not en_verify_msg_global pk ml sg
+    ret false
+  end
+  for i ulong body_len bound 2304
+    put sh_dat i get en_rx add 16 i
+  end
+  sh_all body_len
+  for i ulong 32
+    put en_ev_hash i get sh_dig i
+  end
+  put en_sub_m 0 en_rx_u16 64
+  put en_sub_m 1 en_rx_u16 66
+  put en_sub_m 2 en_rx_u16 68
+  put en_sub_m 3 en_rx_u64 70
+  put en_sub_m 4 en_rx_u16 78
+  put en_sub_m 5 wl
+  for i ulong wl bound 2048
+    put en_wit i get en_rx add 82 i
+  end
+  ret true
+end
+
+fn en_check_chal_and_consume pk view uchar 32 nc view uchar 16 now_s ulong to ulong
+  slot = en_find_nonce pk nc
+  if lt slot 0
+    ret 0
+  end
+  mb = mul ulong slot 6
+  if ne get en_nc_meta mb get en_sub_m 0
+    ret 0
+  end
+  if ne get en_nc_meta add mb 1 get en_sub_m 1
+    ret 0
+  end
+  if ne get en_nc_meta add mb 2 get en_sub_m 2
+    ret 0
+  end
+  iss = get en_nc_meta add mb 3
+  exp = get en_nc_meta add mb 4
+  seen = get en_nc_meta add mb 5
+  ok = hep_challenge_ok now_s iss exp seen
+  if eq ok 1
+    put en_nc_meta add mb 5 1
+    en_save_nonces_file
+  end
+  ret ok
+end
+
+fn en_compute_rate_ok pfx_tag ulong now_s ulong pidx long srv_express bool to ulong
+  en_compute_stats now_s
+  ab = get en_stat_v 0
+  pc = en_pfx_get_count pfx_tag now_s
+  if ge pidx 0
+    mb = mul ulong pidx 6
+    if eq get en_pr_meta add mb 3 0
+      ln = get en_pr_meta mb
+      if or eq ln 1 or eq ln 2 srv_express
+        ret 1
+      end
+    end
+  end
+  ret hep_rate_ok pc ab get en_cfg 0 get en_cfg 1
+end
+
+fn en_eval_sub_wit nc view uchar 16 to ulong
+  w = new uchar 2048 0
+  wl = get en_sub_m 5
+  for i ulong wl bound 2048
+    put w i get en_wit i
+  end
+  ret hs_verify_shard get en_sub_m 0 get en_sub_m 1 get en_sub_m 2 nc w wl
+end
+
+fn en_apply_admit pk view uchar 32 rc ulong pfx_tag ulong now_s ulong pidx long to ulong
+  was_base = false
+  if ge pidx 0
+    mb = mul ulong pidx 6
+    if eq get en_pr_meta mb 1
+      if eq get en_pr_meta add mb 3 0
+        was_base = true
+      end
+    end
+  end
+  exp = add now_s get en_cfg 5
+  idx = en_peer_upsert pk get hep_out 2 get hep_out 1 get hep_out 0 0
+  if lt idx 0
+    ret en_emit_sub_resp_hdr HEP_RC_REFUSE_RATE 0 0 0 0 24
+  end
+  en_peer_set_times ulong idx now_s exp
+  put en_cfg 8 add get en_cfg 8 1
+  if eq rc HEP_RC_OK_BASE
+    if not was_base
+      en_pfx_inc pfx_tag now_s
+    end
+  end
+  en_mint_omhlv1_into_tx pk now_s exp get hep_out 1 get hep_out 0
+  en_save_state_file
+  en_project_local_files now_s
+  en_fire_hook
+  en_save_status_json now_s
+  ret en_emit_sub_resp_hdr rc get hep_out 0 get hep_out 2 get hep_out 3 get hep_out 1 add 24 EN_OMHL_LEN
+end
+
+fn en_apply_strike pk view uchar 32 pidx long to ulong
+  old_ln = ulong 0
+  old_iss = ulong 0
+  old_exp = ulong 0
+  if ge pidx 0
+    mb = mul ulong pidx 6
+    old_ln = get en_pr_meta mb
+    old_iss = get en_pr_meta add mb 4
+    old_exp = get en_pr_meta add mb 5
+  end
+  idx = en_peer_upsert pk old_ln get hep_out 1 get hep_out 0 0
+  if ge idx 0
+    en_peer_set_times ulong idx old_iss old_exp
+  end
+  en_save_state_file
+  ret en_emit_sub_resp_hdr HEP_RC_REFUSE_WIT get hep_out 0 0 0 get hep_out 1 24
+end
+
+fn en_apply_quarantine pk view uchar 32 now_s ulong to ulong
+  idx = en_peer_upsert pk 0 get hep_out 1 get hep_out 0 1
+  if ge idx 0
+    en_peer_set_times ulong idx now_s 0
+  end
+  en_mint_omqt01_into_tx pk now_s
+  en_save_state_file
+  en_project_local_files now_s
+  en_fire_hook
+  en_save_status_json now_s
+  ret en_emit_sub_resp_hdr HEP_RC_QUARANTINE get hep_out 0 0 0 get hep_out 1 add 24 EN_OMQT_LEN
+end
+
+fn en_apply_submit_outcome pk view uchar 32 rc ulong pfx_tag ulong now_s ulong pidx long to ulong
+  if eq rc HEP_RC_OK_BASE
+    ret en_apply_admit pk rc pfx_tag now_s pidx
+  end
+  if eq rc HEP_RC_OK_EXPRESS
+    ret en_apply_admit pk rc pfx_tag now_s pidx
+  end
+  if eq rc HEP_RC_REFUSE_WIT
+    ret en_apply_strike pk pidx
+  end
+  if eq rc HEP_RC_QUARANTINE
+    ret en_apply_quarantine pk now_s
+  end
+  ret en_emit_sub_resp_hdr rc get hep_out 0 0 0 get hep_out 1 24
+end
+
+fn en_load_peer_policy pidx long to ulong
+  cur_st = ulong 0
+  cur_ub = ulong 0
+  if ge pidx 0
+    mb = mul ulong pidx 6
+    cur_ub = get en_pr_meta add mb 1
+    cur_st = get en_pr_meta add mb 2
+    if ne get en_pr_meta add mb 3 0
+      if lt cur_st HEP_MAX_STRIKES
+        cur_st = HEP_MAX_STRIKES
+      end
+    end
+  end
+  hep_peer_set cur_st cur_ub
+  ret cur_st
+end
+
+fn en_eval_submit_core pk view uchar 32 nc view uchar 16 pfx_tag ulong now_s ulong pidx long to ulong
+  cidx = new long 1 -1
+  chal_ok = en_check_chal_and_consume pk nc now_s
+  cur_st = en_load_peer_policy pidx
+  srv_ub = en_lookup_verified_credit pk cidx
+  srv_omrc = ulong 0
+  if ge srv_ub HEP_TURING_UNIT_UB
+    srv_omrc = ulong 1
+  else
+    srv_ub = ulong 0
+  end
+  rate_ok = en_compute_rate_ok pfx_tag now_s pidx eq srv_omrc 1
+  wit_ok = ulong 0
+  if and eq chal_ok 1 and eq rate_ok 1 lt cur_st HEP_MAX_STRIKES
+    wit_ok = en_eval_sub_wit nc
+  end
+  note NEVER trust client-declared omrc_flag/delta_ub; only server-verified credit can escalate above Base
+  rc = hep_eval_submit 1 chal_ok rate_ok wit_ok srv_omrc srv_ub
+  if and eq rc HEP_RC_OK_EXPRESS eq srv_omrc 1
+    en_consume_verified_credit get cidx 0
+  end
+  ret rc
+end
+
+fn en_handle_submit_req plen ulong env_ok ulong pfx_tag ulong now_s ulong to ulong
+  pk = new uchar 32 0
+  nc = new uchar 16 0
+  if ne env_ok 1
+    ret en_emit_sub_resp_hdr HEP_RC_REFUSE_ENV 0 0 0 0 24
+  end
+  if not en_parse_and_verify_sub plen pk nc
+    ret en_emit_sub_resp_hdr EN_RC_SIG 0 0 0 0 24
+  end
+  pidx = en_peer_find pk
+  rc = en_eval_submit_core pk nc pfx_tag now_s pidx
+  ret en_apply_submit_outcome pk rc pfx_tag now_s pidx
+end
+
+fn en_handle_status_req now_s ulong to ulong
+  if ne hep_status_zero_pii_ok 0 0 1
+    ret 0
+  end
+  en_compute_stats now_s
+  en_put_frame_hdr 6 64
+  for i ulong 8
+    en_tx_u64 add 16 mul i 8 get en_stat_v i
+  end
+  ret 80
+end
+
+fn en_recv_exact fd int off ulong n ulong to bool
+  tmp = new uchar 2560 0
+  got = ulong 0
+  while lt got n bound 128
+    r = pl_sock_recv fd tmp got sub n got 3000
+    if eq r -4
+      continue
+    end
+    if le r 0
+      ret false
+    end
+    got = add got ulong r
+  end
+  for i ulong n bound 2560
+    put en_rx add off i get tmp i
+  end
+  ret true
+end
+
+fn en_send_tx fd int n ulong to bool
+  tmp = new uchar 2560 0
+  if gt n 2560
+    ret false
+  end
+  for i ulong n bound 2560
+    put tmp i get en_tx i
+  end
+  done = ulong 0
+  while lt done n bound 128
+    w = pl_sock_send fd tmp done sub n done
+    if eq w -4
+      continue
+    end
+    if le w 0
+      ret false
+    end
+    done = add done ulong w
+  end
+  ret true
+end
+
+fn en_peer_pfx_tag fd int to ulong
+  sa = new uchar 16 0
+  r = peername fd sa 0 16
+  if lt r 8
+    ret en_pfx_hash 0
+  end
+  pfx = or shl ulong get sa 4 16 or shl ulong get sa 5 8 ulong get sa 6
+  ret en_pfx_hash pfx
+end
+
+fn en_handle_conn cfd int to void
+  pl_set_sock_opts cfd false
+  ptag = en_peer_pfx_tag cfd
+  fr = ulong 0
+  while lt fr 4 bound 4
+    if not en_recv_exact cfd 0 EN_HDR_LEN
+      break
+    end
+    mg_ok = true
+    for i ulong 6
+      if ne get en_rx i get en_m_omen i
+        mg_ok = false
+      end
+    end
+    if not mg_ok
+      break
+    end
+    env_ok = hep_envelope_ok en_rx_u16 6 en_rx_u16 8 en_rx_u16 10
+    mtype = en_rx_u16 12
+    plen = en_rx_u16 14
+    if gt plen EN_MAX_PAY
+      break
+    end
+    if gt plen 0
+      if not en_recv_exact cfd EN_HDR_LEN plen
+        break
+      end
+    end
+    now_s = en_now_s
+    tx_n = ulong 0
+    if eq mtype 1
+      if and eq env_ok 1 eq plen 32
+        tx_n = en_handle_chal_req now_s
+      end
+    end
+    if eq mtype 3
+      tx_n = en_handle_submit_req plen env_ok ptag now_s
+    end
+    if eq mtype 5
+      if and eq env_ok 1 eq plen 0
+        tx_n = en_handle_status_req now_s
+      end
+    end
+    if eq tx_n 0
+      break
+    end
+    if not en_send_tx cfd tx_n
+      break
+    end
+    fr = add fr 1
+  end
+  pl_close cfd
+end
+
+fn en_parse_flag_keys i ulong to ulong
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  if en_arg_eq i en_f_key
+    if not en_load_key_arg add i 1 sd
+      ret 0
+    end
+    ues_pubkey sd pk
+    for j ulong 32
+      put en_hot_sd j get sd j
+      put en_hot_pk j get pk j
+      put sd j 0
+    end
+    put en_cfg 11 1
+    ret 2
+  end
+  if en_arg_eq i en_f_owner
+    if not en_load_key_arg add i 1 pk
+      ret 0
+    end
+    for j ulong 32
+      put en_owner_pk j get pk j
+    end
+    put en_has_owner 0 1
+    ret 2
+  end
+  ret 1
+end
+
+fn en_parse_flag_nums i ulong to ulong
+  v = new ulong 1 0
+  if en_arg_eq i en_f_mpfx
+    if not en_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put en_cfg 0 get v 0
+    ret 2
+  end
+  if en_arg_eq i en_f_mbase
+    if not en_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put en_cfg 1 get v 0
+    ret 2
+  end
+  if en_arg_eq i en_f_skind
+    if not en_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put en_cfg 2 get v 0
+    ret 2
+  end
+  if en_arg_eq i en_f_pa
+    if not en_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put en_cfg 3 get v 0
+    ret 2
+  end
+  if en_arg_eq i en_f_pb
+    if not en_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put en_cfg 4 get v 0
+    ret 2
+  end
+  if en_arg_eq i en_f_lttl
+    if not en_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put en_cfg 5 get v 0
+    ret 2
+  end
+  if en_arg_eq i en_f_cttl
+    if not en_parse_arg_u64 add i 1 v
+      ret 0
+    end
+    put en_cfg 6 get v 0
+    ret 2
+  end
+  ret 0
+end
+
+fn en_parse_flag_pair i ulong argc ulong to ulong
+  if ge add i 1 argc
+    ret 0
+  end
+  kr = en_parse_flag_keys i
+  if ne kr 1
+    ret kr
+  end
+  if en_arg_eq i en_f_state
+    if not en_save_path_arg add i 1 0
+      ret 0
+    end
+    ret 2
+  end
+  if en_arg_eq i en_f_allow
+    if not en_save_path_arg add i 1 1
+      ret 0
+    end
+    ret 2
+  end
+  if en_arg_eq i en_f_lease
+    if not en_save_path_arg add i 1 2
+      ret 0
+    end
+    ret 2
+  end
+  if en_arg_eq i en_f_hook
+    if not en_save_path_arg add i 1 3
+      ret 0
+    end
+    ret 2
+  end
+  if en_arg_eq i en_f_sjson
+    if not en_save_path_arg add i 1 4
+      ret 0
+    end
+    ret 2
+  end
+  if en_arg_eq i en_f_ncj
+    if not en_save_path_arg add i 1 5
+      ret 0
+    end
+    ret 2
+  end
+  if en_arg_eq i en_f_vcred
+    if not en_save_path_arg add i 1 6
+      ret 0
+    end
+    ret 2
+  end
+  ret en_parse_flag_nums i
+end
+
+fn en_print_listen_banner port ulong to void
+  hpk = new uchar 32 0
+  for j ulong 32
+    put hpk j get en_hot_pk j
+  end
+  ul_puts en_l_ok1
+  ul_put_u64 port
+  ul_puts en_l_ok2
+  ul_put_hex hpk 0 32
+  ul_puts en_l_ok3
+  ul_put_u64 get en_cfg 0
+  ul_puts en_l_ok4
+  ul_put_u64 get en_cfg 1
+  ul_puts ul_nl
+  ul_flush 1
+end
+
+fn en_serve_loop lfd int to int
+  while true bound 9223372036854775807
+    en_reap_children
+    cfd = pl_tcp_accept_now lfd
+    if lt cfd 0
+      continue
+    end
+    en_handle_conn int cfd
+  end
+  ret 0
+end
+
+fn en_cmd_serve argc ulong to int
+  ab = new uchar 256 0
+  ip = new ulong 1 0
+  pt = new ulong 1 0
+  bp = new ulong 1 0
+  if lt argc 7
+    ul_eputs en_use
+    ret 2
+  end
+  en_init_defaults
+  put en_cfg 11 0
+  an = pl_arg 2 ab
+  if le an 0
+    ret 2
+  end
+  prc = ul_parse_server_addr ab ulong an ip pt true
+  if ne prc OMTN_OK
+    ret int prc
+  end
+  i = ulong 3
+  while lt i argc bound 64
+    adv = en_parse_flag_pair i argc
+    if eq adv 0
+      ul_eputs en_use
+      ret 2
+    end
+    i = add i adv
+  end
+  if eq get en_cfg 11 0
+    ul_eputs en_e_io
+    ret 4
+  end
+  if and eq get en_ncj_plen 0 0 gt get en_state_plen 0 0
+    slen = get en_state_plen 0
+    if le add slen 7 2000
+      for j ulong slen bound 2048
+        put en_ncj_path j get en_state_path j
+      end
+      for j ulong 7
+        put en_ncj_path add slen j get en_nc_suf j
+      end
+      put en_ncj_plen 0 add slen 7
+    end
+  end
+  en_load_state_file
+  en_load_nonces_file
+  en_load_credits_file
+  now0 = en_now_s
+  en_project_local_files now0
+  en_save_status_json now0
+  lfd = pl_tcp_listen get ip 0 get pt 0 bp
+  if lt lfd 0
+    ul_eputs en_e_io
+    ret 20
+  end
+  en_print_listen_banner get bp 0
+  ret en_serve_loop int lfd
+end
+
+fn en_st_sign_rx dsd view uchar 32 bl ulong to void
+  sg = new uchar 64 0
+  msg = new uchar 65536 0
+  dl = len en_d_sub
+  for i ulong dl bound 32
+    put msg i get en_d_sub i
+  end
+  put msg dl 0
+  for i ulong bl bound 2304
+    put msg add add dl 1 i get en_rx add 16 i
+  end
+  ues_sign dsd msg add add dl 1 bl sg
+  for i ulong 64
+    put en_rx add add 16 bl i get sg i
+  end
+end
+
+fn en_st_build_sub dsd view uchar 32 dpk view uchar 32 nc view uchar 16 wit view uchar 2048 wl ulong bad_bit ulong to ulong
+  for i ulong 32
+    put en_rx add 16 i get dpk i
+  end
+  for i ulong 16
+    put en_rx add 48 i get nc i
+  end
+  put en_rx 64 uchar and get en_sub_m 6 255
+  put en_rx 65 uchar and shr get en_sub_m 6 8 255
+  put en_rx 66 uchar and get en_sub_m 7 255
+  put en_rx 67 uchar and shr get en_sub_m 7 8 255
+  put en_rx 68 uchar and get en_sub_m 8 255
+  put en_rx 69 uchar and shr get en_sub_m 8 8 255
+  for i ulong 8
+    put en_rx add 70 i uchar and shr get en_sub_m 9 mul i 8 255
+  end
+  put en_rx 78 uchar and get en_sub_m 10 255
+  put en_rx 79 uchar and shr get en_sub_m 10 8 255
+  put en_rx 80 uchar and wl 255
+  put en_rx 81 uchar and shr wl 8 255
+  for i ulong wl bound 2048
+    put en_rx add 82 i get wit i
+  end
+  if ne bad_bit 0
+    put en_rx 98 xor get en_rx 98 uchar 1
+  end
+  bl = add 66 wl
+  en_st_sign_rx dsd bl
+  ret add bl 64
+end
+
+fn en_st_get_chal dpk view uchar 32 nc edit uchar 16 now_s ulong to bool
+  for i ulong 32
+    put en_rx add 16 i get dpk i
+  end
+  n = en_handle_chal_req now_s
+  if ne n 118
+    ret false
+  end
+  for i ulong 16
+    put nc i get en_tx add 16 i
+  end
+  put en_sub_m 6 or ulong get en_tx 32 shl ulong get en_tx 33 8
+  put en_sub_m 7 or ulong get en_tx 34 shl ulong get en_tx 35 8
+  put en_sub_m 8 or ulong get en_tx 36 shl ulong get en_tx 37 8
+  ret true
+end
+
+fn en_st_verify_omhl_tx to bool
+  pk = new uchar 32 0
+  sg = new uchar 64 0
+  for i ulong 32
+    put pk i get en_hot_pk i
+  end
+  for i ulong 6
+    if ne get en_tx add 40 i get en_m_omhl i
+      ret false
+    end
+  end
+  dl = len en_d_omhl
+  for i ulong dl bound 32
+    put en_sig_msg i get en_d_omhl i
+  end
+  put en_sig_msg dl 0
+  for i ulong 128
+    put en_sig_msg add add dl 1 i get en_tx add 40 i
+  end
+  for i ulong 64
+    put sg i get en_tx add 168 i
+  end
+  ret en_verify_msg_global pk add add dl 1 128 sg
+end
+
+fn en_st_verify_omqt_tx to bool
+  pk = new uchar 32 0
+  sg = new uchar 64 0
+  for i ulong 32
+    put pk i get en_hot_pk i
+  end
+  for i ulong 6
+    if ne get en_tx add 40 i get en_m_omqt i
+      ret false
+    end
+  end
+  dl = len en_d_omqt
+  for i ulong dl bound 32
+    put en_sig_msg i get en_d_omqt i
+  end
+  put en_sig_msg dl 0
+  for i ulong 112
+    put en_sig_msg add add dl 1 i get en_tx add 40 i
+  end
+  for i ulong 64
+    put sg i get en_tx add 152 i
+  end
+  ret en_verify_msg_global pk add add dl 1 112 sg
+end
+
+fn en_st_base_join ptag ulong to ulong
+  dsd = new uchar 32 0
+  dpk = new uchar 32 0
+  nc = new uchar 16 0
+  wit = new uchar 2048 0
+  put dsd 0 21
+  ues_pubkey dsd dpk
+  if not en_st_get_chal dpk nc 1000
+    ret 10
+  end
+  wl = hs_solve_shard get en_sub_m 6 get en_sub_m 7 get en_sub_m 8 nc wit 2048
+  if eq wl 0
+    ret 11
+  end
+  put en_sub_m 9 0
+  put en_sub_m 10 0
+  pl = en_st_build_sub dsd dpk nc wit wl 0
+  if ne en_handle_submit_req pl 1 ptag 1010 232
+    ret 12
+  end
+  if ne or ulong get en_tx 16 shl ulong get en_tx 17 8 HEP_RC_OK_BASE
+    ret 13
+  end
+  if not en_st_verify_omhl_tx
+    ret 14
+  end
+  ign = en_handle_submit_req pl 1 ptag 1011
+  if ne or ulong get en_tx 16 shl ulong get en_tx 17 8 HEP_RC_REFUSE_CHAL
+    ret 15
+  end
+  ret 0
+end
+
+fn en_st_express_upgrade ptag ulong to ulong
+  dsd = new uchar 32 0
+  dpk = new uchar 32 0
+  nc = new uchar 16 0
+  wit = new uchar 2048 0
+  put dsd 0 21
+  ues_pubkey dsd dpk
+  note 1. Negative control: unverified client self-declaring omrc_flag=1 delta_ub=1e12 MUST stay Base!
+  if not en_st_get_chal dpk nc 1015
+    ret 16
+  end
+  wl = hs_solve_shard get en_sub_m 6 get en_sub_m 7 get en_sub_m 8 nc wit 2048
+  if eq wl 0
+    ret 17
+  end
+  put en_sub_m 9 1000000000000
+  put en_sub_m 10 1
+  pl = en_st_build_sub dsd dpk nc wit wl 0
+  if ne en_handle_submit_req pl 1 ptag 1016 232
+    ret 18
+  end
+  if ne or ulong get en_tx 16 shl ulong get en_tx 17 8 HEP_RC_OK_BASE
+    ret 19
+  end
+  note 2. Positive control: server-verified credit promotes to Express!
+  for i ulong 32
+    put en_cr_pub i get dpk i
+  end
+  put en_cr_ub 0 1000000
+  put en_cr_used 0 0
+  put en_cr_cnt 0 1
+  if not en_st_get_chal dpk nc 1020
+    ret 16
+  end
+  wl = hs_solve_shard get en_sub_m 6 get en_sub_m 7 get en_sub_m 8 nc wit 2048
+  if eq wl 0
+    ret 17
+  end
+  put en_sub_m 9 1000000
+  put en_sub_m 10 1
+  pl = en_st_build_sub dsd dpk nc wit wl 0
+  if ne en_handle_submit_req pl 1 ptag 1025 232
+    ret 18
+  end
+  if ne or ulong get en_tx 16 shl ulong get en_tx 17 8 HEP_RC_OK_EXPRESS
+    ret 19
+  end
+  if not en_st_verify_omhl_tx
+    ret 20
+  end
+  ret 0
+end
+
+fn en_st_quarantine ptag ulong to ulong
+  dsd = new uchar 32 0
+  dpk = new uchar 32 0
+  nc = new uchar 16 0
+  wit = new uchar 2048 0
+  put dsd 0 33
+  ues_pubkey dsd dpk
+  for s ulong 3
+    if not en_st_get_chal dpk nc add 1030 s
+      ret 21
+    end
+    wl = hs_solve_shard get en_sub_m 6 get en_sub_m 7 get en_sub_m 8 nc wit 2048
+    put en_sub_m 9 0
+    put en_sub_m 10 0
+    pl = en_st_build_sub dsd dpk nc wit wl 1
+    tn = en_handle_submit_req pl 1 ptag add 1031 s
+    st = or ulong get en_tx 16 shl ulong get en_tx 17 8
+    if lt s 2
+      if ne st HEP_RC_REFUSE_WIT
+        ret 22
+      end
+    else
+      if ne st HEP_RC_QUARANTINE
+        ret 23
+      end
+      if ne tn 216
+        ret 24
+      end
+      if not en_st_verify_omqt_tx
+        ret 25
+      end
+    end
+  end
+  ret 0
+end
+
+fn en_st_rate_limit ptag ulong to ulong
+  dsd = new uchar 32 0
+  dpk = new uchar 32 0
+  nc = new uchar 16 0
+  wit = new uchar 2048 0
+  put dsd 0 44
+  ues_pubkey dsd dpk
+  if not en_st_get_chal dpk nc 1040
+    ret 26
+  end
+  wl = hs_solve_shard get en_sub_m 6 get en_sub_m 7 get en_sub_m 8 nc wit 2048
+  put en_sub_m 9 0
+  put en_sub_m 10 0
+  pl = en_st_build_sub dsd dpk nc wit wl 0
+  ign = en_handle_submit_req pl 1 ptag 1041
+  if ne or ulong get en_tx 16 shl ulong get en_tx 17 8 HEP_RC_OK_BASE
+    ret 27
+  end
+  put dsd 0 55
+  ues_pubkey dsd dpk
+  if not en_st_get_chal dpk nc 1050
+    ret 28
+  end
+  wl = hs_solve_shard get en_sub_m 6 get en_sub_m 7 get en_sub_m 8 nc wit 2048
+  pl = en_st_build_sub dsd dpk nc wit wl 0
+  ign2 = en_handle_submit_req pl 1 ptag 1051
+  if ne or ulong get en_tx 16 shl ulong get en_tx 17 8 HEP_RC_REFUSE_RATE
+    ret 29
+  end
+  if ne en_handle_status_req 1060 80
+    ret 30
+  end
+  ret 0
+end
+
+fn en_cmd_selftest to int
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  en_init_defaults
+  put sd 0 7
+  put sd 31 19
+  ues_pubkey sd pk
+  for i ulong 32
+    put en_hot_sd i get sd i
+    put en_hot_pk i get pk i
+  end
+  ptag = en_pfx_hash 8323072
+  rc = en_st_base_join ptag
+  if eq rc 0
+    rc = en_st_express_upgrade ptag
+  end
+  if eq rc 0
+    rc = en_st_quarantine ptag
+  end
+  if eq rc 0
+    rc = en_st_rate_limit ptag
+  end
+  if ne rc 0
+    ul_eputs en_s_fail
+    ul_eput_u64 rc
+    ul_eputs ul_nl
+    ret int rc
+  end
+  ul_puts en_s_pass
+  ul_flush 1
+  ret 0
+end
+
+fn main to int
+  pl_init
+  ac = pl_argc
+  if lt ac 2
+    ul_eputs en_use
+    ret 2
+  end
+  argc = ulong ac
+  if en_arg_eq 1 en_c_self
+    ret en_cmd_selftest
+  end
+  if en_arg_eq 1 en_c_srv
+    ret en_cmd_serve argc
+  end
+  ul_eputs en_use
+  ret 2
+end
