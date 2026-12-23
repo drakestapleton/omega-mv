@@ -1,0 +1,309 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/identity/guardian_recover.om
+note OCID01-SOVID-V1 Constant-Time GF(2^8) (poly 0x11b) k-of-n Guardian Shamir Secret Sharing
+note with OS /dev/urandom polynomial coefficients, domain-separated SHA-256 commitments,
+note Ed25519 guardian attestations, zero Commonwealth override, and cpufence wipe.
+note
+note Compose after:
+note   src/vendor/sha256_dyn.om
+note   src/vendor/sha512.om
+note   src/vendor/ed25519.om
+note   src/vendor/ed_sign.om
+note   src/crypto/csprng_sys.om
+
+const ID_OK int 0
+const ID_ERR_IO int 1
+const ID_ERR_BELOW_THRESHOLD int 71
+const ID_ERR_DUP_SHARE int 72
+const ID_ERR_BAD_SIG int 73
+const ID_ERR_DEVICE_REVOKED int 74
+const ID_ERR_WEAK_ENTROPY int 75
+const ID_ERR_STALE_ROOT int 76
+const ID_ERR_COMMONWEALTH_OVERRIDE int 77
+const ID_ERR_DUPLICATE_SEAT int 78
+
+const ID_ROLE_INDIVIDUAL ulong 1
+const ID_ROLE_GUARDIAN ulong 2
+const ID_ROLE_COMMONWEALTH ulong 3
+
+const ID_MAX_SHARES ulong 16
+const ID_SECRET_LEN ulong 32
+
+note Guardian keypairs & Shamir share storage (up to 16 shares x 32 bytes)
+global id_g_seed uchar 512
+global id_g_pk uchar 512
+global id_sh_x ulong 16
+global id_sh_y uchar 512
+global id_sh_commit uchar 512
+global id_sh_sig uchar 1024
+global id_sh_cfg ulong 4
+note id_sh_cfg: [0]=k [1]=n [2]=epoch [3]=active
+
+note Working scratch for GF(2^8) polynomial evaluation & recovery
+global id_poly_coeff uchar 512
+global id_rec_secret uchar 32
+global id_sub_idx ulong 16
+
+text id_dom_share "OCID01-SHARE-V1"
+
+note Constant-time GF(2^8) multiplication modulo x^8 + x^4 + x^3 + x + 1 (0x11b)
+fn id_gf_mul a ulong b ulong to ulong
+  aa = and a 255
+  bb = and b 255
+  p = ulong 0
+  for bit ulong 8
+    m_b = sub 0 and bb 1
+    p = xor p and aa m_b
+    hi = and aa 128
+    aa = and shl aa 1 255
+    m_h = sub 0 shr hi 7
+    aa = xor aa and 27 m_h
+    bb = shr bb 1
+  end
+  ret and p 255
+end
+
+note Constant-time GF(2^8) inverse via a^254 (Fermat's little theorem; 0 -> 0)
+fn id_gf_inv a ulong to ulong
+  x = and a 255
+  res = ulong 1
+  base = x
+  e = ulong 254
+  for bit ulong 8
+    if eq and e 1 1
+      res = id_gf_mul res base
+    end
+    base = id_gf_mul base base
+    e = shr e 1
+  end
+  if eq x 0
+    ret 0
+  end
+  ret res
+end
+
+fn id_wipe_poly to void
+  for i ulong 512
+    put id_poly_coeff i 0
+  end
+  cpufence
+end
+
+fn id_wipe_recovered to void
+  for i ulong 32
+    put id_rec_secret i 0
+  end
+  cpufence
+end
+
+fn id_commit_share sidx ulong epoch ulong identity_id ulong to void
+  shEnsure 128
+  p = ulong 0
+  for i ulong 15
+    put sh_dat p get id_dom_share i
+    p = add p 1
+  end
+  for b ulong 8
+    put sh_dat p uchar and shr identity_id mul b 8 255
+    p = add p 1
+  end
+  for b ulong 8
+    put sh_dat p uchar and shr epoch mul b 8 255
+    p = add p 1
+  end
+  put sh_dat p uchar and get id_sh_x sidx 255
+  p = add p 1
+  base = mul sidx 32
+  for i ulong 32
+    put sh_dat p get id_sh_y add base i
+    p = add p 1
+  end
+  sh_all p
+end
+
+fn id_init_guardians n_guard ulong use_det bool to int
+  if use_det
+    ret ID_ERR_WEAK_ENTROPY
+  end
+  if or lt n_guard 2 gt n_guard ID_MAX_SHARES
+    ret ID_ERR_BELOW_THRESHOLD
+  end
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for g ulong n_guard bound 16
+    if not rng_fill32 sd
+      ret ID_ERR_WEAK_ENTROPY
+    end
+    ues_pubkey sd pk
+    off = mul g 32
+    for i ulong 32
+      put id_g_seed add off i get sd i
+      put id_g_pk add off i get pk i
+    end
+  end
+  for i ulong 32
+    put sd i 0
+  end
+  cpufence
+  ret ID_OK
+end
+
+fn id_eval_share_byte xv ulong k ulong b ulong to uchar
+  acc = ulong 0
+  for st ulong k bound 16
+    deg = sub sub k 1 st
+    cv = ulong get id_poly_coeff add mul deg 32 b
+    acc = xor id_gf_mul acc xv cv
+  end
+  ret uchar acc
+end
+
+note Split 32-byte secret into k-of-n Shamir shares with OS /dev/urandom coefficients & guardian sigs
+fn id_shamir_split secret view uchar 32 k ulong n ulong epoch ulong identity_id ulong use_det bool to int
+  if use_det
+    ret ID_ERR_WEAK_ENTROPY
+  end
+  if or lt k 2 gt k n
+    ret ID_ERR_BELOW_THRESHOLD
+  end
+  if gt n ID_MAX_SHARES
+    ret ID_ERR_BELOW_THRESHOLD
+  end
+  note Store degree-0 coefficient = secret[0..31], higher coefficients from /dev/urandom
+  for i ulong 32
+    put id_poly_coeff i get secret i
+  end
+  rblk = new uchar 32 0
+  for d ulong sub k 1 bound 16
+    if not rng_fill32 rblk
+      id_wipe_poly
+      ret ID_ERR_WEAK_ENTROPY
+    end
+    off = mul add d 1 32
+    for i ulong 32
+      put id_poly_coeff add off i get rblk i
+    end
+  end
+  for i ulong 32
+    put rblk i 0
+  end
+
+  note Evaluate polynomial at x = 1..n in GF(2^8), commit via SHA-256, sign with guardian Ed25519
+  sd = new uchar 32 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for s ulong n bound 16
+    xv = add s 1
+    put id_sh_x s xv
+    soff = mul s 32
+    for b ulong 32
+      put id_sh_y add soff b id_eval_share_byte xv k b
+    end
+    id_commit_share s epoch identity_id
+    for i ulong 32
+      put id_sh_commit add soff i get sh_dig i
+      put msg i get sh_dig i
+      put sd i get id_g_seed add soff i
+    end
+    ues_sign sd msg 32 sig
+    sgoff = mul s 64
+    for i ulong 64
+      put id_sh_sig add sgoff i get sig i
+    end
+  end
+  for i ulong 32
+    put sd i 0
+  end
+  id_wipe_poly
+  put id_sh_cfg 0 k
+  put id_sh_cfg 1 n
+  put id_sh_cfg 2 epoch
+  put id_sh_cfg 3 1
+  ret ID_OK
+end
+
+fn id_lagrange_byte b ulong k ulong to uchar
+  acc = ulong 0
+  for i ulong k bound 16
+    si = get id_sub_idx i
+    xi = get id_sh_x si
+    yi = ulong get id_sh_y add mul si 32 b
+    num = ulong 1
+    den = ulong 1
+    for j ulong k bound 16
+      if ne i j
+        sj = get id_sub_idx j
+        xj = get id_sh_x sj
+        num = id_gf_mul num xj
+        den = id_gf_mul den xor xi xj
+      end
+    end
+    lam = id_gf_mul num id_gf_inv den
+    acc = xor acc id_gf_mul yi lam
+  end
+  ret uchar acc
+end
+
+note Reconstruct 32-byte secret from cnt indices stored in id_sub_idx[0..cnt-1]
+fn id_shamir_recover cnt ulong caller_role ulong epoch ulong identity_id ulong to int
+  if eq caller_role ID_ROLE_COMMONWEALTH
+    ret ID_ERR_COMMONWEALTH_OVERRIDE
+  end
+  if and ne caller_role ID_ROLE_INDIVIDUAL ne caller_role ID_ROLE_GUARDIAN
+    ret ID_ERR_BAD_SIG
+  end
+  if eq get id_sh_cfg 3 0
+    ret ID_ERR_BELOW_THRESHOLD
+  end
+  k = get id_sh_cfg 0
+  n = get id_sh_cfg 1
+  if lt cnt k
+    ret ID_ERR_BELOW_THRESHOLD
+  end
+  if gt cnt ID_MAX_SHARES
+    ret ID_ERR_BELOW_THRESHOLD
+  end
+
+  note Check bounds, distinct x_i, commitment integrity, and guardian Ed25519 signature
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong cnt bound 16
+    si = get id_sub_idx i
+    if ge si n
+      ret ID_ERR_BAD_SIG
+    end
+    xi = get id_sh_x si
+    if eq xi 0
+      ret ID_ERR_DUP_SHARE
+    end
+    for j ulong i bound 16
+      sj = get id_sub_idx j
+      if eq xi get id_sh_x sj
+        ret ID_ERR_DUP_SHARE
+      end
+    end
+    id_commit_share si epoch identity_id
+    soff = mul si 32
+    for b ulong 32
+      if ne get sh_dig b get id_sh_commit add soff b
+        ret ID_ERR_BAD_SIG
+      end
+      put msg b get sh_dig b
+      put pk b get id_g_pk add soff b
+    end
+    sgoff = mul si 64
+    for b ulong 64
+      put sig b get id_sh_sig add sgoff b
+    end
+    if ne edverify pk msg 32 sig 0 1
+      ret ID_ERR_BAD_SIG
+    end
+  end
+
+  note Lagrange interpolation at x = 0 in GF(2^8) using first k verified shares
+  for b ulong 32
+    put id_rec_secret b id_lagrange_byte b k
+  end
+  ret ID_OK
+end

@@ -1,0 +1,1982 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Pure Seeded OM-2 Unhandcuffed 4x4 Matmul Superoptimizer v3
+note Features:
+note 1. Dual-mode Exact Peeling (pure + congestion-weighted) + Exact 2-Tier Constrained MCMF + 3-Tier Kick
+note 2. Unhandcuffed move_teleport_mul (detaches copy cuffs, teleports any mul anywhere, reattaches live replicas)
+note 3. Unhandcuffed move_pull_add_chain (all 15 reduction trees for any C[cid], auto-placing adds right after operands)
+note 4. move_teleport_burst (moves a whole copy + its 4 mul readers atomically across k-blocks!)
+note 5. move_slide, move_swap_ops, move_redirect, move_ins_copy, move_del_copy, move_chain_copy
+note 6. Deterministic multi-seed support via stdin/internal PRNG streams + greedy polish
+
+const MAX_OPS int 200
+const MAX_VAL int 240
+
+global g_ibuf uchar 16384
+global g_ilen int 1
+global g_obuf uchar 16384
+global g_olen ulong 1
+
+global g_nops int 1
+global g_nval int 1
+global g_op_kind int 208
+global g_op_s1 int 208
+global g_op_s2 int 208
+global g_op_val int 208
+global g_out_val int 16
+
+global g_v_kind int 240
+global g_v_cid int 240
+global g_v_kmask int 240
+global g_v_def int 240
+global g_v_last int 240
+global g_v_wt int 240
+global g_v_tier int 240
+global g_v_tier2 int 240
+global g_v_addr int 240
+
+note Saved snapshot for SA rollback
+global g_snops int 1
+global g_snval int 1
+global g_sop_kind int 208
+global g_sop_s1 int 208
+global g_sop_s2 int 208
+global g_sop_val int 208
+global g_sout_val int 16
+global g_sv_kind int 240
+global g_sv_cid int 240
+global g_sv_kmask int 240
+
+note Best snapshot ever found
+global g_best_cost int 1
+global g_bnops int 1
+global g_bnval int 1
+global g_bop_kind int 208
+global g_bop_s1 int 208
+global g_bop_s2 int 208
+global g_bop_val int 208
+global g_bout_val int 16
+
+note MCMF network buffers
+global g_head int 208
+global g_to int 1200
+global g_nxt int 1200
+global g_cap int 1200
+global g_ecst int 1200
+global g_eval int 1200
+global g_ecnt int 1
+global g_dist int 208
+global g_pe int 208
+global g_pv int 208
+global g_inq int 208
+global g_q int 4096
+global g_cand int 240
+global g_scap int 208
+global g_live int 208
+global g_all_live int 208
+global g_tcap int 10
+global g_tbase int 10
+
+global g_pmem int 128
+global g_ord int 240
+global g_slot_end int 32
+global g_tmp_idx int 240
+global g_bmark int 208
+global g_rprods int 4
+global g_rpdef int 4
+global g_raval int 3
+global g_rord int 4
+global g_bk int 16
+global g_b1 int 16
+global g_b2 int 16
+global g_bv int 16
+global g_rng ulong 1
+
+fn xrng to ulong
+  x = get g_rng 0
+  x = xor x shl x ulong 13
+  x = xor x shr x ulong 7
+  x = xor x shl x ulong 17
+  put g_rng 0 x
+  ret x
+end
+
+fn rand_n n int to int
+  if le n int 1
+    ret int 0
+  end
+  r = xrng
+  ret int rem r ulong n
+end
+
+fn emit_ch ch uchar to void
+  pos = get g_olen 0
+  if lt pos ulong 16380
+    put g_obuf pos ch
+    put g_olen 0 add pos ulong 1
+  end
+end
+
+fn emit_txt s view uchar * to void
+  n = len s
+  i = ulong 0
+  while lt i n bound 2048
+    emit_ch get s i
+    i = add i ulong 1
+  end
+end
+
+fn emit_i32 v int to void
+  buf = new uchar 24 uchar 0
+  if lt v int 0
+    emit_ch uchar 45
+    v = sub int 0 v
+  end
+  if eq v int 0
+    emit_ch uchar 48
+    ret
+  end
+  n = ulong 0
+  cur = ulong v
+  while gt cur ulong 0 bound 24
+    d = rem cur ulong 10
+    put buf n uchar add d ulong 48
+    n = add n ulong 1
+    cur = div cur ulong 10
+  end
+  while gt n ulong 0 bound 24
+    n = sub n ulong 1
+    emit_ch get buf n
+  end
+end
+
+fn flush_out to void
+  n = get g_olen 0
+  if gt n ulong 0
+    w = write int 1 g_obuf ulong 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn init_tiers to void
+  k = int 1
+  while le k int 8 bound 8
+    put g_tcap k sub mul int 2 k int 1
+    km1 = sub k int 1
+    put g_tbase k add mul km1 km1 int 1
+    k = add k int 1
+  end
+end
+
+fn read_all_stdin to void
+  tot = int 0
+  done = int 0
+  while eq done int 0 bound 256
+    rem_b = sub int 16380 tot
+    if le rem_b int 0
+      break
+    end
+    k = read int 0 g_ibuf ulong tot ulong rem_b
+    if le k long 0
+      done = int 1
+    else
+      tot = add tot int k
+    end
+  end
+  put g_ilen 0 tot
+end
+
+fn skip_ws pos int to int
+  n = get g_ilen 0
+  p = pos
+  while lt p n bound 16384
+    c = get g_ibuf p
+    if or eq c uchar 32 or eq c uchar 9 eq c uchar 13
+      p = add p int 1
+    else
+      break
+    end
+  end
+  ret p
+end
+
+fn parse_int pos int out_arr edit int 1 to int
+  n = get g_ilen 0
+  p = skip_ws pos
+  v = int 0
+  while lt p n bound 32
+    c = get g_ibuf p
+    if and ge c uchar 48 le c uchar 57
+      v = add mul v int 10 int sub c uchar 48
+      p = add p int 1
+    else
+      break
+    end
+  end
+  put out_arr 0 v
+  ret p
+end
+
+fn set_op_meta vid int kind int s1 int s2 int to void
+  if eq kind int 3
+    put g_v_kind vid get g_v_kind s1
+    put g_v_cid vid get g_v_cid s1
+    put g_v_kmask vid get g_v_kmask s1
+  end
+  if eq kind int 1
+    c1 = get g_v_cid s1
+    c2 = get g_v_cid s2
+    ai = c1
+    bi = c2
+    if ge c1 int 16
+      ai = c2
+      bi = c1
+    end
+    row = div ai int 4
+    kk = rem ai int 4
+    col = rem sub bi int 16 int 4
+    put g_v_kind vid int 2
+    put g_v_cid vid add mul row int 4 col
+    put g_v_kmask vid shl int 1 kk
+  end
+  if eq kind int 2
+    put g_v_kind vid int 2
+    put g_v_cid vid get g_v_cid s1
+    put g_v_kmask vid or get g_v_kmask s1 get g_v_kmask s2
+  end
+end
+
+fn commit_parsed_op kind int dst_a int a1 int a2 int has_a2 int to void
+  s1 = int 0
+  s2 = int 0
+  if eq kind int 3
+    s1 = get g_pmem a1
+    s2 = int 0
+  else
+    if eq has_a2 int 1
+      s1 = get g_pmem a1
+      s2 = get g_pmem a2
+    else
+      s1 = get g_pmem dst_a
+      s2 = get g_pmem a1
+    end
+  end
+
+  nops = add get g_nops 0 int 1
+  vid = get g_nval 0
+  put g_nops 0 nops
+  put g_nval 0 add vid int 1
+  put g_op_kind nops kind
+  put g_op_s1 nops s1
+  put g_op_s2 nops s2
+  put g_op_val nops vid
+  set_op_meta vid kind s1 s2
+  put g_pmem dst_a vid
+end
+
+fn skip_eol pos int to int
+  n = get g_ilen 0
+  p = pos
+  while lt p n bound 128
+    c = get g_ibuf p
+    p = add p int 1
+    if eq c uchar 10
+      break
+    end
+    if eq c uchar 59
+      break
+    end
+  end
+  ret p
+end
+
+fn parse_ir to int
+  n = get g_ilen 0
+  p = int 0
+  val_box = new int 1 int 0
+
+  p = skip_ws p
+  if lt p n
+    if eq get g_ibuf p uchar 35
+      p = add p int 1
+      p = parse_int p edit val_box
+      sd = ulong get val_box 0
+      put g_rng 0 xor ulong 0xd1b54a32d192ed03 mul add sd ulong 1 ulong 0x9e3779b97f4a7c15
+      p = skip_eol p
+    end
+  end
+
+  i = int 0
+  while lt i int 32 bound 32
+    put g_v_kind i int 1
+    put g_v_cid i i
+    put g_v_kmask i int 0
+    i = add i int 1
+  end
+
+  i = int 0
+  while lt i int 32 bound 32
+    p = parse_int p edit val_box
+    put g_pmem get val_box 0 i
+    p = skip_ws p
+    if lt p n
+      if eq get g_ibuf p uchar 44
+        p = add p int 1
+      end
+    end
+    i = add i int 1
+  end
+  p = skip_eol p
+
+  put g_nops 0 int 0
+  put g_nval 0 int 32
+  while lt p n bound 512
+    p = skip_ws p
+    if ge p n
+      break
+    end
+    c = get g_ibuf p
+    if or eq c uchar 10 eq c uchar 59
+      p = add p int 1
+      continue
+    end
+    if and ge c uchar 48 le c uchar 57
+      oi = int 0
+      while lt oi int 16 bound 16
+        p = parse_int p edit val_box
+        put g_out_val oi get g_pmem get val_box 0
+        p = skip_ws p
+        if lt p n
+          if eq get g_ibuf p uchar 44
+            p = add p int 1
+          end
+        end
+        oi = add oi int 1
+      end
+      break
+    end
+
+    kind = int 0
+    if eq c uchar 109
+      kind = int 1
+    end
+    if eq c uchar 97
+      kind = int 2
+    end
+    if eq c uchar 99
+      kind = int 3
+    end
+    while lt p n bound 16
+      cc = get g_ibuf p
+      if or eq cc uchar 32 eq cc uchar 9
+        break
+      end
+      p = add p int 1
+    end
+
+    p = parse_int p edit val_box
+    dst_a = get val_box 0
+    p = skip_ws p
+    if lt p n
+      if eq get g_ibuf p uchar 44
+        p = add p int 1
+      end
+    end
+    p = parse_int p edit val_box
+    a1 = get val_box 0
+    p = skip_ws p
+    has_a2 = int 0
+    a2 = int 0
+    if lt p n
+      if eq get g_ibuf p uchar 44
+        p = add p int 1
+        p = parse_int p edit val_box
+        a2 = get val_box 0
+        has_a2 = int 1
+      end
+    end
+    p = skip_eol p
+    commit_parsed_op kind dst_a a1 a2 has_a2
+  end
+
+  ret get g_nops 0
+end
+
+fn recompute_lifetimes to void
+  nops = get g_nops 0
+  nval = get g_nval 0
+  tend = add nops int 1
+  v = int 0
+  while lt v nval bound 240
+    put g_v_def v int 0
+    put g_v_last v int 0
+    put g_v_wt v int 0
+    v = add v int 1
+  end
+  p = int 1
+  while le p nops bound 208
+    vid = get g_op_val p
+    put g_v_def vid p
+    put g_v_last vid p
+    s1 = get g_op_s1 p
+    put g_v_wt s1 add get g_v_wt s1 int 1
+    if gt p get g_v_last s1
+      put g_v_last s1 p
+    end
+    if ne get g_op_kind p int 3
+      s2 = get g_op_s2 p
+      put g_v_wt s2 add get g_v_wt s2 int 1
+      if gt p get g_v_last s2
+        put g_v_last s2 p
+      end
+    end
+    p = add p int 1
+  end
+  oi = int 0
+  while lt oi int 16 bound 16
+    ov = get g_out_val oi
+    put g_v_wt ov add get g_v_wt ov int 1
+    put g_v_last ov tend
+    oi = add oi int 1
+  end
+end
+
+fn add_edge u int v int cap int cst int vid int to void
+  e = get g_ecnt 0
+  put g_to e v
+  put g_cap e cap
+  put g_ecst e cst
+  put g_eval e vid
+  put g_nxt e get g_head u
+  put g_head u e
+  e2 = add e int 1
+  put g_to e2 u
+  put g_cap e2 int 0
+  put g_ecst e2 sub int 0 cst
+  put g_eval e2 int -1
+  put g_nxt e2 get g_head v
+  put g_head v e2
+  put g_ecnt 0 add e int 2
+end
+
+fn calc_cg d int l int to int
+  cg = int 0
+  tt = d
+  while lt tt l bound 208
+    if gt get g_all_live tt int 30
+      cg = add cg int 1
+    end
+    tt = add tt int 1
+  end
+  ret cg
+end
+
+fn add_val_edge v int mode int to void
+  d = get g_v_def v
+  l = get g_v_last v
+  w = get g_v_wt v
+  if and gt w int 0 lt d l
+    ec = sub int 0 w
+    if eq mode int 1
+      cg = calc_cg d l
+      ec = sub int 0 add mul w int 256 cg
+    end
+    if eq mode int 2
+      jit = rand_n int 31
+      ec = sub int 0 add mul w int 64 jit
+    end
+    add_edge d l int 1 ec v
+  end
+end
+
+fn build_mcmf_graph tend int mode int to void
+  nn = add tend int 1
+  i = int 0
+  while lt i nn bound 208
+    put g_head i int -1
+    i = add i int 1
+  end
+  put g_ecnt 0 int 0
+
+  t = int 0
+  while lt t tend bound 208
+    sc = get g_scap t
+    if gt sc int 0
+      add_edge t add t int 1 sc int 0 int -1
+    end
+    t = add t int 1
+  end
+
+  nval = get g_nval 0
+  v = int 0
+  while lt v nval bound 240
+    if eq get g_cand v int 1
+      add_val_edge v mode
+    end
+    v = add v int 1
+  end
+end
+
+fn spfa_once tend int to int
+  nn = add tend int 1
+  inf = int 1000000000
+  u = int 0
+  while lt u nn bound 208
+    put g_dist u inf
+    put g_inq u int 0
+    put g_pe u int -1
+    put g_pv u int -1
+    u = add u int 1
+  end
+  put g_dist 0 int 0
+  put g_q 0 int 0
+  put g_inq 0 int 1
+  qh = int 0
+  qt = int 1
+
+  while ne qh qt bound 65536
+    u = get g_q qh
+    qh = and add qh int 1 int 4095
+    put g_inq u int 0
+    du = get g_dist u
+    e = get g_head u
+    while ne e int -1 bound 256
+      if gt get g_cap e int 0
+        vv = get g_to e
+        nd = add du get g_ecst e
+        if lt nd get g_dist vv
+          put g_dist vv nd
+          put g_pv vv u
+          put g_pe vv e
+          if eq get g_inq vv int 0
+            put g_inq vv int 1
+            put g_q qt vv
+            qt = and add qt int 1 int 4095
+          end
+        end
+      end
+      e = get g_nxt e
+    end
+  end
+
+  if eq get g_dist tend inf
+    ret int 0
+  end
+  cur = tend
+  while ne cur int 0 bound 256
+    e = get g_pe cur
+    put g_cap e sub get g_cap e int 1
+    rev = xor e int 1
+    put g_cap rev add get g_cap rev int 1
+    cur = get g_pv cur
+  end
+  ret int 1
+end
+
+fn run_mcmf flow_k int tend int mode int to int
+  build_mcmf_graph tend mode
+  sent = int 0
+  while lt sent flow_k bound 16
+    if eq spfa_once tend int 0
+      break
+    end
+    sent = add sent int 1
+  end
+
+  if ne sent flow_k
+    ret int 0
+  end
+
+  ec = get g_ecnt 0
+  e = int 0
+  while lt e ec bound 1200
+    vid = get g_eval e
+    if ge vid int 0
+      if eq get g_cap e int 0
+        put g_cand vid int 2
+      end
+    end
+    e = add e int 2
+  end
+  ret int 1
+end
+
+fn inc_live d int l int to void
+  tt = d
+  while lt tt l bound 208
+    put g_live tt add get g_live tt int 1
+    tt = add tt int 1
+  end
+end
+
+fn refine_pair k1 int k2 int tend int to int
+  nval = get g_nval 0
+  c1 = get g_tcap k1
+  csum = add c1 get g_tcap k2
+
+  t = int 0
+  while lt t tend bound 208
+    put g_live t int 0
+    t = add t int 1
+  end
+
+  old_gain = int 0
+  v = int 0
+  while lt v nval bound 240
+    put g_cand v int 0
+    if gt get g_v_wt v int 0
+      tv = get g_v_tier v
+      if or eq tv k1 eq tv k2
+        put g_cand v int 1
+        if eq tv k1
+          old_gain = add old_gain get g_v_wt v
+        end
+        inc_live get g_v_def v get g_v_last v
+      end
+    end
+    v = add v int 1
+  end
+
+  t = int 0
+  while lt t tend bound 208
+    sc = sub csum get g_live t
+    if gt sc c1
+      sc = c1
+    end
+    if lt sc int 0
+      ret int 0
+    end
+    put g_scap t sc
+    t = add t int 1
+  end
+
+  ok = run_mcmf c1 tend int 0
+  if eq ok int 0
+    ret int 0
+  end
+
+  new_gain = int 0
+  v = int 0
+  while lt v nval bound 240
+    if eq get g_cand v int 2
+      new_gain = add new_gain get g_v_wt v
+    end
+    v = add v int 1
+  end
+
+  if gt new_gain old_gain
+    v = int 0
+    while lt v nval bound 240
+      c = get g_cand v
+      if eq c int 2
+        put g_v_tier v k1
+      else
+        if eq c int 1
+          put g_v_tier v k2
+        end
+      end
+      v = add v int 1
+    end
+    ret int 1
+  end
+  ret int 0
+end
+
+fn peel_tier_m k int tend int mode int to int
+  nval = get g_nval 0
+  ck = get g_tcap k
+  t = int 0
+  while lt t tend bound 208
+    put g_scap t ck
+    t = add t int 1
+  end
+  rem_cnt = int 0
+  v = int 0
+  while lt v nval bound 240
+    put g_cand v int 0
+    if gt get g_v_wt v int 0
+      if eq get g_v_tier v int 0
+        put g_cand v int 1
+        rem_cnt = add rem_cnt int 1
+      end
+    end
+    v = add v int 1
+  end
+  if eq rem_cnt int 0
+    ret int 0
+  end
+  ok = run_mcmf ck tend mode
+  v = int 0
+  while lt v nval bound 240
+    if eq get g_cand v int 2
+      put g_v_tier v k
+    end
+    v = add v int 1
+  end
+  ret int 1
+end
+
+fn run_peel_and_sweep mode int tend int to int
+  nval = get g_nval 0
+  v = int 0
+  while lt v nval bound 240
+    put g_v_tier v int 0
+    v = add v int 1
+  end
+
+  k = int 1
+  while le k int 7 bound 7
+    if eq peel_tier_m k tend mode int 0
+      break
+    end
+    k = add k int 1
+  end
+
+  v = int 0
+  while lt v nval bound 240
+    if and gt get g_v_wt v int 0 eq get g_v_tier v int 0
+      put g_v_tier v int 8
+    end
+    v = add v int 1
+  end
+
+  pass = int 0
+  while lt pass int 6 bound 6
+    imp = int 0
+    k1 = int 1
+    while lt k1 int 7 bound 7
+      k2 = add k1 int 1
+      while le k2 int 7 bound 7
+        if eq refine_pair k1 k2 tend int 1
+          imp = int 1
+        end
+        k2 = add k2 int 1
+      end
+      k1 = add k1 int 1
+    end
+    if eq imp int 0
+      break
+    end
+    pass = add pass int 1
+  end
+
+  tot = int 0
+  v = int 0
+  while lt v nval bound 240
+    w = get g_v_wt v
+    if gt w int 0
+      tot = add tot mul w get g_v_tier v
+    end
+    v = add v int 1
+  end
+  ret tot
+end
+
+fn allocate_tiers to int
+  recompute_lifetimes
+  nops = get g_nops 0
+  nval = get g_nval 0
+  tend = add nops int 1
+
+  t = int 0
+  while lt t tend bound 208
+    put g_all_live t int 0
+    t = add t int 1
+  end
+  v = int 0
+  while lt v nval bound 240
+    if gt get g_v_wt v int 0
+      tt = get g_v_def v
+      tl = get g_v_last v
+      while lt tt tl bound 208
+        put g_all_live tt add get g_all_live tt int 1
+        tt = add tt int 1
+      end
+    end
+    v = add v int 1
+  end
+
+  best_c = run_peel_and_sweep int 0 tend
+  v = int 0
+  while lt v nval bound 240
+    put g_v_tier2 v get g_v_tier v
+    v = add v int 1
+  end
+
+  c1 = run_peel_and_sweep int 1 tend
+  if lt c1 best_c
+    best_c = c1
+    v = int 0
+    while lt v nval bound 240
+      put g_v_tier2 v get g_v_tier v
+      v = add v int 1
+    end
+  end
+
+  note 2 randomized tie-break peelings to escape 3-tier peeling ties!
+  tr = int 0
+  while lt tr int 2 bound 2
+    ct = run_peel_and_sweep int 2 tend
+    if lt ct best_c
+      best_c = ct
+      v = int 0
+      while lt v nval bound 240
+        put g_v_tier2 v get g_v_tier v
+        v = add v int 1
+      end
+    end
+    tr = add tr int 1
+  end
+
+  v = int 0
+  while lt v nval bound 240
+    put g_v_tier v get g_v_tier2 v
+    v = add v int 1
+  end
+  ret best_c
+end
+
+fn color_tier k int to int
+  nval = get g_nval 0
+  ck = get g_tcap k
+  base = get g_tbase k
+  cnt = int 0
+  v = int 0
+  while lt v nval bound 240
+    if gt get g_v_wt v int 0
+      if eq get g_v_tier v k
+        put g_ord cnt v
+        cnt = add cnt int 1
+      end
+    end
+    v = add v int 1
+  end
+  i = int 1
+  while lt i cnt bound 240
+    key = get g_ord i
+    kd = get g_v_def key
+    j = sub i int 1
+    while ge j int 0 bound 240
+      ov = get g_ord j
+      if gt get g_v_def ov kd
+        put g_ord add j int 1 ov
+        j = sub j int 1
+      else
+        break
+      end
+    end
+    put g_ord add j int 1 key
+    i = add i int 1
+  end
+  s = int 0
+  while lt s ck bound 32
+    put g_slot_end s int -1
+    s = add s int 1
+  end
+  i = int 0
+  while lt i cnt bound 240
+    vid = get g_ord i
+    vd = get g_v_def vid
+    found = int -1
+    s = int 0
+    while lt s ck bound 32
+      if le get g_slot_end s vd
+        found = s
+        break
+      end
+      s = add s int 1
+    end
+    if lt found int 0
+      ret int 0
+    end
+    put g_slot_end found get g_v_last vid
+    put g_v_addr vid add base found
+    i = add i int 1
+  end
+  ret int 1
+end
+
+fn materialize_addrs to int
+  nval = get g_nval 0
+  v = int 0
+  while lt v nval bound 240
+    put g_v_addr v int 0
+    v = add v int 1
+  end
+  k = int 1
+  while le k int 8 bound 8
+    if eq color_tier k int 0
+      ret int 0
+    end
+    k = add k int 1
+  end
+  ret int 1
+end
+
+text t_mul "mul "
+text t_add "add "
+text t_copy "copy "
+text t_nl "\n"
+text t_best_h "=== NEW BEST 4x4 COST="
+text t_best_e " ===\n"
+text t_end_ir "=== END IR ===\n"
+
+fn emit_best_ir cost int to void
+  ok = materialize_addrs
+  if eq ok int 0
+    ret
+  end
+  put g_best_cost 0 cost
+  emit_txt t_best_h
+  emit_i32 cost
+  emit_txt t_best_e
+
+  i = int 0
+  while lt i int 32 bound 32
+    if gt i int 0
+      emit_ch uchar 44
+    end
+    emit_i32 get g_v_addr i
+    i = add i int 1
+  end
+  emit_txt t_nl
+
+  nops = get g_nops 0
+  p = int 1
+  while le p nops bound 208
+    vid = get g_op_val p
+    if gt get g_v_wt vid int 0
+      kd = get g_op_kind p
+      da = get g_v_addr vid
+      s1a = get g_v_addr get g_op_s1 p
+      if eq kd int 3
+        emit_txt t_copy
+        emit_i32 da
+        emit_ch uchar 44
+        emit_i32 s1a
+      else
+        s2a = get g_v_addr get g_op_s2 p
+        if eq kd int 1
+          emit_txt t_mul
+        else
+          emit_txt t_add
+        end
+        emit_i32 da
+        emit_ch uchar 44
+        emit_i32 s1a
+        emit_ch uchar 44
+        emit_i32 s2a
+      end
+      emit_txt t_nl
+    end
+    p = add p int 1
+  end
+
+  oi = int 0
+  while lt oi int 16 bound 16
+    if gt oi int 0
+      emit_ch uchar 44
+    end
+    emit_i32 get g_v_addr get g_out_val oi
+    oi = add oi int 1
+  end
+  emit_txt t_nl
+  emit_txt t_end_ir
+  flush_out
+end
+
+fn save_snap to void
+  nops = get g_nops 0
+  nval = get g_nval 0
+  put g_snops 0 nops
+  put g_snval 0 nval
+  p = int 1
+  while le p nops bound 208
+    put g_sop_kind p get g_op_kind p
+    put g_sop_s1 p get g_op_s1 p
+    put g_sop_s2 p get g_op_s2 p
+    put g_sop_val p get g_op_val p
+    p = add p int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_sout_val i get g_out_val i
+    i = add i int 1
+  end
+  v = int 0
+  while lt v nval bound 240
+    put g_sv_kind v get g_v_kind v
+    put g_sv_cid v get g_v_cid v
+    put g_sv_kmask v get g_v_kmask v
+    v = add v int 1
+  end
+end
+
+fn load_snap to void
+  nops = get g_snops 0
+  nval = get g_snval 0
+  put g_nops 0 nops
+  put g_nval 0 nval
+  p = int 1
+  while le p nops bound 208
+    put g_op_kind p get g_sop_kind p
+    put g_op_s1 p get g_sop_s1 p
+    put g_op_s2 p get g_sop_s2 p
+    put g_op_val p get g_sop_val p
+    p = add p int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_out_val i get g_sout_val i
+    i = add i int 1
+  end
+  v = int 0
+  while lt v nval bound 240
+    put g_v_kind v get g_sv_kind v
+    put g_v_cid v get g_sv_cid v
+    put g_v_kmask v get g_sv_kmask v
+    v = add v int 1
+  end
+end
+
+fn save_best_snap to void
+  nops = get g_nops 0
+  nval = get g_nval 0
+  put g_bnops 0 nops
+  put g_bnval 0 nval
+  p = int 1
+  while le p nops bound 208
+    put g_bop_kind p get g_op_kind p
+    put g_bop_s1 p get g_op_s1 p
+    put g_bop_s2 p get g_op_s2 p
+    put g_bop_val p get g_op_val p
+    p = add p int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_bout_val i get g_out_val i
+    i = add i int 1
+  end
+end
+
+fn rebuild_vmeta to void
+  nops = get g_nops 0
+  p = int 1
+  while le p nops bound 208
+    set_op_meta get g_op_val p get g_op_kind p get g_op_s1 p get g_op_s2 p
+    p = add p int 1
+  end
+end
+
+fn load_best_snap to void
+  nops = get g_bnops 0
+  nval = get g_bnval 0
+  put g_nops 0 nops
+  put g_nval 0 nval
+  p = int 1
+  while le p nops bound 208
+    put g_op_kind p get g_bop_kind p
+    put g_op_s1 p get g_bop_s1 p
+    put g_op_s2 p get g_bop_s2 p
+    put g_op_val p get g_bop_val p
+    p = add p int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_out_val i get g_bout_val i
+    i = add i int 1
+  end
+  rebuild_vmeta
+end
+
+fn slide_op p int q int to void
+  if eq p q
+    ret
+  end
+  tk = get g_op_kind p
+  t1 = get g_op_s1 p
+  t2 = get g_op_s2 p
+  tv = get g_op_val p
+  if lt p q
+    i = p
+    while lt i q bound 208
+      ip = add i int 1
+      put g_op_kind i get g_op_kind ip
+      put g_op_s1 i get g_op_s1 ip
+      put g_op_s2 i get g_op_s2 ip
+      put g_op_val i get g_op_val ip
+      i = ip
+    end
+  else
+    i = p
+    while gt i q bound 208
+      im = sub i int 1
+      put g_op_kind i get g_op_kind im
+      put g_op_s1 i get g_op_s1 im
+      put g_op_s2 i get g_op_s2 im
+      put g_op_val i get g_op_val im
+      i = im
+    end
+  end
+  put g_op_kind q tk
+  put g_op_s1 q t1
+  put g_op_s2 q t2
+  put g_op_val q tv
+end
+
+note Find best already-live replica of input idx (0..31) at position pos (defined < pos)
+fn find_best_input_replica in_id int pos int to int
+  nops = get g_nops 0
+  best_v = in_id
+  best_dist = pos
+  p = int 1
+  while lt p pos bound 208
+    if eq get g_op_kind p int 3
+      vid = get g_op_val p
+      if and eq get g_v_kind vid int 1 eq get g_v_cid vid in_id
+        d = sub pos p
+        if lt d best_dist
+          best_dist = d
+          best_v = vid
+        end
+      end
+    end
+    p = add p int 1
+  end
+  ret best_v
+end
+
+fn insert_one_add cid int sa int sb int dv int jit_max int to void
+  recompute_lifetimes
+  nops = get g_nops 0
+  da = get g_v_def sa
+  db = get g_v_def sb
+  ins = add da int 1
+  if gt db da
+    ins = add db int 1
+  end
+  if gt jit_max int 1
+    ins = add ins rand_n jit_max
+  end
+  if gt ins add nops int 1
+    ins = add nops int 1
+  end
+  ii = nops
+  while ge ii ins bound 208
+    ip = add ii int 1
+    put g_op_kind ip get g_op_kind ii
+    put g_op_s1 ip get g_op_s1 ii
+    put g_op_s2 ip get g_op_s2 ii
+    put g_op_val ip get g_op_val ii
+    ii = sub ii int 1
+  end
+  put g_nops 0 add nops int 1
+  put g_op_kind ins int 2
+  put g_op_s1 ins sa
+  put g_op_s2 ins sb
+  put g_op_val ins dv
+  put g_v_kind dv int 2
+  put g_v_cid dv cid
+  put g_v_kmask dv or get g_v_kmask sa get g_v_kmask sb
+end
+
+fn scan_cid_ops cid int to int
+  nops = get g_nops 0
+  acnt = int 0
+  p = int 1
+  while le p nops bound 208
+    vid = get g_op_val p
+    if eq get g_v_kind vid int 2
+      if eq get g_v_cid vid cid
+        kd = get g_op_kind p
+        if eq kd int 1
+          km = get g_v_kmask vid
+          kk = int 0
+          if eq km int 2
+            kk = int 1
+          end
+          if eq km int 4
+            kk = int 2
+          end
+          if eq km int 8
+            kk = int 3
+          end
+          put g_rprods kk vid
+          put g_rpdef kk p
+        end
+        if eq kd int 2
+          if lt acnt int 3
+            put g_raval acnt vid
+            acnt = add acnt int 1
+          end
+        end
+      end
+    end
+    p = add p int 1
+  end
+  ret acnt
+end
+
+fn emit_rebuilt_adds cid int jit_max int to void
+  a0v = get g_raval 0
+  a1v = get g_raval 1
+  a2v = get g_raval 2
+  va = get g_rprods get g_rord 0
+  vb = get g_rprods get g_rord 1
+  vc = get g_rprods get g_rord 2
+  vd = get g_rprods get g_rord 3
+  if eq rand_n int 2 int 0
+    insert_one_add cid va vb a0v jit_max
+    insert_one_add cid a0v vc a1v jit_max
+    insert_one_add cid a1v vd a2v jit_max
+  else
+    insert_one_add cid va vb a0v jit_max
+    insert_one_add cid vc vd a1v jit_max
+    insert_one_add cid a0v a1v a2v jit_max
+  end
+  put g_out_val cid a2v
+end
+
+fn sort_rord to void
+  put g_rord 0 int 0
+  put g_rord 1 int 1
+  put g_rord 2 int 2
+  put g_rord 3 int 3
+  i = int 1
+  while lt i int 4 bound 4
+    ki = get g_rord i
+    kd = get g_rpdef ki
+    j = sub i int 1
+    while ge j int 0 bound 4
+      oj = get g_rord j
+      if gt get g_rpdef oj kd
+        put g_rord add j int 1 oj
+        j = sub j int 1
+      else
+        break
+      end
+    end
+    put g_rord add j int 1 ki
+    i = add i int 1
+  end
+  if eq rand_n int 2 int 0
+    i = int 3
+    while gt i int 0 bound 4
+      j = rand_n add i int 1
+      tmp = get g_rord i
+      put g_rord i get g_rord j
+      put g_rord j tmp
+      i = sub i int 1
+    end
+  end
+end
+
+fn rebuild_cid_adds cid int jit_max int to int
+  recompute_lifetimes
+  nops = get g_nops 0
+  if ne scan_cid_ops cid int 3
+    ret int 0
+  end
+
+  a0v = get g_raval 0
+  a1v = get g_raval 1
+  a2v = get g_raval 2
+  p = int 1
+  while le p nops bound 208
+    if eq get g_op_kind p int 3
+      s1 = get g_op_s1 p
+      if eq s1 a0v
+        ret int 0
+      end
+      if eq s1 a1v
+        ret int 0
+      end
+      if eq s1 a2v
+        ret int 0
+      end
+    end
+    p = add p int 1
+  end
+
+  sort_rord
+
+  w = int 1
+  r = int 1
+  while le r nops bound 208
+    vid = get g_op_val r
+    drop = int 0
+    if eq vid a0v
+      drop = int 1
+    end
+    if eq vid a1v
+      drop = int 1
+    end
+    if eq vid a2v
+      drop = int 1
+    end
+    if eq drop int 0
+      if ne w r
+        put g_op_kind w get g_op_kind r
+        put g_op_s1 w get g_op_s1 r
+        put g_op_s2 w get g_op_s2 r
+        put g_op_val w vid
+      end
+      w = add w int 1
+    end
+    r = add r int 1
+  end
+  put g_nops 0 sub w int 1
+
+  emit_rebuilt_adds cid jit_max
+  ret int 1
+end
+
+note UNHANDCUFFED MOVE A: Teleport any mul across copy boundaries AND rebuild its output's add chain!
+fn move_teleport_mul to int
+  recompute_lifetimes
+  nops = get g_nops 0
+  cnt = int 0
+  p = int 1
+  while le p nops bound 208
+    if eq get g_op_kind p int 1
+      put g_tmp_idx cnt p
+      cnt = add cnt int 1
+    end
+    p = add p int 1
+  end
+  if eq cnt int 0
+    ret int 0
+  end
+  mp = get g_tmp_idx rand_n cnt
+  mv = get g_op_val mp
+  cid = get g_v_cid mv
+  in1 = get g_v_cid get g_op_s1 mp
+  in2 = get g_v_cid get g_op_s2 mp
+
+  note Choose ANY new position nq in [1 .. nops] (since we will rebuild cid's adds right after!)
+  nq = add int 1 rand_n nops
+  if eq rand_n int 2 int 0
+    lo_b = sub mp int 30
+    if lt lo_b int 1
+      lo_b = int 1
+    end
+    hi_b = add mp int 30
+    if gt hi_b nops
+      hi_b = nops
+    end
+    nq = add lo_b rand_n add sub hi_b lo_b int 1
+  end
+  if eq nq mp
+    ret int 0
+  end
+
+  note Check if any copy reads mv (if so, restrict nq <= copy_pos - 1)
+  q = add mp int 1
+  while le q nops bound 208
+    if eq get g_op_kind q int 3
+      if eq get g_op_s1 q mv
+        if ge nq q
+          ret int 0
+        end
+      end
+    end
+    q = add q int 1
+  end
+
+  slide_op mp nq
+  if eq rand_n int 3 int 0
+    put g_op_s1 nq in1
+    put g_op_s2 nq in2
+  else
+    put g_op_s1 nq find_best_input_replica in1 nq
+    put g_op_s2 nq find_best_input_replica in2 nq
+  end
+  note Immediately rebuild cid's 3-add chain chronologically so the teleported mul collapses products!
+  ok_a = rebuild_cid_adds cid int 3
+  ret ok_a
+end
+
+note UNHANDCUFFED MOVE B: Rebuild reduction tree for C[cid] using ANY of 15 binary trees
+fn move_pull_add_chain to int
+  cid = rand_n int 16
+  ret rebuild_cid_adds cid int 4
+end
+
+fn first_use_after mv int from_p int to int
+  nops = get g_nops 0
+  q = add from_p int 1
+  while le q nops bound 208
+    if eq get g_op_s1 q mv
+      ret q
+    end
+    if ne get g_op_kind q int 3
+      if eq get g_op_s2 q mv
+        ret q
+      end
+    end
+    q = add q int 1
+  end
+  ret add nops int 1
+end
+
+fn place_burst bcnt int rem_n int ins int cv int c_in int to void
+  i = rem_n
+  while ge i ins bound 208
+    ip = add i bcnt
+    put g_op_kind ip get g_op_kind i
+    put g_op_s1 ip get g_op_s1 i
+    put g_op_s2 ip get g_op_s2 i
+    put g_op_val ip get g_op_val i
+    i = sub i int 1
+  end
+  put g_op_kind ins int 3
+  put g_op_s1 ins c_in
+  put g_op_s2 ins int 0
+  put g_op_val ins cv
+  j = int 1
+  while lt j bcnt bound 16
+    pos = add ins j
+    s1 = get g_b1 j
+    s2 = get g_b2 j
+    if ne s1 cv
+      s1 = find_best_input_replica get g_v_cid s1 pos
+    end
+    if ne s2 cv
+      s2 = find_best_input_replica get g_v_cid s2 pos
+    end
+    put g_op_kind pos int 1
+    put g_op_s1 pos s1
+    put g_op_s2 pos s2
+    put g_op_val pos get g_bv j
+    j = add j int 1
+  end
+  put g_nops 0 add rem_n bcnt
+end
+
+note UNHANDCUFFED MOVE C: Teleport a copy + ALL its mul readers atomically to a new slot!
+fn move_teleport_burst to int
+  recompute_lifetimes
+  nops = get g_nops 0
+  cnt = int 0
+  p = int 1
+  while le p nops bound 208
+    if eq get g_op_kind p int 3
+      vid = get g_op_val p
+      if eq get g_v_kind vid int 1
+        if ge get g_v_wt vid int 2
+          put g_tmp_idx cnt p
+          cnt = add cnt int 1
+        end
+      end
+    end
+    p = add p int 1
+  end
+  if eq cnt int 0
+    ret int 0
+  end
+  cp = get g_tmp_idx rand_n cnt
+  cv = get g_op_val cp
+  c_in = get g_v_cid cv
+
+  p = int 1
+  while le p nops bound 208
+    put g_bmark p int 0
+    p = add p int 1
+  end
+  put g_bmark cp int 1
+  bcnt = int 1
+  hi_lim = nops
+  p = add cp int 1
+  while le p nops bound 208
+    reads_cv = int 0
+    if eq get g_op_s1 p cv
+      reads_cv = int 1
+    end
+    if ne get g_op_kind p int 3
+      if eq get g_op_s2 p cv
+        reads_cv = int 1
+      end
+    end
+    if eq reads_cv int 1
+      if ne get g_op_kind p int 1
+        ret int 0
+      end
+      put g_bmark p int 1
+      bcnt = add bcnt int 1
+      fu = sub first_use_after get g_op_val p p int 1
+      if lt fu hi_lim
+        hi_lim = fu
+      end
+    end
+    p = add p int 1
+  end
+
+  if le hi_lim bcnt
+    ret int 0
+  end
+  if gt bcnt int 12
+    ret int 0
+  end
+
+  bi = int 0
+  w = int 1
+  new_hi = int 0
+  p = int 1
+  while le p nops bound 208
+    if eq get g_bmark p int 1
+      put g_bk bi get g_op_kind p
+      put g_b1 bi get g_op_s1 p
+      put g_b2 bi get g_op_s2 p
+      put g_bv bi get g_op_val p
+      bi = add bi int 1
+    else
+      if ne w p
+        put g_op_kind w get g_op_kind p
+        put g_op_s1 w get g_op_s1 p
+        put g_op_s2 w get g_op_s2 p
+        put g_op_val w get g_op_val p
+      end
+      if le p hi_lim
+        new_hi = w
+      end
+      w = add w int 1
+    end
+    p = add p int 1
+  end
+  rem_n = sub w int 1
+  ins = add int 1 rand_n add new_hi int 1
+  place_burst bcnt rem_n ins cv c_in
+  ret int 1
+end
+
+fn move_slide to int
+  recompute_lifetimes
+  nops = get g_nops 0
+  p = add rand_n nops int 1
+  vid = get g_op_val p
+  lo = add get g_v_def get g_op_s1 p int 1
+  if ne get g_op_kind p int 3
+    d2 = add get g_v_def get g_op_s2 p int 1
+    if gt d2 lo
+      lo = d2
+    end
+  end
+  hi = nops
+  q = add p int 1
+  while le q nops bound 208
+    used = int 0
+    if eq get g_op_s1 q vid
+      used = int 1
+    end
+    if ne get g_op_kind q int 3
+      if eq get g_op_s2 q vid
+        used = int 1
+      end
+    end
+    if eq used int 1
+      hi = sub q int 1
+      break
+    end
+    q = add q int 1
+  end
+  if le hi lo
+    ret int 0
+  end
+  span = add sub hi lo int 1
+  nq = add lo rand_n span
+  if eq nq p
+    ret int 0
+  end
+  slide_op p nq
+  ret int 1
+end
+
+fn find_replicas old_v int p int to int
+  nval = get g_nval 0
+  ok = get g_v_kind old_v
+  oc = get g_v_cid old_v
+  om = get g_v_kmask old_v
+  cnt = int 0
+  v = int 0
+  while lt v nval bound 240
+    if ne v old_v
+      if eq get g_v_kind v ok
+        if eq get g_v_cid v oc
+          if eq get g_v_kmask v om
+            if lt get g_v_def v p
+              if lt v int 32
+                put g_tmp_idx cnt v
+                cnt = add cnt int 1
+              else
+                if gt get g_v_def v int 0
+                  put g_tmp_idx cnt v
+                  cnt = add cnt int 1
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    v = add v int 1
+  end
+  ret cnt
+end
+
+fn move_redirect to int
+  recompute_lifetimes
+  nops = get g_nops 0
+  p = add rand_n nops int 1
+  use_s2 = int 0
+  if ne get g_op_kind p int 3
+    use_s2 = rand_n int 2
+  end
+  old_v = get g_op_s1 p
+  if eq use_s2 int 1
+    old_v = get g_op_s2 p
+  end
+  cnt = find_replicas old_v p
+  if eq cnt int 0
+    ret int 0
+  end
+  nv = get g_tmp_idx rand_n cnt
+  if eq use_s2 int 1
+    put g_op_s2 p nv
+  else
+    put g_op_s1 p nv
+  end
+  ret int 1
+end
+
+fn move_del_copy to int
+  nops = get g_nops 0
+  cnt = int 0
+  p = int 1
+  while le p nops bound 208
+    if eq get g_op_kind p int 3
+      put g_tmp_idx cnt p
+      cnt = add cnt int 1
+    end
+    p = add p int 1
+  end
+  if eq cnt int 0
+    ret int 0
+  end
+  cp = get g_tmp_idx rand_n cnt
+  cv = get g_op_val cp
+  src = get g_op_s1 cp
+
+  q = add cp int 1
+  while le q nops bound 208
+    if eq get g_op_s1 q cv
+      put g_op_s1 q src
+    end
+    if ne get g_op_kind q int 3
+      if eq get g_op_s2 q cv
+        put g_op_s2 q src
+      end
+    end
+    q = add q int 1
+  end
+  oi = int 0
+  while lt oi int 16 bound 16
+    if eq get g_out_val oi cv
+      put g_out_val oi src
+    end
+    oi = add oi int 1
+  end
+
+  i = cp
+  while lt i nops bound 208
+    ip = add i int 1
+    put g_op_kind i get g_op_kind ip
+    put g_op_s1 i get g_op_s1 ip
+    put g_op_s2 i get g_op_s2 ip
+    put g_op_val i get g_op_val ip
+    i = ip
+  end
+  put g_nops 0 sub nops int 1
+  ret int 1
+end
+
+fn do_ins_copy src int ins_pos int end_pos int to void
+  nops = get g_nops 0
+  nval = get g_nval 0
+  i = nops
+  while ge i ins_pos bound 208
+    ip = add i int 1
+    put g_op_kind ip get g_op_kind i
+    put g_op_s1 ip get g_op_s1 i
+    put g_op_s2 ip get g_op_s2 i
+    put g_op_val ip get g_op_val i
+    i = sub i int 1
+  end
+  put g_nops 0 add nops int 1
+  nv = nval
+  put g_nval 0 add nval int 1
+  put g_op_kind ins_pos int 3
+  put g_op_s1 ins_pos src
+  put g_op_s2 ins_pos int 0
+  put g_op_val ins_pos nv
+  put g_v_kind nv get g_v_kind src
+  put g_v_cid nv get g_v_cid src
+  put g_v_kmask nv get g_v_kmask src
+
+  hi_p = add end_pos int 1
+  q = add ins_pos int 1
+  while le q hi_p bound 208
+    if eq get g_op_s1 q src
+      put g_op_s1 q nv
+    end
+    if ne get g_op_kind q int 3
+      if eq get g_op_s2 q src
+        put g_op_s2 q nv
+      end
+    end
+    q = add q int 1
+  end
+end
+
+fn move_ins_copy to int
+  nops = get g_nops 0
+  nval = get g_nval 0
+  if ge nops int 182
+    ret int 0
+  end
+  if ge nval int 224
+    ret int 0
+  end
+  recompute_lifetimes
+
+  cnt = int 0
+  v = int 0
+  while lt v nval bound 240
+    if ge get g_v_wt v int 2
+      put g_tmp_idx cnt v
+      cnt = add cnt int 1
+    end
+    v = add v int 1
+  end
+  if eq cnt int 0
+    ret int 0
+  end
+  src = get g_tmp_idx rand_n cnt
+
+  rcnt = int 0
+  p = int 1
+  while le p nops bound 208
+    u = int 0
+    if eq get g_op_s1 p src
+      u = int 1
+    end
+    if ne get g_op_kind p int 3
+      if eq get g_op_s2 p src
+        u = int 1
+      end
+    end
+    if eq u int 1
+      put g_tmp_idx rcnt p
+      rcnt = add rcnt int 1
+    end
+    p = add p int 1
+  end
+  if lt rcnt int 2
+    ret int 0
+  end
+  idx0 = rand_n sub rcnt int 1
+  ins_pos = get g_tmp_idx idx0
+  end_idx = add idx0 add int 1 rand_n sub rcnt add idx0 int 1
+  end_pos = get g_tmp_idx end_idx
+  do_ins_copy src ins_pos end_pos
+  ret int 1
+end
+
+fn gc_dead_copies to void
+  recompute_lifetimes
+  nops = get g_nops 0
+  w = int 1
+  r = int 1
+  while le r nops bound 208
+    vid = get g_op_val r
+    keep = int 1
+    if eq get g_op_kind r int 3
+      if eq get g_v_wt vid int 0
+        keep = int 0
+      end
+    end
+    if eq keep int 1
+      if ne w r
+        put g_op_kind w get g_op_kind r
+        put g_op_s1 w get g_op_s1 r
+        put g_op_s2 w get g_op_s2 r
+        put g_op_val w vid
+      end
+      w = add w int 1
+    end
+    r = add r int 1
+  end
+  put g_nops 0 sub w int 1
+end
+
+fn compact_val_ids to void
+  note Re-index SSA values >= 32 densely to prevent nval hitting 240 during long SA
+  recompute_lifetimes
+  nops = get g_nops 0
+  nval = get g_nval 0
+  if lt nval int 200
+    ret
+  end
+  vmap = new int 240 int 0
+  i = int 0
+  while lt i int 32 bound 32
+    put vmap i i
+    i = add i int 1
+  end
+  nv = int 32
+  p = int 1
+  while le p nops bound 208
+    oldv = get g_op_val p
+    put vmap oldv nv
+    put g_op_val p nv
+    nv = add nv int 1
+    p = add p int 1
+  end
+  p = int 1
+  while le p nops bound 208
+    put g_op_s1 p get vmap get g_op_s1 p
+    if ne get g_op_kind p int 3
+      put g_op_s2 p get vmap get g_op_s2 p
+    end
+    p = add p int 1
+  end
+  oi = int 0
+  while lt oi int 16 bound 16
+    put g_out_val oi get vmap get g_out_val oi
+    oi = add oi int 1
+  end
+  put g_nval 0 nv
+  rebuild_vmeta
+end
+
+text t_init "Initial parsed ops="
+text t_cost " mcmf_cost="
+text t_stat "Restart "
+text t_cur " cur="
+text t_bst " best="
+
+fn sa_take cur int nc int it int iters int to int
+  if le nc cur
+    ret int 1
+  end
+  diff = sub nc cur
+  phase = div mul it int 10 iters
+  if eq diff int 1
+    prob = sub int 24 mul phase int 2
+    if lt prob int 2
+      prob = int 2
+    end
+    if lt rand_n int 100 prob
+      ret int 1
+    end
+  end
+  if eq diff int 2
+    if lt phase int 6
+      if lt rand_n int 100 sub int 8 phase
+        ret int 1
+      end
+    end
+  end
+  if eq diff int 3
+    if lt phase int 3
+      if lt rand_n int 100 int 3
+        ret int 1
+      end
+    end
+  end
+  ret int 0
+end
+
+fn run_one_move to int
+  mv = rand_n int 100
+  if lt mv int 25
+    ret move_teleport_mul
+  end
+  if lt mv int 45
+    ret move_slide
+  end
+  if lt mv int 62
+    ret move_pull_add_chain
+  end
+  if lt mv int 74
+    ret move_teleport_burst
+  end
+  if lt mv int 84
+    ret move_redirect
+  end
+  if lt mv int 93
+    ret move_ins_copy
+  end
+  ret move_del_copy
+end
+
+fn main to int
+  init_tiers
+  put g_rng 0 ulong 0xd1b54a32d192ed03
+  read_all_stdin
+  nops = parse_ir
+  c0 = allocate_tiers
+  put g_best_cost 0 c0
+  save_best_snap
+
+  emit_txt t_init
+  emit_i32 nops
+  emit_txt t_cost
+  emit_i32 c0
+  emit_txt t_nl
+  flush_out
+
+  if lt c0 int 659
+    emit_best_ir c0
+  end
+
+  restarts = int 30
+  rs = int 0
+  while lt rs restarts bound 30
+    load_best_snap
+    compact_val_ids
+    cur = allocate_tiers
+    iters = int 5000
+    it = int 0
+    while lt it iters bound 5000
+      save_snap
+      ok = run_one_move
+      if eq ok int 1
+        gc_dead_copies
+        compact_val_ids
+        nc = allocate_tiers
+        if eq sa_take cur nc it iters int 1
+          cur = nc
+          if lt nc get g_best_cost 0
+            save_best_snap
+            emit_best_ir nc
+          end
+        else
+          load_snap
+        end
+      end
+      it = add it int 1
+    end
+
+    emit_txt t_stat
+    emit_i32 add rs int 1
+    emit_txt t_cur
+    emit_i32 cur
+    emit_txt t_bst
+    emit_i32 get g_best_cost 0
+    emit_txt t_nl
+    flush_out
+    rs = add rs int 1
+  end
+
+  ret int 0
+end

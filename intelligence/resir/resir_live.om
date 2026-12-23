@@ -1,0 +1,961 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_live.om: Pure Seeded-OM-2 Living Proof-Carrying Self-Specialization Engine
+note with Formal Equivalence Dual-Checker, SHA-256 Signed OMSP01 Proof Format,
+note Atomic Dispatch Hot-Swap, and SLAB_MUTABLE_ALARMED Domain-Shift Rollback Guard.
+note Composed ONLY after ~/canon/omega-mv/seed/ng/sha256.om.
+note Compiles cleanly with pinned omc for both Spark Linux AArch64 ELF and target a64macos.
+note
+note OMSP01 Proof Record Format (288 bytes):
+note   [0..7]     magic "OMSP01\0\0"
+note   [8..11]    u32 LE version = 1
+note   [12..15]   u32 LE realization_id = 1 (SPARSE_ZERO_SKIP_RANGE)
+note   [16..19]   u32 LE rows = 64
+note   [20..23]   u32 LE cols = 64
+note   [24..27]   u32 LE sp_nnz (1..64)
+note   [28..31]   u32 LE proved_flag (1=proved, 0=unproved -> exit 78)
+note   [32..39]   u64 LE sp_mask (64-bit active lane bitmask)
+note   [40..47]   u64 LE domain_max_abs (Q16.16 magnitude ceiling)
+note   [48..55]   u64 LE dual_check_cases (sp_nnz + 8)
+note   [56..63]   u64 LE dual_check_err_bits (MUST be 0)
+note   [64..127]  64B sp_idx[0..63] (active column indices; tail sp_nnz..63 MUST be 0)
+note   [128..159] 32B WEIGHTS_SHA256 = SHA256(W4_packed[0..2048))
+note   [160..191] 32B SLAB_SHA256 = SHA256(synthesized active weight slab)
+note   [192..223] 32B WITNESS_SHA256 = SHA256(dual-checker reference output matrix)
+note   [224..255] 32B PROOF_BODY_SHA256 = SHA256("OMSP01S1" || proof[0..224))
+note   [256..287] 32B PROOF_SEAL_SHA256 = SHA256("OMSP01SL" || proof[0..256))
+note
+note CLI:
+note   resir_live run <proof_out>
+note   resir_live verify-proof <proof_in>
+note   resir_live emit-unproved <proof_out>
+note Exit codes: 0=pass, 2=usage, 70=io error, 78=unproved or tampered OMSP01 proof.
+
+const LV_ERR_IO int 70
+const LV_ERR_PROOF int 78
+const LV_ROWS ulong 64
+const LV_COLS ulong 64
+const LV_W4_BYTES ulong 2048
+const LV_PROOF_SZ ulong 288
+const LV_SAFE_ACC ulong 1073741824
+const LV_BOUND_Q16 ulong 65536
+const LV_SPARSE_STEPS ulong 512
+
+global lv_w4 uchar 2048
+global lv_scale long 64
+global lv_x long 64
+global lv_y long 64
+global lv_ref_y long 64
+global lv_sp_idx ulong 64
+global lv_sp_w long 4096
+global lv_proof uchar 512
+global lv_wsha uchar 32
+global lv_ssha uchar 32
+global lv_witsha uchar 32
+global lv_witbuf uchar 32768
+global lv_disp ulong 8
+global lv_prof ulong 8
+global lv_stat ulong 16
+global lv_path uchar 4096
+global lv_arg uchar 128
+global lv_num uchar 32
+global lv_hex uchar 64
+
+text lv_use "usage: resir_live <run <proof_out>|verify-proof <proof_in>|emit-unproved <proof_out>>\n"
+text lv_c_run "run"
+text lv_c_ver "verify-proof"
+text lv_c_unp "emit-unproved"
+text lv_magic "OMSP01"
+text lv_dbody "OMSP01S1"
+text lv_dseal "OMSP01SL"
+
+text lv_e_io "OMSP01_ERR code=70 reason=io\n"
+text lv_e_prf "OMSP01_VERIFY FAIL code=78 reason=unproved_or_tampered_proof\n"
+
+text lv_ok_live "OMSP01_LIVE PASS proof_bytes=288 err_bits=0 rollback_triggered=1 rollbacks="
+text lv_ok_ver "OMSP01_VERIFY PASS proof_bytes=288 hot_swap=1 dispatch_gen="
+text lv_ok_unp "OMSP01_UNPROVED_EMIT PASS bytes=288 proved=0\n"
+
+text lv_k_met "METABOLISM sparsity_pct="
+text lv_k_act " active_lanes="
+text lv_k_max " max_abs_q16="
+text lv_k_bnd " domain_bound_q16="
+text lv_k_dc "DUAL_CHECK cases="
+text lv_k_eb " err_bits="
+text lv_k_pr " proved=1\n"
+text lv_k_tm "TIMING BASELINE_NS="
+text lv_k_sn " SPECIALIZED_NS="
+text lv_k_sx " SPEEDUP_X="
+text lv_k_rb1 "ROLLBACK_SPARSITY step="
+text lv_k_rb2 "ROLLBACK_RANGE step="
+text lv_k_r1 " reason=sparsity_collapse dispatch_gen="
+text lv_k_r2 " reason=range_exceeded dispatch_gen="
+text lv_k_nnz " sp_nnz="
+text lv_k_sl " slab_state=SLAB_MUTABLE_ALARMED\n"
+text lv_k_seal "PROOF_SEAL_SHA256="
+text lv_k_wsh "WEIGHTS_SHA256="
+text lv_k_wit "WITNESS_SHA256="
+text lv_dot "."
+text lv_nl "\n"
+
+fn lv_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 65536
+    k = write fd s p sub n p
+    if le k 0
+      exit 80
+    end
+    p = add p ulong k
+  end
+end
+
+fn lv_wr_u64 fd int v ulong to void
+  if eq v 0
+    put lv_num 0 uchar 48
+    k = write fd lv_num 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put lv_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 32
+    t = get lv_num j
+    r = sub sub i 1 j
+    put lv_num j get lv_num r
+    put lv_num r t
+    j = add j 1
+  end
+  k = write fd lv_num 0 i
+end
+
+fn lv_wr_hex32 fd int src ulong to void
+  for i ulong 32
+    b = uint 0
+    if eq src 0
+      b = uint get lv_proof add 256 i
+    else
+      if eq src 1
+        b = uint get lv_wsha i
+      else
+        b = uint get lv_witsha i
+      end
+    end
+    put lv_hex mul i 2 sh_hexd shr b 4
+    put lv_hex add mul i 2 1 sh_hexd and b 15
+  end
+  k = write fd lv_hex 0 64
+end
+
+fn lv_fail_io to void
+  lv_wr 2 lv_e_io
+  exit LV_ERR_IO
+end
+
+fn lv_fail_proof to void
+  lv_wr 2 lv_e_prf
+  exit LV_ERR_PROOF
+end
+
+fn lv_arg_eq idx ulong kw view uchar * to bool
+  n = argread idx lv_arg 0 127
+  if ne n long len kw
+    ret false
+  end
+  i = ulong 0
+  while lt i ulong n bound 128
+    if ne get lv_arg i get kw i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn lv_put32 off ulong v ulong to void
+  for k ulong 4
+    put lv_proof add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn lv_put64 off ulong v ulong to void
+  for k ulong 8
+    put lv_proof add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn lv_get32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get lv_proof add off k mul k 8
+  end
+  ret v
+end
+
+fn lv_get64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get lv_proof add off k mul k 8
+  end
+  ret v
+end
+
+fn lv_write_proof arg_idx ulong to void
+  k = argread arg_idx lv_path 0 4095
+  if le k 0
+    lv_fail_io
+  end
+  fd = int fopen lv_path 0 ulong k 577 420
+  if lt fd 0
+    lv_fail_io
+  end
+  p = ulong 0
+  while lt p LV_PROOF_SZ bound 1024
+    w = write fd lv_proof p sub LV_PROOF_SZ p
+    if le w 0
+      z = fclose fd
+      lv_fail_io
+    end
+    p = add p ulong w
+  end
+  fs = fsync fd
+  z = fclose fd
+end
+
+fn lv_read_proof arg_idx ulong to ulong
+  k = argread arg_idx lv_path 0 4095
+  if le k 0
+    lv_fail_io
+  end
+  fd = int fopen lv_path 0 ulong k 0 0
+  if lt fd 0
+    lv_fail_io
+  end
+  tot = ulong 0
+  probe = new uchar 4 0
+  while lt tot 512 bound 1024
+    r = read fd lv_proof tot sub 512 tot
+    if lt r 0
+      z = fclose fd
+      lv_fail_io
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  if ge tot 512
+    ex = read fd probe 0 1
+    z = fclose fd
+    if gt ex 0
+      lv_fail_proof
+    end
+  else
+    z = fclose fd
+  end
+  ret tot
+end
+
+note Deterministic Q16.16 W4 model weights & per-row scales (SEED=1337, H=64)
+fn lv_init_model to void
+  s = ulong 1337
+  for i ulong LV_W4_BYTES
+    s = add mul s 6364136223846793005 1442695040888963407
+    b = uchar and shr s 32 255
+    put lv_w4 i b
+    put sh_dat i b
+  end
+  sh_all LV_W4_BYTES
+  for i ulong 32
+    put lv_wsha i get sh_dig i
+  end
+  for r ulong LV_ROWS
+    put lv_scale r add 4096 mul long rem r 8 512
+  end
+  for i ulong 8
+    put lv_disp i 0
+  end
+end
+
+fn lv_unpack_w4 r ulong c ulong to long
+  idx = add mul r 64 c
+  b = ulong get lv_w4 div idx 2
+  nib = ulong 0
+  if eq rem idx 2 0
+    nib = and b 15
+  else
+    nib = and shr b 4 15
+  end
+  if ge nib 8
+    ret sub long nib 16
+  end
+  ret long nib
+end
+
+note Reference baseline W4 resident matvec kernel (exhaustive 64x64 nibble unpack + MAC)
+fn lv_kernel_baseline to void
+  for r ulong LV_ROWS
+    acc = long 0
+    for c ulong LV_COLS
+      w = lv_unpack_w4 r c
+      acc = add acc mul get lv_x c w
+    end
+    put lv_y r div mul acc get lv_scale r 65536
+  end
+end
+
+note Reference baseline writing into lv_ref_y for dual-checking & rollback auditing
+fn lv_kernel_ref to void
+  for r ulong LV_ROWS
+    acc = long 0
+    for c ulong LV_COLS
+      w = lv_unpack_w4 r c
+      acc = add acc mul get lv_x c w
+    end
+    put lv_ref_y r div mul acc get lv_scale r 65536
+  end
+end
+
+note Synthesized specialized fast-path kernel (zero-skip compressed active lanes + pre-unpacked slab)
+fn lv_kernel_specialized to void
+  nnz = get lv_prof 0
+  for r ulong LV_ROWS
+    acc = long 0
+    rb = mul r 64
+    for k ulong nnz bound 64
+      c = get lv_sp_idx k
+      acc = add acc mul get lv_x c get lv_sp_w add rb k
+    end
+    put lv_y r div mul acc get lv_scale r 65536
+  end
+end
+
+note SLAB_MUTABLE_ALARMED domain guard: 0=in-domain, 1=sparsity_collapse, 2=range_exceeded
+fn lv_guard_check to ulong
+  mask = get lv_prof 1
+  bnd = long get lv_prof 2
+  nbnd = neg bnd
+  for c ulong LV_COLS
+    v = get lv_x c
+    bit = and shr mask c 1
+    if eq bit 0
+      if ne v 0
+        ret 1
+      end
+    else
+      if or gt v bnd lt v nbnd
+        ret 2
+      end
+    end
+  end
+  ret 0
+end
+
+note Atomic dispatch execution with SLAB_MUTABLE_ALARMED rollback guard
+fn lv_dispatch_exec to void
+  if eq get lv_disp 0 0
+    lv_kernel_baseline
+    ret
+  end
+  al = lv_guard_check
+  if eq al 0
+    lv_kernel_specialized
+    ret
+  end
+  put lv_disp 0 0
+  put lv_disp 1 add get lv_disp 1 1
+  put lv_disp 2 3
+  put lv_disp 3 add get lv_disp 3 1
+  put lv_disp 4 al
+  lv_kernel_baseline
+end
+
+note Deterministic live stream generator:
+note   mode 0 = sparse (8 active lanes 3,11,19,27,35,43,51,59; |x| <= 49152)
+note   mode 1 = domain shift: sparsity collapse (all 64 lanes active)
+note   mode 2 = domain shift: dynamic range breach (|x| = 196608 > 65536)
+fn lv_gen_vec step ulong mode ulong to void
+  for c ulong LV_COLS
+    put lv_x c 0
+  end
+  if eq mode 0
+    for k ulong 8
+      c = add mul k 8 3
+      z = rem add mul step 17 mul k 31 97
+      v = sub mul long z 1024 49152
+      put lv_x c v
+    end
+    ret
+  end
+  if eq mode 1
+    for c ulong LV_COLS
+      z = rem add mul step 13 mul c 29 63
+      v = sub mul long z 1024 32768
+      if eq v 0
+        v = 1024
+      end
+      put lv_x c v
+    end
+    ret
+  end
+  for k ulong 8
+    c = add mul k 8 3
+    v = long 196608
+    if eq rem add step k 2 1
+      v = -196608
+    end
+    put lv_x c v
+  end
+end
+
+note Live metabolism observer over 64 live stream samples
+fn lv_metabolism_observe to void
+  mask = ulong 0
+  maxa = ulong 0
+  for st ulong 64
+    lv_gen_vec st 0
+    for c ulong LV_COLS
+      v = get lv_x c
+      if ne v 0
+        mask = or mask shl ulong 1 c
+        av = ulong 0
+        if lt v 0
+          av = ulong neg v
+        else
+          av = ulong v
+        end
+        if gt av maxa
+          maxa = av
+        end
+      end
+    end
+  end
+  nnz = ulong 0
+  for c ulong LV_COLS
+    if eq and shr mask c 1 1
+      put lv_sp_idx nnz c
+      nnz = add nnz 1
+    end
+  end
+  put lv_prof 0 nnz
+  put lv_prof 1 mask
+  put lv_prof 2 LV_BOUND_Q16
+  put lv_prof 3 maxa
+  put lv_prof 4 div mul sub 64 nnz 100 64
+end
+
+note Synthesize pre-unpacked active-column slab and hash into lv_ssha
+fn lv_synth_slab to void
+  nnz = get lv_prof 0
+  off = ulong 0
+  for r ulong LV_ROWS
+    rb = mul r 64
+    for k ulong nnz bound 64
+      c = get lv_sp_idx k
+      w = lv_unpack_w4 r c
+      put lv_sp_w add rb k w
+      put sh_dat off uchar add w 16
+      off = add off 1
+    end
+  end
+  sh_all off
+  for i ulong 32
+    put lv_ssha i get sh_dig i
+  end
+end
+
+fn lv_compare_y_ref to ulong
+  eb = ulong 0
+  for r ulong LV_ROWS
+    d = xor bitcast ulong get lv_y r bitcast ulong get lv_ref_y r
+    if ne d 0
+      eb = add eb 1
+    end
+  end
+  ret eb
+end
+
+fn lv_record_witness case_idx ulong to void
+  base = mul case_idx 512
+  for r ulong LV_ROWS
+    u = bitcast ulong get lv_ref_y r
+    rb = add base mul r 8
+    for k ulong 8
+      put lv_witbuf add rb k uchar and shr u mul k 8 255
+    end
+  end
+end
+
+fn lv_check_one_witness case_idx ulong to ulong
+  lv_kernel_ref
+  lv_kernel_specialized
+  lv_record_witness case_idx
+  ret lv_compare_y_ref
+end
+
+fn lv_make_basis_vec k ulong to void
+  for c ulong LV_COLS
+    put lv_x c 0
+  end
+  c = get lv_sp_idx k
+  put lv_x c long get lv_prof 2
+end
+
+fn lv_make_bound_vec kind ulong to void
+  nnz = get lv_prof 0
+  bnd = long get lv_prof 2
+  for c ulong LV_COLS
+    put lv_x c 0
+  end
+  if eq kind 3
+    ret
+  end
+  for k ulong nnz bound 64
+    c = get lv_sp_idx k
+    v = bnd
+    if eq kind 1
+      v = neg bnd
+    else
+      if eq kind 2
+        if eq rem k 2 1
+          v = neg bnd
+        end
+      end
+    end
+    put lv_x c v
+  end
+end
+
+note Formal equivalence dual-checker: proves weight-slab & bit-exact dual execution
+fn lv_dual_check to ulong
+  nnz = get lv_prof 0
+  errs = ulong 0
+  for r ulong LV_ROWS
+    rb = mul r 64
+    for k ulong nnz bound 64
+      c = get lv_sp_idx k
+      if ne get lv_sp_w add rb k lv_unpack_w4 r c
+        errs = add errs 1
+      end
+    end
+  end
+  ci = ulong 0
+  for k ulong nnz bound 64
+    lv_make_basis_vec k
+    errs = add errs lv_check_one_witness ci
+    ci = add ci 1
+  end
+  for kind ulong 4
+    lv_make_bound_vec kind
+    errs = add errs lv_check_one_witness ci
+    ci = add ci 1
+  end
+  for s ulong 4
+    lv_gen_vec mul s 7 0
+    errs = add errs lv_check_one_witness ci
+    ci = add ci 1
+  end
+  wbytes = mul ci 512
+  for i ulong wbytes bound 32768
+    put sh_dat i get lv_witbuf i
+  end
+  sh_all wbytes
+  for i ulong 32
+    put lv_witsha i get sh_dig i
+  end
+  put lv_prof 5 ci
+  put lv_prof 6 errs
+  ret errs
+end
+
+fn lv_hash_proof_body to void
+  for i ulong 8
+    put sh_dat i get lv_dbody i
+  end
+  for i ulong 224
+    put sh_dat add 8 i get lv_proof i
+  end
+  sh_all 232
+end
+
+fn lv_hash_proof_seal to void
+  for i ulong 8
+    put sh_dat i get lv_dseal i
+  end
+  for i ulong 256
+    put sh_dat add 8 i get lv_proof i
+  end
+  sh_all 264
+end
+
+fn lv_build_proof proved_flag ulong to void
+  for i ulong LV_PROOF_SZ
+    put lv_proof i uchar 0
+  end
+  for i ulong 6
+    put lv_proof i get lv_magic i
+  end
+  lv_put32 8 1
+  lv_put32 12 1
+  lv_put32 16 LV_ROWS
+  lv_put32 20 LV_COLS
+  nnz = get lv_prof 0
+  lv_put32 24 nnz
+  lv_put32 28 proved_flag
+  lv_put64 32 get lv_prof 1
+  lv_put64 40 get lv_prof 2
+  lv_put64 48 get lv_prof 5
+  lv_put64 56 get lv_prof 6
+  for k ulong nnz bound 64
+    put lv_proof add 64 k uchar get lv_sp_idx k
+  end
+  for i ulong 32
+    put lv_proof add 128 i get lv_wsha i
+    put lv_proof add 160 i get lv_ssha i
+    put lv_proof add 192 i get lv_witsha i
+  end
+  lv_hash_proof_body
+  for i ulong 32
+    put lv_proof add 224 i get sh_dig i
+  end
+  lv_hash_proof_seal
+  for i ulong 32
+    put lv_proof add 256 i get sh_dig i
+  end
+end
+
+fn lv_check_proof_hdr to void
+  for i ulong 6
+    if ne get lv_proof i get lv_magic i
+      lv_fail_proof
+    end
+  end
+  if ne get lv_proof 6 0
+    lv_fail_proof
+  end
+  if ne get lv_proof 7 0
+    lv_fail_proof
+  end
+  if ne lv_get32 8 1
+    lv_fail_proof
+  end
+  if ne lv_get32 12 1
+    lv_fail_proof
+  end
+  if ne lv_get32 16 LV_ROWS
+    lv_fail_proof
+  end
+  if ne lv_get32 20 LV_COLS
+    lv_fail_proof
+  end
+  if ne lv_get32 28 1
+    lv_fail_proof
+  end
+  if ne lv_get64 56 0
+    lv_fail_proof
+  end
+end
+
+fn lv_check_proof_seals to void
+  lv_hash_proof_seal
+  for i ulong 32
+    if ne get sh_dig i get lv_proof add 256 i
+      lv_fail_proof
+    end
+  end
+  lv_hash_proof_body
+  for i ulong 32
+    if ne get sh_dig i get lv_proof add 224 i
+      lv_fail_proof
+    end
+  end
+  for i ulong 32
+    if ne get lv_wsha i get lv_proof add 128 i
+      lv_fail_proof
+    end
+  end
+end
+
+fn lv_check_proof_indices nnz ulong to void
+  if or eq nnz 0 gt nnz 64
+    lv_fail_proof
+  end
+  mask = ulong 0
+  prev = ulong 0
+  for k ulong nnz bound 64
+    c = ulong get lv_proof add 64 k
+    if ge c 64
+      lv_fail_proof
+    end
+    if gt k 0
+      if le c prev
+        lv_fail_proof
+      end
+    end
+    prev = c
+    put lv_sp_idx k c
+    mask = or mask shl ulong 1 c
+  end
+  k = nnz
+  while lt k 64 bound 64
+    if ne get lv_proof add 64 k 0
+      lv_fail_proof
+    end
+    k = add k 1
+  end
+  if ne mask lv_get64 32
+    lv_fail_proof
+  end
+  bnd = lv_get64 40
+  if or eq bnd 0 gt bnd LV_SAFE_ACC
+    lv_fail_proof
+  end
+  if gt mul mul nnz 8 bnd LV_SAFE_ACC
+    lv_fail_proof
+  end
+  if ne lv_get64 48 add nnz 8
+    lv_fail_proof
+  end
+  put lv_prof 0 nnz
+  put lv_prof 1 mask
+  put lv_prof 2 bnd
+end
+
+note Verify OMSP01 proof completely and atomically hot-swap dispatch table
+fn lv_verify_and_hotswap plen ulong to void
+  if ne plen LV_PROOF_SZ
+    lv_fail_proof
+  end
+  lv_check_proof_hdr
+  lv_check_proof_seals
+  nnz = lv_get32 24
+  lv_check_proof_indices nnz
+  lv_synth_slab
+  for i ulong 32
+    if ne get lv_ssha i get lv_proof add 160 i
+      lv_fail_proof
+    end
+  end
+  errs = lv_dual_check
+  if ne errs 0
+    lv_fail_proof
+  end
+  for i ulong 32
+    if ne get lv_witsha i get lv_proof add 192 i
+      lv_fail_proof
+    end
+  end
+  put lv_disp 0 1
+  put lv_disp 1 add get lv_disp 1 1
+  put lv_disp 2 2
+end
+
+fn lv_bench_sparse use_disp ulong to ulong
+  t0 = monons
+  for st ulong LV_SPARSE_STEPS
+    lv_gen_vec st 0
+    if eq use_disp 0
+      lv_kernel_baseline
+    else
+      lv_dispatch_exec
+    end
+  end
+  t1 = monons
+  dt = sub t1 t0
+  if lt dt 1
+    ret 1
+  end
+  ret ulong dt
+end
+
+fn lv_verify_sparse_stream to ulong
+  errs = ulong 0
+  for st ulong 64
+    lv_gen_vec st 0
+    lv_kernel_ref
+    lv_dispatch_exec
+    errs = add errs lv_compare_y_ref
+  end
+  ret errs
+end
+
+fn lv_run_shift_phase mode ulong pre_steps ulong tot_steps ulong to ulong
+  rb_step = ulong 999999
+  errs = ulong 0
+  for st ulong tot_steps bound 128
+    m = ulong 0
+    if ge st pre_steps
+      m = mode
+    end
+    lv_gen_vec st m
+    lv_kernel_ref
+    before_rb = get lv_disp 3
+    lv_dispatch_exec
+    if gt get lv_disp 3 before_rb
+      if eq rb_step 999999
+        rb_step = st
+      end
+    end
+    errs = add errs lv_compare_y_ref
+  end
+  put lv_stat 10 errs
+  ret rb_step
+end
+
+fn lv_print_run_report base_ns ulong spec_ns ulong to void
+  sp10 = div mul base_ns 10 spec_ns
+  lv_wr 1 lv_ok_live
+  lv_wr_u64 1 get lv_disp 3
+  lv_wr 1 lv_nl
+  lv_wr 1 lv_k_met
+  lv_wr_u64 1 get lv_prof 4
+  lv_wr 1 lv_k_act
+  lv_wr_u64 1 get lv_prof 0
+  lv_wr 1 lv_k_max
+  lv_wr_u64 1 get lv_prof 3
+  lv_wr 1 lv_k_bnd
+  lv_wr_u64 1 get lv_prof 2
+  lv_wr 1 lv_nl
+  lv_wr 1 lv_k_dc
+  lv_wr_u64 1 get lv_prof 5
+  lv_wr 1 lv_k_eb
+  lv_wr_u64 1 get lv_prof 6
+  lv_wr 1 lv_k_pr
+  lv_wr 1 lv_k_tm
+  lv_wr_u64 1 base_ns
+  lv_wr 1 lv_k_sn
+  lv_wr_u64 1 spec_ns
+  lv_wr 1 lv_k_sx
+  lv_wr_u64 1 div sp10 10
+  lv_wr 1 lv_dot
+  lv_wr_u64 1 rem sp10 10
+  lv_wr 1 lv_nl
+end
+
+fn lv_print_run_tail to void
+  lv_wr 1 lv_k_rb1
+  lv_wr_u64 1 get lv_stat 0
+  lv_wr 1 lv_k_r1
+  lv_wr_u64 1 get lv_stat 1
+  lv_wr 1 lv_k_eb
+  lv_wr_u64 1 0
+  lv_wr 1 lv_nl
+  lv_wr 1 lv_k_rb2
+  lv_wr_u64 1 get lv_stat 2
+  lv_wr 1 lv_k_r2
+  lv_wr_u64 1 get lv_stat 3
+  lv_wr 1 lv_k_eb
+  lv_wr_u64 1 0
+  lv_wr 1 lv_nl
+  lv_wr 1 lv_k_seal
+  lv_wr_hex32 1 0
+  lv_wr 1 lv_nl
+  lv_wr 1 lv_k_wsh
+  lv_wr_hex32 1 1
+  lv_wr 1 lv_nl
+  lv_wr 1 lv_k_wit
+  lv_wr_hex32 1 2
+  lv_wr 1 lv_nl
+end
+
+fn lv_do_run to int
+  if ne argcnt 3
+    lv_wr 2 lv_use
+    ret 2
+  end
+  lv_init_model
+  base_ns = lv_bench_sparse 0
+  lv_metabolism_observe
+  lv_synth_slab
+  if ne lv_dual_check 0
+    lv_fail_proof
+  end
+  lv_build_proof 1
+  lv_write_proof 2
+  lv_verify_and_hotswap LV_PROOF_SZ
+  spec_ns = lv_bench_sparse 1
+  if ne get lv_disp 3 0
+    lv_fail_proof
+  end
+  if ne lv_verify_sparse_stream 0
+    lv_fail_proof
+  end
+  rb1 = lv_run_shift_phase 1 32 64
+  if or ne rb1 32 ne get lv_stat 10 0
+    lv_fail_proof
+  end
+  if ne get lv_disp 0 0
+    lv_fail_proof
+  end
+  put lv_stat 0 rb1
+  put lv_stat 1 get lv_disp 1
+  lv_verify_and_hotswap LV_PROOF_SZ
+  rb2 = lv_run_shift_phase 2 16 32
+  if or ne rb2 16 ne get lv_stat 10 0
+    lv_fail_proof
+  end
+  if ne get lv_disp 0 0
+    lv_fail_proof
+  end
+  put lv_stat 2 rb2
+  put lv_stat 3 get lv_disp 1
+  lv_print_run_report base_ns spec_ns
+  lv_print_run_tail
+  ret 0
+end
+
+fn lv_do_verify to int
+  if ne argcnt 3
+    lv_wr 2 lv_use
+    ret 2
+  end
+  lv_init_model
+  plen = lv_read_proof 2
+  lv_verify_and_hotswap plen
+  lv_wr 1 lv_ok_ver
+  lv_wr_u64 1 get lv_disp 1
+  lv_wr 1 lv_k_nnz
+  lv_wr_u64 1 get lv_prof 0
+  lv_wr 1 lv_k_sl
+  lv_wr 1 lv_k_seal
+  lv_wr_hex32 1 0
+  lv_wr 1 lv_nl
+  ret 0
+end
+
+fn lv_do_emit_unproved to int
+  if ne argcnt 3
+    lv_wr 2 lv_use
+    ret 2
+  end
+  lv_init_model
+  lv_metabolism_observe
+  lv_synth_slab
+  z = lv_dual_check
+  lv_build_proof 0
+  lv_write_proof 2
+  lv_wr 1 lv_ok_unp
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    lv_wr 2 lv_use
+    ret 2
+  end
+  if lv_arg_eq 1 lv_c_run
+    ret lv_do_run
+  end
+  if lv_arg_eq 1 lv_c_ver
+    ret lv_do_verify
+  end
+  if lv_arg_eq 1 lv_c_unp
+    ret lv_do_emit_unproved
+  end
+  lv_wr 2 lv_use
+  ret 2
+end

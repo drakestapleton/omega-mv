@@ -1,0 +1,2610 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note baremetal_spark/resir_spark_main.om: Bare-Metal DGX Spark GB10 Straight-to-the-Metal
+note Omega RESIR UEFI Entry Point (RESIR-SPARK.EFI, target a64efi, pure seeded OM-2).
+note Built on aienux/spark/'s proven bare-metal GB20B stack (ZERO Linux, ZERO nvidia.ko, ZERO libcuda):
+note   Stage 1 (Slice A): UEFI ExitBootServices -> EL2->EL1h -> MMU (MAIR 0x440004ff, 512 MiB Normal-NC)
+note                      -> GICv3 + ITS -> 20-core Grace SMP (arm64_ldar)
+note   Stage 2 (Slice B): Multi-segment PCIe MCFG/ECAM (Bus 0..1) -> GB20B/NVMe/RTL8127 probe
+note                      -> ACPI IORT + SMMUv3 A/B/C (disjoint Normal-NC DMA + 3 RMRs)
+note                      -> BAR0 MMIO mode 1 -> irqbm iqmode=2
+note   Stage 3 (Slice D): Strictly RO NVMe -> GPT -> 64-bit ext4 -> 80 MiB OMFWBND1 bundle
+note                      + TOC parse + per-entry FIPS 180-4 SHA-256 verification -> RTL8127 init
+note   Stage 4 (Slice C): GB20B GSP-FMC cold-boot (compiled-in thermal/DPM defaults preserved,
+note                      RPC 73 strictly omitted -> EC autonomous fan/thermal control) -> bstate==9
+note                      -> GMMU identity VA==PA + mminval -> rmchan 0xca6f/0xcec0 + RPC 54 bsetpd
+note                      + cmbind(marker_va + 16)
+note   Stage 5 (RESIR):   Eliminates spark_main.om's Stage 5 code=504 (SPK_E_WEIGHTS 64-layer Qwen blocker)!
+note                      Directly encodes omega-resir's Monk-verified sm_121 SASS kernels via bw_enc_sm121.om
+note                      (ORES01 896 B, ORES02 2048 B, RESIR_SILICON 896 B with MEMBAR.SC.SYS +
+note                      STG.E.STRONG.SYS completion sentinel 0x52455349), self-checks all 3 FIPS 180-4
+note                      SHA-256 digests via sha256_bare.om, stages GPU-uncached Normal-NC in/out/marker/PB
+note                      (GB10 Traps #1/#2/#4/#13), dispatches directly via bare-metal rmchan onto GB20B,
+note                      reads back output + completion marker + live GB20B/GSP telemetry, and prints
+note                      a structured UART 0x16A00000 (115200 8N1) receipt before clean halt/idle.
+note Hardware status: QEMU-VERIFIED (Stages 1-3 + embedded RESIR SASS/SHA-256); gpu_silicon=NOT_RUN until console cold-boot.
+
+const EFI_MMAP_CAP ulong 65536
+const SPK_GB20B_VID ulong 0x10de
+const SPK_RTL_VID ulong 0x10ec
+const SPK_RTL_DID ulong 0x8127
+const SPK_BND_CAP ulong 83886080
+const SPK_ARENA_CAP ulong 83886080
+const SPK_GB20B_BDF ulong 64424509696
+const SPK_FMC_HASH_SZ ulong 48
+const SPK_FMC_PKEY_SZ ulong 384
+const SPK_FMC_SIG_SZ ulong 384
+const SPK_FBHUB0_FLUSH_LO ulong 0x008a1d58
+const SPK_FBHUB0_FLUSH_HI ulong 0x008a1d5c
+
+const SPK_E_GIC ulong 101
+const SPK_E_ITS ulong 102
+const SPK_E_SMP ulong 103
+const SPK_E_NO_MCFG ulong 200
+const SPK_E_NO_GB20B ulong 201
+const SPK_E_BAR0_MAP ulong 202
+const SPK_E_GB20B_ID ulong 203
+const SPK_E_QUIESCE ulong 204
+const SPK_E_SMMU ulong 205
+const SPK_E_IRQ_BIND ulong 206
+const SPK_E_PCIE_EN ulong 207
+const SPK_E_SMMU_BASE ulong 208
+const SPK_E_BAR0_REG ulong 209
+const SPK_E_NO_NVME ulong 210
+const SPK_E_NVME_MAP ulong 211
+const SPK_E_NO_RTL ulong 212
+const SPK_E_RTL_MAP ulong 213
+const SPK_E_NVME_INIT ulong 301
+const SPK_E_GPT ulong 302
+const SPK_E_EXT4 ulong 303
+const SPK_E_BUNDLE ulong 304
+const SPK_E_RTL ulong 305
+const SPK_E_BMHAL ulong 401
+const SPK_E_FWELF ulong 402
+const SPK_E_ARENA ulong 403
+const SPK_E_SEC2 ulong 404
+const SPK_E_GSPBOOT ulong 405
+const SPK_E_GMMU ulong 406
+const SPK_E_RMCHAN ulong 407
+const SPK_E_CMBIND ulong 408
+const SPK_E_COMPUTE ulong 501
+const SPK_E_SASS ulong 502
+const SPK_E_Q3INIT ulong 503
+const SPK_E_DISPATCH ulong 505
+const SPK_E_VERIFY ulong 506
+
+const RSM_SENTINEL uint 0x52455349
+const RSM_POISON uint 0xdeadbeef
+const RSM_PEAK_GPR uint 56
+const RSM_SMEM_B uint 4096
+
+global efi_mmap uchar 65536
+global efi_mm_out uchar 64
+global spk_gop_tmp uchar 64
+global spk_st ulong 40
+global spk_nvme_bar ulong 1
+global spk_rtl_bar ulong 1
+global spk_gb20b_bar ulong 1
+global spk_kpa ulong 8
+global spk_ksz ulong 8
+global spk_dev ulong 8
+
+note RESIR embedded SASS encoder buffer & state (0=pc, 1=pred_mode, 2=src3_reg, 3=ores1_bytes, 4=ores2_bytes, 5=sil_bytes)
+global rsm_code uchar 4096
+global rsm_st ulong 8
+note RESIR dispatch telemetry (0=t0_us, 1=t1_us, 2=qmd_sem, 3=marker_seq, 4=sentinel, 5=w0, 6=w1, 7=w2, 8=w3, 9=pb_wds, 10=boot0, 11=boot42, 12=cpuctl)
+global rsm_tel ulong 16
+
+text spk_s1 "\n[RESIR-SPARK 1/5] UEFI->EL1h MMU GICv3+ITS 20-core SMP\n"
+text spk_s2 "[RESIR-SPARK 2/5] PCIe MCFG/ECAM(Bus 0..1) SMMUv3 A/B/C BAR0-MMIO(mode=1) irqbm(iqmode=2)\n"
+text spk_s3 "[RESIR-SPARK 3/5] RO-NVMe GPT ext4 80MiB OMFWBND1(TOC+SHA256) RTL8127\n"
+text spk_s4 "[RESIR-SPARK 4/5] GB20B GSP-FMC(EC-thermal/DPM-defaults) GMMU(VA==PA)+bsetpd rmchan(0xca6f/0xcec0)\n"
+text spk_s5 "[RESIR-SPARK 5/5] omega-resir sm_121 SASS(bw_enc_sm121+SHA256+MEMBAR.ALL.SYS) -> bare-metal rmchan dispatch\n"
+text spk_el1 "EL1_ALIVE current_el="
+text spk_mair " mair=0x"
+text spk_sctlr " sctlr=0x"
+text spk_tcr " tcr=0x"
+text spk_ram " free_mib="
+text spk_nc " nc_pool_pa=0x"
+text spk_ncsz " nc_pool_mib="
+text spk_mcfg " mcfg_segs="
+text spk_gic " GICV3_OK rev="
+text spk_its " ITS_OK cmds="
+text spk_smp " SMP_ONLINE online="
+text spk_exp " expected="
+text spk_fl " failed="
+text spk_ms " boot_ms="
+text spk_fb_ok "[SPARK FB] gop_ok base=0x"
+text spk_fb_w " w="
+text spk_fb_h " h="
+text spk_fb_p " ppsl="
+text spk_fb_f " fmt="
+text spk_fb_sc " scale="
+text spk_fb_none "[SPARK FB] headless (no UEFI GOP)\n"
+text spk_s2d_a "[SEC2 DIAG] rc=0x"
+text spk_s2d_t " task=0x"
+text spk_s2d_e " err=0x"
+text spk_s2d_h " hwcfg2=0x"
+text spk_s2d_m " mb0=0x"
+text spk_s2d_v " smmu_ev=0x"
+text spk_s2d_e0 " evt0=0x"
+text spk_s2d_ea " evta=0x"
+text spk_s2d_f " fmc=0x"
+text spk_s2d_p " args=0x"
+text spk_fail_a "[SPARK FAIL stage="
+text spk_fail_b " code="
+text spk_fail_c "] sub="
+text spk_fail_aux " aux=0x"
+text spk_drv_ver "580.173.02"
+text spk_drv_br "aienos-baremetal"
+text spk_os_ttl "Aienux ARM64"
+text spk_halt_msg "[SPARK HALT] Display held for diagnostics. Power-cycle to return to Ubuntu.\n"
+text spk_bnd_path "/aienos/spark-bundle.img"
+text spk_q_s3net "[SPARK QEMU] stage 3 bundle verified; RTL8127/TCP STUB (no QEMU model)\n"
+text rsm_q_pass "RESIR_SPARK_QEMU_E2E_PASS real=stage1,stage2(pcie+smmuv3+streams+bme),stage3(nvme+gpt+ext4+omfwbnd1-sha256),resir_sass(bw_enc_sm121+sha256) stubbed=gb20b-regs,stage3-net,stage4,stage5-silicon gpu_silicon=NOT_RUN\n"
+
+note Expected FIPS 180-4 SHA-256 digests of the 3 Monk-verified sm_121 SASS kernels (hazards=0)
+text rsm_sha_ores1 "d1d6ed99a59765f8ad88d2001f9bd29c19a6305889b9ef37ae69f3ba82cf80cc"
+text rsm_sha_ores2 "3f32d4120243da9d60685287c7dc04392d848a39f039a88af12c51d52ebacfa5"
+text rsm_sha_sil "09ace164820f81eac100f15d4b3150a6791cccf0b01331f29d8e8df1bfedd50e"
+
+text rsm_t_k1 "[RESIR SASS] ores01_bytes="
+text rsm_t_k2 "[RESIR SASS] ores02_bytes="
+text rsm_t_k3 "[RESIR SASS] silicon_kernel_bytes="
+text rsm_t_sha " sha256="
+text rsm_t_ok " MATCH\n"
+text rsm_t_mbar " membar_all_sys=1 sha256="
+
+text rsm_rc1 "\nRESIR_SPARK_SILICON_RECEIPT status=PASS driver=ZERO_LINUX_ZERO_NVIDIA_KO\n"
+text rsm_rc2 "  gpu_boot0=0x"
+text rsm_rc3 " gpu_boot42=0x"
+text rsm_rc4 " gsp_bstate="
+text rsm_rc5 " gsp_appver=0x"
+text rsm_rc6 " gsp_cpuctl=0x"
+text rsm_rc7 "\n  thermal_dpm=GSP_COMPILED_IN_DEFAULTS_EC_AUTONOMOUS rpc73_omitted=1\n"
+text rsm_rc8 "  smp_online="
+text rsm_rc9 " nvme_bundle_sha256=VERIFIED code_pa=0x"
+text rsm_rc10 " marker_va=0x"
+text rsm_rc11 "\n  ores01_bytes=896 ores02_bytes=2048 silicon_kernel_bytes=1024 membar_all_sys=1 reg_decl=64 smem_bytes=4096\n"
+text rsm_rc12 "  pb_words="
+text rsm_rc13 " qmd_sem="
+text rsm_rc14 " marker_seq="
+text rsm_rc15 " sentinel=0x"
+text rsm_rc16 "\n  out_w0=0x"
+text rsm_rc17 " out_w1=0x"
+text rsm_rc18 " out_w2=0x"
+text rsm_rc19 " out_w3=0x"
+text rsm_rc20 "\n  boot_ms="
+text rsm_rc21 " dispatch_us="
+text rsm_rc22 "\nRESIR_SPARK_SILICON_GATE PASS\n[RESIR-SPARK] clean halt/idle (WFE); power-cycle or reset returns to Ubuntu Linux.\n"
+
+note ========================================================================
+note Cross-Slice Bare-Metal Seam Implementations
+note ========================================================================
+
+fn a64_dsb_sy to void
+arm64_dsb_sy
+end
+
+fn a64_dc_civac_range pa ulong nbytes ulong to void
+arm64_dc_civac_range pa nbytes
+end
+
+fn q3_dc_civac pa ulong nbytes ulong to void
+arm64_dc_civac_range pa nbytes
+end
+
+fn s2simrd off ulong to ulong
+trap 9
+end
+
+fn s2simwr off ulong v ulong to void
+trap 9
+end
+
+fn gsbind chid uint tok uint ent uint gpva ulong upa ulong ipa ulong to long
+trap 9
+end
+
+fn gsdisable chid uint to long
+trap 9
+end
+
+fn gsidle chid uint to long
+trap 9
+end
+
+fn bmrbarrd off ulong to ulong
+ret bmmio_r32 long get spk_st 0 off
+end
+
+fn bmrbarwr off ulong v ulong to void
+r = bmmio_w32 long get spk_st 0 off v
+end
+
+fn bmrmemrd8 pa ulong to uchar
+ret uchar and fwld pa 1 255
+end
+
+fn bmrmemwr8 pa ulong v uchar to void
+x = fwst pa 1 ulong v
+end
+
+fn bmrcntvct to ulong
+ret fwsys 2
+end
+
+fn spk_nvme_read1 lba ulong to int
+sec_pa = get spk_st 18
+if eq sec_pa 0
+ret -1
+end
+ret nvme_read_direct lba 1 sec_pa 0
+end
+
+fn gpt_read_lba lba ulong to int
+rc = spk_nvme_read1 lba
+if ne rc 0
+ret rc
+end
+sec_pa = get spk_st 18
+i = ulong 0
+while lt i 512 bound 512
+put gpt_sec i uchar and fwld add sec_pa i 1 255
+i = add i 1
+end
+ret 0
+end
+
+fn ext4_read_lba lba ulong to int
+rc = spk_nvme_read1 lba
+if ne rc 0
+ret rc
+end
+sec_pa = get spk_st 18
+i = ulong 0
+while lt i 512 bound 512
+put e4_sec i uchar and fwld add sec_pa i 1 255
+i = add i 1
+end
+ret 0
+end
+
+fn ext4_sink off ulong b uchar to void
+bpa = get spk_st 5
+bcap = get spk_st 6
+if and ne bpa 0 lt off bcap
+x = fwst add bpa off 1 ulong b
+if lt off 4096
+put e4_toc off b
+end
+if ge add off 1 get spk_st 7
+put spk_st 7 add off 1
+end
+end
+end
+
+note Wire-loop stubs (required by composed wire_loop.om unit; RESIR runs bare-metal compute directly)
+fn wl_cntvct to ulong
+ret fwsys 2
+end
+
+fn wl_cntfrq to ulong
+ret fwsys 3
+end
+
+fn wl_dsb_ish to void
+arm64_dsb_ish
+end
+
+fn wl_nic_rx to ulong
+ret 0
+end
+
+fn wl_nic_tx n ulong to long
+ret -1
+end
+
+fn wl_nic_reclaim to void
+end
+
+fn wl_q38_reset_kv keep_pos ulong to long
+ret q38_reset_kv keep_pos
+end
+
+fn wl_q38_stage_step tok uint kv uint mode uchar to long
+ret q38_stage_step tok kv mode
+end
+
+fn wl_q38_verify_step to long
+ret 0
+end
+
+fn wl_q38_read_tok to uint
+ret uint mmrd32 q3_ncva 6
+end
+
+fn wl_gpu_kick pb_words uint to long
+pbva = get spk_st 10
+rc = chpush 0 pbva pb_words
+if lt rc 0
+ret rc
+end
+ret cmsub 0 1
+end
+
+fn wl_gpu_poll to long
+ret cmpoll 0
+end
+
+fn wl_gpu_irq_check to long
+ret iqservice get spk_st 14 16
+end
+
+fn wl_gpu_quarantine to void
+r = cmquar 0 get spk_st 14
+end
+
+fn wl_should_stop to ulong
+ret 1
+end
+
+note ========================================================================
+note Fail-Closed Helper & UART Hex Helpers
+note ========================================================================
+
+fn rsm_uart_hex32 v ulong to void
+i = ulong 0
+while lt i 8 bound 8
+sh = mul sub 7 i 4
+d = and shr v sh 15
+uart_putc ulong get u_hex d
+i = add i 1
+end
+end
+
+fn rsm_uart_putsha to void
+for i ulong 32
+b = ulong get s2_out i
+uart_putc ulong get u_hex and shr b 4 15
+uart_putc ulong get u_hex and b 15
+end
+end
+
+note Trap-5-safe two's-complement cast from signed long/int error code to ulong (never traps on negative rc).
+fn spk_err_u v long to ulong
+if lt v 0
+ret or 0x8000000000000000 ulong add add v 9223372036854775807 1
+end
+ret ulong v
+end
+
+fn spk_err_i v int to ulong
+ret spk_err_u long v
+end
+
+fn spk_fail_d stage ulong code ulong subc ulong aux ulong to void
+if and eq SPK_PLAT_QEMU 0 ne fb_active 0
+fb_panic_mode
+end
+uart_puts spk_fail_a
+uart_putdec stage
+uart_puts spk_fail_b
+uart_putdec code
+uart_puts spk_fail_c
+uart_putdec subc
+uart_puts spk_fail_aux
+uart_puthex aux
+uart_puts u_nl
+if and eq SPK_PLAT_QEMU 0 ne fb_active 0
+uart_puts spk_halt_msg
+else
+arm64_psci_reset get acpi_info 7
+end
+i = ulong 0
+while lt i 9223372036854775807 bound 9223372036854775807
+arm64_wfe
+end
+end
+
+fn spk_fail stage ulong code ulong to void
+spk_fail_d stage code 0 0
+end
+
+note ========================================================================
+note Stage 1: UEFI GOP Capture + ExitBootServices + EL1h + GICv3/ITS + 20-core SMP
+note ========================================================================
+
+fn efi_find_acpi2_rsdp to ulong
+ret efcfg 0x11d3e4f18868e871 0x81883cc7800022bc
+end
+
+fn efi_gop_fmt info ulong to ulong
+pfmt = fwld add info 12 4
+if eq pfmt 0
+ret FB_FMT_RGBX
+end
+if eq pfmt 1
+ret FB_FMT_BGRX
+end
+if eq pfmt 2
+rm = fwld add info 16 4
+gm = fwld add info 20 4
+bm = fwld add info 24 4
+if and eq rm 0x00ff0000 and eq gm 0x0000ff00 eq bm 0x000000ff
+ret FB_FMT_BGRX
+end
+if and eq rm 0x000000ff and eq gm 0x0000ff00 eq bm 0x00ff0000
+ret FB_FMT_RGBX
+end
+end
+ret 99
+end
+
+note Inspect one EFI_GRAPHICS_OUTPUT_PROTOCOL instance; store first valid 32bpp linear framebuffer.
+fn efi_inspect_gop gop ulong to bool
+if eq gop 0
+ret false
+end
+mode = fwld add gop 24 8
+if eq mode 0
+ret false
+end
+info = fwld add mode 8 8
+if eq info 0
+ret false
+end
+fmt = efi_gop_fmt info
+if gt fmt 1
+ret false
+end
+ret fb_init_geom fwld add mode 24 8 fwld add mode 32 8 fwld add info 4 4 fwld add info 8 4 fwld add info 32 4 fmt
+end
+
+fn efi_scan_gop_handles hp ulong tp ulong hbuf ulong nh ulong to bool
+if or eq hbuf 0 eq nh 0
+ret false
+end
+i = ulong 0
+while and lt i nh lt i 16 bound 16
+x = fwst add tp 32 8 0
+if eq fwcall hp fwld add hbuf mul i 8 8 tp add tp 32 0 0 0 0
+if efi_inspect_gop fwld add tp 32 8
+ret true
+end
+end
+i = add i 1
+end
+ret false
+end
+
+fn efi_capture_gop_lhb bs ulong tp ulong to bool
+lhb = fwld add bs 312 8
+hp = fwld add bs 152 8
+if or eq lhb 0 eq hp 0
+ret false
+end
+if ne fwcall lhb 2 tp 0 add tp 16 add tp 24 0 0
+ret false
+end
+nh = fwld add tp 16 8
+hbuf = fwld add tp 24 8
+put fb_st FB_S_HANDLES nh
+found = efi_scan_gop_handles hp tp hbuf nh
+if and ne hbuf 0 ne fwld add bs 72 8 0
+z = fwcall fwld add bs 72 8 hbuf 0 0 0 0 0
+end
+ret found
+end
+
+note Capture UEFI GOP linear framebuffer BEFORE ExitBootServices (safe no-op on headless QEMU).
+note EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID = 9042a9de-23dc-4a38-96fb-7aded080516a.
+fn efi_capture_gop to bool
+fb_reset
+bs = efbs
+if eq bs 0
+ret false
+end
+tp = fwadr spk_gop_tmp 0 64
+x = fwst tp 8 0x4a3823dc9042a9de
+x = fwst add tp 8 8 0x6a5180d0de7afb96
+x = fwst add tp 16 8 0
+x = fwst add tp 24 8 0
+x = fwst add tp 32 8 0
+if efi_capture_gop_lhb bs tp
+ret true
+end
+lp = fwld add bs 320 8
+if ne lp 0
+x = fwst add tp 32 8 0
+if eq fwcall lp tp 0 add tp 32 0 0 0 0
+ret efi_inspect_gop fwld add tp 32 8
+end
+end
+ret false
+end
+
+fn efi_exit_boot_services to bool
+bs = efbs
+ih = fwsys 0
+x = fwcall fwld add bs 256 8 0 0 0 0 0 0
+outp = fwadr efi_mm_out 0 64
+x = fwst add outp 40 8 efi_find_acpi2_rsdp
+x = fwst add outp 48 8 arm64_current_el
+gmm = fwld add bs 56 8
+ebs = fwld add bs 232 8
+mp = fwadr efi_mmap 0 EFI_MMAP_CAP
+att = ulong 0
+while lt att 8 bound 8
+x = fwst outp 8 EFI_MMAP_CAP
+s = fwcall gmm outp mp add outp 8 add outp 16 add outp 24 0
+if ne s 0
+ret false
+end
+s2 = fwcall ebs ih fwld add outp 8 8 0 0 0 0
+att = add att 1
+if eq s2 0
+x = fwst add outp 32 8 att
+ret true
+end
+end
+ret false
+end
+
+fn reserve_gb10_rmrs to void
+frames_reserve 0x00000000a1600000 0x00000000b9800000
+frames_reserve 0x0000000280000000 0x0000000303000000
+end
+
+fn spk_stage1 to bool
+lpi_out = new ulong 1 0
+if ne fb_active 0
+fb_clear
+end
+uart_puts spk_s1
+if ne fb_active 0
+uart_puts spk_fb_ok
+uart_puthex fb_base
+uart_puts spk_fb_w
+uart_putdec get fb_st FB_S_WIDTH
+uart_puts spk_fb_h
+uart_putdec get fb_st FB_S_HEIGHT
+uart_puts spk_fb_p
+uart_putdec get fb_st FB_S_PPSL
+uart_puts spk_fb_f
+uart_putdec get fb_st FB_S_FMT
+uart_puts spk_fb_sc
+uart_putdec get fb_st FB_S_SCALE
+uart_puts u_nl
+else
+uart_puts spk_fb_none
+end
+uart_puts spk_el1
+uart_putdec arm64_current_el
+uart_puts spk_mair
+uart_puthex arm64_sysrd SYSREG_MAIR_EL1
+uart_puts spk_sctlr
+uart_puthex arm64_sysrd SYSREG_SCTLR_EL1
+uart_puts spk_tcr
+uart_puthex arm64_sysrd SYSREG_TCR_EL1
+uart_puts u_nl
+uart_puts spk_ram
+uart_putdec div frames_free_bytes 1048576
+uart_puts spk_nc
+uart_puthex dma_pool_base
+uart_puts spk_ncsz
+uart_putdec div dma_pool_size 1048576
+uart_puts spk_mcfg
+uart_putdec get acpi_info 12
+uart_puts u_nl
+if not gicv3_init get acpi_info 2 get acpi_info 3 get acpi_info 4 get acpi_info 5
+spk_fail_d 1 SPK_E_GIC 1 get acpi_info 2
+ret false
+end
+uart_puts spk_gic
+uart_putdec get gic_state 4
+uart_puts u_nl
+if ne get acpi_info 5 0
+if not gic_its_init
+spk_fail_d 1 SPK_E_ITS 1 get acpi_info 5
+ret false
+end
+db = gic_its_map_msix 0x100 8 lpi_out
+if or ne db add get acpi_info 5 GITS_TRANSLATER ne get lpi_out 0 8192
+spk_fail_d 1 SPK_E_ITS 2 db
+ret false
+end
+uart_puts spk_its
+uart_putdec get gic_state 11
+uart_puts u_nl
+end
+online = smp_bringup
+put spk_st 26 online
+uart_puts spk_smp
+uart_putdec online
+uart_puts spk_exp
+uart_putdec get smp_stats 1
+uart_puts spk_fl
+uart_putdec get smp_stats 2
+uart_puts spk_ms
+uart_putdec arm64_time_ms
+uart_puts u_nl
+if ne get smp_stats 2 0
+spk_fail_d 1 SPK_E_SMP 1 get smp_stats 2
+ret false
+end
+ret true
+end
+
+note ========================================================================
+note Stage 2: PCIe Multi-Segment ECAM (Bus 0..1) + IORT/SMMUv3 A/B/C + BAR0 + IRQ
+note ========================================================================
+
+fn spk_register_mcfg_segs to ulong
+nm = get acpi_info 12
+if eq nm 0
+ret 0
+end
+if gt nm PCIE_MAX_SEGS
+nm = PCIE_MAX_SEGS
+end
+mapped = ulong 0
+i = ulong 0
+while lt i nm bound 16
+base = get acpi_mcfg_base i
+seg = uint get acpi_mcfg_seg i
+b0 = uchar and get acpi_mcfg_sbus i 255
+b1 = uchar and get acpi_mcfg_ebus i 255
+if ne base 0
+if mmio_map_device base SPARK_ECAM_WIN_SZ
+put pcie_seg_base mapped base
+put pcie_seg_id mapped seg
+put pcie_seg_bus0 mapped b0
+bcap = add ulong b0 1
+if gt bcap 255
+bcap = ulong 255
+end
+if gt ulong b1 bcap
+put pcie_seg_bus1 mapped uchar bcap
+else
+put pcie_seg_bus1 mapped b1
+end
+mapped = add mapped 1
+end
+end
+i = add i 1
+end
+put pcie_nsegs 0 mapped
+ok_ecam = ulong 0
+j = ulong 0
+while lt j mapped bound 16
+h = pcie_map_seg_ecam get pcie_seg_id j
+if gt h 0
+ok_ecam = add ok_ecam 1
+end
+j = add j 1
+end
+ret ok_ecam
+end
+
+fn spk_bar lo ulong to ulong
+b = get pcie_dev_info lo
+bar = and b 0xfffffff0
+if eq and b 6 4
+bar = or bar shl get pcie_dev_info add lo 1 32
+end
+ret bar
+end
+
+fn spk_mark k ulong seg uint bus ulong d ulong to void
+put spk_dev mul k 2 ulong seg
+put spk_dev add mul k 2 1 or shl bus 8 shl d 3
+put spk_dev 6 or get spk_dev 6 shl ulong 1 k
+end
+
+fn spk_record_gpu seg uint bus ulong d ulong to bool
+bar0 = spk_bar 5
+if eq bar0 0
+bar0 = SPK_PLAT_GPU_BAR_FALLBACK
+end
+if eq bar0 0
+ret false
+end
+put spk_gb20b_bar 0 bar0
+spk_mark 0 seg bus d
+ret true
+end
+
+fn spk_record_dev seg uint bus ulong d ulong to bool
+vid = get pcie_dev_info 0
+did = get pcie_dev_info 1
+if spk_plat_is_gpu vid did
+ret spk_record_gpu seg bus d
+end
+if and eq vid SPK_RTL_VID eq did SPK_RTL_DID
+bar2 = spk_bar 7
+if eq bar2 0
+bar2 = SPARK_RTL8127_BAR2_PA
+end
+put spk_rtl_bar 0 bar2
+spk_mark 2 seg bus d
+end
+if eq shr get pcie_dev_info 4 8 0x010802
+if eq and get spk_dev 6 2 0
+nbar = spk_bar 5
+if eq nbar 0
+nbar = SPARK_NVME_BAR0_PA
+end
+put spk_nvme_bar 0 nbar
+spk_mark 1 seg bus d
+end
+end
+ret false
+end
+
+fn spk_probe_seg_bus seg uint bus ulong to bool
+found = false
+d = ulong 0
+while lt d 32 bound 32
+if eq pcie_probe_dev seg bus d 0 PCIE_OK
+if spk_record_dev seg bus d
+found = true
+end
+end
+d = add d 1
+end
+ret found
+end
+
+fn spk_probe_gb20b to bool
+ns = get pcie_nsegs 0
+found = false
+i = ulong 0
+while lt i ns bound 16
+seg = get pcie_seg_id i
+b = ulong get pcie_seg_bus0 i
+b1 = ulong get pcie_seg_bus1 i
+while le b b1 bound 2
+if spk_probe_seg_bus seg b
+found = true
+end
+b = add b 1
+end
+i = add i 1
+end
+ret found
+end
+
+fn spk_init_iort to bool
+ib = new uchar 16384 0
+ipa = get acpi_info 10
+ilen = get acpi_info 11
+if or eq ipa 0 or lt ilen 48 gt ilen 16384
+ret false
+end
+k = ulong 0
+while lt k ilen bound 16384
+put ib k uchar and fwld add ipa k 1 255
+k = add k 1
+end
+ret eq iort_parse part ib 0 ilen 1
+end
+
+fn spk_init_smmu_one inst ulong base ulong min_bits ulong to bool
+if not mmio_map_device base SPARK_SMMU_SZ
+ret false
+end
+st_p = dma_alloc_nc 32 131072
+cq_p = dma_alloc_nc 1 4096
+eq_p = dma_alloc_nc 1 4096
+if or eq st_p 0 or eq cq_p 0 eq eq_p 0
+ret false
+end
+ret eq smmu_init_instance inst base min_bits st_p cq_p eq_p SMMU_OK
+end
+
+const SPK_SMMU_PT_PAGES ulong 1024
+
+fn spk_check_smmu_bases to bool
+ns = get iort_meta 0
+if ne ns SPK_PLAT_NSMMU
+ret false
+end
+i = ulong 0
+while lt i ns bound 3
+if ne get iort_smmu_base i spk_plat_smmu_base i
+ret false
+end
+i = add i 1
+end
+ret true
+end
+
+fn spk_init_smmu_abc to bool
+pool = dma_alloc_nc SPK_SMMU_PT_PAGES 4096
+if ne smmu_set_pt_pool pool SPK_SMMU_PT_PAGES SMMU_OK
+ret false
+end
+if eq SPK_PLAT_QEMU 1
+ret spk_init_smmu_one 0 get iort_smmu_base 0 16
+end
+if not spk_init_smmu_one 0 get iort_smmu_base 0 20
+ret false
+end
+if not spk_init_smmu_one 1 get iort_smmu_base 1 9
+ret false
+end
+cb = get iort_smmu_base 2
+if not mmio_map_device cb SPARK_SMMU_SZ
+ret false
+end
+ret eq smmu_abort_only 2 cb SMMU_OK
+end
+
+fn spk_open_one_stream seg uint rid uint st_slot ulong to bool
+cd = dma_alloc_nc 1 4096
+tt = dma_alloc_nc 1 4096
+if or eq cd 0 eq tt 0
+ret false
+end
+sh = smmu_open_stream seg rid cd tt
+if le sh 0
+ret false
+end
+put spk_st st_slot ulong sh
+ret true
+end
+
+fn spk_open_dev_stream k ulong st_slot ulong to bool
+ret spk_open_one_stream uint get spk_dev mul k 2 uint get spk_dev add mul k 2 1 st_slot
+end
+
+fn spk_open_smmu_streams to bool
+if not spk_open_dev_stream 0 1
+ret false
+end
+if not spk_open_dev_stream 1 2
+ret false
+end
+if eq and get spk_dev 6 4 0
+ret true
+end
+ret spk_open_dev_stream 2 15
+end
+
+fn spk_enable_dev k ulong to bool
+seg = uint get spk_dev mul k 2
+rid = get spk_dev add mul k 2 1
+ret eq pcie_enable_endpoint seg shr rid 8 and shr rid 3 31 and rid 7 PCIE_OK
+end
+
+fn spk_enable_endpoints to bool
+if not spk_enable_dev 0
+ret false
+end
+if not spk_enable_dev 1
+ret false
+end
+if eq and get spk_dev 6 4 0
+ret true
+end
+ret spk_enable_dev 2
+end
+
+fn spk_stage2 to bool
+uart_puts spk_s2
+bmmio_reset
+pcie_reset
+smmu_reset
+ibm_reset
+put bmmio_mode 0 1
+put spk_gb20b_bar 0 0
+put spk_nvme_bar 0 0
+put spk_rtl_bar 0 0
+for di ulong 8
+put spk_dev di 0
+end
+nsegs = spk_register_mcfg_segs
+if eq nsegs 0
+spk_fail_d 2 SPK_E_NO_MCFG 1 get acpi_info 12
+ret false
+end
+if not spk_probe_gb20b
+spk_fail_d 2 SPK_E_NO_GB20B 1 nsegs
+ret false
+end
+gbar = get spk_gb20b_bar 0
+if not mmio_map_device gbar SPK_PLAT_GPU_BAR_SZ
+spk_fail_d 2 SPK_E_BAR0_MAP 1 gbar
+ret false
+end
+hb = bmmio_register gbar gbar SPK_PLAT_GPU_BAR_SZ BMMIO_ATTR_NGNRNE
+if le hb 0
+spk_fail_d 2 SPK_E_BAR0_REG 1 spk_err_u hb
+ret false
+end
+put spk_st 0 ulong hb
+if not spk_plat_verify_gpu hb
+spk_fail_d 2 SPK_E_GB20B_ID 1 gbar
+ret false
+end
+if eq and get spk_dev 6 2 0
+spk_fail_d 2 SPK_E_NO_NVME 1 get spk_dev 6
+ret false
+end
+if not mmio_map_device get spk_nvme_bar 0 SPARK_NVME_BAR0_SZ
+spk_fail_d 2 SPK_E_NVME_MAP 1 get spk_nvme_bar 0
+ret false
+end
+if eq and get spk_dev 6 4 0
+if eq SPK_PLAT_NEED_RTL 1
+spk_fail_d 2 SPK_E_NO_RTL 1 get spk_dev 6
+ret false
+end
+else
+if not mmio_map_device get spk_rtl_bar 0 SPARK_RTL8127_BAR2_SZ
+spk_fail_d 2 SPK_E_RTL_MAP 1 get spk_rtl_bar 0
+ret false
+end
+end
+qr = pcie_quiesce_unused
+if lt qr 0
+spk_fail_d 2 SPK_E_QUIESCE 1 spk_err_u qr
+ret false
+end
+if not spk_init_iort
+spk_fail_d 2 SPK_E_SMMU 1 get acpi_info 11
+ret false
+end
+if not spk_check_smmu_bases
+spk_fail_d 2 SPK_E_SMMU_BASE 1 get iort_meta 0
+ret false
+end
+if not spk_init_smmu_abc
+spk_fail_d 2 SPK_E_SMMU 2 get iort_meta 0
+ret false
+end
+if not spk_open_smmu_streams
+spk_fail_d 2 SPK_E_SMMU 3 get spk_dev 6
+ret false
+end
+spk_plat_note_stage2
+if not spk_enable_endpoints
+spk_fail_d 2 SPK_E_PCIE_EN 1 get spk_dev 6
+ret false
+end
+if eq SPK_PLAT_QEMU 0
+if ne ibm_bind hb 1 0
+spk_fail_d 2 SPK_E_IRQ_BIND 1 spk_err_u hb
+ret false
+end
+end
+put iqmode 0 2
+ret true
+end
+
+note ========================================================================
+note Stage 3: Strictly RO NVMe + GPT + 64-bit ext4 + 80 MiB OMFWBND1 + RTL8127
+note ========================================================================
+
+fn spk_stage3_disk to bool
+spk_nvdma = dma_alloc_nc 16 4096
+sec_pa = dma_alloc_nc 1 4096
+bnd_pa = dma_alloc_nc 20480 65536
+if or eq spk_nvdma 0 or eq sec_pa 0 eq bnd_pa 0
+spk_fail_d 3 SPK_E_NVME_INIT 1 spk_nvdma
+ret false
+end
+put spk_st 3 spk_nvdma
+put spk_st 18 sec_pa
+put spk_st 5 bnd_pa
+put spk_st 6 SPK_BND_CAP
+put spk_st 7 0
+snvme = long get spk_st 2
+rc = smmu_map_span snvme spk_nvdma 65536 0
+if ne rc SMMU_OK
+spk_fail_d 3 SPK_E_NVME_INIT 2 spk_err_u rc
+ret false
+end
+rc = smmu_map_span snvme sec_pa 4096 0
+if ne rc SMMU_OK
+spk_fail_d 3 SPK_E_NVME_INIT 3 spk_err_u rc
+ret false
+end
+rci = nvme_init get spk_nvme_bar 0 spk_nvdma 1
+if ne rci 0
+spk_fail_d 3 SPK_E_NVME_INIT 4 spk_err_i rci
+ret false
+end
+rci = gpt_ro_parse nvme_ns_blocks
+if ne rci 0
+spk_fail_d 3 SPK_E_GPT 1 spk_err_i rci
+ret false
+end
+rci = gpt_ro_select_linux_root
+if ne rci 0
+spk_fail_d 3 SPK_E_GPT 2 spk_err_i rci
+ret false
+end
+p_lba = gpt_ro_first_lba
+p_secs = gpt_ro_sectors
+if or eq p_lba 0 eq p_secs 0
+spk_fail_d 3 SPK_E_GPT 3 p_lba
+ret false
+end
+rci = ext4_ro_mount p_lba p_secs
+if ne rci 0
+spk_fail_d 3 SPK_E_EXT4 1 spk_err_i rci
+ret false
+end
+ret true
+end
+
+fn spk_s256_u64 w ulong to void
+for b8 ulong 8
+s256_byte uchar and shr w mul b8 8 255
+end
+end
+
+fn spk_s256_chunk cur ulong ch ulong to void
+j = ulong 0
+while lt j ch bound 4096
+if and eq and add cur j 7 0 ge sub ch j 8
+spk_s256_u64 fwld add cur j 8
+j = add j 8
+else
+s256_byte uchar and fwld add cur j 1 255
+j = add j 1
+end
+end
+end
+
+fn spk_verify_bnd_entry idx ulong pa ulong sz ulong to bool
+s256_init
+remn = sz
+cur = pa
+while gt remn 0 bound 20480
+ch = remn
+if gt ch 4096
+ch = ulong 4096
+end
+spk_s256_chunk cur ch
+cur = add cur ch
+remn = sub remn ch
+end
+s256_fin
+base = mul idx 32
+for b ulong 32
+if ne get s2_out b get e4_bnd_sha add base b
+ret false
+end
+end
+ret true
+end
+
+fn spk_zero_pa dst ulong zsz ulong to void
+zo = ulong 0
+while lt zo zsz bound 131072
+zx = fwst add dst zo 8 0
+zo = add zo 8
+end
+end
+
+fn spk_copy_e4_toc bpa ulong to void
+ti = ulong 0
+while lt ti 4096 bound 512
+tw = fwld add bpa ti 8
+for tb ulong 8
+put e4_toc add ti tb uchar and shr tw mul tb 8 255
+end
+ti = add ti 8
+end
+end
+
+fn spk_load_bnd_run bpa ulong lb ulong run ulong plba ulong spb ulong to int
+dst = add bpa mul lb 4096
+if ne get e4_map 1 0
+spk_zero_pa dst mul run 4096
+ret 0
+end
+ret nvme_read_direct add plba mul get e4_map 0 spb mul run spb dst 0
+end
+
+note Fast contiguous 128 KiB PRP-burst loader for /aienos/spark-bundle.img into bnd_pa.
+note Temporarily maps bnd_pa on NVMe SMMU stream and ALWAYS unmaps before return.
+fn spk_load_bnd_fast bpa ulong fsz ulong to int
+if ne get e4_sb 3 4096
+ret ext4_ro_stream 0 fsz 0
+end
+snvme = long get spk_st 2
+if ne smmu_map_span snvme bpa SPK_BND_CAP 0 SMMU_OK
+ret ext4_ro_stream 0 fsz 0
+end
+plba = get e4_sb 1
+spb = get e4_sb 4
+nblks = div add fsz 4095 4096
+lb = ulong 0
+rc = int 0
+while lt lb nblks bound 20480
+rc = ext4_ro_map_extent lb
+if ne rc E4_OK
+break
+end
+run = ext4_ro_run_blks
+if eq run 0
+run = ulong 1
+end
+if gt run sub nblks lb
+run = sub nblks lb
+end
+if gt run 256
+run = ulong 256
+end
+rc = spk_load_bnd_run bpa lb run plba spb
+if ne rc NV_OK
+break
+end
+lb = add lb run
+end
+zu = smmu_unmap_span snvme bpa SPK_BND_CAP
+if ne rc 0
+ret rc
+end
+arm64_dsb_sy
+spk_copy_e4_toc bpa
+put spk_st 7 fsz
+ret 0
+end
+
+fn spk_stage3_verify_entries bpa ulong cnt ulong to bool
+i = ulong 0
+while lt i cnt bound 8
+ek = get e4_bnd_kind i
+eo = get e4_bnd_off i
+es = get e4_bnd_size i
+if not spk_verify_bnd_entry i add bpa eo es
+spk_fail_d 3 SPK_E_BUNDLE 6 ek
+ret false
+end
+if and ge ek 1 le ek 7
+put spk_kpa ek add bpa eo
+put spk_ksz ek es
+end
+i = add i 1
+end
+ret true
+end
+
+fn spk_stage3_bundle to bool
+for k ulong 8
+put spk_kpa k 0
+put spk_ksz k 0
+end
+plen = len spk_bnd_path
+pi = ulong 0
+while lt pi plen bound 256
+put e4_path pi get spk_bnd_path pi
+pi = add pi 1
+end
+rci = ext4_ro_lookup plen
+if ne rci 0
+spk_fail_d 3 SPK_E_BUNDLE 1 spk_err_i rci
+ret false
+end
+fsz = ext4_ro_file_size
+if or lt fsz 4096 gt fsz SPK_BND_CAP
+spk_fail_d 3 SPK_E_BUNDLE 2 fsz
+ret false
+end
+bpa = get spk_st 5
+rci = spk_load_bnd_fast bpa fsz
+if ne rci 0
+spk_fail_d 3 SPK_E_BUNDLE 3 spk_err_i rci
+ret false
+end
+rci = bundle_parse_toc fsz
+if ne rci 0
+spk_fail_d 3 SPK_E_BUNDLE 4 spk_err_i rci
+ret false
+end
+cnt = get e4_bnd_meta 2
+if or eq cnt 0 gt cnt 8
+spk_fail_d 3 SPK_E_BUNDLE 5 cnt
+ret false
+end
+if not spk_stage3_verify_entries bpa cnt
+ret false
+end
+for req ulong 6
+if or eq get spk_kpa add req 1 0 eq get spk_ksz add req 1 0
+spk_fail_d 3 SPK_E_BUNDLE 7 add req 1
+ret false
+end
+end
+if lt get spk_ksz 4 SPK_FMC_HASH_SZ
+spk_fail_d 3 SPK_E_BUNDLE 8 get spk_ksz 4
+ret false
+end
+if lt get spk_ksz 5 SPK_FMC_PKEY_SZ
+spk_fail_d 3 SPK_E_BUNDLE 9 get spk_ksz 5
+ret false
+end
+if lt get spk_ksz 6 SPK_FMC_SIG_SZ
+spk_fail_d 3 SPK_E_BUNDLE 10 get spk_ksz 6
+ret false
+end
+ret true
+end
+
+fn spk_stage3_net to bool
+rtl_dma = dma_alloc_nc 32 4096
+if eq rtl_dma 0
+spk_fail_d 3 SPK_E_RTL 1 0
+ret false
+end
+put spk_st 4 rtl_dma
+snic = long get spk_st 15
+r_nm = smmu_map_span snic rtl_dma 131072 0
+if ne r_nm SMMU_OK
+spk_fail_d 3 SPK_E_RTL 2 spk_err_u r_nm
+ret false
+end
+r_bs = rtl_bare_setup get spk_rtl_bar 0 rtl_dma
+if ne r_bs 0
+spk_fail_d 3 SPK_E_RTL 3 spk_err_i r_bs
+ret false
+end
+r_ri = rtlinit rtl_dma
+if ne r_ri 0
+spk_fail_d 3 SPK_E_RTL 4 r_ri
+ret false
+end
+for mi ulong 6
+put Tmac mi uchar and get rs add S_MAC0 mi 255
+end
+ret true
+end
+
+fn spk_stage3 to bool
+uart_puts spk_s3
+if not spk_stage3_disk
+ret false
+end
+if not spk_stage3_bundle
+ret false
+end
+if eq SPK_PLAT_QEMU 1
+uart_puts spk_q_s3net
+ret true
+end
+ret spk_stage3_net
+end
+
+note ========================================================================
+note Stage 4: GB20B GSP-FMC Bring-Up (EC thermal/DPM defaults) + GMMU + rmchan
+note ========================================================================
+
+fn spk_si_set k ulong v ulong to bool
+ret eq siseti k v SIEOK
+end
+
+fn spk_stage4_sysinfo_pcie to bool
+gseg = uint get spk_dev 0
+grid = get spk_dev 1
+gbus = shr grid 8
+gdev = and shr grid 3 31
+gfun = and grid 7
+id0 = pcie_cfg_r32 gseg gbus gdev gfun 0
+sub0 = pcie_cfg_r32 gseg gbus gdev gfun 44
+rev0 = and pcie_cfg_r32 gseg gbus gdev gfun 8 255
+if or eq id0 0xffffffff eq id0 0
+id0 = ulong 0x2e1210de
+end
+if eq sub0 0xffffffff
+sub0 = ulong 0x10de
+end
+if not spk_si_set 7 7
+ret false
+end
+if not spk_si_set 9 0x1000000000000
+ret false
+end
+if not spk_si_set 12 id0
+ret false
+end
+if not spk_si_set 13 sub0
+ret false
+end
+if not spk_si_set 14 rev0
+ret false
+end
+if not spk_si_set 16 3
+ret false
+end
+if not spk_si_set 17 0x1088020c1
+ret false
+end
+if not spk_si_set 18 0x106d
+ret false
+end
+if not spk_si_set 20 1
+ret false
+end
+if not spk_si_set 21 1
+ret false
+end
+if not spk_si_set 29 1
+ret false
+end
+if not spk_si_set 40 1
+ret false
+end
+if not spk_si_set 41 0xffff
+ret false
+end
+if not spk_si_set 42 64
+ret false
+end
+if not spk_si_set 43 0x56
+ret false
+end
+if not spk_si_set 44 0x56
+ret false
+end
+if not spk_si_set 45 4
+ret false
+end
+if not spk_si_set 58 1
+ret false
+end
+if not spk_si_set 60 0x457901
+ret false
+end
+if not spk_si_set 67 4096
+ret false
+end
+ret spk_si_set 71 1
+end
+
+fn spk_stage4_sysinfo notify_pa ulong to bool
+sireset
+gbar = get spk_gb20b_bar 0
+if not spk_si_set 0 gbar
+ret false
+end
+if not spk_si_set 2 add gbar 7340032
+ret false
+end
+if not spk_si_set 4 SPK_GB20B_BDF
+ret false
+end
+if not spk_si_set 6 notify_pa
+ret false
+end
+if not spk_stage4_sysinfo_pcie
+ret false
+end
+siencode
+ret true
+end
+
+fn spk_set_cbstr slot ulong s view uchar * to bool
+n = len s
+i = ulong 0
+while lt i n bound 256
+put cbstrin i get s i
+i = add i 1
+end
+ret eq cbgueststr slot n CBOK
+end
+
+note Populate SET_GUEST_SYSTEM_INFO (RPC 1) with VGX_MAJOR=0x2B (43), VGX_MINOR=0x13 (19) and 580.173.02 strings.
+fn spk_fill_guest_info to bool
+if ne cbguestinit 43 19 0 long CBSZGUEST
+ret false
+end
+if not spk_set_cbstr 0 spk_drv_ver
+ret false
+end
+if not spk_set_cbstr 1 spk_drv_br
+ret false
+end
+ret spk_set_cbstr 2 spk_os_ttl
+end
+
+fn spk_stage4_bootloop to bool
+dspinit
+dspperms DSPMALL
+put sqcore 0 1
+put sqbud 0 400000
+dl = arm64_deadline_ticks 15000
+it = ulong 0
+while lt it 400000 bound 400000
+st = get bstate 0
+if eq st 9
+ret true
+end
+if eq st 11
+if ne dspauto 0
+ret false
+end
+else
+if eq st 5
+if not spk_fill_guest_info
+ret false
+end
+if ne bguest 0
+ret false
+end
+else
+if eq st 7
+if ne bstatic 0
+ret false
+end
+else
+pr = bpoll
+if lt pr 0
+ret false
+end
+if eq pr 0
+if ge fwsys 2 dl
+ret false
+end
+zd = bmdelayus 50
+end
+end
+end
+end
+it = add it 1
+end
+ret eq get bstate 0 9
+end
+
+fn spk_diag_sec2 rc long to void
+ev = smmu_drain_events 1
+uart_puts spk_s2d_a
+uart_puthex spk_err_u rc
+uart_puts spk_s2d_t
+uart_puthex get s2out 2
+uart_puts spk_s2d_e
+uart_puthex get s2out 3
+uart_puts spk_s2d_h
+uart_puthex get gout 8
+uart_puts spk_s2d_m
+uart_puthex get gout 9
+uart_puts spk_s2d_v
+uart_puthex spk_err_u ev
+uart_puts spk_s2d_e0
+uart_puthex get smmu_inst_last_evt 1
+uart_puts spk_s2d_ea
+uart_puthex get smmu_inst_last_addr 1
+uart_puts spk_s2d_f
+uart_puthex abpa 14
+uart_puts spk_s2d_p
+uart_puthex abpa 15
+uart_puts u_nl
+end
+
+fn spk_stage4_prog_flush sgpu long to bool
+flush_pa = dma_alloc_nc 1 4096
+if eq flush_pa 0
+spk_fail_d 4 SPK_E_ARENA 4 0
+ret false
+end
+spk_zero_pa flush_pa 4096
+rc = smmu_map_span sgpu flush_pa 4096 0
+if ne rc SMMU_OK
+spk_fail_d 4 SPK_E_ARENA 5 spk_err_u rc
+ret false
+end
+bmbarwr32 SPK_FBHUB0_FLUSH_HI and shr flush_pa 32 0x000fffff
+bmbarwr32 SPK_FBHUB0_FLUSH_LO and flush_pa 0xffffff00
+bmdsb
+ret true
+end
+
+fn spk_stage4_gsp_boot sgpu long to bool
+arena_pa = dma_alloc_nc 20480 65536
+heap_pa = dma_alloc_nc 34048 65536
+if or eq arena_pa 0 eq heap_pa 0
+spk_fail_d 4 SPK_E_ARENA 1 arena_pa
+ret false
+end
+put spk_st 8 arena_pa
+put spk_st 9 heap_pa
+rc = smmu_map_span sgpu arena_pa SPK_ARENA_CAP 0
+if eq rc SMMU_OK
+rc = smmu_map_span sgpu heap_pa 139460608 0
+end
+if ne rc SMMU_OK
+spk_fail_d 4 SPK_E_ARENA 2 spk_err_u rc
+ret false
+end
+note abbuild pre-queues RPC 72 only and strictly omits RPC 73 so GSP preserves compiled-in thermal/DPM defaults
+note and Spark EC maintains autonomous thermal/fan regulation.
+rc = abbuild arena_pa SPK_ARENA_CAP heap_pa 139460608
+if ne rc ABOK
+spk_fail_d 4 SPK_E_ARENA 3 spk_err_u rc
+ret false
+end
+sccfg abpa 1 get fbappver 0
+for ci ulong 1024
+put gpkt ci get abcot ci
+end
+put gin 0 get abclen 0
+put gin 1 abpa 15
+put gin 2 get fbappver 0
+for bi ulong 4
+put gin add bi 3 400000
+end
+note s2cfg: profile=2, package=2, secureBootPollBudget=500000 (5s), responsePollBudget=500000 (5s), silicon=1, SEC2=1, FMC=1
+put s2cfg 0 2
+put s2cfg 1 2
+put s2cfg 2 500000
+put s2cfg 3 500000
+put s2cfg 4 1
+put s2cfg 5 1
+put s2cfg 6 1
+rc = s2boot uint GB20B_VAL_BOOT42
+if ne rc EOK
+spk_diag_sec2 rc
+if eq rc -13
+spk_fail_d 4 SPK_E_SEC2 2 get s2out 3
+else
+spk_fail_d 4 SPK_E_SEC2 1 spk_err_u rc
+end
+ret false
+end
+put bstate 0 4
+put bbudget 0 500000
+put bstaticn 0 1792
+put bgen 0 1
+rc = tbattach get abcmdpa 0 get abstatpa 0 uint GB20B_VAL_BOOT42
+if ne rc 0
+spk_fail_d 4 SPK_E_GSPBOOT 1 spk_err_u rc
+ret false
+end
+if not spk_stage4_bootloop
+spk_fail_d 4 SPK_E_GSPBOOT 2 get bstate 0
+ret false
+end
+put spk_st 36 rqget32 3 1808
+put spk_st 37 rqget32 3 1816
+ret true
+end
+
+fn spk_stage4_gsp to bool
+rc = bminit 1 get spk_gb20b_bar 0 SPARK_GB20B_BAR0_SZ dma_pool_base dma_pool_size fwsys 3
+if ne rc BMOK
+spk_fail_d 4 SPK_E_BMHAL 1 spk_err_u rc
+ret false
+end
+put gspmode 0 2
+put gspd0ok 0 1
+put gsppns 0 10000
+sgpu = long get spk_st 1
+notify_pa = dma_alloc_nc 1 4096
+if eq notify_pa 0
+spk_fail_d 4 SPK_E_FWELF 5 0
+ret false
+end
+spk_zero_pa notify_pa 4096
+rc = smmu_map_span sgpu notify_pa 4096 0
+if ne rc SMMU_OK
+spk_fail_d 4 SPK_E_FWELF 6 spk_err_u rc
+ret false
+end
+if not spk_stage4_prog_flush sgpu
+ret false
+end
+if not spk_stage4_sysinfo notify_pa
+spk_fail_d 4 SPK_E_FWELF 1 notify_pa
+ret false
+end
+rc = fbparseelf get spk_kpa 1 get spk_ksz 1
+if ne rc FBOK
+spk_fail_d 4 SPK_E_FWELF 2 spk_err_u rc
+ret false
+end
+rc = fbbindblobs get spk_kpa 2 get spk_ksz 2 get spk_kpa 3 get spk_ksz 3 get spk_kpa 4 get spk_kpa 5
+if ne rc FBOK
+spk_fail_d 4 SPK_E_FWELF 3 spk_err_u rc
+ret false
+end
+rc = fbbindsig get spk_kpa 6 get e4_bnd_meta 1
+if ne rc FBOK
+spk_fail_d 4 SPK_E_FWELF 4 spk_err_u rc
+ret false
+end
+ret spk_stage4_gsp_boot sgpu
+end
+
+fn spk_idmap_2m pa ulong sz ulong pcf ulong to bool
+if eq pa 0
+ret false
+end
+ret eq mmmap pa pa sz MMSZ2M MMAPSYS pcf MMOK
+end
+
+fn spk_gpu_span pa ulong sz ulong to bool
+if eq pa 0
+ret false
+end
+sg = long get spk_st 1
+ret eq smmu_map_span sg pa sz 0 SMMU_OK
+end
+
+fn spk_gpu_span_wb pa ulong sz ulong to bool
+if eq pa 0
+ret false
+end
+sg = long get spk_st 1
+ret eq smmu_map_span_wb sg pa sz SMMU_OK
+end
+
+fn spk_stage4_gmmu_init to bool
+gmmu_pool = dma_alloc_nc 512 4096
+gmbuf_pa = dma_alloc_nc 64 2097152
+if or eq gmmu_pool 0 eq gmbuf_pa 0
+ret false
+end
+if not spk_gpu_span gmmu_pool 2097152
+ret false
+end
+if not spk_gpu_span gmbuf_pa 262144
+ret false
+end
+if ne mmwinit dma_pool_base dma_pool_size MMOK
+ret false
+end
+if ne mmasinit gmmu_pool 512 MMOK
+ret false
+end
+pb_pa = dma_alloc_nc 512 2097152
+nc_base = dma_alloc_nc 2048 2097152
+wb_base = frames_alloc 512 2097152 FR_PA_40BIT_LIMIT
+code_pa = dma_alloc_nc 512 2097152
+put spk_st 10 pb_pa
+put spk_st 12 nc_base
+put spk_st 13 wb_base
+put spk_st 16 code_pa
+if not spk_gpu_span pb_pa 2097152
+ret false
+end
+if not spk_gpu_span nc_base 8388608
+ret false
+end
+if not spk_gpu_span_wb wb_base 2097152
+ret false
+end
+if not spk_gpu_span code_pa 2097152
+ret false
+end
+note Identity-map PB (uncached pcf=1), Normal-NC (uncached pcf=1), WB pool (cached pcf=0), SASS code (cached pcf=0)
+if not spk_idmap_2m pb_pa 2097152 1
+ret false
+end
+if not spk_idmap_2m nc_base 8388608 1
+ret false
+end
+if not spk_idmap_2m wb_base 2097152 0
+ret false
+end
+if not spk_idmap_2m code_pa 2097152 0
+ret false
+end
+ret eq gminit 8 gmbuf_pa 64 gmbuf_pa GMOK
+end
+
+note Wall-clock bounded RM state-machine poll helper (handles async 0x1002 sequencer events via dspauto).
+fn spk_rm_poll_until want_st ulong tmo_ms ulong to long
+dl = arm64_deadline_ticks tmo_ms
+it = ulong 0
+while and ne get rmst 0 want_st lt it 200000 bound 200000
+r_st = rmstep
+if lt r_st 0
+ret r_st
+end
+if eq r_st 2
+if ne dspauto 0
+ret -12
+end
+end
+if eq r_st 0
+if ge fwsys 2 dl
+ret -11
+end
+zd = bmdelayus 50
+end
+it = add it 1
+end
+if ne get rmst 0 want_st
+ret -11
+end
+ret 0
+end
+
+note Wall-clock bounded GSP RPC poll helper until bstate == 9 (handles async 0x1002 sequencer events).
+fn spk_bpoll_ready tmo_ms ulong to long
+dl = arm64_deadline_ticks tmo_ms
+it = ulong 0
+while and ne get bstate 0 9 lt it 200000 bound 200000
+if eq get bstate 0 11
+if ne dspauto 0
+ret -12
+end
+else
+pr = bpoll
+if lt pr 0
+ret pr
+end
+if eq pr 0
+if ge fwsys 2 dl
+ret -11
+end
+zd = bmdelayus 50
+end
+end
+it = add it 1
+end
+if ne get bstate 0 9
+ret -11
+end
+ret 0
+end
+
+fn spk_stage4_chan to bool
+if not spk_stage4_gmmu_init
+spk_fail_d 4 SPK_E_GMMU 1 dma_pool_base
+ret false
+end
+chinit
+rc = chprep 0 42 3 64
+if ne rc CHOK
+spk_fail_d 4 SPK_E_RMCHAN 1 spk_err_u rc
+ret false
+end
+rc = cminit
+if ne rc CMOK
+spk_fail_d 4 SPK_E_CMBIND 1 spk_err_u rc
+ret false
+end
+rc = gmalloc 4096 1 GMHPOLL
+if ne rc GMOK
+spk_fail_d 4 SPK_E_CMBIND 2 spk_err_u rc
+ret false
+end
+semslot = get gmout 0
+mk_pa = get gmbpa semslot
+put spk_st 11 mk_pa
+gen = get mmwgen 0
+put spk_st 14 gen
+put iqstate 0 0
+put iqgen 0 0
+put iqhalt 0 0
+put iqmode 0 2
+rc = iqinit gen
+if ne rc 0
+spk_fail_d 4 SPK_E_CMBIND 3 spk_err_u rc
+ret false
+end
+rc = cmbind 0 semslot 16 gen
+if ne rc CMOK
+spk_fail_d 4 SPK_E_CMBIND 4 spk_err_u rc
+ret false
+end
+rc = rminit
+if ne rc RMOK
+spk_fail_d 4 SPK_E_RMCHAN 2 spk_err_u rc
+ret false
+end
+rmcfg 1001 1002 1003 1004 1005 1006
+rmcfgch 1007 42 1 99
+rmcfg20 true 1008
+rc = rmbind 0 gen
+if ne rc RMOK
+spk_fail_d 4 SPK_E_RMCHAN 3 spk_err_u rc
+ret false
+end
+rc = rmstart 500000
+if ne rc RMOK
+spk_fail_d 4 SPK_E_RMCHAN 4 spk_err_u rc
+ret false
+end
+rc = spk_rm_poll_until RMSREADY 5000
+if ne rc 0
+spk_fail_d 4 SPK_E_RMCHAN 5 spk_err_u rc
+ret false
+end
+note RPC 54 SET_PAGE_DIRECTORY: bind GMMU root PDB to VAS 1004 (ALL_CHANNELS=1, chId=42) before scheduling channel
+for pi ulong 11
+put pain pi 0
+end
+put pain 0 1001
+put pain 1 1002
+put pain 3 get mmroot 0
+put pain 4 512
+put pain 5 2
+put pain 6 2
+put pain 7 1004
+put pain 8 42
+rc = pasetpd
+if ne rc 48
+spk_fail_d 4 SPK_E_GMMU 2 spk_err_u rc
+ret false
+end
+rc = bsetpd 500000
+if ne rc 0
+spk_fail_d 4 SPK_E_GMMU 3 spk_err_u rc
+ret false
+end
+rc = spk_bpoll_ready 5000
+if ne rc 0
+spk_fail_d 4 SPK_E_GMMU 4 spk_err_u rc
+ret false
+end
+rc = rmsched 500000
+if ne rc RMOK
+spk_fail_d 4 SPK_E_RMCHAN 6 spk_err_u rc
+ret false
+end
+rc = spk_rm_poll_until RMSACTV 5000
+if ne rc 0
+spk_fail_d 4 SPK_E_RMCHAN 7 spk_err_u rc
+ret false
+end
+rc = rmpub gen
+if ne rc RMOK
+spk_fail_d 4 SPK_E_RMCHAN 8 spk_err_u rc
+ret false
+end
+rc = mminval 200000
+if ne rc MMOK
+spk_fail_d 4 SPK_E_GMMU 5 spk_err_u rc
+ret false
+end
+ret true
+end
+
+fn spk_stage4 to bool
+uart_puts spk_s4
+if not spk_stage4_gsp
+ret false
+end
+ret spk_stage4_chan
+end
+
+note ========================================================================
+note Stage 5 (RESIR): Embedded Pure-OM-2 sm_121 SASS Emitter (bw_enc_sm121.om)
+note + FIPS 180-4 SHA-256 Self-Check + Bare-Metal GB20B rmchan Dispatch
+note ========================================================================
+
+fn rsm_qcw st ulong wb ulong rbar ulong wt ulong yld ulong to ulong
+a = or shl st 9 shl yld 13
+b = or shl wb 14 shl rbar 17
+ret or or a b shl wt 20
+end
+
+fn rsm_store w view ulong 4 to bool
+pc = get rsm_st 0
+if ge pc 256
+ret false
+end
+for k ulong 4
+x = get w k
+q = add mul pc 16 mul k 4
+for j ulong 4
+put rsm_code add q j uchar and shr x mul j 8 255
+end
+end
+put rsm_st 0 add pc 1
+ret true
+end
+
+fn rsm_core op ulong d ulong a ulong b ulong imm ulong ctrl ulong to void
+o = new ulong 16 0
+w = new ulong 4 0
+put o 0 op
+put o 1 d
+put o 2 a
+put o 3 b
+put o 4 get rsm_st 2
+put o 5 4
+put o 6 and imm 4294967295
+put o 7 ctrl
+put rsm_st 2 255
+if ne get rsm_st 1 0
+put o 9 1
+end
+if eq get rsm_st 1 2
+put o 10 1
+end
+put rsm_st 1 0
+if ne a 255
+put o 12 1
+end
+if ne b 255
+put o 13 1
+end
+if ne d 255
+put o 15 1
+end
+if ne enc1 view o edit w 0
+put rsm_st 6 1
+ret
+end
+if not rsm_store view w
+put rsm_st 6 1
+end
+end
+
+fn rsm_emit op ulong d ulong a ulong b ulong imm ulong ctrl ulong to void
+put rsm_st 2 255
+rsm_core op d a b imm ctrl
+end
+
+fn rsm_emit4 op ulong d ulong a ulong b ulong c ulong ctrl ulong to void
+put rsm_st 2 c
+rsm_core op d a b 0 ctrl
+end
+
+fn rsm_lop3 d ulong a ulong b ulong c ulong imm ulong ctrl ulong to void
+put rsm_st 2 c
+rsm_core 51 d a b imm ctrl
+end
+
+fn rsm_warp_sum d ulong t ulong to void
+c_shfl = rsm_qcw 4 3 7 0 1
+c_w3 = rsm_qcw 6 7 7 8 0
+rsm_emit 60 t d 255 16 c_shfl
+rsm_emit 30 d d t 0 c_w3
+rsm_emit 60 t d 255 8 c_shfl
+rsm_emit 30 d d t 0 c_w3
+rsm_emit 60 t d 255 4 c_shfl
+rsm_emit 30 d d t 0 c_w3
+rsm_emit 60 t d 255 2 c_shfl
+rsm_emit 30 d d t 0 c_w3
+rsm_emit 60 t d 255 1 c_shfl
+rsm_emit 30 d d t 0 c_w3
+end
+
+fn rsm_warp_max d ulong t ulong to void
+c_shfl = rsm_qcw 4 3 7 0 1
+c_w3 = rsm_qcw 6 7 7 8 0
+rsm_emit 60 t d 255 16 c_shfl
+rsm_emit 37 d d t 0 c_w3
+rsm_emit 60 t d 255 8 c_shfl
+rsm_emit 37 d d t 0 c_w3
+rsm_emit 60 t d 255 4 c_shfl
+rsm_emit 37 d d t 0 c_w3
+rsm_emit 60 t d 255 2 c_shfl
+rsm_emit 37 d d t 0 c_w3
+rsm_emit 60 t d 255 1 c_shfl
+rsm_emit 37 d d t 0 c_w3
+end
+
+fn rsm_prologue iters ulong eps_imm ulong load_sent bool to void
+c_alu = rsm_qcw 6 7 7 0 0
+c_wall = rsm_qcw 6 7 7 63 0
+rsm_emit 7 4 255 255 856 rsm_qcw 4 2 7 0 1
+rsm_emit 5 0 255 255 896 rsm_qcw 4 0 7 0 1
+rsm_emit 5 2 255 255 904 rsm_qcw 4 0 7 0 1
+if load_sent
+rsm_emit 5 4 255 255 912 rsm_qcw 4 0 7 0 1
+end
+rsm_emit 3 14 255 255 33 rsm_qcw 4 0 7 0 1
+rsm_emit 0 255 255 255 0 c_wall
+rsm_emit 57 16 0 255 0 rsm_qcw 2 0 1 0 1
+rsm_emit 57 20 2 255 0 rsm_qcw 2 1 1 0 1
+rsm_emit 2 12 255 255 0 c_alu
+rsm_emit 2 13 255 255 iters c_alu
+if load_sent
+rsm_emit 2 15 255 255 1 c_alu
+end
+rsm_emit 2 6 255 255 0 c_alu
+rsm_emit 2 28 255 255 0x3f400000 c_alu
+rsm_emit 2 29 255 255 0x3f800000 c_alu
+rsm_emit 2 30 255 255 eps_imm c_alu
+rsm_emit 2 31 255 255 0x3fb8aa3b c_alu
+rsm_emit 2 40 255 255 0 c_alu
+if load_sent
+rsm_emit 2 41 255 255 0 c_alu
+rsm_emit 2 42 255 255 0 c_alu
+rsm_emit 2 43 255 255 0 c_alu
+end
+rsm_emit 0 255 255 255 0 c_wall
+end
+
+fn rsm_epilogue_std to void
+c_wall = rsm_qcw 6 7 7 63 0
+c_stg = rsm_qcw 4 7 1 0 1
+rsm_emit 12 255 2 20 0 c_stg
+rsm_emit 12 255 2 21 4 c_stg
+rsm_emit 12 255 2 22 8 c_stg
+rsm_emit 12 255 2 23 12 c_stg
+rsm_emit 0 255 255 255 0 c_wall
+rsm_emit 45 255 255 255 0 c_wall
+n = get rsm_st 0
+pad_tgt = mul div add n 7 8 8
+if lt pad_tgt 32
+pad_tgt = ulong 32
+end
+while lt get rsm_st 0 pad_tgt bound 64
+rsm_emit 0 255 255 255 0 c_wall
+end
+end
+
+fn rsm_epilogue_silicon to void
+c_alu = rsm_qcw 6 7 7 0 0
+c_wall = rsm_qcw 6 7 7 63 0
+c_stg = rsm_qcw 4 7 1 0 1
+rsm_emit 12 255 2 20 0 c_stg
+rsm_emit 12 255 2 21 4 c_stg
+rsm_emit 12 255 2 22 8 c_stg
+rsm_emit 12 255 2 23 12 c_stg
+rsm_emit 2 24 255 255 ulong RSM_SENTINEL c_alu
+rsm_emit 0 255 255 255 0 c_wall
+rsm_emit 23 255 255 255 0 c_wall
+rsm_emit 22 255 4 24 0 c_stg
+rsm_emit 0 255 255 255 0 c_wall
+rsm_emit 23 255 255 255 0 c_wall
+rsm_emit 45 255 255 255 0 c_wall
+n = get rsm_st 0
+pad_tgt = mul div add n 7 8 8
+if lt pad_tgt 32
+pad_tgt = ulong 32
+end
+while lt get rsm_st 0 pad_tgt bound 64
+rsm_emit 0 255 255 255 0 c_wall
+end
+end
+
+fn rsm_ores1_body silicon_loop bool to void
+loop_hdr = get rsm_st 0
+c_alu = rsm_qcw 6 7 7 0 0
+c_hmma = rsm_qcw 15 7 7 0 0
+c_cmp = rsm_qcw 14 7 7 0 0
+rsm_emit 61 24 20 21 0 c_alu
+rsm_emit 61 25 22 23 0 c_alu
+rsm_emit4 16 40 16 24 40 c_hmma
+rsm_warp_sum 40 33
+rsm_emit4 33 20 20 28 40 c_alu
+rsm_emit4 33 21 21 28 41 c_alu
+rsm_emit4 33 22 22 28 42 c_alu
+rsm_emit4 33 23 23 28 43 c_alu
+rsm_emit 36 20 20 29 0 c_alu
+rsm_emit 37 21 21 30 0 c_alu
+rsm_lop3 26 20 21 30 150 c_alu
+rsm_lop3 27 22 23 30 234 c_alu
+rsm_emit 17 34 26 255 13 c_alu
+rsm_emit 17 35 27 255 17 c_alu
+rsm_lop3 20 20 34 16 150 c_alu
+rsm_lop3 21 21 35 17 234 c_alu
+if silicon_loop
+put rsm_st 2 12
+rsm_core 8 12 15 255 1 c_alu
+rsm_emit 28 255 12 13 0 c_cmp
+bra_pc = get rsm_st 0
+put rsm_st 1 2
+rsm_emit 46 255 255 255 and sub loop_hdr bra_pc 4294967295 c_alu
+else
+rsm_emit 8 12 12 255 1 c_alu
+rsm_emit 28 255 12 13 0 c_cmp
+bra_pc = get rsm_st 0
+put rsm_st 1 1
+rsm_emit 46 255 255 255 and sub loop_hdr bra_pc 4294967295 c_alu
+end
+end
+
+fn rsm_ores2_stages_ab to void
+c_alu = rsm_qcw 6 7 7 0 0
+c_mufu = rsm_qcw 4 3 7 0 1
+c_w3 = rsm_qcw 6 7 7 8 0
+c_hmma = rsm_qcw 15 7 7 0 0
+rsm_emit 32 32 20 20 0 c_alu
+rsm_emit4 33 32 21 21 32 c_alu
+rsm_emit4 33 32 22 22 32 c_alu
+rsm_emit4 33 32 23 23 32 c_alu
+rsm_warp_sum 32 33
+rsm_emit4 33 32 32 28 30 c_alu
+rsm_emit 41 34 32 255 0 c_mufu
+rsm_emit 32 20 20 34 0 c_w3
+rsm_emit 32 21 21 34 0 c_alu
+rsm_emit 32 22 22 34 0 c_alu
+rsm_emit 32 23 23 34 0 c_alu
+rsm_lop3 26 16 17 30 150 c_alu
+rsm_emit 17 27 26 255 4 c_alu
+rsm_emit 38 35 26 255 0 c_alu
+rsm_emit 38 36 27 255 0 c_alu
+rsm_emit 61 24 20 21 0 c_alu
+rsm_emit 61 25 22 23 0 c_alu
+rsm_emit4 16 44 16 24 40 c_hmma
+rsm_emit4 16 48 16 24 44 c_hmma
+end
+
+fn rsm_ores2_stage_c to void
+c_alu = rsm_qcw 6 7 7 0 0
+c_mufu = rsm_qcw 4 3 7 0 1
+c_w3 = rsm_qcw 6 7 7 8 0
+rsm_emit 38 35 12 255 0 c_alu
+rsm_emit 32 35 35 28 0 c_alu
+rsm_emit 59 36 35 255 0 c_mufu
+rsm_emit 30 37 35 29 0 c_w3
+rsm_emit 59 37 37 255 0 c_mufu
+rsm_emit 32 38 20 37 0 c_w3
+rsm_emit 32 39 21 36 0 c_alu
+rsm_emit 31 26 38 39 0 c_alu
+rsm_emit 32 38 20 36 0 c_alu
+rsm_emit4 33 21 21 37 38 c_alu
+rsm_emit 30 20 26 29 0 c_alu
+end
+
+fn rsm_ores2_stage_d1 to void
+c_alu = rsm_qcw 6 7 7 0 0
+c_sts = rsm_qcw 4 7 4 0 1
+c_lds = rsm_qcw 4 4 4 16 1
+c_w4 = rsm_qcw 6 7 7 16 0
+rsm_emit 44 255 6 44 0 c_sts
+rsm_emit 44 255 6 45 4 c_sts
+rsm_emit 58 52 6 255 0 c_lds
+rsm_emit 32 32 40 52 0 c_w4
+rsm_emit4 33 32 41 53 32 c_alu
+rsm_emit4 33 32 42 54 32 c_alu
+rsm_emit4 33 32 43 55 32 c_alu
+rsm_emit 32 32 32 28 0 c_alu
+rsm_emit 30 33 32 29 0 c_alu
+rsm_warp_max 33 34
+end
+
+fn rsm_ores2_stage_d2 to void
+c_alu = rsm_qcw 6 7 7 0 0
+c_hmma = rsm_qcw 15 7 7 0 0
+c_mufu = rsm_qcw 4 3 7 0 1
+c_w3 = rsm_qcw 6 7 7 8 0
+rsm_emit 31 32 32 33 0 c_alu
+rsm_emit 32 32 32 31 0 c_alu
+rsm_emit 47 35 32 255 0 c_mufu
+rsm_emit 30 36 35 29 0 c_w3
+rsm_warp_sum 36 34
+rsm_emit 40 37 36 255 0 c_mufu
+rsm_emit 32 35 35 37 0 c_w3
+rsm_emit4 33 40 35 52 40 c_alu
+rsm_emit4 33 41 35 53 41 c_alu
+rsm_emit4 33 42 35 54 42 c_alu
+rsm_emit4 33 43 35 55 43 c_alu
+rsm_emit 61 24 40 41 0 c_alu
+rsm_emit 61 25 42 43 0 c_alu
+rsm_emit4 16 40 16 24 40 c_hmma
+end
+
+fn rsm_ores2_stages_cd to void
+rsm_ores2_stage_c
+rsm_ores2_stage_d1
+rsm_ores2_stage_d2
+end
+
+fn rsm_ores2_stages_ef to void
+c_alu = rsm_qcw 6 7 7 0 0
+c_mufu = rsm_qcw 4 3 7 0 1
+c_w3 = rsm_qcw 6 7 7 8 0
+rsm_emit 31 35 29 48 0 c_alu
+rsm_emit 32 35 35 31 0 c_alu
+rsm_emit 47 36 35 255 0 c_mufu
+rsm_emit 30 36 36 29 0 c_w3
+rsm_emit 40 37 36 255 0 c_mufu
+rsm_emit 32 36 48 37 0 c_w3
+rsm_emit 32 48 36 49 0 c_alu
+rsm_emit 32 49 36 50 0 c_alu
+rsm_emit 30 40 40 48 0 c_alu
+rsm_emit 30 41 41 49 0 c_alu
+rsm_emit 30 20 20 40 0 c_alu
+rsm_emit 30 21 21 41 0 c_alu
+rsm_emit 30 22 22 42 0 c_alu
+rsm_emit 30 23 23 43 0 c_alu
+end
+
+fn rsm_emit_ores1_exact to ulong
+put rsm_st 0 0
+put rsm_st 1 0
+put rsm_st 2 255
+put rsm_st 6 0
+rsm_prologue 16 150 false
+rsm_ores1_body false
+rsm_epilogue_std
+if ne get rsm_st 6 0
+ret 0
+end
+ret mul get rsm_st 0 16
+end
+
+fn rsm_emit_ores2_exact to ulong
+put rsm_st 0 0
+put rsm_st 1 0
+put rsm_st 2 255
+put rsm_st 6 0
+rsm_prologue 4 0x3a83126f false
+loop_hdr = get rsm_st 0
+c_alu = rsm_qcw 6 7 7 0 0
+c_hmma = rsm_qcw 15 7 7 0 0
+c_cmp = rsm_qcw 14 7 7 0 0
+rsm_emit 61 24 20 21 0 c_alu
+rsm_emit 61 25 22 23 0 c_alu
+rsm_emit4 16 40 16 24 40 c_hmma
+rsm_ores2_stages_ab
+rsm_ores2_stages_cd
+rsm_ores2_stages_ef
+rsm_emit 8 12 12 255 1 c_alu
+rsm_emit 28 255 12 13 0 c_cmp
+bra_pc = get rsm_st 0
+put rsm_st 1 1
+rsm_emit 46 255 255 255 and sub loop_hdr bra_pc 4294967295 c_alu
+rsm_epilogue_std
+if ne get rsm_st 6 0
+ret 0
+end
+ret mul get rsm_st 0 16
+end
+
+fn rsm_emit_silicon_exact to ulong
+put rsm_st 0 0
+put rsm_st 1 0
+put rsm_st 2 255
+put rsm_st 6 0
+rsm_prologue 16 150 true
+rsm_ores1_body true
+rsm_epilogue_silicon
+if ne get rsm_st 6 0
+ret 0
+end
+ret mul get rsm_st 0 16
+end
+
+fn rsm_hash_matches nbytes ulong expect view uchar * to bool
+if or eq nbytes 0 gt nbytes 4096
+ret false
+end
+s256_init
+for i ulong nbytes bound 4096
+s256_byte get rsm_code i
+end
+s256_fin
+for k ulong 32
+b = ulong get s2_out k
+p = mul k 2
+if ne get u_hex and shr b 4 15 get expect p
+ret false
+end
+if ne get u_hex and b 15 get expect add p 1
+ret false
+end
+end
+ret true
+end
+
+note Emit and SHA-256 self-verify all 3 Monk-verified omega-resir sm_121 SASS kernels;
+note leaves RESIR_SILICON (896 B, MEMBAR.SC.SYS + STG.E.STRONG.SYS) in rsm_code[0..896).
+fn rsm_verify_all_kernels to bool
+nb1 = rsm_emit_ores1_exact
+if or ne nb1 896 not rsm_hash_matches nb1 rsm_sha_ores1
+ret false
+end
+put rsm_st 3 nb1
+uart_puts rsm_t_k1
+uart_putdec nb1
+uart_puts rsm_t_sha
+rsm_uart_putsha
+uart_puts rsm_t_ok
+
+nb2 = rsm_emit_ores2_exact
+if or ne nb2 2048 not rsm_hash_matches nb2 rsm_sha_ores2
+ret false
+end
+put rsm_st 4 nb2
+uart_puts rsm_t_k2
+uart_putdec nb2
+uart_puts rsm_t_sha
+rsm_uart_putsha
+uart_puts rsm_t_ok
+
+nb3 = rsm_emit_silicon_exact
+if or ne nb3 1024 not rsm_hash_matches nb3 rsm_sha_sil
+ret false
+end
+put rsm_st 5 nb3
+uart_puts rsm_t_k3
+uart_putdec nb3
+uart_puts rsm_t_mbar
+rsm_uart_putsha
+uart_puts rsm_t_ok
+ret true
+end
+
+fn rsm_upload_code code_pa ulong nb ulong to bool
+for i ulong nb bound 4096
+x = fwst add code_pa i 1 ulong get rsm_code i
+end
+arm64_dc_civac_range code_pa nb
+arm64_dsb_sy
+for j ulong nb bound 4096
+if ne uchar and fwld add code_pa j 1 255 get rsm_code j
+ret false
+end
+end
+ret true
+end
+
+fn rsm_wait_gpu_done gen ulong to bool
+dl = arm64_deadline_ticks 5000
+ok = false
+for outer ulong 1000
+for inner ulong 10000
+ir = iqservice gen 16
+if lt ir 0
+r = cmquar 0 gen
+ret false
+end
+pr = cmpoll 0
+if lt pr 0
+r = cmquar 0 gen
+ret false
+end
+if gt pr 0
+ok = true
+break
+end
+if ge fwsys 2 dl
+r = cmquar 0 gen
+ret false
+end
+cpurelax
+end
+if ok
+break
+end
+end
+ret ok
+end
+
+fn rsm_print_receipt to void
+uart_puts rsm_rc1
+uart_puts rsm_rc2
+rsm_uart_hex32 get rsm_tel 10
+uart_puts rsm_rc3
+rsm_uart_hex32 get rsm_tel 11
+uart_puts rsm_rc4
+uart_putdec get bstate 0
+uart_puts rsm_rc5
+rsm_uart_hex32 get fbappver 0
+uart_puts rsm_rc6
+rsm_uart_hex32 get rsm_tel 12
+uart_puts rsm_rc7
+uart_puts rsm_rc8
+uart_putdec get smp_stats 0
+uart_puts rsm_rc9
+uart_puthex get spk_st 16
+uart_puts rsm_rc10
+uart_puthex get spk_st 11
+uart_puts rsm_rc11
+uart_puts rsm_rc12
+uart_putdec get rsm_tel 9
+uart_puts rsm_rc13
+uart_putdec get rsm_tel 2
+uart_puts rsm_rc14
+uart_putdec get rsm_tel 3
+uart_puts rsm_rc15
+rsm_uart_hex32 get rsm_tel 4
+uart_puts rsm_rc16
+rsm_uart_hex32 get rsm_tel 5
+uart_puts rsm_rc17
+rsm_uart_hex32 get rsm_tel 6
+uart_puts rsm_rc18
+rsm_uart_hex32 get rsm_tel 7
+uart_puts rsm_rc19
+rsm_uart_hex32 get rsm_tel 8
+uart_puts rsm_rc20
+uart_putdec arm64_time_ms
+uart_puts rsm_rc21
+uart_putdec sub get rsm_tel 1 get rsm_tel 0
+uart_puts rsm_rc22
+end
+
+fn rsm_seed_io in_va ulong out_va ulong sent_va ulong to void
+mmwr32 in_va 0x3f800000
+mmwr32 add in_va 4 0x40000000
+mmwr32 add in_va 8 0x40400000
+mmwr32 add in_va 12 0x40800000
+mmwr32 out_va 0x3f000000
+mmwr32 add out_va 4 0x3f000000
+mmwr32 add out_va 8 0x3f000000
+mmwr32 add out_va 12 0x3f000000
+note Trap #13 unwritten-output guard: poison sentinel before launch
+mmwr32 sent_va ulong RSM_POISON
+mmwr32 add sent_va 4 ulong RSM_POISON
+arm64_dsb_sy
+end
+
+fn rsm_stage5_build_pb to long
+in_va = q3_ncva 0
+out_va = q3_ncva 2
+sent_va = add out_va 16
+rsm_seed_io in_va out_va sent_va
+cbpbinit
+if ne cbpbsetup18 uint CBCCMP CBOK
+ret -1
+end
+q3_put64 0 in_va
+q3_put64 2 out_va
+q3_put64 4 sent_va
+if ne q3_add_launch 0 32 1 1 6 false Q3OK
+ret -2
+end
+ret q3_finish_pb
+end
+
+fn rsm_stage5_verify_out to bool
+arm64_dsb_sy
+out_va = q3_ncva 2
+qsem = mmrd32 q3_ncva 13
+mseq = mmrd32 add get spk_st 11 16
+sent = mmrd32 add out_va 16
+put rsm_tel 2 qsem
+put rsm_tel 3 mseq
+put rsm_tel 4 sent
+put rsm_tel 5 mmrd32 out_va
+put rsm_tel 6 mmrd32 add out_va 4
+put rsm_tel 7 mmrd32 add out_va 8
+put rsm_tel 8 mmrd32 add out_va 12
+hb = long get spk_st 0
+put rsm_tel 10 bmmio_r32 hb GB20B_OFF_BOOT0
+put rsm_tel 11 bmmio_r32 hb GB20B_OFF_BOOT42
+put rsm_tel 12 gsprd GCPUCTL
+if or ne qsem ulong Q3SEMDONE ne mseq 1
+ret false
+end
+if or ne sent ulong RSM_SENTINEL eq get rsm_tel 5 0x3f000000
+ret false
+end
+ret true
+end
+
+fn spk_stage5_resir to bool
+uart_puts spk_s5
+if not rsm_verify_all_kernels
+spk_fail_d 5 SPK_E_SASS 1 get rsm_st 6
+ret false
+end
+code_pa = get spk_st 16
+if not rsm_upload_code code_pa get rsm_st 5
+spk_fail_d 5 SPK_E_SASS 2 code_pa
+ret false
+end
+rc = q3_init get spk_st 12 get spk_st 13 get spk_st 10 get spk_st 11 256
+if ne rc Q3OK
+spk_fail_d 5 SPK_E_Q3INIT 1 spk_err_u rc
+ret false
+end
+rc = q3_set_code 0 code_pa RSM_PEAK_GPR RSM_SMEM_B
+if ne rc Q3OK
+spk_fail_d 5 SPK_E_COMPUTE 1 spk_err_u rc
+ret false
+end
+pb_wds = rsm_stage5_build_pb
+if le pb_wds 0
+spk_fail_d 5 SPK_E_COMPUTE 2 spk_err_u pb_wds
+ret false
+end
+put rsm_tel 9 ulong pb_wds
+put rsm_tel 0 arm64_time_us
+rc = chpush 0 get spk_st 10 uint pb_wds
+if lt rc 0
+spk_fail_d 5 SPK_E_DISPATCH 1 spk_err_u rc
+ret false
+end
+rc = cmsub 0 1
+if lt rc 0
+spk_fail_d 5 SPK_E_DISPATCH 2 spk_err_u rc
+ret false
+end
+if not rsm_wait_gpu_done get spk_st 14
+spk_fail_d 5 SPK_E_DISPATCH 3 get spk_st 14
+ret false
+end
+put rsm_tel 1 arm64_time_us
+if not rsm_stage5_verify_out
+spk_fail_d 5 SPK_E_VERIFY 1 get rsm_tel 4
+ret false
+end
+rsm_print_receipt
+ret true
+end
+
+note ========================================================================
+note EL1h Entry (from mmu_enter_el1) and UEFI Entry (main)
+note ========================================================================
+
+fn el1main el1_arg ulong to void
+if not spk_stage1
+ret
+end
+if not spk_stage2
+ret
+end
+if not spk_stage3
+ret
+end
+if eq SPK_PLAT_QEMU 1
+if not rsm_verify_all_kernels
+spk_fail_d 5 SPK_E_SASS 3 get rsm_st 6
+ret
+end
+uart_puts rsm_q_pass
+arm64_psci_reset get acpi_info 7
+ret
+end
+if not spk_stage4
+ret
+end
+if not spk_stage5_resir
+ret
+end
+note Clean halt/idle so UART 0x16A00000 receipt stays visible on physical console
+i = ulong 0
+while lt i 9223372036854775807 bound 9223372036854775807
+arm64_wfe
+end
+end
+
+fn main to int
+gop_ok = efi_capture_gop
+if not efi_exit_boot_services
+ret 1
+end
+arm64_daif_mask
+arm64_post_ebs_set UART_SPARK_16550_PA PSCI_CONDUIT_NONE
+outp = fwadr efi_mm_out 0 64
+rsdp = fwld add outp 40 8
+ok_acpi = acpi_parse_rsdp rsdp
+conduit = get acpi_info 7
+if ne get acpi_info 8 0
+uart_init get acpi_info 8 get acpi_info 9 conduit
+else
+uart_init UART_SPARK_16550_PA UART_KIND_16550_32 conduit
+end
+arm64_post_ebs_set uart_base conduit
+frames_init
+mp = fwadr efi_mmap 0 EFI_MMAP_CAP
+cnt = frames_ingest_efi_raw mp fwld outp 8 fwld add outp 16 8
+if eq cnt 0
+trap 8
+end
+ib = arm64_meta 0
+bss = arm64_meta 1
+ie = arm64_meta 2
+frames_reserve ib ie
+reserve_gb10_rmrs
+if ne rsdp 0
+frames_reserve rsdp add rsdp 4096
+end
+if ne fb_present 0
+frames_reserve fb_base add fb_base fb_size
+end
+if not mmu_build_initial ib bss ie
+trap 8
+end
+if ne fb_present 0
+if mmu_map_nc_region fb_base fb_size
+fb_activate
+put spk_st 27 1
+if eq SPK_PLAT_QEMU 0
+arm64_post_ebs_set uart_base PSCI_CONDUIT_NONE
+end
+else
+fb_deactivate
+end
+end
+e1 = arm64_meta 4
+if eq e1 0
+trap 8
+end
+mmu_enter_el1 e1 rsdp
+ret 0
+end

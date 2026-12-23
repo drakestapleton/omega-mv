@@ -1,0 +1,1374 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/shadow/shadow_engine.om
+note Pure Seeded OM-2 OCSH01-SHADOW-V1 Digital Shadow Custody, Complete Relational Consent Lifecycle,
+note Derived-Data Lineage DAG Zeroization (LOCAL_ZEROIZED_ONLY), and wtu-guard Outbound Gate.
+note Compose after: om2 + sha256_dyn.om + sha512.om + ed25519.om + ed_sign.om + csprng_sys.om
+note Note: Reused RFC 8032 Ed25519 signing/verification is variable-time (not constant-time audited).
+
+const SH_OK int 0
+const SH_ERR_IO int 60
+const SH_ERR_SIG int 61
+const SH_ERR_EXPIRED int 62
+const SH_ERR_PURPOSE int 63
+const SH_ERR_WITHDRAWN int 64
+const SH_ERR_COSIGN int 65
+const SH_ERR_LINEAGE int 66
+const SH_ERR_FIREWALL int 67
+const SH_ERR_STEWARD int 68
+
+const SH_REG_MAKE ulong 1
+const SH_REG_DO ulong 2
+const SH_REG_ARE ulong 4
+const SH_REG_INFERRED ulong 8
+const SH_REG_RELATIONAL ulong 16
+const SH_REG_SAID_ABOUT ulong 32
+
+const SH_PURP_SELF_EXPORT ulong 1
+const SH_PURP_JOINT_SHARE ulong 2
+const SH_PURP_AI_TRAIN ulong 4
+const SH_PURP_DERIVED ulong 8
+const SH_PURP_POOL ulong 16
+
+const SH_NODE_ALIVE ulong 1
+const SH_NODE_REVOKED ulong 2
+
+note Dynamic Lineage DAG arrays (enlarge-backed, zero fixed cap)
+global sh_dag_stat ulong *
+global sh_dag_par ulong *
+global sh_dag_poff ulong *
+global sh_dag_plen ulong *
+global sh_dag_cnt ulong 1
+global sh_dag_pay uchar *
+global sh_dag_payl ulong 1
+
+note Dynamic Key Rotation table: old_pk[32*i], new_pk[32*i], rot_epoch[i]
+global sh_rot_old uchar *
+global sh_rot_new uchar *
+global sh_rot_ep ulong *
+global sh_rot_cnt ulong 1
+
+note Shared immutable IDs & file I/O buffers (accessed directly, never passed as global args)
+global sh_rec_id uchar 32
+global sh_pol_id uchar 32
+global sh_pk_gr uchar 32
+global sh_fbuf uchar *
+global sh_fbuf_l ulong 1
+global sh_arg uchar 1024
+global sh_path uchar 1024
+global sh_path_l ulong 1
+global shw_dig uchar 32
+global sh_parsed ulong 1
+global sh_srec uchar 256
+global sh_rrec uchar 256
+global sh_trec uchar 256
+
+text sh_t_magic "OCSH01"
+text sh_t_mag_rv "OCSHRV"
+text sh_t_mag_rt "OCSHRT"
+text sh_t_dom_grant "OCSH01-GRANT-V1"
+text sh_t_dom_rot "OCSH01-KEYROT-V1"
+text sh_t_dom_wdr "OCSH01-WITHDRAW-V1"
+text sh_t_cmd_self "selftest"
+text sh_t_cmd_guard "guard-file"
+text sh_t_cmd_kgen "keygen"
+text sh_t_cmd_iss "issue-grant"
+text sh_t_cmd_rev "revoke-grant"
+text sh_t_cmd_rot "rotate-owner"
+text sh_t_cmd_gsig "guard-signed"
+text sh_t_none "none"
+text sh_m_sok "OCSH01 SIGNED OP PASS\n"
+text sh_m_gsok "OCSH01 GUARD-SIGNED ALLOW auth=ed25519_verified\n"
+
+note Personal Data Firewall patterns
+text sh_fw_pem "BEGIN PRIVATE KEY"
+text sh_fw_sk "sk-"
+text sh_fw_ghp "ghp_"
+text sh_fw_akia "AKIA"
+text sh_fw_users "/Users/"
+text sh_fw_home "/home/"
+
+text sh_s_own_msg "synthetic_owner_note: community meeting minutes"
+text sh_s_rel_msg "synthetic_shared_msg: alice+bob drafting note"
+text sh_s_drv1 "derived_summary_level1_payload"
+text sh_s_drv2 "derived_embedding_level2_payload"
+text sh_s_drv3 "derived_cache_level3_payload"
+text sh_s_leak1 "export with -----BEGIN PRIVATE KEY----- leaked"
+text sh_s_leak2 "path /Users/alice/.ssh/id_ed25519"
+text sh_s_leak3 "token sk-live1234567890"
+
+text sh_m_use "usage: shadow_engine selftest\n       shadow_engine guard-file <payload_file> <req_purpose> <grant_purpose> <now_epoch> <expiry_epoch>\n"
+text sh_m_ok "OCSH01 SELFTEST PASS regions=6 csprng=urandom ed25519=ok keyrot=ok anti_hostage=ok lineage_zeroized=LOCAL_ZEROIZED_ONLY neg_controls=11/11\n"
+text sh_m_gok "OCSH01 GUARD ALLOW mode=fail_closed_binary\n"
+text sh_m_fail "OCSH01 FAIL code="
+text sh_nl "\n"
+
+fn sh_wrt s view uchar * to void
+  z = write 1 s 0 len s
+end
+
+fn sh_werr s view uchar * to void
+  z = write 2 s 0 len s
+end
+
+fn sh_fail code int to int
+  sh_werr sh_m_fail
+  x = ulong code
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put shw_dig p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      z = write 2 shw_dig p sub 24 p
+      z2 = write 2 sh_nl 0 1
+      ret code
+    end
+  end
+  ret code
+end
+
+fn sh_arg_eq idx ulong lit view uchar * to bool
+  rn = argread idx sh_arg 0 1020
+  if ne rn long len lit
+    ret false
+  end
+  for i ulong len lit bound 64
+    if ne get sh_arg i get lit i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn sh_parse_u64 idx ulong to bool
+  rn = argread idx sh_arg 0 64
+  if le rn 0
+    ret false
+  end
+  v = ulong 0
+  for i ulong ulong rn bound 64
+    ch = ulong get sh_arg i
+    if or lt ch 48 gt ch 57
+      ret false
+    end
+    d = sub ch 48
+    lim = div sub 0xffffffffffffffff d 10
+    if gt v lim
+      ret false
+    end
+    v = add mul v 10 d
+  end
+  put sh_parsed 0 v
+  ret true
+end
+
+fn sh_copy_path idx ulong to bool
+  rn = argread idx sh_arg 0 1020
+  if le rn 0
+    ret false
+  end
+  u = ulong rn
+  for i ulong u bound 1024
+    put sh_path i get sh_arg i
+  end
+  put sh_path_l 0 u
+  ret true
+end
+
+fn sh_ensure_fbuf need ulong to void
+  cur = len sh_fbuf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 8192
+    nc = ulong 8192
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge sh_fbuf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn sh_read_file to int
+  fd = fopen sh_path 0 get sh_path_l 0 0 0
+  if lt fd 0
+    ret SH_ERR_IO
+  end
+  tot = ulong 0
+  done = false
+  while not done bound 1048576
+    sh_ensure_fbuf add tot 4096
+    nr = read int fd sh_fbuf tot 4096
+    if lt nr 0
+      z = fclose int fd
+      ret SH_ERR_IO
+    end
+    if eq nr 0
+      done = true
+    else
+      tot = add tot ulong nr
+    end
+  end
+  z = fclose int fd
+  put sh_fbuf_l 0 tot
+  ret SH_OK
+end
+
+fn sh_ensure_dag need ulong to void
+  cur = len sh_dag_stat
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 64
+    nc = ulong 64
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge sh_dag_stat nc
+  if lt r 0
+    trap 11
+  end
+  r = enlarge sh_dag_par nc
+  if lt r 0
+    trap 11
+  end
+  r = enlarge sh_dag_poff nc
+  if lt r 0
+    trap 11
+  end
+  r = enlarge sh_dag_plen nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn sh_ensure_dag_pay need ulong to void
+  cur = len sh_dag_pay
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge sh_dag_pay nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn sh_ensure_rot need ulong to void
+  cur = len sh_rot_ep
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 32
+    nc = ulong 32
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge sh_rot_ep nc
+  if lt r 0
+    trap 11
+  end
+  r = enlarge sh_rot_old mul nc 32
+  if lt r 0
+    trap 11
+  end
+  r = enlarge sh_rot_new mul nc 32
+  if lt r 0
+    trap 11
+  end
+end
+
+fn sh_text_has_pat buf view uchar * pat view uchar * to bool
+  n = len buf
+  pl = len pat
+  if or eq pl 0 gt pl n
+    ret false
+  end
+  lim = add sub n pl 1
+  for i ulong lim bound 1048576
+    hit = true
+    for j ulong pl bound 64
+      if ne get buf add i j get pat j
+        hit = false
+      end
+    end
+    if hit
+      ret true
+    end
+  end
+  ret false
+end
+
+fn sh_fw_text_clean buf view uchar * to bool
+  if sh_text_has_pat buf sh_fw_pem
+    ret false
+  end
+  if sh_text_has_pat buf sh_fw_sk
+    ret false
+  end
+  if sh_text_has_pat buf sh_fw_ghp
+    ret false
+  end
+  if sh_text_has_pat buf sh_fw_akia
+    ret false
+  end
+  if sh_text_has_pat buf sh_fw_users
+    ret false
+  end
+  if sh_text_has_pat buf sh_fw_home
+    ret false
+  end
+  ret true
+end
+
+fn sh_fbuf_has_pat pat view uchar * to bool
+  n = get sh_fbuf_l 0
+  pl = len pat
+  if or eq pl 0 gt pl n
+    ret false
+  end
+  lim = add sub n pl 1
+  for i ulong lim bound 1048576
+    hit = true
+    for j ulong pl bound 64
+      if ne get sh_fbuf add i j get pat j
+        hit = false
+      end
+    end
+    if hit
+      ret true
+    end
+  end
+  ret false
+end
+
+fn sh_fw_fbuf_clean to bool
+  if sh_fbuf_has_pat sh_fw_pem
+    ret false
+  end
+  if sh_fbuf_has_pat sh_fw_sk
+    ret false
+  end
+  if sh_fbuf_has_pat sh_fw_ghp
+    ret false
+  end
+  if sh_fbuf_has_pat sh_fw_akia
+    ret false
+  end
+  if sh_fbuf_has_pat sh_fw_users
+    ret false
+  end
+  if sh_fbuf_has_pat sh_fw_home
+    ret false
+  end
+  ret true
+end
+
+note ==== Derived-Data Lineage DAG & Local Zeroization (C1.3) ====
+
+fn sh_dag_reset to void
+  put sh_dag_cnt 0 0
+  put sh_dag_payl 0 0
+end
+
+fn sh_dag_add parent_idx ulong data view uchar * to ulong
+  idx = get sh_dag_cnt 0
+  sh_ensure_dag add idx 1
+  poff = get sh_dag_payl 0
+  plen = len data
+  sh_ensure_dag_pay add poff plen
+  for i ulong plen bound 65536
+    put sh_dag_pay add poff i get data i
+  end
+  put sh_dag_stat idx SH_NODE_ALIVE
+  put sh_dag_par idx parent_idx
+  put sh_dag_poff idx poff
+  put sh_dag_plen idx plen
+  put sh_dag_payl 0 add poff plen
+  put sh_dag_cnt 0 add idx 1
+  ret idx
+end
+
+fn sh_dag_wipe_node idx ulong to void
+  poff = get sh_dag_poff idx
+  plen = get sh_dag_plen idx
+  for i ulong plen bound 65536
+    put sh_dag_pay add poff i 0
+  end
+  cpufence
+  put sh_dag_stat idx SH_NODE_REVOKED
+end
+
+fn sh_dag_revoke_tree root_idx ulong to ulong
+  cnt = get sh_dag_cnt 0
+  if ge root_idx cnt
+    ret 0
+  end
+  wiped = ulong 0
+  if eq get sh_dag_stat root_idx SH_NODE_ALIVE
+    sh_dag_wipe_node root_idx
+    wiped = add wiped 1
+  end
+  changed = true
+  while changed bound 1024
+    changed = false
+    for i ulong cnt bound 1048576
+      if eq get sh_dag_stat i SH_NODE_ALIVE
+        par = get sh_dag_par i
+        if lt par cnt
+          if eq get sh_dag_stat par SH_NODE_REVOKED
+            sh_dag_wipe_node i
+            wiped = add wiped 1
+            changed = true
+          end
+        end
+      end
+    end
+  end
+  ret wiped
+end
+
+fn sh_dag_is_clean idx ulong to bool
+  cnt = get sh_dag_cnt 0
+  if ge idx cnt
+    ret false
+  end
+  cur = idx
+  for step ulong 1024
+    if ne get sh_dag_stat cur SH_NODE_ALIVE
+      ret false
+    end
+    par = get sh_dag_par cur
+    if ge par cnt
+      ret true
+    end
+    cur = par
+  end
+  ret false
+end
+
+fn sh_dag_payload_is_zero idx ulong to bool
+  poff = get sh_dag_poff idx
+  plen = get sh_dag_plen idx
+  for i ulong plen bound 65536
+    if ne get sh_dag_pay add poff i 0
+      ret false
+    end
+  end
+  ret true
+end
+
+note ==== Ed25519 Key Rotation Continuity & Signed Consent Envelopes ====
+
+fn sh_put_u64_buf msg edit uchar 65536 off ulong v ulong to void
+  for i ulong 8
+    put msg add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn sh_build_rot_msg msg edit uchar 65536 old_pk view uchar 32 new_pk view uchar 32 rot_ep ulong to ulong
+  dl = len sh_t_dom_rot
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_rot i
+  end
+  for i ulong 32
+    put msg add dl i get old_pk i
+    put msg add add dl 32 i get new_pk i
+  end
+  sh_put_u64_buf msg add dl 64 rot_ep
+  ret add dl 72
+end
+
+fn sh_rot_register old_seed view uchar 32 new_pk view uchar 32 rot_ep ulong to int
+  old_pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  ues_pubkey old_seed old_pk
+  mlen = sh_build_rot_msg msg old_pk new_pk rot_ep
+  ues_sign old_seed msg mlen sg
+  if ne edverify old_pk msg mlen sg 0 1
+    ret SH_ERR_SIG
+  end
+  idx = get sh_rot_cnt 0
+  sh_ensure_rot add idx 1
+  base = mul idx 32
+  for i ulong 32
+    put sh_rot_old add base i get old_pk i
+    put sh_rot_new add base i get new_pk i
+  end
+  put sh_rot_ep idx rot_ep
+  put sh_rot_cnt 0 add idx 1
+  ret SH_OK
+end
+
+fn sh_resolve_pk orig_pk view uchar 32 now_ep ulong out_pk edit uchar 32 to void
+  for i ulong 32
+    put out_pk i get orig_pk i
+  end
+  cnt = get sh_rot_cnt 0
+  moved = true
+  while moved bound 64
+    moved = false
+    for k ulong cnt bound 1024
+      if le get sh_rot_ep k now_ep
+        base = mul k 32
+        match = true
+        for j ulong 32
+          if ne get sh_rot_old add base j get out_pk j
+            match = false
+          end
+        end
+        if match
+          for j ulong 32
+            put out_pk j get sh_rot_new add base j
+          end
+          moved = true
+        end
+      end
+    end
+  end
+end
+
+fn sh_build_grant_msg msg edit uchar 65536 grantor view uchar 32 reg_purp ulong epochs ulong to ulong
+  dl = len sh_t_dom_grant
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_grant i
+  end
+  off = dl
+  for i ulong 32
+    put msg add off i get sh_rec_id i
+    put msg add add off 32 i get grantor i
+    put msg add add off 64 i get sh_pk_gr i
+    put msg add add off 96 i get sh_pol_id i
+  end
+  sh_put_u64_buf msg add off 128 reg_purp
+  sh_put_u64_buf msg add off 136 epochs
+  ret add off 144
+end
+
+fn sh_pack2 hi ulong lo ulong to ulong
+  ret or shl hi 32 and lo 0xffffffff
+end
+
+fn sh_eval_relational owner_orig view uchar 32 peer_orig view uchar 32 sig_owner view uchar 64 sig_peer view uchar 64 has_peer_sig bool cfg view ulong 10 to int
+  msg = new uchar 65536 0
+  act_pk = new uchar 32 0
+  req_reg = get cfg 0
+  req_purp = get cfg 1
+  rp = sh_pack2 get cfg 2 get cfg 3
+  ep = sh_pack2 get cfg 4 get cfg 5
+  now_ep = get cfg 6
+
+  sh_resolve_pk owner_orig now_ep act_pk
+  mlen = sh_build_grant_msg msg act_pk rp ep
+  if ne edverify act_pk msg mlen sig_owner 0 1
+    ret SH_ERR_SIG
+  end
+
+  if eq req_purp SH_PURP_SELF_EXPORT
+    if not sh_dag_is_clean get cfg 9
+      ret SH_ERR_LINEAGE
+    end
+    ret SH_OK
+  end
+
+  if gt now_ep get cfg 5
+    ret SH_ERR_EXPIRED
+  end
+  if ne and req_reg get cfg 2 req_reg
+    ret SH_ERR_PURPOSE
+  end
+  if ne and req_purp get cfg 3 req_purp
+    ret SH_ERR_PURPOSE
+  end
+  if or ne get cfg 7 0 ne get cfg 8 0
+    ret SH_ERR_WITHDRAWN
+  end
+  if not sh_dag_is_clean get cfg 9
+    ret SH_ERR_LINEAGE
+  end
+
+  if eq req_reg SH_REG_RELATIONAL
+    if not has_peer_sig
+      ret SH_ERR_COSIGN
+    end
+    sh_resolve_pk peer_orig now_ep act_pk
+    mlen2 = sh_build_grant_msg msg act_pk rp ep
+    if ne edverify act_pk msg mlen2 sig_peer 0 1
+      ret SH_ERR_COSIGN
+    end
+  end
+  ret SH_OK
+end
+
+fn sh_steward_withdraw steward_pk view uchar 32 sig_st view uchar 64 last_active ulong sunset_epochs ulong now_ep ulong root_dag_idx ulong to int
+  msg = new uchar 65536 0
+  if lt now_ep add last_active sunset_epochs
+    ret SH_ERR_STEWARD
+  end
+  dl = len sh_t_dom_wdr
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_wdr i
+  end
+  for i ulong 32
+    put msg add dl i get sh_rec_id i
+  end
+  sh_put_u64_buf msg add dl 32 now_ep
+  if ne edverify steward_pk msg add dl 40 sig_st 0 1
+    ret SH_ERR_SIG
+  end
+  w = sh_dag_revoke_tree root_dag_idx
+  if eq w 0
+    ret SH_ERR_LINEAGE
+  end
+  ret SH_OK
+end
+
+fn sh_sign_grant_one seed view uchar 32 pk view uchar 32 rp ulong ep ulong sg edit uchar 64 to void
+  msg = new uchar 65536 0
+  mlen = sh_build_grant_msg msg pk rp ep
+  ues_sign seed msg mlen sg
+end
+
+fn sh_sign_withdraw seed view uchar 32 now_ep ulong sg edit uchar 64 to void
+  msg = new uchar 65536 0
+  dl = len sh_t_dom_wdr
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_wdr i
+  end
+  for i ulong 32
+    put msg add dl i get sh_rec_id i
+  end
+  sh_put_u64_buf msg add dl 32 now_ep
+  ues_sign seed msg add dl 40 sg
+end
+
+fn sh_seed_shared_ids to bool
+  t = new uchar 32 0
+  ok = rng_fill32 t
+  if not ok
+    ret false
+  end
+  for i ulong 32
+    put sh_rec_id i get t i
+  end
+  ok = rng_fill32 t
+  if not ok
+    ret false
+  end
+  for i ulong 32
+    put sh_pol_id i get t i
+  end
+  ok = rng_fill32 t
+  if not ok
+    ret false
+  end
+  gr = new uchar 32 0
+  ues_pubkey t gr
+  for i ulong 32
+    put sh_pk_gr i get gr i
+  end
+  ret true
+end
+
+fn sh_test_firewall to bool
+  if not sh_fw_text_clean sh_s_own_msg
+    ret false
+  end
+  if sh_fw_text_clean sh_s_leak1
+    ret false
+  end
+  if sh_fw_text_clean sh_s_leak2
+    ret false
+  end
+  if sh_fw_text_clean sh_s_leak3
+    ret false
+  end
+  ret true
+end
+
+fn sh_run_selftest to int
+  sd_a = new uchar 32 0
+  sd_b = new uchar 32 0
+  sd_a2 = new uchar 32 0
+  sd_st = new uchar 32 0
+  pk_a = new uchar 32 0
+  pk_b = new uchar 32 0
+  pk_a2 = new uchar 32 0
+  pk_st = new uchar 32 0
+  sig_a = new uchar 64 0
+  sig_b = new uchar 64 0
+  sig_st = new uchar 64 0
+  cfg = new ulong 10 0
+
+  put sh_rot_cnt 0 0
+  sh_dag_reset
+
+  if not sh_seed_shared_ids
+    ret sh_fail SH_ERR_IO
+  end
+  if not rng_fill32 sd_a
+    ret sh_fail SH_ERR_IO
+  end
+  if not rng_fill32 sd_b
+    ret sh_fail SH_ERR_IO
+  end
+  if not rng_fill32 sd_a2
+    ret sh_fail SH_ERR_IO
+  end
+  if not rng_fill32 sd_st
+    ret sh_fail SH_ERR_IO
+  end
+  ues_pubkey sd_a pk_a
+  ues_pubkey sd_b pk_b
+  ues_pubkey sd_a2 pk_a2
+  ues_pubkey sd_st pk_st
+
+  if not sh_test_firewall
+    ret sh_fail SH_ERR_FIREWALL
+  end
+
+  n0 = sh_dag_add 0xffffffffffffffff sh_s_rel_msg
+  n1 = sh_dag_add n0 sh_s_drv1
+  n2 = sh_dag_add n1 sh_s_drv2
+  n3 = sh_dag_add n2 sh_s_drv3
+
+  rp = sh_pack2 SH_REG_RELATIONAL or SH_PURP_JOINT_SHARE SH_PURP_AI_TRAIN
+  ep = sh_pack2 10 20
+  sh_sign_grant_one sd_a pk_a rp ep sig_a
+  sh_sign_grant_one sd_b pk_b rp ep sig_b
+
+  put cfg 0 SH_REG_RELATIONAL
+  put cfg 1 SH_PURP_AI_TRAIN
+  put cfg 2 SH_REG_RELATIONAL
+  put cfg 3 or SH_PURP_JOINT_SHARE SH_PURP_AI_TRAIN
+  put cfg 4 10
+  put cfg 5 20
+  put cfg 6 15
+  put cfg 7 0
+  put cfg 8 0
+  put cfg 9 n3
+
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_OK
+    ret sh_fail 101
+  end
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b false cfg SH_ERR_COSIGN
+    ret sh_fail 102
+  end
+
+  put cfg 1 SH_PURP_SELF_EXPORT
+  put cfg 8 1
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b false cfg SH_OK
+    ret sh_fail 103
+  end
+
+  put cfg 1 SH_PURP_AI_TRAIN
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_WITHDRAWN
+    ret sh_fail 104
+  end
+  put cfg 8 0
+
+  put cfg 6 21
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_EXPIRED
+    ret sh_fail 105
+  end
+  put cfg 6 15
+
+  put cfg 1 SH_PURP_POOL
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_PURPOSE
+    ret sh_fail 106
+  end
+  put cfg 1 SH_PURP_AI_TRAIN
+
+  put cfg 0 SH_REG_ARE
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_PURPOSE
+    ret sh_fail 107
+  end
+  put cfg 0 SH_REG_RELATIONAL
+
+  put cfg 7 1
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_WITHDRAWN
+    ret sh_fail 108
+  end
+  put cfg 7 0
+
+  put sig_a 0 xor get sig_a 0 1
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_SIG
+    ret sh_fail 109
+  end
+  put sig_a 0 xor get sig_a 0 1
+
+  if ne sh_rot_register sd_a pk_a2 16 SH_OK
+    ret sh_fail 110
+  end
+  put cfg 6 17
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_SIG
+    ret sh_fail 111
+  end
+  sh_sign_grant_one sd_a2 pk_a2 rp ep sig_a
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_OK
+    ret sh_fail 112
+  end
+
+  sh_sign_withdraw sd_st 40 sig_st
+  if ne sh_steward_withdraw pk_st sig_st 17 30 40 n0 SH_ERR_STEWARD
+    ret sh_fail 113
+  end
+
+  sh_sign_withdraw sd_st 47 sig_st
+  if ne sh_steward_withdraw pk_st sig_st 17 30 47 n0 SH_OK
+    ret sh_fail 114
+  end
+  if not and sh_dag_payload_is_zero n0 sh_dag_payload_is_zero n3
+    ret sh_fail 115
+  end
+
+  put cfg 6 17
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_LINEAGE
+    ret sh_fail 116
+  end
+  put cfg 1 SH_PURP_SELF_EXPORT
+  if ne sh_eval_relational pk_a pk_b sig_a sig_b true cfg SH_ERR_LINEAGE
+    ret sh_fail 117
+  end
+
+  sh_wrt sh_m_ok
+  ret SH_OK
+end
+
+fn sh_run_guard to int
+  if ne argcnt 7
+    sh_werr sh_m_use
+    ret SH_ERR_IO
+  end
+  if not sh_copy_path 2
+    ret sh_fail SH_ERR_IO
+  end
+  if not sh_parse_u64 3
+    ret sh_fail SH_ERR_IO
+  end
+  req_p = get sh_parsed 0
+  if not sh_parse_u64 4
+    ret sh_fail SH_ERR_IO
+  end
+  gr_p = get sh_parsed 0
+  if not sh_parse_u64 5
+    ret sh_fail SH_ERR_IO
+  end
+  now_ep = get sh_parsed 0
+  if not sh_parse_u64 6
+    ret sh_fail SH_ERR_IO
+  end
+  exp_ep = get sh_parsed 0
+
+  if gt now_ep exp_ep
+    ret sh_fail SH_ERR_EXPIRED
+  end
+  if or eq req_p 0 or eq gr_p 0 or gt req_p 31 gt gr_p 31
+    ret sh_fail SH_ERR_PURPOSE
+  end
+  if ne and req_p gr_p req_p
+    ret sh_fail SH_ERR_PURPOSE
+  end
+  rc = sh_read_file
+  if ne rc SH_OK
+    ret sh_fail rc
+  end
+  if not sh_fw_fbuf_clean
+    ret sh_fail SH_ERR_FIREWALL
+  end
+  sh_wrt sh_m_gok
+  ret SH_OK
+end
+
+fn sh_put_u64_b buf edit uchar 256 off ulong v ulong to void
+  for b ulong 8
+    put buf add off b uchar and shr v mul b 8 255
+  end
+end
+
+fn sh_get_u64_b buf view uchar 256 off ulong to ulong
+  v = ulong 0
+  for b ulong 8
+    v = or v shl ulong get buf add off b mul b 8
+  end
+  ret v
+end
+
+fn sh_write_exact_path idx ulong buf view uchar 256 n ulong to int
+  if not sh_copy_path idx
+    ret SH_ERR_IO
+  end
+  fd = fopen sh_path 0 get sh_path_l 0 577 420
+  if lt fd 0
+    ret SH_ERR_IO
+  end
+  nw = write int fd buf 0 n
+  z = fclose int fd
+  if ne nw long n
+    ret SH_ERR_IO
+  end
+  ret SH_OK
+end
+
+fn sh_read_exact_path idx ulong buf edit uchar 256 n ulong to int
+  if not sh_copy_path idx
+    ret SH_ERR_IO
+  end
+  fd = fopen sh_path 0 get sh_path_l 0 0 0
+  if lt fd 0
+    ret SH_ERR_IO
+  end
+  nr = read int fd buf 0 n
+  z = fclose int fd
+  if ne nr long n
+    ret SH_ERR_IO
+  end
+  ret SH_OK
+end
+
+fn sh_run_keygen to int
+  if ne argcnt 3
+    ret sh_fail SH_ERR_IO
+  end
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  kb = new uchar 256 0
+  if not rng_fill32 sd
+    ret sh_fail SH_ERR_IO
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put kb i get sd i
+    put kb add 32 i get pk i
+    put sd i 0
+  end
+  cpufence
+  rc = sh_write_exact_path 2 kb 64
+  if ne rc SH_OK
+    ret sh_fail rc
+  end
+  sh_wrt sh_m_sok
+  ret SH_OK
+end
+
+fn sh_run_issue_grant to int
+  if ne argcnt 8
+    ret sh_fail SH_ERR_IO
+  end
+  kb = new uchar 256 0
+  if ne sh_read_exact_path 2 kb 64 SH_OK
+    ret sh_fail SH_ERR_IO
+  end
+  if not sh_parse_u64 4
+    ret sh_fail SH_ERR_IO
+  end
+  pmask = get sh_parsed 0
+  if not sh_parse_u64 5
+    ret sh_fail SH_ERR_IO
+  end
+  rmask = get sh_parsed 0
+  if not sh_parse_u64 6
+    ret sh_fail SH_ERR_IO
+  end
+  exp_ep = get sh_parsed 0
+  if not sh_parse_u64 7
+    ret sh_fail SH_ERR_IO
+  end
+  gid = get sh_parsed 0
+  if or eq pmask 0 or eq rmask 0 or gt pmask 31 gt rmask 63
+    ret sh_fail SH_ERR_PURPOSE
+  end
+
+  sd = new uchar 32 0
+  rec = new uchar 256 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong 32
+    put sd i get kb i
+    put rec add 6 i get kb add 32 i
+  end
+  for i ulong 6
+    put rec i get sh_t_magic i
+  end
+  sh_put_u64_b rec 38 gid
+  sh_put_u64_b rec 46 pmask
+  sh_put_u64_b rec 54 rmask
+  sh_put_u64_b rec 62 exp_ep
+
+  dl = len sh_t_dom_grant
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_grant i
+  end
+  for i ulong 70
+    put msg add dl i get rec i
+  end
+  ues_sign sd msg add dl 70 sig
+  for i ulong 32
+    put sd i 0
+  end
+  cpufence
+  for i ulong 64
+    put rec add 70 i get sig i
+  end
+  if ne sh_write_exact_path 3 rec 134 SH_OK
+    ret sh_fail SH_ERR_IO
+  end
+  sh_wrt sh_m_sok
+  ret SH_OK
+end
+
+fn sh_run_revoke_grant to int
+  if ne argcnt 6
+    ret sh_fail SH_ERR_IO
+  end
+  kb = new uchar 256 0
+  if ne sh_read_exact_path 2 kb 64 SH_OK
+    ret sh_fail SH_ERR_IO
+  end
+  if not sh_parse_u64 4
+    ret sh_fail SH_ERR_IO
+  end
+  gid = get sh_parsed 0
+  if not sh_parse_u64 5
+    ret sh_fail SH_ERR_IO
+  end
+  rev_ep = get sh_parsed 0
+
+  sd = new uchar 32 0
+  rec = new uchar 256 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong 6
+    put rec i get sh_t_mag_rv i
+  end
+  for i ulong 32
+    put sd i get kb i
+    put rec add 6 i get kb add 32 i
+  end
+  sh_put_u64_b rec 38 gid
+  sh_put_u64_b rec 46 rev_ep
+  dl = len sh_t_dom_wdr
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_wdr i
+  end
+  for i ulong 54
+    put msg add dl i get rec i
+  end
+  ues_sign sd msg add dl 54 sig
+  for i ulong 32
+    put sd i 0
+  end
+  cpufence
+  for i ulong 64
+    put rec add 54 i get sig i
+  end
+  if ne sh_write_exact_path 3 rec 118 SH_OK
+    ret sh_fail SH_ERR_IO
+  end
+  sh_wrt sh_m_sok
+  ret SH_OK
+end
+
+fn sh_run_rotate_owner to int
+  if ne argcnt 6
+    ret sh_fail SH_ERR_IO
+  end
+  kold = new uchar 256 0
+  knew = new uchar 256 0
+  if ne sh_read_exact_path 2 kold 64 SH_OK
+    ret sh_fail SH_ERR_IO
+  end
+  if ne sh_read_exact_path 3 knew 64 SH_OK
+    ret sh_fail SH_ERR_IO
+  end
+  if not sh_parse_u64 5
+    ret sh_fail SH_ERR_IO
+  end
+  rot_ep = get sh_parsed 0
+
+  sd = new uchar 32 0
+  rec = new uchar 256 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong 6
+    put rec i get sh_t_mag_rt i
+  end
+  for i ulong 32
+    put sd i get kold i
+    put rec add 6 i get kold add 32 i
+    put rec add 38 i get knew add 32 i
+  end
+  sh_put_u64_b rec 70 rot_ep
+  dl = len sh_t_dom_rot
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_rot i
+  end
+  for i ulong 78
+    put msg add dl i get rec i
+  end
+  ues_sign sd msg add dl 78 sig
+  for i ulong 32
+    put sd i 0
+  end
+  cpufence
+  for i ulong 64
+    put rec add 78 i get sig i
+  end
+  if ne sh_write_exact_path 4 rec 142 SH_OK
+    ret sh_fail SH_ERR_IO
+  end
+  sh_wrt sh_m_sok
+  ret SH_OK
+end
+
+fn sh_verify_signed_grant gbuf view uchar 256 to int
+  for i ulong 6
+    if ne get gbuf i get sh_t_magic i
+      ret SH_ERR_SIG
+    end
+  end
+  pk = new uchar 32 0
+  sig = new uchar 64 0
+  msg = new uchar 65536 0
+  for i ulong 32
+    put pk i get gbuf add 6 i
+  end
+  for i ulong 64
+    put sig i get gbuf add 70 i
+  end
+  dl = len sh_t_dom_grant
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_grant i
+  end
+  for i ulong 70
+    put msg add dl i get gbuf i
+  end
+  if ne edverify pk msg add dl 70 sig 0 1
+    ret SH_ERR_SIG
+  end
+  ret SH_OK
+end
+
+fn sh_check_rot_file idx ulong gbuf view uchar 256 cur_ep ulong to int
+  if sh_arg_eq idx sh_t_none
+    ret SH_OK
+  end
+  rb = new uchar 256 0
+  if ne sh_read_exact_path idx rb 142 SH_OK
+    ret SH_ERR_SIG
+  end
+  for i ulong 6
+    if ne get rb i get sh_t_mag_rt i
+      ret SH_ERR_SIG
+    end
+  end
+  opk = new uchar 32 0
+  sig = new uchar 64 0
+  msg = new uchar 65536 0
+  for i ulong 32
+    put opk i get rb add 6 i
+  end
+  for i ulong 64
+    put sig i get rb add 78 i
+  end
+  dl = len sh_t_dom_rot
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_rot i
+  end
+  for i ulong 78
+    put msg add dl i get rb i
+  end
+  if ne edverify opk msg add dl 78 sig 0 1
+    ret SH_ERR_SIG
+  end
+  rot_ep = sh_get_u64_b rb 70
+  if ge cur_ep rot_ep
+    same_old = true
+    for i ulong 32
+      if ne get gbuf add 6 i get rb add 6 i
+        same_old = false
+      end
+    end
+    if same_old
+      ret SH_ERR_SIG
+    end
+  end
+  ret SH_OK
+end
+
+fn sh_check_rev_file idx ulong gbuf view uchar 256 rot_idx ulong to int
+  rv = new uchar 256 0
+  rb = new uchar 256 0
+  rpk = new uchar 32 0
+  sig = new uchar 64 0
+  msg = new uchar 65536 0
+  if sh_arg_eq idx sh_t_none
+    ret SH_OK
+  end
+  if ne sh_read_exact_path idx rv 118 SH_OK
+    ret SH_ERR_SIG
+  end
+  for i ulong 6
+    if ne get rv i get sh_t_mag_rv i
+      ret SH_ERR_SIG
+    end
+  end
+  for i ulong 32
+    put rpk i get rv add 6 i
+  end
+  for i ulong 64
+    put sig i get rv add 54 i
+  end
+  dl = len sh_t_dom_wdr
+  for i ulong dl bound 32
+    put msg i get sh_t_dom_wdr i
+  end
+  for i ulong 54
+    put msg add dl i get rv i
+  end
+  if ne edverify rpk msg add dl 54 sig 0 1
+    ret SH_ERR_SIG
+  end
+  gid = sh_get_u64_b gbuf 38
+  rgid = sh_get_u64_b rv 38
+  if ne gid rgid
+    ret SH_OK
+  end
+  same_owner = true
+  for i ulong 32
+    if ne get rv add 6 i get gbuf add 6 i
+      same_owner = false
+    end
+  end
+  if same_owner
+    ret SH_ERR_WITHDRAWN
+  end
+  if not sh_arg_eq rot_idx sh_t_none
+    if eq sh_read_exact_path rot_idx rb 142 SH_OK
+      same_new = true
+      for i ulong 32
+        if ne get rv add 6 i get rb add 38 i
+          same_new = false
+        end
+      end
+      if same_new
+        ret SH_ERR_WITHDRAWN
+      end
+    end
+  end
+  ret SH_OK
+end
+
+note Authoritative guard-signed: reads signed OCSH01 grant, rotation & revocation files from disk.
+note Zero caller-supplied permissions or expiry timestamps!
+fn sh_run_guard_signed to int
+  if ne argcnt 9
+    sh_werr sh_m_use
+    ret SH_ERR_IO
+  end
+  gb = new uchar 256 0
+  if ne sh_read_exact_path 3 gb 134 SH_OK
+    ret sh_fail SH_ERR_SIG
+  end
+  rc_v = sh_verify_signed_grant gb
+  if ne rc_v SH_OK
+    ret sh_fail rc_v
+  end
+  if not sh_parse_u64 6
+    ret sh_fail SH_ERR_IO
+  end
+  req_p = get sh_parsed 0
+  if not sh_parse_u64 7
+    ret sh_fail SH_ERR_IO
+  end
+  req_r = get sh_parsed 0
+  if not sh_parse_u64 8
+    ret sh_fail SH_ERR_IO
+  end
+  cur_ep = get sh_parsed 0
+
+  rc_rt = sh_check_rot_file 5 gb cur_ep
+  if ne rc_rt SH_OK
+    ret sh_fail rc_rt
+  end
+  rc_rv = sh_check_rev_file 4 gb 5
+  if ne rc_rv SH_OK
+    ret sh_fail rc_rv
+  end
+
+  gr_p = sh_get_u64_b gb 46
+  gr_r = sh_get_u64_b gb 54
+  exp_ep = sh_get_u64_b gb 62
+  if gt cur_ep exp_ep
+    ret sh_fail SH_ERR_EXPIRED
+  end
+  if or eq req_p 0 or eq gr_p 0 or gt req_p 31 gt gr_p 31
+    ret sh_fail SH_ERR_PURPOSE
+  end
+  if or eq req_r 0 or eq gr_r 0 or gt req_r 63 gt gr_r 63
+    ret sh_fail SH_ERR_PURPOSE
+  end
+  if ne and req_p gr_p req_p
+    ret sh_fail SH_ERR_PURPOSE
+  end
+  if ne and req_r gr_r req_r
+    ret sh_fail SH_ERR_PURPOSE
+  end
+  if not sh_copy_path 2
+    ret sh_fail SH_ERR_IO
+  end
+  rc_f = sh_read_file
+  if ne rc_f SH_OK
+    ret sh_fail rc_f
+  end
+  if not sh_fw_fbuf_clean
+    ret sh_fail SH_ERR_FIREWALL
+  end
+  sh_wrt sh_m_gsok
+  ret SH_OK
+end
+
+fn main to int
+  if lt argcnt 2
+    sh_werr sh_m_use
+    ret SH_ERR_IO
+  end
+  if sh_arg_eq 1 sh_t_cmd_self
+    ret sh_run_selftest
+  end
+  if sh_arg_eq 1 sh_t_cmd_guard
+    ret sh_run_guard
+  end
+  if sh_arg_eq 1 sh_t_cmd_kgen
+    ret sh_run_keygen
+  end
+  if sh_arg_eq 1 sh_t_cmd_iss
+    ret sh_run_issue_grant
+  end
+  if sh_arg_eq 1 sh_t_cmd_rev
+    ret sh_run_revoke_grant
+  end
+  if sh_arg_eq 1 sh_t_cmd_rot
+    ret sh_run_rotate_owner
+  end
+  if sh_arg_eq 1 sh_t_cmd_gsig
+    ret sh_run_guard_signed
+  end
+  sh_werr sh_m_use
+  ret SH_ERR_IO
+end

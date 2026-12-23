@@ -1,0 +1,1133 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/stats/privacy_budget.om
+note OCFS01-FEDSTAT-V1 Privacy-Preserving Federated Statistics Policy Ledger & CLI
+note Enforces K_min>=5 quorum, P_min>=500 population, symmetric-difference overlap rejection,
+note custodian-contributed encrypted discrete symmetric noise, (epsilon, delta) budget ceiling,
+note and 128-bit HES v1.1 additive threshold BFV with radix-1024 overflow-safe counters.
+note
+note Compose after:
+note   src/vendor/sha256_dyn.om
+note   src/vendor/sha512.om
+note   src/vendor/ed25519.om
+note   src/vendor/ed_sign.om
+note   src/crypto/csprng_sys.om
+note   src/stats/thresh_bfv.om
+
+const PB_EPS_MAX_MILLI ulong 1000
+const PB_EPS_MIN_COST ulong 250
+const PB_MAX_HIST ulong 32
+const PB_LD_SLOT ulong 430
+const PB_LD_TOTAL ulong 860
+
+global pb_hist_masks ulong 32
+global pb_hist_len ulong 1
+global pb_eps_spent ulong 1
+global pb_eps_max ulong 1
+global pb_ld_seq ulong 1
+global pb_parsed ulong 1
+global pb_arg uchar 256
+global pb_num uchar 32
+global pb_path uchar 512
+global pb_path_l ulong 1
+global pb_ld_buf uchar 512
+global pb_ld_dual uchar 1024
+global pb_before uchar 860
+global pb_pending uchar 430
+global pb_fork_id uchar 16
+global pb_kb uchar 64
+global pb_tsv_buf uchar 16384
+global pb_comm_c0 ulong 64
+global pb_comm_c1 ulong 64
+global pb_comm_seen ulong 1
+
+text pb_cmd_self "selftest"
+text pb_cmd_params "check-params"
+text pb_cmd_query "check-query"
+text pb_cmd_init "init-ledger"
+text pb_cmd_runq "run-query"
+text pb_cmd_runqf "run-query-file"
+text pb_cmd_fork "fork-ledger"
+text pb_ld_magic "OCFSLD"
+text pb_ld_dom "OCFS01-LEDGER-V1"
+text pb_msg_use "usage: privacy_budget <selftest|check-params|check-query|init-ledger|run-query|run-query-file|fork-ledger>\n"
+text pb_msg_ldok "OCFS01 PERSISTENT LEDGER PASS eps_spent_milli="
+text pb_msg_ldmax " eps_max_milli="
+text pb_msg_ldq2 " radix1024_sum0="
+text pb_msg_ldq3 " sum1="
+text pb_msg_pass1 "OCFS01 SELFTEST PASS ring_degree=4096 log2_q=108 custodians=3 positives=3 neg_controls=10 ntt_parity=0 radix1024_sum="
+text pb_msg_pass2 " sum2="
+text pb_msg_pass3 " noise_delta="
+text pb_msg_pass4 " eps_spent_milli="
+text pb_msg_ok "OCFS01 CHECK PASS\n"
+text pb_msg_fail "OCFS01 FAIL code="
+text pb_nl "\n"
+
+fn pb_wrt s view uchar * to void
+  z = write 1 s 0 len s
+end
+
+fn pb_werr s view uchar * to void
+  z = write 2 s 0 len s
+end
+
+fn pb_u64 v ulong to void
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put pb_num p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      z = write 1 pb_num p sub 24 p
+      ret
+    end
+  end
+end
+
+fn pb_fail code int to int
+  pb_werr pb_msg_fail
+  x = ulong code
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put pb_num p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      z = write 2 pb_num p sub 24 p
+      z2 = write 2 pb_nl 0 1
+      ret code
+    end
+  end
+  ret code
+end
+
+fn pb_arg_eq idx ulong lit view uchar * to bool
+  rn = argread idx pb_arg 0 250
+  if ne rn long len lit
+    ret false
+  end
+  for i ulong len lit bound 64
+    if ne get pb_arg i get lit i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn pb_parse_u64_strict idx ulong to bool
+  rn = argread idx pb_arg 0 32
+  if le rn 0
+    ret false
+  end
+  v = ulong 0
+  for i ulong ulong rn bound 32
+    ch = ulong get pb_arg i
+    if or lt ch 48 gt ch 57
+      ret false
+    end
+    d = sub ch 48
+    lim = div sub 0xffffffffffffffff d 10
+    if gt v lim
+      ret false
+    end
+    v = add mul v 10 d
+  end
+  put pb_parsed 0 v
+  ret true
+end
+
+fn pb_parse_tsv_u64 s ulong e ulong to bool
+  if le e s
+    ret false
+  end
+  v = ulong 0
+  for p ulong sub e s bound 32
+    ch = ulong get pb_tsv_buf add s p
+    if or lt ch 48 gt ch 57
+      ret false
+    end
+    d = sub ch 48
+    lim = div sub 0xffffffffffffffff d 10
+    if gt v lim
+      ret false
+    end
+    v = add mul v 10 d
+  end
+  put pb_parsed 0 v
+  ret true
+end
+
+fn pb_popcount64 m ulong to ulong
+  cnt = ulong 0
+  x = m
+  for i ulong 64
+    cnt = add cnt and x 1
+    x = shr x 1
+  end
+  ret cnt
+end
+
+fn pb_reset_epoch to void
+  put pb_hist_len 0 0
+  put pb_eps_spent 0 0
+  put pb_eps_max 0 PB_EPS_MAX_MILLI
+  put pb_ld_seq 0 0
+  for i ulong PB_MAX_HIST
+    put pb_hist_masks i 0
+  end
+end
+
+fn pb_admit_query mask ulong pop ulong eps_cost ulong to int
+  k = pb_popcount64 mask
+  if lt k FS_K_MIN
+    ret FS_ERR_QUORUM
+  end
+  if gt k FS_K_MAX
+    ret FS_ERR_OVERFLOW
+  end
+  if lt pop FS_P_MIN
+    ret FS_ERR_MIN_POP
+  end
+  nh = get pb_hist_len 0
+  for i ulong nh bound 32
+    prev = get pb_hist_masks i
+    sd = pb_popcount64 xor mask prev
+    if and gt sd 0 le sd 2
+      ret FS_ERR_OVERLAP_DIFF
+    end
+  end
+  max_eps = get pb_eps_max 0
+  if or lt eps_cost PB_EPS_MIN_COST gt eps_cost max_eps
+    ret FS_ERR_BUDGET_EXHAUSTED
+  end
+  spent = get pb_eps_spent 0
+  if or gt spent max_eps gt eps_cost sub max_eps spent
+    ret FS_ERR_BUDGET_EXHAUSTED
+  end
+  if ge nh PB_MAX_HIST
+    ret FS_ERR_BUDGET_EXHAUSTED
+  end
+  put pb_hist_masks nh mask
+  put pb_hist_len 0 add nh 1
+  put pb_eps_spent 0 add spent eps_cost
+  ret FS_OK
+end
+
+note Verify NTT negacyclic multiplication matches direct schoolbook on sparse test polynomial
+fn pb_check_ntt_parity to int
+  fs_init_tables
+  for i ulong FS_N
+    put fs_ntt_a i 0
+    put fs_ntt_b i 0
+  end
+  put fs_ntt_a 0 7
+  put fs_ntt_a 1 13
+  put fs_ntt_a 4095 5
+  put fs_ntt_b 0 11
+  put fs_ntt_b 1 19
+  fs_poly_mul_ntt_slot 0
+  note (7 + 13x + 5x^4095)(11 + 19x) mod (x^4096 + 1):
+  note c0 = 7*11 - 5*19 = 77 - 95 = -18 mod q1
+  note c1 = 7*19 + 13*11 = 133 + 143 = 276
+  note c2 = 13*19 = 247
+  note c4095 = 5*11 = 55
+  e0 = sub FS_Q1 18
+  if ne get fs_ntt_a 0 e0
+    ret FS_ERR_DECODE
+  end
+  if ne get fs_ntt_a 1 276
+    ret FS_ERR_DECODE
+  end
+  if ne get fs_ntt_a 2 247
+    ret FS_ERR_DECODE
+  end
+  if ne get fs_ntt_a 4095 55
+    ret FS_ERR_DECODE
+  end
+  ret FS_OK
+end
+
+fn pb_encrypt_and_add_comm c0 ulong c1 ulong to int
+  put fs_ctr_in 0 c0
+  put fs_ctr_in 1 c1
+  rc = fs_encode_counters 2
+  if ne rc FS_OK
+    ret rc
+  end
+  rc2 = fs_encrypt_msg false
+  if ne rc2 FS_OK
+    ret rc2
+  end
+  fs_agg_add_cur
+  ret FS_OK
+end
+
+fn pb_run_selftest to int
+  note Positive 1: HES 128-bit param check + NTT parity + 3-custodian OS-CSPRNG threshold keygen
+  if ne fs_check_params 4096 108 FS_OK
+    ret pb_fail FS_ERR_WEAK_PARAM
+  end
+  if ne pb_check_ntt_parity FS_OK
+    ret pb_fail FS_ERR_DECODE
+  end
+  rc_kg = fs_threshold_keygen false
+  if ne rc_kg FS_OK
+    ret pb_fail rc_kg
+  end
+
+  note Positive 2: 6-Community cohort (K=6, P=1200) with >65537 radix-1024 counters + 3-custodian noise + smudged threshold decrypt
+  pb_reset_epoch
+  rc_q1 = pb_admit_query 63 1200 250
+  if ne rc_q1 FS_OK
+    ret pb_fail rc_q1
+  end
+  fs_agg_reset
+  if ne pb_encrypt_and_add_comm 120000 100000000 FS_OK
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  if ne pb_encrypt_and_add_comm 250000 100000000 FS_OK
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  if ne pb_encrypt_and_add_comm 500000 100000000 FS_OK
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  if ne pb_encrypt_and_add_comm 1000000 100000000 FS_OK
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  if ne pb_encrypt_and_add_comm 750000 100000000 FS_OK
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  if ne pb_encrypt_and_add_comm 380000 100000000 FS_OK
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  for c ulong FS_M
+    rc_n = fs_add_custodian_noise c 2 false
+    if ne rc_n FS_OK
+      ret pb_fail rc_n
+    end
+  end
+  fs_finalize_agg_hash
+  for c ulong FS_M
+    rc_p = fs_partial_decrypt c false
+    if ne rc_p FS_OK
+      ret pb_fail rc_p
+    end
+  end
+  rc_dec = fs_combine_threshold_decrypt 7
+  if ne rc_dec FS_OK
+    ret pb_fail rc_dec
+  end
+  if ne fs_decode_counters 2 FS_OK
+    ret pb_fail FS_ERR_DECODE
+  end
+  note Exact correspondence check: decoded == true_sum + noise_tot - 768
+  exp0 = sub add 3000000 get fs_noise_tot 0 FS_TOTAL_BIAS
+  exp1 = sub add 600000000 get fs_noise_tot 1 FS_TOTAL_BIAS
+  if ne get fs_ctr_out 0 exp0
+    ret pb_fail FS_ERR_DECODE
+  end
+  if ne get fs_ctr_out 1 exp1
+    ret pb_fail FS_ERR_DECODE
+  end
+
+  note Positive 3: Second non-differencing cohort (mask=0x7e0=2016, K=6, sym_diff=10, P=1800)
+  if ne pb_admit_query 2016 1800 250 FS_OK
+    ret pb_fail FS_ERR_OVERLAP_DIFF
+  end
+
+  note ==== 10 Mandatory Adversarial Negative Controls ====
+  note Neg 1: Deterministic seed refused in live mode (rc=75)
+  if ne fs_rng_reseed_os true FS_ERR_WEAK_ENTROPY
+    ret pb_fail 91
+  end
+  note Neg 2: Weak N=1024 refused (rc=76)
+  if ne fs_check_params 1024 54 FS_ERR_WEAK_PARAM
+    ret pb_fail 92
+  end
+  note Neg 3: Oversized log2_q=120 > 109 refused (rc=76)
+  if ne fs_check_params 4096 120 FS_ERR_WEAK_PARAM
+    ret pb_fail 93
+  end
+  note Neg 4: Below-quorum cohort K=3 < 5 refused (rc=71)
+  if ne pb_admit_query 7 1500 250 FS_ERR_QUORUM
+    ret pb_fail 94
+  end
+  note Neg 5: Below-min population P=200 < 500 refused (rc=72)
+  if ne pb_admit_query 31 200 250 FS_ERR_MIN_POP
+    ret pb_fail 95
+  end
+  note Neg 6: Differencing overlap S \ {c} (mask=62 vs 63, sym_diff=1) refused (rc=74)
+  if ne pb_admit_query 62 1000 250 FS_ERR_OVERLAP_DIFF
+    ret pb_fail 96
+  end
+  note Neg 7: Epoch epsilon budget exhaustion (spent=500 + 600 > 1000) refused (rc=79)
+  if ne pb_admit_query 63 1200 600 FS_ERR_BUDGET_EXHAUSTED
+    ret pb_fail 97
+  end
+  note Neg 8: Plaintext counter overflow >= 2^30 AND K=63 > 62 refused (rc=78)
+  put fs_ctr_in 0 1073741824
+  if ne fs_encode_counters 1 FS_ERR_OVERFLOW
+    ret pb_fail 98
+  end
+  if ne pb_admit_query 9223372036854775807 10000 250 FS_ERR_OVERFLOW
+    ret pb_fail 98
+  end
+  note Neg 9: Missing 3rd custodian (2-of-3, cust_mask=3) refused (rc=73)
+  if ne fs_combine_threshold_decrypt 3 FS_ERR_CUSTODIAN_SIG
+    ret pb_fail 99
+  end
+  note Neg 10: Tampered partial decryption share refused via Ed25519 signature (rc=73)
+  t_idx = add mul 2 FS_N2 7
+  put fs_pd_share t_idx xor get fs_pd_share t_idx 1
+  if ne fs_combine_threshold_decrypt 7 FS_ERR_CUSTODIAN_SIG
+    ret pb_fail 100
+  end
+
+  pb_wrt pb_msg_pass1
+  pb_u64 get fs_ctr_out 0
+  pb_wrt pb_msg_pass2
+  pb_u64 get fs_ctr_out 1
+  pb_wrt pb_msg_pass3
+  pb_u64 get fs_noise_tot 0
+  pb_wrt pb_msg_pass4
+  pb_u64 get pb_eps_spent 0
+  pb_wrt pb_nl
+  ret FS_OK
+end
+
+fn pb_copy_path idx ulong to bool
+  rn = argread idx pb_path 0 500
+  if le rn 0
+    ret false
+  end
+  put pb_path_l 0 ulong rn
+  ret true
+end
+
+fn pb_ld_put64 off ulong v ulong to void
+  for b ulong 8
+    put pb_ld_buf add off b uchar and shr v mul b 8 255
+  end
+end
+
+fn pb_ld_get64 off ulong to ulong
+  v = ulong 0
+  for b ulong 8
+    v = or v shl ulong get pb_ld_buf add off b mul b 8
+  end
+  ret v
+end
+
+fn pb_read_key idx ulong to int
+  if not pb_copy_path idx
+    ret FS_ERR_IO
+  end
+  fd = fopen pb_path 0 get pb_path_l 0 0 0
+  if lt fd 0
+    ret FS_ERR_IO
+  end
+  nr = read int fd pb_kb 0 64
+  z = fclose int fd
+  if ne nr 64
+    ret FS_ERR_IO
+  end
+  ret FS_OK
+end
+
+fn pb_sign_slot_buf to void
+  sd = new uchar 32 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong 32
+    put sd i get pb_kb i
+  end
+  dl = len pb_ld_dom
+  for i ulong dl bound 32
+    put msg i get pb_ld_dom i
+  end
+  for i ulong 366
+    put msg add dl i get pb_ld_buf i
+  end
+  ues_sign sd msg add dl 366 sig
+  for i ulong 32
+    put sd i 0
+  end
+  cpufence
+  for i ulong 64
+    put pb_ld_buf add 366 i get sig i
+  end
+end
+
+fn pb_verify_dual_slot base ulong to bool
+  for i ulong 6
+    if ne get pb_ld_dual add base i get pb_ld_magic i
+      ret false
+    end
+  end
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong 32
+    put pk i get pb_ld_dual add base add 38 i
+    if ne get pk i get pb_kb add 32 i
+      ret false
+    end
+  end
+  for i ulong 64
+    put sig i get pb_ld_dual add base add 366 i
+  end
+  dl = len pb_ld_dom
+  for i ulong dl bound 32
+    put msg i get pb_ld_dom i
+  end
+  for i ulong 366
+    put msg add dl i get pb_ld_dual add base i
+  end
+  if ne edverify pk msg add dl 366 sig 0 1
+    ret false
+  end
+  ret true
+end
+
+fn pb_dual_get64 base ulong off ulong to ulong
+  v = ulong 0
+  for b ulong 8
+    v = or v shl ulong get pb_ld_dual add base add off b mul b 8
+  end
+  ret v
+end
+
+fn pb_sign_and_save_ledger idx ulong is_init bool to int
+  if not pb_copy_path idx
+    ret FS_ERR_IO
+  end
+  nseq = ulong 1
+  if not is_init
+    nseq = add get pb_ld_seq 0 1
+  end
+  put pb_ld_seq 0 nseq
+  pb_ld_put64 14 nseq
+  pb_ld_put64 22 get pb_eps_max 0
+  pb_sign_slot_buf
+  note Recovery from either copy must enforce the most recent debit.
+  for i ulong PB_LD_SLOT
+    put pb_ld_dual i get pb_ld_buf i
+    put pb_ld_dual add PB_LD_SLOT i get pb_ld_buf i
+  end
+  if not store_save pb_path get pb_path_l 0 pb_ld_dual PB_LD_TOTAL
+    ret FS_ERR_IO
+  end
+  ret FS_OK
+end
+
+fn pb_load_and_verify_ledger idx ulong to int
+  if not pb_copy_path idx
+    ret FS_ERR_IO
+  end
+  for i ulong PB_LD_TOTAL
+    put pb_ld_dual i 0
+  end
+  fd = fopen pb_path 0 get pb_path_l 0 0 0
+  if lt fd 0
+    ret FS_ERR_IO
+  end
+  nr = read int fd pb_ld_dual 0 PB_LD_TOTAL
+  z = fclose int fd
+  if lt nr long PB_LD_SLOT
+    ret FS_ERR_CUSTODIAN_SIG
+  end
+  ok0 = pb_verify_dual_slot 0
+  ok1 = false
+  if ge nr long PB_LD_TOTAL
+    ok1 = pb_verify_dual_slot PB_LD_SLOT
+  end
+  if and not ok0 not ok1
+    ret FS_ERR_CUSTODIAN_SIG
+  end
+  pick = ulong 0
+  if and ok0 ok1
+    s0 = pb_dual_get64 0 14
+    s1 = pb_dual_get64 PB_LD_SLOT 14
+    if ge s1 s0
+      pick = PB_LD_SLOT
+    end
+  else
+    if ok1
+      pick = PB_LD_SLOT
+    end
+  end
+  for i ulong PB_LD_SLOT
+    put pb_ld_buf i get pb_ld_dual add pick i
+  end
+  note A fork interrupted after debiting the parent can only resume the same request.
+  if and ne pb_ld_get64 350 0 not pb_arg_eq 1 pb_cmd_fork
+    ret FS_ERR_IO
+  end
+  pb_reset_epoch
+  put pb_ld_seq 0 pb_ld_get64 14
+  emax = pb_ld_get64 22
+  esp = pb_ld_get64 78
+  hl = pb_ld_get64 86
+  if or gt emax PB_EPS_MAX_MILLI or gt esp emax gt hl PB_MAX_HIST
+    ret FS_ERR_CUSTODIAN_SIG
+  end
+  put pb_eps_max 0 emax
+  put pb_eps_spent 0 esp
+  put pb_hist_len 0 hl
+  for i ulong hl bound 32
+    put pb_hist_masks i pb_ld_get64 add 94 mul i 8
+  end
+  ret FS_OK
+end
+
+fn pb_run_init_ledger to int
+  if ne argcnt 5
+    ret pb_fail FS_ERR_IO
+  end
+  if ne pb_read_key 3 FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  if not pb_parse_u64_strict 4
+    ret pb_fail FS_ERR_IO
+  end
+  cid = get pb_parsed 0
+  for i ulong PB_LD_SLOT
+    put pb_ld_buf i 0
+  end
+  for i ulong 6
+    put pb_ld_buf i get pb_ld_magic i
+  end
+  pb_ld_put64 6 cid
+  for i ulong 32
+    put pb_ld_buf add 38 i get pb_kb add 32 i
+  end
+  pb_ld_put64 70 1
+  pb_ld_put64 78 0
+  pb_ld_put64 86 0
+  put pb_eps_max 0 PB_EPS_MAX_MILLI
+  put pb_eps_spent 0 0
+  put pb_hist_len 0 0
+  if ne pb_sign_and_save_ledger 2 true FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  pb_wrt pb_msg_ldok
+  pb_u64 0
+  pb_wrt pb_msg_ldmax
+  pb_u64 PB_EPS_MAX_MILLI
+  pb_wrt pb_nl
+  ret FS_OK
+end
+
+note Durable Ed25519-authenticated federated stats query with live 3-custodian threshold BFV
+fn pb_run_persisted_query to int
+  if ne argcnt 9
+    ret pb_fail FS_ERR_IO
+  end
+  if ne pb_read_key 3 FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  rc_l = pb_load_and_verify_ledger 2
+  if ne rc_l FS_OK
+    ret pb_fail rc_l
+  end
+  if not pb_parse_u64_strict 4
+    ret pb_fail FS_ERR_QUORUM
+  end
+  mask = get pb_parsed 0
+  if not pb_parse_u64_strict 5
+    ret pb_fail FS_ERR_MIN_POP
+  end
+  pop = get pb_parsed 0
+  if not pb_parse_u64_strict 6
+    ret pb_fail FS_ERR_BUDGET_EXHAUSTED
+  end
+  eps = get pb_parsed 0
+  if not pb_parse_u64_strict 7
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  v0 = get pb_parsed 0
+  if not pb_parse_u64_strict 8
+    ret pb_fail FS_ERR_OVERFLOW
+  end
+  v1 = get pb_parsed 0
+  rc_a = pb_admit_query mask pop eps
+  if ne rc_a FS_OK
+    ret pb_fail rc_a
+  end
+  rc_kg = fs_threshold_keygen false
+  if ne rc_kg FS_OK
+    ret pb_fail rc_kg
+  end
+  fs_agg_reset
+  kcnt = pb_popcount64 mask
+  for c ulong kcnt bound 62
+    rc_e = pb_encrypt_and_add_comm v0 v1
+    if ne rc_e FS_OK
+      ret pb_fail rc_e
+    end
+  end
+  for c ulong FS_M
+    rc_n = fs_add_custodian_noise c 2 false
+    if ne rc_n FS_OK
+      ret pb_fail rc_n
+    end
+  end
+  fs_finalize_agg_hash
+  for c ulong FS_M
+    rc_p = fs_partial_decrypt c false
+    if ne rc_p FS_OK
+      ret pb_fail rc_p
+    end
+  end
+  rc_d = fs_combine_threshold_decrypt 7
+  if ne rc_d FS_OK
+    ret pb_fail rc_d
+  end
+  if ne fs_decode_counters 2 FS_OK
+    ret pb_fail FS_ERR_DECODE
+  end
+  pb_ld_put64 78 get pb_eps_spent 0
+  hl = get pb_hist_len 0
+  pb_ld_put64 86 hl
+  for i ulong hl bound 32
+    pb_ld_put64 add 94 mul i 8 get pb_hist_masks i
+  end
+  if ne pb_sign_and_save_ledger 2 false FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  pb_wrt pb_msg_ldok
+  pb_u64 get pb_eps_spent 0
+  pb_wrt pb_msg_ldmax
+  pb_u64 get pb_eps_max 0
+  pb_wrt pb_msg_ldq2
+  pb_u64 get fs_ctr_out 0
+  pb_wrt pb_msg_ldq3
+  pb_u64 get fs_ctr_out 1
+  pb_wrt pb_nl
+  ret FS_OK
+end
+
+note Parse independent per-Community TSV rows (comm_id\tc0\tc1) matching cohort_mask exactly
+fn pb_load_comm_tsv idx ulong mask ulong to int
+  if not pb_copy_path idx
+    ret FS_ERR_IO
+  end
+  fd = fopen pb_path 0 get pb_path_l 0 0 0
+  if lt fd 0
+    ret FS_ERR_IO
+  end
+  nr = read int fd pb_tsv_buf 0 16300
+  z = fclose int fd
+  if le nr 0
+    ret FS_ERR_IO
+  end
+  n = ulong nr
+  put pb_comm_seen 0 0
+  for i ulong 64
+    put pb_comm_c0 i 0
+    put pb_comm_c1 i 0
+  end
+  pos = ulong 0
+  while lt pos n bound 256
+    ls = pos
+    while and lt pos n ne get pb_tsv_buf pos 10 bound 256
+      pos = add pos 1
+    end
+    lend = pos
+    if and gt lend ls eq get pb_tsv_buf sub lend 1 13
+      lend = sub lend 1
+    end
+    if lt pos n
+      pos = add pos 1
+    end
+    if gt lend ls
+      t1 = ulong 0
+      t2 = ulong 0
+      tcnt = ulong 0
+      for p ulong sub lend ls bound 256
+        if eq get pb_tsv_buf add ls p 9
+          if eq tcnt 0
+            t1 = add ls p
+          end
+          if eq tcnt 1
+            t2 = add ls p
+          end
+          tcnt = add tcnt 1
+        end
+      end
+      if ne tcnt 2
+        ret FS_ERR_DECODE
+      end
+      if not pb_parse_tsv_u64 ls t1
+        ret FS_ERR_DECODE
+      end
+      cid = get pb_parsed 0
+      if not pb_parse_tsv_u64 add t1 1 t2
+        ret FS_ERR_DECODE
+      end
+      c0 = get pb_parsed 0
+      if not pb_parse_tsv_u64 add t2 1 lend
+        ret FS_ERR_DECODE
+      end
+      c1 = get pb_parsed 0
+      if ge cid 64
+        ret FS_ERR_QUORUM
+      end
+      bit = shl ulong 1 cid
+      if eq and mask bit 0
+        ret FS_ERR_QUORUM
+      end
+      seen = get pb_comm_seen 0
+      if ne and seen bit 0
+        ret FS_ERR_OVERLAP_DIFF
+      end
+      put pb_comm_seen 0 or seen bit
+      put pb_comm_c0 cid c0
+      put pb_comm_c1 cid c1
+    end
+  end
+  if ne get pb_comm_seen 0 mask
+    ret FS_ERR_QUORUM
+  end
+  ret FS_OK
+end
+
+note Durable federated stats query over independent per-Community TSV contributions
+fn pb_run_query_file to int
+  if ne argcnt 8
+    ret pb_fail FS_ERR_IO
+  end
+  if ne pb_read_key 3 FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  rc_l = pb_load_and_verify_ledger 2
+  if ne rc_l FS_OK
+    ret pb_fail rc_l
+  end
+  if not pb_parse_u64_strict 4
+    ret pb_fail FS_ERR_QUORUM
+  end
+  mask = get pb_parsed 0
+  if not pb_parse_u64_strict 5
+    ret pb_fail FS_ERR_MIN_POP
+  end
+  pop = get pb_parsed 0
+  if not pb_parse_u64_strict 6
+    ret pb_fail FS_ERR_BUDGET_EXHAUSTED
+  end
+  eps = get pb_parsed 0
+  rc_t = pb_load_comm_tsv 7 mask
+  if ne rc_t FS_OK
+    ret pb_fail rc_t
+  end
+  rc_a = pb_admit_query mask pop eps
+  if ne rc_a FS_OK
+    ret pb_fail rc_a
+  end
+  rc_kg = fs_threshold_keygen false
+  if ne rc_kg FS_OK
+    ret pb_fail rc_kg
+  end
+  fs_agg_reset
+  sum0 = ulong 0
+  sum1 = ulong 0
+  for cid ulong 64
+    if ne and mask shl ulong 1 cid 0
+      v0 = get pb_comm_c0 cid
+      v1 = get pb_comm_c1 cid
+      rc_e = pb_encrypt_and_add_comm v0 v1
+      if ne rc_e FS_OK
+        ret pb_fail rc_e
+      end
+      sum0 = add sum0 v0
+      sum1 = add sum1 v1
+    end
+  end
+  for c ulong FS_M
+    rc_n = fs_add_custodian_noise c 2 false
+    if ne rc_n FS_OK
+      ret pb_fail rc_n
+    end
+  end
+  fs_finalize_agg_hash
+  for c ulong FS_M
+    rc_p = fs_partial_decrypt c false
+    if ne rc_p FS_OK
+      ret pb_fail rc_p
+    end
+  end
+  rc_d = fs_combine_threshold_decrypt 7
+  if ne rc_d FS_OK
+    ret pb_fail rc_d
+  end
+  if ne fs_decode_counters 2 FS_OK
+    ret pb_fail FS_ERR_DECODE
+  end
+  note Exact correspondence against independent per-Community sums + 3-custodian noise
+  exp0 = sub add sum0 get fs_noise_tot 0 FS_TOTAL_BIAS
+  exp1 = sub add sum1 get fs_noise_tot 1 FS_TOTAL_BIAS
+  if or ne get fs_ctr_out 0 exp0 ne get fs_ctr_out 1 exp1
+    ret pb_fail FS_ERR_DECODE
+  end
+  pb_ld_put64 78 get pb_eps_spent 0
+  hl = get pb_hist_len 0
+  pb_ld_put64 86 hl
+  for i ulong hl bound 32
+    pb_ld_put64 add 94 mul i 8 get pb_hist_masks i
+  end
+  if ne pb_sign_and_save_ledger 2 false FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  pb_wrt pb_msg_ldok
+  pb_u64 get pb_eps_spent 0
+  pb_wrt pb_msg_ldmax
+  pb_u64 get pb_eps_max 0
+  pb_wrt pb_msg_ldq2
+  pb_u64 get fs_ctr_out 0
+  pb_wrt pb_msg_ldq3
+  pb_u64 get fs_ctr_out 1
+  pb_wrt pb_nl
+  ret FS_OK
+end
+
+note Fork persistent privacy ledger by atomically splitting remaining budget ceiling across parent & child!
+note The signed parent reserves bytes 350..365 for a pending fork digest.
+note Only a single writer may modify a ledger family at a time.
+fn pb_fork_digest cid ulong quota ulong to bool
+  if not pb_copy_path 3
+    ret false
+  end
+  n = get pb_path_l 0
+  shEnsure add n 16
+  for i ulong 8
+    put sh_dat i uchar and shr cid mul i 8 255
+    put sh_dat add 8 i uchar and shr quota mul i 8 255
+  end
+  for i ulong n bound 512
+    put sh_dat add 16 i get pb_path i
+  end
+  sh_all add n 16
+  for i ulong 16
+    put pb_fork_id i get sh_dig i
+  end
+  put pb_fork_id 0 or get pb_fork_id 0 1
+  ret true
+end
+
+fn pb_publish_child cid ulong limit ulong resume bool to int
+  prior = new uchar 861 0
+  if not pb_copy_path 3
+    ret 1
+  end
+  pb_ld_put64 6 cid
+  pb_ld_put64 14 1
+  pb_ld_put64 22 limit
+  pb_ld_put64 350 0
+  pb_ld_put64 358 0
+  pb_sign_slot_buf
+  for i ulong PB_LD_SLOT
+    put pb_ld_dual i get pb_ld_buf i
+    put pb_ld_dual add PB_LD_SLOT i get pb_ld_buf i
+  end
+  if resume
+    fd = fopen pb_path 0 get pb_path_l 0 0 0
+    if ge fd 0
+      nr = read int fd prior 0 861
+      z = fclose int fd
+      if ne nr long PB_LD_TOTAL
+        ret 1
+      end
+      for i ulong PB_LD_TOTAL
+        if ne get prior i get pb_ld_dual i
+          ret 1
+        end
+      end
+      ret 0
+    end
+  end
+  if not store_prepare pb_path get pb_path_l 0 pb_ld_dual PB_LD_TOTAL
+    ret 1
+  end
+  ret store_publish pb_path get pb_path_l 0 1
+end
+
+fn pb_fork_attempt stop_before_child bool to int
+  if ne argcnt 7
+    ret pb_fail FS_ERR_IO
+  end
+  if ne pb_read_key 4 FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  rc_l = pb_load_and_verify_ledger 2
+  if ne rc_l FS_OK
+    ret pb_fail rc_l
+  end
+  if not pb_parse_u64_strict 5
+    ret pb_fail FS_ERR_IO
+  end
+  new_cid = get pb_parsed 0
+  if not pb_parse_u64_strict 6
+    ret pb_fail FS_ERR_BUDGET_EXHAUSTED
+  end
+  child_quota = get pb_parsed 0
+  pmax = get pb_eps_max 0
+  psp = get pb_eps_spent 0
+  resume = ne pb_ld_get64 350 0
+  if not resume
+    if or lt child_quota PB_EPS_MIN_COST gt child_quota sub pmax psp
+      ret pb_fail FS_ERR_BUDGET_EXHAUSTED
+    end
+  end
+  if eq new_cid pb_ld_get64 6
+    ret pb_fail FS_ERR_IO
+  end
+  if not pb_fork_digest new_cid child_quota
+    ret pb_fail FS_ERR_IO
+  end
+  if resume
+    for i ulong 16
+      if ne get pb_ld_buf add 350 i get pb_fork_id i
+        ret pb_fail FS_ERR_IO
+      end
+    end
+  else
+    note Check that the child is absent and writable before reserving budget.
+    fd = fopen pb_path 0 get pb_path_l 0 0 0
+    if ge fd 0
+      z = fclose int fd
+      ret pb_fail FS_ERR_IO
+    end
+    if ne fd -2
+      ret pb_fail FS_ERR_IO
+    end
+    probe = store_open pb_path get pb_path_l 0
+    if lt probe 0
+      ret pb_fail FS_ERR_IO
+    end
+    zp = fclose int probe
+    store_abort
+    for i ulong PB_LD_TOTAL
+      put pb_before i get pb_ld_dual i
+    end
+    for i ulong 16
+      put pb_ld_buf add 350 i get pb_fork_id i
+    end
+    put pb_eps_max 0 sub pmax child_quota
+    if ne pb_sign_and_save_ledger 2 false FS_OK
+      ret pb_fail FS_ERR_IO
+    end
+  end
+  for i ulong PB_LD_SLOT
+    put pb_pending i get pb_ld_buf i
+  end
+  if stop_before_child
+    ret FS_ERR_IO
+  end
+  child_rc = pb_publish_child new_cid add psp child_quota resume
+  if ne child_rc 0
+    note On definite pre-rename failure the original parent can safely be restored.
+    if and eq child_rc 1 not resume
+      if pb_copy_path 2
+        rolled_back = store_save pb_path get pb_path_l 0 pb_before PB_LD_TOTAL
+      end
+    end
+    ret pb_fail FS_ERR_IO
+  end
+  for i ulong PB_LD_SLOT
+    put pb_ld_buf i get pb_pending i
+  end
+  pb_ld_put64 350 0
+  pb_ld_put64 358 0
+  if ne pb_sign_and_save_ledger 2 false FS_OK
+    ret pb_fail FS_ERR_IO
+  end
+  pb_wrt pb_msg_ldok
+  pb_u64 psp
+  pb_wrt pb_msg_ldmax
+  pb_u64 get pb_eps_max 0
+  pb_wrt pb_nl
+  ret FS_OK
+end
+
+fn main to int
+  ac = argcnt
+  if lt ac 2
+    pb_werr pb_msg_use
+    ret FS_ERR_IO
+  end
+  if pb_arg_eq 1 pb_cmd_self
+    ret pb_run_selftest
+  end
+  if pb_arg_eq 1 pb_cmd_params
+    if ne ac 4
+      pb_werr pb_msg_use
+      ret FS_ERR_IO
+    end
+    if not pb_parse_u64_strict 2
+      ret pb_fail FS_ERR_WEAK_PARAM
+    end
+    rn = get pb_parsed 0
+    if not pb_parse_u64_strict 3
+      ret pb_fail FS_ERR_WEAK_PARAM
+    end
+    lq = get pb_parsed 0
+    rc = fs_check_params rn lq
+    if ne rc FS_OK
+      ret pb_fail rc
+    end
+    pb_wrt pb_msg_ok
+    ret FS_OK
+  end
+  if pb_arg_eq 1 pb_cmd_query
+    if ne ac 7
+      pb_werr pb_msg_use
+      ret FS_ERR_IO
+    end
+    pb_reset_epoch
+    if not pb_parse_u64_strict 2
+      ret pb_fail FS_ERR_QUORUM
+    end
+    mask = get pb_parsed 0
+    if not pb_parse_u64_strict 3
+      ret pb_fail FS_ERR_MIN_POP
+    end
+    pop = get pb_parsed 0
+    if not pb_parse_u64_strict 4
+      ret pb_fail FS_ERR_BUDGET_EXHAUSTED
+    end
+    eps = get pb_parsed 0
+    if not pb_parse_u64_strict 5
+      ret pb_fail FS_ERR_QUORUM
+    end
+    prev = get pb_parsed 0
+    if not pb_parse_u64_strict 6
+      ret pb_fail FS_ERR_BUDGET_EXHAUSTED
+    end
+    spent = get pb_parsed 0
+    if ne prev 0
+      put pb_hist_masks 0 prev
+      put pb_hist_len 0 1
+    end
+    put pb_eps_spent 0 spent
+    rc = pb_admit_query mask pop eps
+    if ne rc FS_OK
+      ret pb_fail rc
+    end
+    pb_wrt pb_msg_ok
+    ret FS_OK
+  end
+  if pb_arg_eq 1 pb_cmd_init
+    ret pb_run_init_ledger
+  end
+  if pb_arg_eq 1 pb_cmd_runq
+    ret pb_run_persisted_query
+  end
+  if pb_arg_eq 1 pb_cmd_runqf
+    ret pb_run_query_file
+  end
+  if pb_arg_eq 1 pb_cmd_fork
+    ret pb_fork_attempt false
+  end
+  pb_werr pb_msg_use
+  ret FS_ERR_IO
+end

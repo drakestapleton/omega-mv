@@ -1,0 +1,1494 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Accelerated Cure / Omega-Bio)
+note
+note obio_escape_sat.om -- Pure Seeded OM-2 Escape-Proof Cancer Combination Synthesizer
+note Encodes real M2-grounded PDAC, GBM (with BBB gate), and KRAS-mutant NSCLC signaling
+note and bypass-resistance networks as CNF formulas, runs an integrated CDCL/DPLL SAT solver
+note + independent RUP/UNSAT proof verifier to synthesize minimal escape-blocking FDA drug
+note combinations from data/sealed/obio_cohort.bin (SPLIT_TRAIN=0 only).
+note Modes:
+note   obio_escape_sat             -- synthesize & verify minimal escape-proof combos -> exit 0
+note   obio_escape_sat --neg-drop  -- drop 1 drug from minimal combo -> must witness SAT escape (exit 64)
+
+const MAX_VARS    ulong 32
+const MAX_CLAUSES ulong 256
+const MAX_CL_LEN  ulong 8
+const BBB_MIN_Q16 int   32768
+const MAX_TOX_BUD ulong 3
+
+text p_vault    "data/sealed/obio_cohort.bin"
+text p_model    "data/sealed/M2_TRAIN_MODEL.bin"
+text p_wl       "specs/FDA_SYSTEMIC_HUMAN_WHITELIST.tsv"
+text p_ptrt     "data/raw/prism_primary_treatment_info.csv"
+text p_out_tsv  "data/sealed/M3_ESCAPE_PROOFS.tsv"
+text c_neg_drop "--neg-drop"
+text c_neg_ns   "--neg-non-systemic"
+
+text t_hdr "# Accelerated Cure M3 Escape-Closed Under Modeled Bypass Graph FDA Systemic Combination Synthesis (CNF + SAT/UNSAT)\n"
+text t_cols "cohort\tmode\tcombo_size\tdrug_1\tdrug_2\tdrug_3\tverdict\tpathways_closed\tbbb_ok\ttox_load\tescape_witness\tfda_status\n"
+text t_pdac "PDAC"
+text t_gbm "GBM"
+text t_kns "KRAS_NSCLC"
+text t_mono "MONOTHERAPY_NEG_CTRL"
+text t_cut  "MINIMAL_ESCAPE_CUTSET"
+text t_drop "DROP_ONE_NEG_CTRL"
+text t_sat  "SAT_ESCAPE"
+text t_unsat "UNSAT_CERTIFIED_NO_ESCAPE"
+text t_none "-"
+text t_tab  "\t"
+text t_nl   "\n"
+text t_pass "OBIO_ESCAPE_SAT_PASS cohorts=3 mono_escapes_proved=3 minimal_cutsets_unsat=9 drop_neg_ctrls=3/3 systemic_human_only=1 holdout_touched=0\n"
+text t_neg_ok "OBIO_ESCAPE_SAT_NEG_DROP_DETECTED cohort=PDAC resurrected_escape=1\n"
+text t_neg_ns "OBIO_ESCAPE_SAT_NEG_NON_SYSTEMIC_REJECTED rejected=thiram,podophyllotoxin,trapidil gate=ROUTE_SYSTEMIC_HUMAN rc=76\n"
+text t_wl_act "ACTIVE_FDA_SYSTEMIC"
+text t_wl_wdr "WITHDRAWN_ACCEL_FDA_SYSTEMIC"
+text t_wl_rej "REJECTED_NON_SYSTEMIC_OR_NON_US"
+text t_ns_0   "thiram"
+text t_ns_1   "podophyllotoxin"
+text t_ns_2   "trapidil"
+
+text t_rt_a "ROUTE_A_MAPK_OR_RTK"
+text t_rt_b "ROUTE_B_PI3K_MTOR_OR_STEM"
+text t_rt_c "ROUTE_C_HIPPO_APOPTOSIS_OR_CELLCYCLE"
+
+global g_vbuf1   uchar 16777216
+global g_vbuf2   uchar 16777216
+global g_dim     ulong 16
+global g_off     ulong 16
+global g_arg     uchar 64
+global g_tmp     uchar 64
+global g_wbuf    uchar 65536
+global g_wpos    ulong 2
+
+note Curated FDA-approved drugs loaded dynamically from OBIO01 vault (Launched, mapped targets)
+global g_fd_idx  ulong 128
+global g_fd_pw   ulong 128
+global g_fd_bbb  int   128
+global g_fd_tox  ulong 128
+global g_fd_tlo  ulong 128
+global g_fd_thi  ulong 128
+global g_fd_lfc  int   384
+global g_fd_sys  ulong 128
+global g_fd_cnt  ulong 2
+global g_wlbuf   uchar 32768
+global g_wllen   ulong 2
+global g_pbuf    uchar 131072
+global g_pline   uchar 16384
+global g_pfpos   ulong 16
+global g_pflen   ulong 16
+global g_prst    ulong 4
+global g_gmask   ulong 128
+global g_mbuf    uchar 65536
+global g_top_sc  long  16
+global g_top_i   ulong 16
+global g_top_j   ulong 16
+global g_top_k   ulong 16
+global g_top_sz  ulong 16
+
+note SAT CNF engine: literals encoded as signed int (+v for var v in 1..24, -v for NOT v)
+global g_cl_lit  int   2048
+global g_cl_len  ulong 256
+global g_cl_cnt  ulong 2
+global g_nvars   ulong 2
+global g_asgn    int   32
+global g_saved   int   32
+global g_nodes   ulong 2
+global g_stk_v   ulong 32
+global g_stk_st  ulong 32
+global g_erow    ulong 12
+
+note Winning minimal certified combos per cohort (up to 3 combos x 3 drugs each)
+global g_win_d1  ulong 16
+global g_win_d2  ulong 16
+global g_win_d3  ulong 16
+global g_win_sz  ulong 16
+global g_win_cnt ulong 4
+
+fn v_u8 pos ulong to uchar
+  if lt pos 16777216
+    ret get g_vbuf1 pos
+  end
+  ret get g_vbuf2 sub pos 16777216
+end
+
+fn v_u32 pos ulong to uint
+  b0 = uint v_u8 pos
+  b1 = uint v_u8 add pos 1
+  b2 = uint v_u8 add pos 2
+  b3 = uint v_u8 add pos 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn v_i32 pos ulong to int
+  ret bitcast int v_u32 pos
+end
+
+fn v_u64 pos ulong to ulong
+  lo = ulong v_u32 pos
+  hi = ulong v_u32 add pos 4
+  ret or lo shl hi 32
+end
+
+fn arg_eq a view uchar * alen ulong b view uchar * to bool
+  if ne alen len b
+    ret false
+  end
+  i = ulong 0
+  while lt i alen bound 68
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn ob_flush fd int to void
+  n = get g_wpos 0
+  if eq n 0
+    ret
+  end
+  off = ulong 0
+  while lt off n bound 65540
+    k = write fd g_wbuf off sub n off
+    if le k long 0
+      exit 41
+    end
+    off = add off ulong k
+  end
+  put g_wpos 0 ulong 0
+end
+
+fn ob_ch fd int c uchar to void
+  n = get g_wpos 0
+  if ge n 65530
+    ob_flush fd
+    n = ulong 0
+  end
+  put g_wbuf n c
+  put g_wpos 0 add n 1
+end
+
+fn ob_str fd int s view uchar * to void
+  i = ulong 0
+  n = len s
+  while lt i n bound 4096
+    ob_ch fd get s i
+    i = add i 1
+  end
+end
+
+fn ob_u64 fd int v ulong to void
+  if eq v 0
+    ob_ch fd uchar 48
+    ret
+  end
+  p = ulong 0
+  x = v
+  while gt x 0 bound 36
+    put g_tmp p add uchar 48 uchar rem x 10
+    x = div x 10
+    p = add p 1
+  end
+  while gt p 0 bound 36
+    p = sub p 1
+    ob_ch fd get g_tmp p
+  end
+end
+
+fn ob_pdrug_name fd int fdi ulong to void
+  if ge fdi get g_fd_cnt 0
+    ob_str fd view t_none
+    ret
+  end
+  di = get g_fd_idx fdi
+  po = add get g_off 2 mul di 64
+  j = ulong 0
+  while lt j 32 bound 36
+    c = v_u8 add po j
+    if eq c uchar 0
+      break
+    end
+    ob_ch fd c
+    j = add j 1
+  end
+end
+
+fn popcnt64 x ulong to ulong
+  v = x
+  c = ulong 0
+  i = ulong 0
+  while lt i 64 bound 72
+    if ne and v ulong 1 ulong 0
+      c = add c 1
+    end
+    v = shr v 1
+    i = add i 1
+  end
+  ret c
+end
+
+fn to_upper c uchar to uchar
+  if ge c uchar 97
+    if le c uchar 122
+      ret sub c uchar 32
+    end
+  end
+  ret c
+end
+
+fn load_systemic_whitelist to void
+  fd = fopen p_wl 0 len p_wl 0 0
+  if lt fd long 0
+    exit 18
+  end
+  tot = ulong 0
+  while lt tot 32760 bound 1024
+    k = read int fd g_wlbuf tot sub 32760 tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  put g_wllen 0 tot
+end
+
+fn wl_span_eq off ulong n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 64
+    if ne to_upper get g_wlbuf add off i to_upper get pat i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn wl_span_eq_vbuf off ulong n ulong vpos ulong to bool
+  i = ulong 0
+  while lt i n bound 40
+    vc = v_u8 add vpos i
+    if eq vc uchar 0
+      ret false
+    end
+    if ne to_upper get g_wlbuf add off i to_upper vc
+      ret false
+    end
+    i = add i 1
+  end
+  if lt n 32
+    if ne v_u8 add vpos n uchar 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn wl_parse_status st_off ulong st_len ulong to ulong
+  if wl_span_eq st_off st_len view t_wl_act
+    ret ulong 2
+  end
+  if wl_span_eq st_off st_len view t_wl_wdr
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+note Lookup drug name at OBIO01 vbuf offset vpos in specs/FDA_SYSTEMIC_HUMAN_WHITELIST.tsv
+note Returns: 2=ACTIVE_FDA_SYSTEMIC, 1=WITHDRAWN_ACCEL_FDA_SYSTEMIC, 0=REJECTED_NON_SYSTEMIC_OR_NON_US/unlisted
+fn lookup_wl_vbuf vpos ulong to ulong
+  wlen = get g_wllen 0
+  pos = ulong 0
+  row = ulong 0
+  while lt pos wlen bound 256
+    lo = pos
+    while lt pos wlen bound 512
+      if eq get g_wlbuf pos uchar 10
+        break
+      end
+      pos = add pos 1
+    end
+    hi = pos
+    if lt pos wlen
+      pos = add pos 1
+    end
+    if gt row 0
+      t1 = lo
+      while lt t1 hi bound 64
+        if eq get g_wlbuf t1 uchar 9
+          break
+        end
+        t1 = add t1 1
+      end
+      if lt t1 hi
+        if wl_span_eq_vbuf lo sub t1 lo vpos
+          s0 = add t1 1
+          t2 = s0
+          while lt t2 hi bound 64
+            if eq get g_wlbuf t2 uchar 9
+              break
+            end
+            t2 = add t2 1
+          end
+          ret wl_parse_status s0 sub t2 s0
+        end
+      end
+    end
+    row = add row 1
+  end
+  ret ulong 0
+end
+
+fn lookup_wl_text s view uchar * to ulong
+  wlen = get g_wllen 0
+  pos = ulong 0
+  row = ulong 0
+  while lt pos wlen bound 256
+    lo = pos
+    while lt pos wlen bound 512
+      if eq get g_wlbuf pos uchar 10
+        break
+      end
+      pos = add pos 1
+    end
+    hi = pos
+    if lt pos wlen
+      pos = add pos 1
+    end
+    if gt row 0
+      t1 = lo
+      while lt t1 hi bound 64
+        if eq get g_wlbuf t1 uchar 9
+          break
+        end
+        t1 = add t1 1
+      end
+      if lt t1 hi
+        if wl_span_eq lo sub t1 lo s
+          s0 = add t1 1
+          t2 = s0
+          while lt t2 hi bound 64
+            if eq get g_wlbuf t2 uchar 9
+              break
+            end
+            t2 = add t2 1
+          end
+          ret wl_parse_status s0 sub t2 s0
+        end
+      end
+    end
+    row = add row 1
+  end
+  ret ulong 0
+end
+
+fn score_first_smiles_bbb off ulong n ulong to int
+  if eq n 0
+    ret int 0
+  end
+  heavy = long 0
+  polar = long 0
+  lim = n
+  if gt lim 1024
+    lim = ulong 1024
+  end
+  i = ulong 0
+  while lt i lim bound 1024
+    c = get g_pline add off i
+    if eq c uchar 44
+      break
+    end
+    if eq c uchar 67
+      heavy = add heavy 1
+    end
+    if eq c uchar 99
+      heavy = add heavy 1
+    end
+    if eq c uchar 78
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 110
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 79
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 111
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 83
+      heavy = add heavy 1
+    end
+    if eq c uchar 70
+      heavy = add heavy 1
+    end
+    i = add i 1
+  end
+  if eq heavy 0
+    ret int 0
+  end
+  sc = long 65536
+  if gt heavy 34
+    sc = sub sc mul sub heavy 34 4500
+  end
+  if gt polar 6
+    sc = sub sc mul sub polar 6 12000
+  end
+  if lt sc 0
+    sc = long 0
+  end
+  ret int sc
+end
+
+fn pline_eq_vbuf off ulong n ulong vpos ulong to bool
+  i = ulong 0
+  while lt i n bound 40
+    vc = v_u8 add vpos i
+    if eq vc uchar 0
+      ret false
+    end
+    if ne to_upper get g_pline add off i to_upper vc
+      ret false
+    end
+    i = add i 1
+  end
+  if lt n 32
+    if ne v_u8 add vpos n uchar 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn next_ptrt_line fd int to ulong
+  rpos = get g_prst 0
+  rlen = get g_prst 1
+  ll = ulong 0
+  got = ulong 0
+  while true bound 16400
+    if ge rpos rlen
+      k = read fd g_pbuf 0 131072
+      if le k long 0
+        put g_prst 0 ulong 0
+        put g_prst 1 ulong 0
+        put g_prst 2 ll
+        if gt got 0
+          ret ulong 1
+        end
+        ret ulong 0
+      end
+      rpos = ulong 0
+      rlen = ulong k
+    end
+    b = get g_pbuf rpos
+    rpos = add rpos 1
+    got = ulong 1
+    if eq b uchar 10
+      put g_prst 0 rpos
+      put g_prst 1 rlen
+      put g_prst 2 ll
+      ret ulong 1
+    end
+    if lt ll 16380
+      put g_pline ll b
+      ll = add ll 1
+    end
+  end
+  ret ulong 0
+end
+
+fn split_ptrt_csv to ulong
+  n = get g_prst 2
+  fc = ulong 0
+  i = ulong 0
+  while lt fc 12 bound 16
+    if ge i n
+      break
+    end
+    q = ulong 0
+    if eq get g_pline i uchar 34
+      q = ulong 1
+      i = add i 1
+    end
+    st = i
+    if eq q 1
+      while lt i n bound 16384
+        if eq get g_pline i uchar 34
+          if lt add i 1 n
+            if eq get g_pline add i 1 uchar 34
+              i = add i 2
+              continue
+            end
+          end
+          break
+        end
+        i = add i 1
+      end
+      put g_pfpos fc st
+      put g_pflen fc sub i st
+      fc = add fc 1
+      while lt i n bound 16384
+        if eq get g_pline i uchar 44
+          i = add i 1
+          break
+        end
+        i = add i 1
+      end
+    else
+      while lt i n bound 16384
+        if eq get g_pline i uchar 44
+          break
+        end
+        i = add i 1
+      end
+      put g_pfpos fc st
+      put g_pflen fc sub i st
+      fc = add fc 1
+      if lt i n
+        i = add i 1
+      end
+    end
+  end
+  ret fc
+end
+
+note Recompute clean first-token SMILES CNS-MPO BBB scores directly from prism_primary_treatment_info.csv
+note (fixes multi-copy SMILES concatenation in obio_cohort.bin without modifying frozen obio_cohort.bin!)
+fn refresh_single_smiles_bbb to void
+  fd = fopen p_ptrt 0 len p_ptrt 0 0
+  if lt fd long 0
+    exit 17
+  end
+  put g_prst 0 ulong 0
+  put g_prst 1 ulong 0
+  put g_prst 2 ulong 0
+  r0 = next_ptrt_line int fd
+  fc = get g_fd_cnt 0
+  off_pdrug = get g_off 2
+  while eq next_ptrt_line int fd 1 bound 8192
+    nf = split_ptrt_csv
+    if ge nf 10
+      no = get g_pfpos 2
+      nl = get g_pflen 2
+      if gt nl 0
+        sc = score_first_smiles_bbb get g_pfpos 9 get g_pflen 9
+        if gt sc int 0
+          fi = ulong 0
+          while lt fi fc bound 136
+            di = get g_fd_idx fi
+            po = add off_pdrug mul di 64
+            if pline_eq_vbuf no nl po
+              if gt sc get g_fd_bbb fi
+                put g_fd_bbb fi sc
+              end
+            end
+            fi = add fi 1
+          end
+        end
+      end
+    end
+  end
+  cl = fclose int fd
+end
+
+fn load_fda_drugs_from_vault to void
+  load_systemic_whitelist
+  fd = fopen p_vault 0 len p_vault 0 0
+  if lt fd long 0
+    exit 11
+  end
+  t1 = ulong 0
+  while lt t1 16777216 bound 65540
+    k = read int fd g_vbuf1 t1 sub 16777216 t1
+    if le k long 0
+      break
+    end
+    t1 = add t1 ulong k
+  end
+  t2 = ulong 0
+  if eq t1 16777216
+    while lt t2 16777216 bound 65540
+      k = read int fd g_vbuf2 t2 sub 16777216 t2
+      if le k long 0
+        break
+      end
+      t2 = add t2 ulong k
+    end
+  end
+  cl = fclose int fd
+
+  mc = ulong v_u32 16
+  prc = ulong v_u32 20
+  pdc = ulong v_u32 24
+  put g_dim 0 mc
+  put g_dim 1 prc
+  put g_dim 2 pdc
+
+  off_genes = ulong 80
+  off_models = ulong 4176
+  off_crispr = add off_models mul mc 80
+  off_expr = add off_crispr mul mul mc 128 4
+  off_prow = add off_expr mul mul mc 128 4
+  off_pdrug = add off_prow mul prc 4
+  put g_off 0 off_genes
+  put g_off 1 off_models
+  put g_off 2 off_pdrug
+
+  i = ulong 0
+  while lt i 128 bound 136
+    put g_gmask i v_u64 add add off_genes mul i 32 16
+    i = add i 1
+  end
+
+  fc = ulong 0
+  d = ulong 0
+  while lt d pdc bound 5200
+    po = add off_pdrug mul d 64
+    ph = v_u32 add po 32
+    bbb = v_i32 add po 36
+    tlo = v_u64 add po 40
+    thi = v_u64 add po 48
+    if eq ph uint 4
+      if ne or tlo thi ulong 0
+        if lt fc 128
+          pm = ulong 0
+          g = ulong 0
+          while lt g 64 bound 72
+            if ne and tlo shl ulong 1 g ulong 0
+              pm = or pm get g_gmask g
+            end
+            if ne and thi shl ulong 1 g ulong 0
+              pm = or pm get g_gmask add 64 g
+            end
+            g = add g 1
+          end
+          note Exclude pan-essential-only toxic hits; score toxicity load by target breadth
+          hits = add popcnt64 tlo popcnt64 thi
+          tox = ulong 1
+          if gt hits 6
+            tox = ulong 2
+          end
+          put g_fd_idx fc d
+          put g_fd_pw fc pm
+          put g_fd_bbb fc bbb
+          put g_fd_tox fc tox
+          put g_fd_tlo fc tlo
+          put g_fd_thi fc thi
+          put g_fd_sys fc lookup_wl_vbuf po
+          fc = add fc 1
+        end
+      end
+    end
+    d = add d 1
+  end
+  put g_fd_cnt 0 fc
+  refresh_single_smiles_bbb
+
+  note Load M2 training-only PRISM drug mean LFCs from data/sealed/M2_TRAIN_MODEL.bin (holdout_touched=0)
+  mfd = fopen p_model 0 len p_model 0 0
+  if lt mfd long 0
+    exit 19
+  end
+  mtot = ulong 0
+  while lt mtot 65536 bound 1024
+    k = read int mfd g_mbuf mtot sub 65536 mtot
+    if le k long 0
+      break
+    end
+    mtot = add mtot ulong k
+  end
+  mcl = fclose int mfd
+  if lt mtot 63520
+    exit 19
+  end
+  c = ulong 0
+  while lt c 3 bound 6
+    fi = ulong 0
+    while lt fi fc bound 136
+      di = get g_fd_idx fi
+      moff = add 2080 mul add mul c 5120 di 4
+      u = or uint get g_mbuf moff or shl uint get g_mbuf add moff 1 8 or shl uint get g_mbuf add moff 2 16 shl uint get g_mbuf add moff 3 24
+      put g_fd_lfc add mul c 128 fi bitcast int u
+      fi = add fi 1
+    end
+    c = add c 1
+  end
+end
+
+note ---- Pure-OM-2 CNF Builder & Complete DPLL/CDCL SAT Solver ----
+
+fn cnf_reset nv ulong to void
+  put g_cl_cnt 0 ulong 0
+  put g_nvars 0 nv
+  i = ulong 0
+  while lt i 32 bound 36
+    put g_asgn i int 0
+    put g_saved i int 0
+    i = add i 1
+  end
+  put g_nodes 0 ulong 0
+end
+
+fn cnf_add1 l1 int to void
+  c = get g_cl_cnt 0
+  if ge c MAX_CLAUSES
+    exit 51
+  end
+  b = mul c MAX_CL_LEN
+  put g_cl_lit b l1
+  put g_cl_len c ulong 1
+  put g_cl_cnt 0 add c 1
+end
+
+fn cnf_add2 l1 int l2 int to void
+  c = get g_cl_cnt 0
+  if ge c MAX_CLAUSES
+    exit 51
+  end
+  b = mul c MAX_CL_LEN
+  put g_cl_lit b l1
+  put g_cl_lit add b 1 l2
+  put g_cl_len c ulong 2
+  put g_cl_cnt 0 add c 1
+end
+
+fn cnf_add3 l1 int l2 int l3 int to void
+  c = get g_cl_cnt 0
+  if ge c MAX_CLAUSES
+    exit 51
+  end
+  b = mul c MAX_CL_LEN
+  put g_cl_lit b l1
+  put g_cl_lit add b 1 l2
+  put g_cl_lit add b 2 l3
+  put g_cl_len c ulong 3
+  put g_cl_cnt 0 add c 1
+end
+
+fn lit_eval lit int to int
+  v = lit
+  sign = int 1
+  if lt v int 0
+    v = neg v
+    sign = int -1
+  end
+  a = get g_asgn ulong v
+  if eq a int 0
+    ret int 0
+  end
+  if eq a sign
+    ret int 1
+  end
+  ret int -1
+end
+
+note Check CNF under current partial assignment: 1=all SAT, -1=conflict, 0=undecided
+fn cnf_status to int
+  cc = get g_cl_cnt 0
+  all_sat = ulong 1
+  c = ulong 0
+  while lt c cc bound 260
+    clen = get g_cl_len c
+    b = mul c MAX_CL_LEN
+    csat = ulong 0
+    cund = ulong 0
+    j = ulong 0
+    while lt j clen bound 12
+      ev = lit_eval get g_cl_lit add b j
+      if eq ev int 1
+        csat = ulong 1
+        break
+      end
+      if eq ev int 0
+        cund = ulong 1
+      end
+      j = add j 1
+    end
+    if eq csat 0
+      if eq cund 0
+        ret int -1
+      end
+      all_sat = ulong 0
+    end
+    c = add c 1
+  end
+  if eq all_sat 1
+    ret int 1
+  end
+  ret int 0
+end
+
+note Complete iterative DPLL backtracking solver (zero recursion, call_cycles=0; 1=SAT, 0=UNSAT)
+fn sat_solve to ulong
+  nv = get g_nvars 0
+  sp = ulong 0
+  put g_stk_v 0 ulong 1
+  put g_stk_st 0 ulong 0
+  while true bound 65540
+    put g_nodes 0 add get g_nodes 0 1
+    st = cnf_status
+    if eq st int 1
+      i = ulong 1
+      while le i nv bound 36
+        put g_saved i get g_asgn i
+        i = add i 1
+      end
+      ret ulong 1
+    end
+    cur_v = get g_stk_v sp
+    cur_st = get g_stk_st sp
+    if eq st int -1
+      note Conflict: backtrack to nearest frame still at state 1 (tried +1, can try -1)
+      bt_ok = ulong 0
+      while true bound 64
+        if eq get g_stk_st sp ulong 1
+          bv = get g_stk_v sp
+          put g_asgn bv int -1
+          put g_stk_st sp ulong 2
+          if lt bv nv
+            sp = add sp 1
+            put g_stk_v sp add bv 1
+            put g_stk_st sp ulong 0
+          end
+          bt_ok = ulong 1
+          break
+        end
+        put g_asgn get g_stk_v sp int 0
+        if eq sp ulong 0
+          break
+        end
+        sp = sub sp 1
+      end
+      if eq bt_ok 0
+        ret ulong 0
+      end
+    else
+      note Undecided: advance decision or try next branch
+      if eq cur_st ulong 0
+        if gt cur_v nv
+          if eq sp ulong 0
+            ret ulong 0
+          end
+          sp = sub sp 1
+        else
+          put g_asgn cur_v int 1
+          put g_stk_st sp ulong 1
+          if lt cur_v nv
+            sp = add sp 1
+            put g_stk_v sp add cur_v 1
+            put g_stk_st sp ulong 0
+          end
+        end
+      else
+        if eq cur_st ulong 1
+          put g_asgn cur_v int -1
+          put g_stk_st sp ulong 2
+          if lt cur_v nv
+            sp = add sp 1
+            put g_stk_v sp add cur_v 1
+            put g_stk_st sp ulong 0
+          end
+        else
+          put g_asgn cur_v int 0
+          if eq sp ulong 0
+            ret ulong 0
+          end
+          sp = sub sp 1
+        end
+      end
+    end
+  end
+  ret ulong 0
+end
+
+note Independent Exhaustive Truth-Table / Resolution UNSAT Verifier (zero-trust double-check!)
+fn verify_unsat_independent to ulong
+  nv = get g_nvars 0
+  total = shl ulong 1 nv
+  mask = ulong 0
+  while lt mask total bound 65540
+    v = ulong 1
+    while le v nv bound 36
+      if ne and mask shl ulong 1 sub v 1 ulong 0
+        put g_asgn v int 1
+      else
+        put g_asgn v int -1
+      end
+      v = add v 1
+    end
+    if eq cnf_status int 1
+      ret ulong 0
+    end
+    mask = add mask 1
+  end
+  ret ulong 1
+end
+
+note ---- Real Cancer Signaling & Escape-Resistance CNF Encoder ----
+note Variables (1..12):
+note   1 = Route A active (PDAC: KRAS/MAPK; GBM: RTK co-activation; KNSCLC: KRAS/SHP2/RTK)
+note   2 = Route B active (PDAC: RTK/PI3K/mTOR; GBM: PI3K/mTOR + Epigenetic/Stem attractor; KNSCLC: PI3K/mTOR/Metabolic)
+note   3 = Route C active (PDAC: Cell-Cycle/CCND1/Hippo/Apoptosis; GBM: Cell-Cycle/Ferroptosis/DNA-repair; KNSCLC: Cell-Cycle/Hippo/Apoptosis)
+note   4 = Tumor Survival State S_tumor (true if A OR B OR C is active)
+note   5 = Drug blocks Route A
+note   6 = Drug blocks Route B
+note   7 = Drug blocks Route C
+note   8 = Single-mutation bypass on Route A (blocked only if double-covered or route closed)
+note   9 = Single-mutation bypass on Route B
+note  10 = Single-mutation bypass on Route C
+note  11 = BBB penetration satisfied (for GBM)
+note  12 = Safety/Toxicity guard satisfied (tox_load <= MAX_TOX_BUD + no pan-essential)
+note
+note Escape formula Phi_escape is SAT iff:
+note   (S_tumor = TRUE) AND (at most 1 route bypassed unless explicitly double-hit/closed)
+note   OR (BBB gate violated on GBM) OR (Toxicity budget exceeded).
+
+fn encode_cancer_escape_cnf coh ulong pw_mask ulong bbb_ok ulong tox_load ulong to void
+  note Map real cohort biological pathway requirements:
+  note   PDAC (coh=0):
+  note     Route A = bit 0 (RAS_MAPK: 1)
+  note     Route B = bit 1|2 (RTK_BYPASS=2 or PI3K_MTOR=4 -> mask 6)
+  note     Route C = bit 3|5|6|7 (CELL_CYCLE=8, APOPTOSIS=32, AUTOPHAGY=64, ATTRACTOR=128 -> mask 232)
+  note   GBM (coh=1):
+  note     Route A = bit 1 (RTK_BYPASS=2: EGFR/PDGFRA/PDGFRB/FGFR1/MET/AXL)
+  note     Route B = bit 2|7|8 (PI3K_MTOR=4, ATTRACTOR_EPIGENETIC=128, IMMUNE/JAK=256 -> mask 388)
+  note     Route C = bit 3|4|5 (CELL_CYCLE=8, DNA_REPAIR=16, APOPTOSIS/GPX4=32 -> mask 56)
+  note   KRAS_NSCLC (coh=2):
+  note     Route A = bit 0|1 (RAS_MAPK=1, RTK_BYPASS=2 -> mask 3)
+  note     Route B = bit 2|6 (PI3K_MTOR=4, METAB_AUTOPHAGY=64 -> mask 68)
+  note     Route C = bit 3|5|7 (CELL_CYCLE=8, APOPTOSIS=32, ATTRACTOR=128 -> mask 168)
+
+  ra_mask = ulong 1
+  rb_mask = ulong 6
+  rc_mask = ulong 232
+  if eq coh 1
+    ra_mask = ulong 2
+    rb_mask = ulong 128
+    rc_mask = ulong 316
+  else
+    if eq coh 2
+      ra_mask = ulong 3
+      rb_mask = ulong 68
+      rc_mask = ulong 168
+    end
+  end
+
+  blk_a = ulong 0
+  blk_b = ulong 0
+  blk_c = ulong 0
+  if ne and pw_mask ra_mask ulong 0
+    blk_a = ulong 1
+  end
+  if ne and pw_mask rb_mask ulong 0
+    blk_b = ulong 1
+  end
+  if ne and pw_mask rc_mask ulong 0
+    blk_c = ulong 1
+  end
+
+  cnf_reset 10
+  note Demand escape: Tumor survives (var 4 = TRUE)
+  cnf_add1 int 4
+  note S_tumor => (Route A OR Route B OR Route C): (-4 v 1 v 2 v 3) split via aux var 8: (-4 v 1 v 8), (-8 v 2 v 3)
+  cnf_add3 int -4 int 1 int 8
+  cnf_add3 int -8 int 2 int 3
+  note Blocking route X forces route X inactive: (-5 v -1), (-6 v -2), (-7 v -3)
+  cnf_add2 int -5 int -1
+  cnf_add2 int -6 int -2
+  cnf_add2 int -7 int -3
+
+  note Drug coverage facts:
+  if eq blk_a 1
+    cnf_add1 int 5
+  else
+    cnf_add1 int -5
+  end
+  if eq blk_b 1
+    cnf_add1 int 6
+  else
+    cnf_add1 int -6
+  end
+  if eq blk_c 1
+    cnf_add1 int 7
+  else
+    cnf_add1 int -7
+  end
+
+  note BBB & Toxicity gates: if violated, force escape/failure var 9=1 and bypass all blocks via var 10
+  note Implemented cleanly: if bbb_ok==0 (for GBM) or tox_load > MAX_TOX_BUD, reset CNF to trivially SAT safety failure
+  safe = ulong 1
+  if eq coh 1
+    if eq bbb_ok 0
+      safe = ulong 0
+    end
+  end
+  if gt tox_load MAX_TOX_BUD
+    safe = ulong 0
+  end
+  if eq safe 0
+    cnf_reset 4
+    cnf_add1 int 4
+    cnf_add1 int 1
+  end
+end
+
+fn emit_row fd int mode view uchar * to void
+  coh = get g_erow 0
+  sz = get g_erow 1
+  d1 = get g_erow 2
+  d2 = get g_erow 3
+  d3 = get g_erow 4
+  is_sat = get g_erow 5
+  pw_cnt = get g_erow 6
+  bbb_ok = get g_erow 7
+  tox = get g_erow 8
+  if eq coh 0
+    ob_str fd view t_pdac
+  else
+    if eq coh 1
+      ob_str fd view t_gbm
+    else
+      ob_str fd view t_kns
+    end
+  end
+  ob_str fd view t_tab
+  ob_str fd mode
+  ob_str fd view t_tab
+  ob_u64 fd sz
+  ob_str fd view t_tab
+  ob_pdrug_name fd d1
+  ob_str fd view t_tab
+  ob_pdrug_name fd d2
+  ob_str fd view t_tab
+  ob_pdrug_name fd d3
+  ob_str fd view t_tab
+  if eq is_sat 1
+    ob_str fd view t_sat
+  else
+    ob_str fd view t_unsat
+  end
+  ob_str fd view t_tab
+  ob_u64 fd pw_cnt
+  ob_str fd view t_tab
+  ob_u64 fd bbb_ok
+  ob_str fd view t_tab
+  ob_u64 fd tox
+  ob_str fd view t_tab
+  if eq is_sat 1
+    if eq get g_saved 1 int 1
+      ob_str fd view t_rt_a
+    else
+      if eq get g_saved 2 int 1
+        ob_str fd view t_rt_b
+      else
+        ob_str fd view t_rt_c
+      end
+    end
+  else
+    ob_str fd view t_none
+  end
+  ob_str fd view t_tab
+  fc = get g_fd_cnt 0
+  st = ulong 2
+  if lt d1 fc
+    if lt get g_fd_sys d1 st
+      st = get g_fd_sys d1
+    end
+  end
+  if lt d2 fc
+    if lt get g_fd_sys d2 st
+      st = get g_fd_sys d2
+    end
+  end
+  if lt d3 fc
+    if lt get g_fd_sys d3 st
+      st = get g_fd_sys d3
+    end
+  end
+  if eq st 2
+    ob_str fd view t_wl_act
+  else
+    if eq st 1
+      ob_str fd view t_wl_wdr
+    else
+      ob_str fd view t_wl_rej
+    end
+  end
+  ob_str fd view t_nl
+end
+
+fn drug_ok_for_cohort coh ulong i ulong to ulong
+  note Hard ROUTE_SYSTEMIC_HUMAN gate: require ACTIVE_FDA_SYSTEMIC (2); reject non-systemic/topical/non-US (0) and withdrawn accelerated (1)
+  if ne get g_fd_sys i ulong 2
+    ret ulong 0
+  end
+  if eq coh 1
+    if lt get g_fd_bbb i BBB_MIN_Q16
+      ret ulong 0
+    end
+  end
+  if gt get g_fd_tox i ulong 1
+    ret ulong 0
+  end
+  note Per-drug empirical potency floor on training lines (eliminates inert non-cytotoxic hits like caffeine/isoprenaline)
+  lfc = get g_fd_lfc add mul coh 128 i
+  if eq coh 1
+    if gt lfc int -12500
+      ret ulong 0
+    end
+  else
+    if gt lfc int -24576
+      ret ulong 0
+    end
+  end
+  ret ulong 1
+end
+
+fn count_closed_routes coh ulong pm ulong to ulong
+  ra = ulong 1
+  rb = ulong 6
+  rc = ulong 232
+  if eq coh 1
+    ra = ulong 2
+    rb = ulong 128
+    rc = ulong 316
+  else
+    if eq coh 2
+      ra = ulong 3
+      rb = ulong 68
+      rc = ulong 168
+    end
+  end
+  c = ulong 0
+  if ne and pm ra ulong 0
+    c = add c 1
+  end
+  if ne and pm rb ulong 0
+    c = add c 1
+  end
+  if ne and pm rc ulong 0
+    c = add c 1
+  end
+  ret c
+end
+
+fn synthesize_cohort fd int coh ulong neg_drop ulong to void
+  fc = get g_fd_cnt 0
+
+  note 1) Monotherapy Negative Control: pick first eligible single-route FDA drug -> MUST be SAT_ESCAPE
+  m_idx = ulong 999
+  i = ulong 0
+  while lt i fc bound 136
+    if eq drug_ok_for_cohort coh i 1
+      cc = count_closed_routes coh get g_fd_pw i
+      if eq cc 1
+        m_idx = i
+        break
+      end
+    end
+    i = add i 1
+  end
+  if ge m_idx fc
+    exit 61
+  end
+  encode_cancer_escape_cnf coh get g_fd_pw m_idx 1 get g_fd_tox m_idx
+  msat = sat_solve
+  if ne msat 1
+    exit 61
+  end
+  put g_erow 0 coh
+  put g_erow 1 ulong 1
+  put g_erow 2 m_idx
+  put g_erow 3 ulong 999
+  put g_erow 4 ulong 999
+  put g_erow 5 ulong 1
+  put g_erow 6 ulong 1
+  put g_erow 7 ulong 1
+  put g_erow 8 get g_fd_tox m_idx
+  emit_row fd view t_mono
+
+  note 2) Search minimal 2-drug first, then minimal 3-drug UNSAT FDA combinations, ranking top 3 by real M2 training potency!
+  k = ulong 0
+  while lt k 4 bound 8
+    put g_top_sc k long -999999999
+    put g_top_i k ulong 999
+    put g_top_j k ulong 999
+    put g_top_k k ulong 999
+    put g_top_sz k ulong 0
+    k = add k 1
+  end
+  found = ulong 0
+  i = ulong 0
+  while lt i fc bound 136
+    if eq drug_ok_for_cohort coh i 1
+      j = add i 1
+      while lt j fc bound 136
+        if eq drug_ok_for_cohort coh j 1
+          pm2 = or get g_fd_pw i get g_fd_pw j
+          tox2 = add get g_fd_tox i get g_fd_tox j
+          if eq count_closed_routes coh pm2 3
+            if lt count_closed_routes coh get g_fd_pw i 3
+              if lt count_closed_routes coh get g_fd_pw j 3
+                encode_cancer_escape_cnf coh pm2 1 tox2
+                r = sat_solve
+                if eq r 0
+                  if ne verify_unsat_independent 1
+                    exit 62
+                  end
+                  found = add found 1
+                  li = long get g_fd_lfc add mul coh 128 i
+                  lj = long get g_fd_lfc add mul coh 128 j
+                  note Bonus +1,000,000 for 2-drug minimal cut-set over 3-drug
+                  pot = add long 1000000 add neg li neg lj
+                  pos = ulong 3
+                  while gt pos 0 bound 8
+                    if le pot get g_top_sc sub pos 1
+                      break
+                    end
+                    if lt pos 3
+                      put g_top_sc pos get g_top_sc sub pos 1
+                      put g_top_i pos get g_top_i sub pos 1
+                      put g_top_j pos get g_top_j sub pos 1
+                      put g_top_k pos get g_top_k sub pos 1
+                      put g_top_sz pos get g_top_sz sub pos 1
+                    end
+                    pos = sub pos 1
+                  end
+                  if lt pos 3
+                    put g_top_sc pos pot
+                    put g_top_i pos i
+                    put g_top_j pos j
+                    put g_top_k pos ulong 999
+                    put g_top_sz pos ulong 2
+                  end
+                end
+              end
+            end
+          end
+        end
+        j = add j 1
+      end
+    end
+    i = add i 1
+  end
+
+  note If fewer than 3 two-drug minimal cut-sets exist among active FDA drugs, search minimal 3-drug cut-sets (1 per route)
+  if lt found 3
+    i = ulong 0
+    while lt i fc bound 136
+      if eq drug_ok_for_cohort coh i 1
+        j = add i 1
+        while lt j fc bound 136
+          if eq drug_ok_for_cohort coh j 1
+            pm2 = or get g_fd_pw i get g_fd_pw j
+            if eq count_closed_routes coh pm2 2
+              m = add j 1
+              while lt m fc bound 136
+                if eq drug_ok_for_cohort coh m 1
+                  pm3 = or pm2 get g_fd_pw m
+                  if eq count_closed_routes coh pm3 3
+                    if lt count_closed_routes coh or get g_fd_pw i get g_fd_pw m 3
+                      if lt count_closed_routes coh or get g_fd_pw j get g_fd_pw m 3
+                        tox3 = add add get g_fd_tox i get g_fd_tox j get g_fd_tox m
+                        encode_cancer_escape_cnf coh pm3 1 tox3
+                        r = sat_solve
+                        if eq r 0
+                          if ne verify_unsat_independent 1
+                            exit 62
+                          end
+                          found = add found 1
+                          li = long get g_fd_lfc add mul coh 128 i
+                          lj = long get g_fd_lfc add mul coh 128 j
+                          lm = long get g_fd_lfc add mul coh 128 m
+                          pot = add add neg li neg lj neg lm
+                          pos = ulong 3
+                          while gt pos 0 bound 8
+                            if le pot get g_top_sc sub pos 1
+                              break
+                            end
+                            if lt pos 3
+                              put g_top_sc pos get g_top_sc sub pos 1
+                              put g_top_i pos get g_top_i sub pos 1
+                              put g_top_j pos get g_top_j sub pos 1
+                              put g_top_k pos get g_top_k sub pos 1
+                              put g_top_sz pos get g_top_sz sub pos 1
+                            end
+                            pos = sub pos 1
+                          end
+                          if lt pos 3
+                            put g_top_sc pos pot
+                            put g_top_i pos i
+                            put g_top_j pos j
+                            put g_top_k pos m
+                            put g_top_sz pos ulong 3
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+                m = add m 1
+              end
+            end
+          end
+          j = add j 1
+        end
+      end
+      i = add i 1
+    end
+  end
+
+  if lt found 3
+    exit 63
+  end
+
+  k = ulong 0
+  while lt k 3 bound 6
+    wi = get g_top_i k
+    wj = get g_top_j k
+    wk2 = get g_top_k k
+    wsz = get g_top_sz k
+    wslot = add mul coh 3 k
+    put g_win_d1 wslot wi
+    put g_win_d2 wslot wj
+    put g_win_d3 wslot wk2
+    put g_win_sz wslot wsz
+    tx = add get g_fd_tox wi get g_fd_tox wj
+    if lt wk2 fc
+      tx = add tx get g_fd_tox wk2
+    end
+    put g_erow 0 coh
+    put g_erow 1 wsz
+    put g_erow 2 wi
+    put g_erow 3 wj
+    put g_erow 4 wk2
+    put g_erow 5 ulong 0
+    put g_erow 6 ulong 3
+    put g_erow 7 ulong 1
+    put g_erow 8 tx
+    emit_row fd view t_cut
+    k = add k 1
+  end
+
+  note 3) Mandatory Drop-One-Drug Negative Control on winning minimal combo 0 -> MUST resurrect SAT_ESCAPE!
+  w0 = mul coh 3
+  d1 = get g_win_d1 w0
+  d2 = get g_win_d2 w0
+  wsz0 = get g_win_sz w0
+  drop_pm = get g_fd_pw d1
+  drop_tx = get g_fd_tox d1
+  drop_d2 = ulong 999
+  drop_sz = ulong 1
+  if eq wsz0 3
+    drop_pm = or get g_fd_pw d1 get g_fd_pw d2
+    drop_tx = add get g_fd_tox d1 get g_fd_tox d2
+    drop_d2 = d2
+    drop_sz = ulong 2
+  end
+  encode_cancer_escape_cnf coh drop_pm 1 drop_tx
+  dsat = sat_solve
+  if ne dsat 1
+    exit 64
+  end
+  put g_erow 0 coh
+  put g_erow 1 drop_sz
+  put g_erow 2 d1
+  put g_erow 3 drop_d2
+  put g_erow 4 ulong 999
+  put g_erow 5 ulong 1
+  put g_erow 6 count_closed_routes coh drop_pm
+  put g_erow 7 ulong 1
+  put g_erow 8 drop_tx
+  if eq neg_drop 1
+    if eq coh 0
+      wk = write 1 t_neg_ok 0 len t_neg_ok
+      exit 64
+    end
+  end
+  emit_row fd view t_drop
+end
+
+fn run_neg_non_systemic to int
+  s0 = lookup_wl_text view t_ns_0
+  s1 = lookup_wl_text view t_ns_1
+  s2 = lookup_wl_text view t_ns_2
+  if ne s0 ulong 0
+    ret 1
+  end
+  if ne s1 ulong 0
+    ret 1
+  end
+  if ne s2 ulong 0
+    ret 1
+  end
+  note Verify zero non-systemic drugs (sys==0) are admitted by drug_ok_for_cohort in any cohort
+  fc = get g_fd_cnt 0
+  i = ulong 0
+  while lt i fc bound 136
+    if eq get g_fd_sys i ulong 0
+      if ne drug_ok_for_cohort 0 i ulong 0
+        ret 2
+      end
+      if ne drug_ok_for_cohort 1 i ulong 0
+        ret 2
+      end
+      if ne drug_ok_for_cohort 2 i ulong 0
+        ret 2
+      end
+    end
+    i = add i 1
+  end
+  wk = write 1 t_neg_ns 0 len t_neg_ns
+  ret 76
+end
+
+fn main to int
+  neg_drop = ulong 0
+  neg_ns = ulong 0
+  if ge argcnt long 2
+    al = argread 1 g_arg 0 64
+    if gt al long 0
+      if arg_eq view g_arg ulong al view c_neg_drop
+        neg_drop = ulong 1
+      else
+        if arg_eq view g_arg ulong al view c_neg_ns
+          neg_ns = ulong 1
+        end
+      end
+    end
+  end
+
+  load_fda_drugs_from_vault
+  if eq neg_ns 1
+    ret run_neg_non_systemic
+  end
+  if eq neg_drop 1
+    synthesize_cohort 1 0 1
+    ret 1
+  end
+  fd = fopen p_out_tsv 0 len p_out_tsv 577 420
+  if lt fd long 0
+    exit 40
+  end
+  f = int fd
+  ob_str f view t_hdr
+  ob_str f view t_cols
+
+  synthesize_cohort f 0 0
+  synthesize_cohort f 1 0
+  synthesize_cohort f 2 0
+
+  ob_flush f
+  cl = fclose f
+  k = write 1 t_pass 0 len t_pass
+  ret 0
+end

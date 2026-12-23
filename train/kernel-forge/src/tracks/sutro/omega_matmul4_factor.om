@@ -1,0 +1,1516 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Pure Seeded OM-2 Factorized 4x4 Matmul Superoptimizer (Zero-Handcuff Contraction Search)
+note Searches directly over (64-product permutation, 16 reduction-tree+delay plans, 32 input copy plans)
+note Compiles cleanly on BOTH Apple Silicon macOS (target a64macos) and DGX Spark Linux AArch64 (20 cores)
+
+global g_ibuf uchar 256
+global g_obuf uchar 16384
+global g_olen ulong 1
+global g_rng ulong 1
+
+note Factorized state
+global g_perm int 64
+global g_amode int 16
+global g_adel int 16
+global g_cplan int 32
+
+note Saved state for SA rollback
+global g_sperm int 64
+global g_samode int 16
+global g_sadel int 16
+global g_scplan int 32
+
+note Best state
+global g_best int 1
+global g_bperm int 64
+global g_bamode int 16
+global g_badel int 16
+global g_bcplan int 32
+
+note Materialized SSA schedule
+global g_nops int 1
+global g_nval int 1
+global g_op_kind int 224
+global g_op_s1 int 224
+global g_op_s2 int 224
+global g_op_val int 224
+global g_out_val int 16
+
+note Materialization scratch tables
+global g_in_use int 128
+global g_in_cnt int 32
+global g_in_rep int 128
+global g_c_pos int 64
+global g_c_cnt int 16
+global g_p_val int 64
+global g_a_val int 48
+global g_c_a0t int 16
+global g_c_a1t int 16
+global g_c_a2t int 16
+
+note Lifetimes & tiers
+global g_v_def int 256
+global g_v_last int 256
+global g_v_wt int 256
+global g_v_tier int 256
+global g_v_addr int 256
+
+note MCMF network buffers
+global g_head int 224
+global g_to int 1400
+global g_nxt int 1400
+global g_cap int 1400
+global g_ecst int 1400
+global g_eval int 1400
+global g_ecnt int 1
+global g_dist int 224
+global g_pe int 224
+global g_pv int 224
+global g_inq int 224
+global g_q int 4096
+global g_cand int 256
+global g_scap int 224
+global g_live int 224
+global g_tcap int 10
+global g_tbase int 10
+global g_ord int 256
+global g_slot_end int 32
+
+fn xrng to ulong
+  x = get g_rng 0
+  x = xor x shl x ulong 13
+  x = xor x shr x ulong 7
+  x = xor x shl x ulong 17
+  put g_rng 0 x
+  ret x
+end
+
+fn rand_n n int to int
+  if le n int 1
+    ret int 0
+  end
+  ret int rem xrng ulong n
+end
+
+fn emit_ch ch uchar to void
+  pos = get g_olen 0
+  if lt pos ulong 16380
+    put g_obuf pos ch
+    put g_olen 0 add pos ulong 1
+  end
+end
+
+fn emit_txt s view uchar * to void
+  n = len s
+  i = ulong 0
+  while lt i n bound 1024
+    emit_ch get s i
+    i = add i ulong 1
+  end
+end
+
+fn emit_i32 v int to void
+  buf = new uchar 24 uchar 0
+  if lt v int 0
+    emit_ch uchar 45
+    v = sub int 0 v
+  end
+  if eq v int 0
+    emit_ch uchar 48
+    ret
+  end
+  n = ulong 0
+  cur = ulong v
+  while gt cur ulong 0 bound 24
+    d = rem cur ulong 10
+    put buf n uchar add d ulong 48
+    n = add n ulong 1
+    cur = div cur ulong 10
+  end
+  while gt n ulong 0 bound 24
+    n = sub n ulong 1
+    emit_ch get buf n
+  end
+end
+
+fn flush_out to void
+  n = get g_olen 0
+  if gt n ulong 0
+    w = write int 1 g_obuf ulong 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn read_seed to int
+  k = read int 0 g_ibuf ulong 0 ulong 64
+  if le k long 0
+    ret int 1
+  end
+  v = int 0
+  i = int 0
+  n = int k
+  while lt i n bound 64
+    c = get g_ibuf i
+    if and ge c uchar 48 le c uchar 57
+      v = add mul v int 10 int sub c uchar 48
+    else
+      if gt v int 0
+        break
+      end
+    end
+    i = add i int 1
+  end
+  if eq v int 0
+    ret int 1
+  end
+  ret v
+end
+
+fn init_tiers to void
+  k = int 1
+  while le k int 8 bound 8
+    put g_tcap k sub mul int 2 k int 1
+    km1 = sub k int 1
+    put g_tbase k add mul km1 km1 int 1
+    k = add k int 1
+  end
+end
+
+fn emit_op kind int s1 int s2 int to int
+  nops = add get g_nops 0 int 1
+  vid = get g_nval 0
+  put g_nops 0 nops
+  put g_nval 0 add vid int 1
+  put g_op_kind nops kind
+  put g_op_s1 nops s1
+  put g_op_s2 nops s2
+  put g_op_val nops vid
+  ret vid
+end
+
+fn rec_in x int t int to void
+  c = get g_in_cnt x
+  put g_in_use add mul x int 4 c t
+  put g_in_cnt x add c int 1
+end
+
+fn scan_uses to void
+  i = int 0
+  while lt i int 32 bound 32
+    put g_in_cnt i int 0
+    i = add i int 1
+  end
+  c = int 0
+  while lt c int 16 bound 16
+    put g_c_cnt c int 0
+    c = add c int 1
+  end
+
+  t = int 0
+  while lt t int 64 bound 64
+    pid = get g_perm t
+    cid = div pid int 4
+    kk = rem pid int 4
+    rec_in add mul div cid int 4 int 4 kk t
+    rec_in add int 16 add mul kk int 4 rem cid int 4 t
+    cc = get g_c_cnt cid
+    put g_c_pos add mul cid int 4 cc t
+    put g_c_cnt cid add cc int 1
+    t = add t int 1
+  end
+end
+
+fn plan_add_times to void
+  c = int 0
+  while lt c int 16 bound 16
+    base = mul c int 4
+    r1 = get g_c_pos add base int 1
+    r2 = get g_c_pos add base int 2
+    r3 = get g_c_pos add base int 3
+    m = get g_amode c
+    dl = get g_adel c
+
+    t0 = r1
+    t1 = r2
+    t2 = r3
+    if eq m int 1
+      t0 = r2
+      t1 = r2
+    end
+    if or eq m int 2 or eq m int 4 eq m int 6
+      t0 = r3
+      t1 = r3
+    end
+    if eq m int 3
+      t0 = r1
+      t1 = r3
+    end
+    if eq m int 5
+      t0 = r2
+      t1 = r3
+    end
+    if eq m int 7
+      t0 = r2
+      t1 = r2
+    end
+
+    t0 = add t0 dl
+    if gt t0 r3
+      t0 = r3
+    end
+    if gt t0 int 63
+      t0 = int 63
+    end
+    t1 = add t1 dl
+    if gt t1 r3
+      t1 = r3
+    end
+    if gt t1 int 63
+      t1 = int 63
+    end
+    if lt t1 t0
+      t1 = t0
+    end
+    t2 = add r3 dl
+    if gt t2 int 63
+      t2 = int 63
+    end
+    if lt t2 t1
+      t2 = t1
+    end
+
+    put g_c_a0t c t0
+    put g_c_a1t c t1
+    put g_c_a2t c t2
+    c = add c int 1
+  end
+end
+
+fn emit_copies_before t int to void
+  x = int 0
+  while lt x int 32 bound 32
+    pl = get g_cplan x
+    if gt pl int 0
+      base = mul x int 4
+      u0 = get g_in_use base
+      u1 = get g_in_use add base int 1
+      u2 = get g_in_use add base int 2
+      if eq pl int 1
+        if eq t u0
+          cv = emit_op int 3 x int 0
+          put g_in_rep base cv
+          put g_in_rep add base int 1 cv
+          put g_in_rep add base int 2 cv
+          put g_in_rep add base int 3 cv
+        end
+      end
+      if eq pl int 2
+        if eq t u1
+          cv = emit_op int 3 x int 0
+          put g_in_rep add base int 1 cv
+          put g_in_rep add base int 2 cv
+          put g_in_rep add base int 3 cv
+        end
+      end
+      if eq pl int 3
+        if eq t u2
+          cv = emit_op int 3 x int 0
+          put g_in_rep add base int 2 cv
+          put g_in_rep add base int 3 cv
+        end
+      end
+      if eq pl int 4
+        if eq t u0
+          c1 = emit_op int 3 x int 0
+          c2 = emit_op int 3 c1 int 0
+          put g_in_rep base c1
+          put g_in_rep add base int 1 c2
+          put g_in_rep add base int 2 c2
+          put g_in_rep add base int 3 c2
+        end
+      end
+      if eq pl int 5
+        if eq t u0
+          c1 = emit_op int 3 x int 0
+          put g_in_rep base c1
+          put g_in_rep add base int 1 c1
+        end
+        if eq t u2
+          c2 = emit_op int 3 x int 0
+          put g_in_rep add base int 2 c2
+          put g_in_rep add base int 3 c2
+        end
+      end
+    end
+    x = add x int 1
+  end
+end
+
+fn emit_add_step c int st int to void
+  base = mul c int 4
+  p0 = get g_p_val get g_c_pos base
+  p1 = get g_p_val get g_c_pos add base int 1
+  p2 = get g_p_val get g_c_pos add base int 2
+  p3 = get g_p_val get g_c_pos add base int 3
+  ab = mul c int 3
+  m = get g_amode c
+
+  sa = int 0
+  sb = int 0
+  if eq st int 0
+    if or eq m int 0 or eq m int 1 eq m int 3
+      sa = p0
+      sb = p1
+    end
+    if eq m int 2
+      sa = p2
+      sb = p3
+    end
+    if eq m int 4
+      sa = p1
+      sb = p3
+    end
+    if eq m int 5
+      sa = p0
+      sb = p2
+    end
+    if eq m int 6
+      sa = p0
+      sb = p3
+    end
+    if eq m int 7
+      sa = p1
+      sb = p2
+    end
+    put g_a_val ab emit_op int 2 sa sb
+    ret
+  end
+
+  a0 = get g_a_val ab
+  if eq st int 1
+    if or eq m int 0 eq m int 1
+      sa = a0
+      sb = p2
+    end
+    if eq m int 2
+      sa = a0
+      sb = p1
+    end
+    if eq m int 3
+      sa = p2
+      sb = p3
+    end
+    if eq m int 4
+      sa = a0
+      sb = p0
+    end
+    if eq m int 5
+      sa = a0
+      sb = p1
+    end
+    if eq m int 6
+      sa = a0
+      sb = p1
+    end
+    if eq m int 7
+      sa = a0
+      sb = p0
+    end
+    put g_a_val add ab int 1 emit_op int 2 sa sb
+    ret
+  end
+
+  a1 = get g_a_val add ab int 1
+  if eq m int 0
+    sa = a1
+    sb = p3
+  end
+  if eq m int 1
+    sa = a1
+    sb = p3
+  end
+  if eq m int 5
+    sa = a1
+    sb = p3
+  end
+  if eq m int 7
+    sa = a1
+    sb = p3
+  end
+  if eq m int 2
+    sa = a1
+    sb = p0
+  end
+  if eq m int 3
+    sa = a0
+    sb = a1
+  end
+  if eq m int 4
+    sa = a1
+    sb = p2
+  end
+  if eq m int 6
+    sa = a1
+    sb = p2
+  end
+  v2 = emit_op int 2 sa sb
+  put g_a_val add ab int 2 v2
+  put g_out_val c v2
+end
+
+fn emit_adds_after t int to void
+  c = int 0
+  while lt c int 16 bound 16
+    if eq get g_c_a0t c t
+      emit_add_step c int 0
+    end
+    if eq get g_c_a1t c t
+      emit_add_step c int 1
+    end
+    if eq get g_c_a2t c t
+      emit_add_step c int 2
+    end
+    c = add c int 1
+  end
+end
+
+fn get_rep x int t int to int
+  base = mul x int 4
+  k = int 0
+  while lt k int 4 bound 4
+    if eq get g_in_use add base k t
+      ret get g_in_rep add base k
+    end
+    k = add k int 1
+  end
+  ret x
+end
+
+fn materialize_ssa to void
+  scan_uses
+  plan_add_times
+  put g_nops 0 int 0
+  put g_nval 0 int 32
+
+  x = int 0
+  while lt x int 32 bound 32
+    base = mul x int 4
+    k = int 0
+    while lt k int 4 bound 4
+      put g_in_rep add base k x
+      k = add k int 1
+    end
+    x = add x int 1
+  end
+
+  t = int 0
+  while lt t int 64 bound 64
+    emit_copies_before t
+    pid = get g_perm t
+    cid = div pid int 4
+    kk = rem pid int 4
+    ai = add mul div cid int 4 int 4 kk
+    bi = add int 16 add mul kk int 4 rem cid int 4
+    av = get_rep ai t
+    bv = get_rep bi t
+    put g_p_val t emit_op int 1 av bv
+    emit_adds_after t
+    t = add t int 1
+  end
+end
+
+fn recompute_lifetimes to void
+  nops = get g_nops 0
+  nval = get g_nval 0
+  tend = add nops int 1
+  v = int 0
+  while lt v nval bound 256
+    put g_v_def v int 0
+    put g_v_last v int 0
+    put g_v_wt v int 0
+    v = add v int 1
+  end
+  p = int 1
+  while le p nops bound 224
+    vid = get g_op_val p
+    put g_v_def vid p
+    put g_v_last vid p
+    s1 = get g_op_s1 p
+    put g_v_wt s1 add get g_v_wt s1 int 1
+    if gt p get g_v_last s1
+      put g_v_last s1 p
+    end
+    if ne get g_op_kind p int 3
+      s2 = get g_op_s2 p
+      put g_v_wt s2 add get g_v_wt s2 int 1
+      if gt p get g_v_last s2
+        put g_v_last s2 p
+      end
+    end
+    p = add p int 1
+  end
+  oi = int 0
+  while lt oi int 16 bound 16
+    ov = get g_out_val oi
+    put g_v_wt ov add get g_v_wt ov int 1
+    put g_v_last ov tend
+    oi = add oi int 1
+  end
+end
+
+fn add_edge u int v int cap int cst int vid int to void
+  e = get g_ecnt 0
+  put g_to e v
+  put g_cap e cap
+  put g_ecst e cst
+  put g_eval e vid
+  put g_nxt e get g_head u
+  put g_head u e
+  e2 = add e int 1
+  put g_to e2 u
+  put g_cap e2 int 0
+  put g_ecst e2 sub int 0 cst
+  put g_eval e2 int -1
+  put g_nxt e2 get g_head v
+  put g_head v e2
+  put g_ecnt 0 add e int 2
+end
+
+fn build_flow_graph tend int to void
+  nn = add tend int 1
+  i = int 0
+  while lt i nn bound 224
+    put g_head i int -1
+    i = add i int 1
+  end
+  put g_ecnt 0 int 0
+  t = int 0
+  while lt t tend bound 224
+    sc = get g_scap t
+    if gt sc int 0
+      add_edge t add t int 1 sc int 0 int -1
+    end
+    t = add t int 1
+  end
+  nval = get g_nval 0
+  v = int 0
+  while lt v nval bound 256
+    if eq get g_cand v int 1
+      d = get g_v_def v
+      l = get g_v_last v
+      w = get g_v_wt v
+      if and gt w int 0 lt d l
+        add_edge d l int 1 sub int 0 w v
+      end
+    end
+    v = add v int 1
+  end
+end
+
+fn spfa_step tend int to int
+  nn = add tend int 1
+  inf = int 1000000000
+  u = int 0
+  while lt u nn bound 224
+    put g_dist u inf
+    put g_inq u int 0
+    put g_pe u int -1
+    put g_pv u int -1
+    u = add u int 1
+  end
+  put g_dist 0 int 0
+  put g_q 0 int 0
+  put g_inq 0 int 1
+  qh = int 0
+  qt = int 1
+  while ne qh qt bound 65536
+    u = get g_q qh
+    qh = and add qh int 1 int 4095
+    put g_inq u int 0
+    du = get g_dist u
+    e = get g_head u
+    while ne e int -1 bound 256
+      if gt get g_cap e int 0
+        vv = get g_to e
+        nd = add du get g_ecst e
+        if lt nd get g_dist vv
+          put g_dist vv nd
+          put g_pv vv u
+          put g_pe vv e
+          if eq get g_inq vv int 0
+            put g_inq vv int 1
+            put g_q qt vv
+            qt = and add qt int 1 int 4095
+          end
+        end
+      end
+      e = get g_nxt e
+    end
+  end
+  if eq get g_dist tend inf
+    ret int 0
+  end
+  cur = tend
+  while ne cur int 0 bound 256
+    e = get g_pe cur
+    put g_cap e sub get g_cap e int 1
+    rev = xor e int 1
+    put g_cap rev add get g_cap rev int 1
+    cur = get g_pv cur
+  end
+  ret int 1
+end
+
+fn run_mcmf flow_k int tend int to int
+  build_flow_graph tend
+  sent = int 0
+  while lt sent flow_k bound 16
+    if eq spfa_step tend int 0
+      break
+    end
+    sent = add sent int 1
+  end
+  if ne sent flow_k
+    ret int 0
+  end
+  ec = get g_ecnt 0
+  e = int 0
+  while lt e ec bound 1400
+    vid = get g_eval e
+    if ge vid int 0
+      if eq get g_cap e int 0
+        put g_cand vid int 2
+      end
+    end
+    e = add e int 2
+  end
+  ret int 1
+end
+
+fn inc_live d int l int to void
+  tt = d
+  while lt tt l bound 224
+    put g_live tt add get g_live tt int 1
+    tt = add tt int 1
+  end
+end
+
+fn refine_pair k1 int k2 int tend int to int
+  nval = get g_nval 0
+  c1 = get g_tcap k1
+  csum = add c1 get g_tcap k2
+  t = int 0
+  while lt t tend bound 224
+    put g_live t int 0
+    t = add t int 1
+  end
+  old_g = int 0
+  v = int 0
+  while lt v nval bound 256
+    put g_cand v int 0
+    if gt get g_v_wt v int 0
+      tv = get g_v_tier v
+      if or eq tv k1 eq tv k2
+        put g_cand v int 1
+        if eq tv k1
+          old_g = add old_g get g_v_wt v
+        end
+        inc_live get g_v_def v get g_v_last v
+      end
+    end
+    v = add v int 1
+  end
+  t = int 0
+  while lt t tend bound 224
+    sc = sub csum get g_live t
+    if gt sc c1
+      sc = c1
+    end
+    if lt sc int 0
+      ret int 0
+    end
+    put g_scap t sc
+    t = add t int 1
+  end
+  if eq run_mcmf c1 tend int 0
+    ret int 0
+  end
+  new_g = int 0
+  v = int 0
+  while lt v nval bound 256
+    if eq get g_cand v int 2
+      new_g = add new_g get g_v_wt v
+    end
+    v = add v int 1
+  end
+  if gt new_g old_g
+    v = int 0
+    while lt v nval bound 256
+      c = get g_cand v
+      if eq c int 2
+        put g_v_tier v k1
+      else
+        if eq c int 1
+          put g_v_tier v k2
+        end
+      end
+      v = add v int 1
+    end
+    ret int 1
+  end
+  ret int 0
+end
+
+fn peel_one_tier k int tend int to int
+  nval = get g_nval 0
+  ck = get g_tcap k
+  t = int 0
+  while lt t tend bound 224
+    put g_scap t ck
+    t = add t int 1
+  end
+  rc = int 0
+  v = int 0
+  while lt v nval bound 256
+    put g_cand v int 0
+    if gt get g_v_wt v int 0
+      if eq get g_v_tier v int 0
+        put g_cand v int 1
+        rc = add rc int 1
+      end
+    end
+    v = add v int 1
+  end
+  if eq rc int 0
+    ret int 0
+  end
+  ok = run_mcmf ck tend
+  v = int 0
+  while lt v nval bound 256
+    if eq get g_cand v int 2
+      put g_v_tier v k
+    end
+    v = add v int 1
+  end
+  ret int 1
+end
+
+fn eval_current to int
+  materialize_ssa
+  recompute_lifetimes
+  nops = get g_nops 0
+  nval = get g_nval 0
+  tend = add nops int 1
+
+  v = int 0
+  while lt v nval bound 256
+    put g_v_tier v int 0
+    v = add v int 1
+  end
+
+  k = int 1
+  while le k int 7 bound 7
+    if eq peel_one_tier k tend int 0
+      break
+    end
+    k = add k int 1
+  end
+
+  v = int 0
+  while lt v nval bound 256
+    if and gt get g_v_wt v int 0 eq get g_v_tier v int 0
+      put g_v_tier v int 8
+    end
+    v = add v int 1
+  end
+
+  pass = int 0
+  while lt pass int 5 bound 5
+    imp = int 0
+    k1 = int 1
+    while lt k1 int 7 bound 7
+      k2 = add k1 int 1
+      while le k2 int 7 bound 7
+        if eq refine_pair k1 k2 tend int 1
+          imp = int 1
+        end
+        k2 = add k2 int 1
+      end
+      k1 = add k1 int 1
+    end
+    if eq imp int 0
+      break
+    end
+    pass = add pass int 1
+  end
+
+  tot = int 0
+  v = int 0
+  while lt v nval bound 256
+    w = get g_v_wt v
+    if gt w int 0
+      tot = add tot mul w get g_v_tier v
+    end
+    v = add v int 1
+  end
+  ret tot
+end
+
+fn color_tier k int to int
+  nval = get g_nval 0
+  ck = get g_tcap k
+  base = get g_tbase k
+  cnt = int 0
+  v = int 0
+  while lt v nval bound 256
+    if gt get g_v_wt v int 0
+      if eq get g_v_tier v k
+        put g_ord cnt v
+        cnt = add cnt int 1
+      end
+    end
+    v = add v int 1
+  end
+  i = int 1
+  while lt i cnt bound 256
+    key = get g_ord i
+    kd = get g_v_def key
+    j = sub i int 1
+    while ge j int 0 bound 256
+      ov = get g_ord j
+      if gt get g_v_def ov kd
+        put g_ord add j int 1 ov
+        j = sub j int 1
+      else
+        break
+      end
+    end
+    put g_ord add j int 1 key
+    i = add i int 1
+  end
+  s = int 0
+  while lt s ck bound 32
+    put g_slot_end s int -1
+    s = add s int 1
+  end
+  i = int 0
+  while lt i cnt bound 256
+    vid = get g_ord i
+    vd = get g_v_def vid
+    found = int -1
+    s = int 0
+    while lt s ck bound 32
+      if le get g_slot_end s vd
+        found = s
+        break
+      end
+      s = add s int 1
+    end
+    if lt found int 0
+      ret int 0
+    end
+    put g_slot_end found get g_v_last vid
+    put g_v_addr vid add base found
+    i = add i int 1
+  end
+  ret int 1
+end
+
+fn materialize_addrs to int
+  nval = get g_nval 0
+  v = int 0
+  while lt v nval bound 256
+    put g_v_addr v int 0
+    v = add v int 1
+  end
+  k = int 1
+  while le k int 8 bound 8
+    if eq color_tier k int 0
+      ret int 0
+    end
+    k = add k int 1
+  end
+  ret int 1
+end
+
+text t_mul "mul "
+text t_add "add "
+text t_copy "copy "
+text t_nl "\n"
+text t_bh "=== NEW BEST FACTOR COST="
+text t_be " ===\n"
+text t_ei "=== END IR ===\n"
+
+fn emit_ir cost int to void
+  cc = eval_current
+  if eq materialize_addrs int 0
+    ret
+  end
+  emit_txt t_bh
+  emit_i32 cc
+  emit_txt t_be
+  i = int 0
+  while lt i int 32 bound 32
+    if gt i int 0
+      emit_ch uchar 44
+    end
+    emit_i32 get g_v_addr i
+    i = add i int 1
+  end
+  emit_txt t_nl
+  nops = get g_nops 0
+  p = int 1
+  while le p nops bound 224
+    vid = get g_op_val p
+    if gt get g_v_wt vid int 0
+      kd = get g_op_kind p
+      da = get g_v_addr vid
+      s1a = get g_v_addr get g_op_s1 p
+      if eq kd int 3
+        emit_txt t_copy
+        emit_i32 da
+        emit_ch uchar 44
+        emit_i32 s1a
+      else
+        s2a = get g_v_addr get g_op_s2 p
+        if eq kd int 1
+          emit_txt t_mul
+        else
+          emit_txt t_add
+        end
+        emit_i32 da
+        emit_ch uchar 44
+        emit_i32 s1a
+        emit_ch uchar 44
+        emit_i32 s2a
+      end
+      emit_txt t_nl
+    end
+    p = add p int 1
+  end
+  oi = int 0
+  while lt oi int 16 bound 16
+    if gt oi int 0
+      emit_ch uchar 44
+    end
+    emit_i32 get g_v_addr get g_out_val oi
+    oi = add oi int 1
+  end
+  emit_txt t_nl
+  emit_txt t_ei
+  flush_out
+end
+
+fn save_st to void
+  i = int 0
+  while lt i int 64 bound 64
+    put g_sperm i get g_perm i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_samode i get g_amode i
+    put g_sadel i get g_adel i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 32 bound 32
+    put g_scplan i get g_cplan i
+    i = add i int 1
+  end
+end
+
+fn load_st to void
+  i = int 0
+  while lt i int 64 bound 64
+    put g_perm i get g_sperm i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_amode i get g_samode i
+    put g_adel i get g_sadel i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 32 bound 32
+    put g_cplan i get g_scplan i
+    i = add i int 1
+  end
+end
+
+fn save_best to void
+  i = int 0
+  while lt i int 64 bound 64
+    put g_bperm i get g_perm i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_bamode i get g_amode i
+    put g_badel i get g_adel i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 32 bound 32
+    put g_bcplan i get g_cplan i
+    i = add i int 1
+  end
+end
+
+fn load_best to void
+  i = int 0
+  while lt i int 64 bound 64
+    put g_perm i get g_bperm i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 16 bound 16
+    put g_amode i get g_bamode i
+    put g_adel i get g_badel i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 32 bound 32
+    put g_cplan i get g_bcplan i
+    i = add i int 1
+  end
+end
+
+fn init_best659_perm to void
+  put g_perm 0 int 35
+  put g_perm 1 int 51
+  put g_perm 2 int 19
+  put g_perm 3 int 3
+  put g_perm 4 int 59
+  put g_perm 5 int 11
+  put g_perm 6 int 43
+  put g_perm 7 int 27
+  put g_perm 8 int 23
+  put g_perm 9 int 39
+  put g_perm 10 int 7
+  put g_perm 11 int 55
+  put g_perm 12 int 31
+  put g_perm 13 int 15
+  put g_perm 14 int 63
+  put g_perm 15 int 47
+  put g_perm 16 int 60
+  put g_perm 17 int 28
+  put g_perm 18 int 12
+  put g_perm 19 int 44
+  put g_perm 20 int 45
+  put g_perm 21 int 29
+  put g_perm 22 int 61
+  put g_perm 23 int 13
+  put g_perm 24 int 53
+  put g_perm 25 int 5
+  put g_perm 26 int 21
+  put g_perm 27 int 37
+  put g_perm 28 int 52
+  put g_perm 29 int 9
+  put g_perm 30 int 41
+  put g_perm 31 int 25
+  put g_perm 32 int 57
+  put g_perm 33 int 33
+  put g_perm 34 int 49
+  put g_perm 35 int 1
+  put g_perm 36 int 17
+  put g_perm 37 int 48
+  put g_perm 38 int 16
+  put g_perm 39 int 32
+  put g_perm 40 int 0
+  put g_perm 41 int 4
+  put g_perm 42 int 20
+  put g_perm 43 int 36
+  put g_perm 44 int 24
+  put g_perm 45 int 8
+  put g_perm 46 int 56
+  put g_perm 47 int 40
+  put g_perm 48 int 26
+  put g_perm 49 int 10
+  put g_perm 50 int 58
+  put g_perm 51 int 42
+  put g_perm 52 int 54
+  put g_perm 53 int 38
+  put g_perm 54 int 22
+  put g_perm 55 int 6
+  put g_perm 56 int 18
+  put g_perm 57 int 2
+  put g_perm 58 int 50
+  put g_perm 59 int 34
+  put g_perm 60 int 62
+  put g_perm 61 int 46
+  put g_perm 62 int 14
+  put g_perm 63 int 30
+end
+
+fn init_hybrid_perm seed int to void
+  note Alternate k-interleaved / hybrid A-burst + B-burst starts
+  m = rem seed int 4
+  idx = int 0
+  if eq m int 0
+    note k=3,0 interleaved by col, then k=1,2 interleaved by col
+    j = int 0
+    while lt j int 4 bound 4
+      i = int 0
+      while lt i int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 3
+        idx = add idx int 1
+        i = add i int 1
+      end
+      i = int 0
+      while lt i int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 0
+        idx = add idx int 1
+        i = add i int 1
+      end
+      j = add j int 1
+    end
+    j = int 3
+    while ge j int 0 bound 4
+      i = int 0
+      while lt i int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 1
+        idx = add idx int 1
+        i = add i int 1
+      end
+      i = int 0
+      while lt i int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 2
+        idx = add idx int 1
+        i = add i int 1
+      end
+      j = sub j int 1
+    end
+    ret
+  end
+  if eq m int 1
+    note k=3 B-bursts, then k=0 A-bursts (mixed A/B!), then k=1 B-bursts, then k=2 A-bursts!
+    j = int 0
+    while lt j int 4 bound 4
+      i = int 0
+      while lt i int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 3
+        idx = add idx int 1
+        i = add i int 1
+      end
+      j = add j int 1
+    end
+    i = int 0
+    while lt i int 4 bound 4
+      j = int 0
+      while lt j int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 0
+        idx = add idx int 1
+        j = add j int 1
+      end
+      i = add i int 1
+    end
+    j = int 0
+    while lt j int 4 bound 4
+      i = int 0
+      while lt i int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 1
+        idx = add idx int 1
+        i = add i int 1
+      end
+      j = add j int 1
+    end
+    i = int 0
+    while lt i int 4 bound 4
+      j = int 0
+      while lt j int 4 bound 4
+        put g_perm idx add mul add mul i int 4 j int 4 int 2
+        idx = add idx int 1
+        j = add j int 1
+      end
+      i = add i int 1
+    end
+    ret
+  end
+  note Default: start from best_659 perm with random burst perturbations
+  init_best659_perm
+end
+
+fn greedy_tune_plans cur_c int to int
+  bc = cur_c
+  x = int 0
+  while lt x int 32 bound 32
+    old = get g_cplan x
+    bp = old
+    p = int 0
+    while lt p int 6 bound 6
+      if ne p old
+        put g_cplan x p
+        nc = eval_current
+        if lt nc bc
+          bc = nc
+          bp = p
+        end
+      end
+      p = add p int 1
+    end
+    put g_cplan x bp
+    x = add x int 1
+  end
+  c = int 0
+  while lt c int 16 bound 16
+    om = get g_amode c
+    od = get g_adel c
+    bm = om
+    bd = od
+    m = int 0
+    while lt m int 8 bound 8
+      d = int 0
+      while lt d int 3 bound 3
+        put g_amode c m
+        put g_adel c d
+        nc = eval_current
+        if lt nc bc
+          bc = nc
+          bm = m
+          bd = d
+        end
+        d = add d int 1
+      end
+      m = add m int 1
+    end
+    put g_amode c bm
+    put g_adel c bd
+    c = add c int 1
+  end
+  ret bc
+end
+
+fn slide_perm a int b int to void
+  if eq a b
+    ret
+  end
+  v = get g_perm a
+  if lt a b
+    i = a
+    while lt i b bound 64
+      put g_perm i get g_perm add i int 1
+      i = add i int 1
+    end
+  else
+    i = a
+    while gt i b bound 64
+      put g_perm i get g_perm sub i int 1
+      i = sub i int 1
+    end
+  end
+  put g_perm b v
+end
+
+fn move_block_4 to void
+  a = rand_n int 61
+  b = rand_n int 61
+  if eq a b
+    ret
+  end
+  buf = new int 4 int 0
+  rem_p = new int 64 int 0
+  i = int 0
+  while lt i int 4 bound 4
+    put buf i get g_perm add a i
+    i = add i int 1
+  end
+  w = int 0
+  r = int 0
+  while lt r int 64 bound 64
+    if or lt r a ge r add a int 4
+      put rem_p w get g_perm r
+      w = add w int 1
+    end
+    r = add r int 1
+  end
+  i = int 0
+  while lt i b bound 64
+    put g_perm i get rem_p i
+    i = add i int 1
+  end
+  i = int 0
+  while lt i int 4 bound 4
+    put g_perm add b i get buf i
+    i = add i int 1
+  end
+  i = b
+  while lt i int 60 bound 64
+    put g_perm add i int 4 get rem_p i
+    i = add i int 1
+  end
+end
+
+fn do_random_move to void
+  mv = rand_n int 100
+  if lt mv int 26
+    note Relocate single product anywhere (cross-k interleave!)
+    a = rand_n int 64
+    b = rand_n int 64
+    slide_perm a b
+    ret
+  end
+  if lt mv int 46
+    note Swap two products
+    a = rand_n int 64
+    b = rand_n int 64
+    t = get g_perm a
+    put g_perm a get g_perm b
+    put g_perm b t
+    ret
+  end
+  if lt mv int 60
+    note Move a 4-product burst block
+    move_block_4
+    ret
+  end
+  if lt mv int 78
+    note Mutate input copy plan
+    x = rand_n int 32
+    put g_cplan x rand_n int 6
+    ret
+  end
+  note Mutate output add tree & delay
+  c = rand_n int 16
+  put g_amode c rand_n int 8
+  put g_adel c rand_n int 4
+end
+
+text t_st "Seed="
+text t_in " init="
+text t_tu " tuned="
+text t_rs "Restart="
+text t_cu " cur="
+text t_bs " best="
+
+fn sa_take cur int nc int it int iters int to int
+  if le nc cur
+    ret int 1
+  end
+  diff = sub nc cur
+  phase = div mul it int 10 iters
+  if eq diff int 1
+    prob = sub int 26 mul phase int 2
+    if lt prob int 2
+      prob = int 2
+    end
+    if lt rand_n int 100 prob
+      ret int 1
+    end
+  end
+  if eq diff int 2
+    if lt phase int 6
+      if lt rand_n int 100 sub int 8 phase
+        ret int 1
+      end
+    end
+  end
+  if eq diff int 3
+    if lt phase int 3
+      if lt rand_n int 100 int 3
+        ret int 1
+      end
+    end
+  end
+  ret int 0
+end
+
+fn run_restart rs int to void
+  load_best
+  cur = eval_current
+  iters = int 3000
+  it = int 0
+  while lt it iters bound 3000
+    save_st
+    do_random_move
+    nc = eval_current
+    if eq sa_take cur nc it iters int 1
+      cur = nc
+      if lt nc get g_best 0
+        cur = greedy_tune_plans nc
+        if lt cur get g_best 0
+          put g_best 0 cur
+          save_best
+          if le cur int 664
+            emit_ir cur
+          end
+        end
+      end
+    else
+      load_st
+    end
+    it = add it int 1
+  end
+  emit_txt t_rs
+  emit_i32 rs
+  emit_txt t_cu
+  emit_i32 cur
+  emit_txt t_bs
+  emit_i32 get g_best 0
+  emit_txt t_nl
+  flush_out
+end
+
+fn main to int
+  init_tiers
+  seed = read_seed
+  put g_rng 0 xor ulong 0x9e3779b97f4a7c15 mul ulong seed ulong 0xbf58476d1ce4e5b9
+
+  if le seed int 14
+    init_best659_perm
+  else
+    init_hybrid_perm seed
+  end
+
+  i = int 0
+  while lt i int 16 bound 16
+    put g_cplan i int 0
+    put g_amode i int 0
+    put g_adel i int 0
+    i = add i int 1
+  end
+  i = int 16
+  while lt i int 32 bound 32
+    put g_cplan i int 1
+    i = add i int 1
+  end
+  if and gt seed int 1 le seed int 14
+    k = int 0
+    while lt k int 3 bound 3
+      do_random_move
+      k = add k int 1
+    end
+  end
+
+  c0 = eval_current
+  ct = greedy_tune_plans c0
+  ct = greedy_tune_plans ct
+  put g_best 0 ct
+  save_best
+
+  emit_txt t_st
+  emit_i32 seed
+  emit_txt t_in
+  emit_i32 c0
+  emit_txt t_tu
+  emit_i32 ct
+  emit_txt t_nl
+  flush_out
+
+  if le ct int 660
+    emit_ir ct
+  end
+
+  rs = int 1
+  while le rs int 18 bound 18
+    run_restart rs
+    rs = add rs int 1
+  end
+
+  load_best
+  bf = eval_current
+  emit_ir bf
+  ret int 0
+end

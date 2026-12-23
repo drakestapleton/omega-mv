@@ -1,0 +1,811 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_capsule.om: Pure Seeded-OM-2 Self-Unpacking Universal Capsule (OMCAPS01 v2 + v1 compat).
+note Composed after seed/ng/sha256.om. Compiles cleanly on Spark Linux AArch64, x86linux, and a64macos.
+note Header v2 (88B): "OMCAPS01"(8) ver=2(4) flags=0(4) nsec(4) payload_len(4) semantic_id(32) hdr_toc_sha256(32).
+note Header v1 (64B, read-compat): "OMCAPS01"(8) ver=1(4) flags=0(4) nsec(4) payload_len(4) semantic_id(32) hdr_toc_sha8(8).
+note TOC entry (56B): tag(8) offset(8) length(8) sha256(32).
+note Exits 75 on ANY 1-byte tamper in header, TOC, duplicate tag, or any section payload.
+
+const CP_ERR_IO int 70
+const CP_ERR_CAPS int 75
+const CP_MAX_BUF ulong 8388608
+const CP_HDR_SZ_V1 ulong 64
+const CP_HDR_SZ_V2 ulong 88
+const CP_TOC_SZ ulong 56
+const CP_MAX_SEC ulong 16
+const CP_POS_TAGS ulong 11
+
+global cp_buf uchar 8388608
+global cp_path uchar 4096
+global cp_arg uchar 4096
+global cp_num uchar 32
+global cp_hex uchar 64
+global cp_sem uchar 32
+global cp_tag uchar 8
+global cp_meta ulong 8
+
+text cp_use "usage: resir_capsule <pack|inspect|verify|extract|has> ...\n"
+text cp_cmd_pack "pack"
+text cp_cmd_insp "inspect"
+text cp_cmd_ver "verify"
+text cp_cmd_extr "extract"
+text cp_cmd_has "has"
+text cp_magic "OMCAPS01"
+text cp_all_tags "ORESCHIPMACOA64EX64ERV64XEEUSM21HXP1OMWTMETA"
+
+text cp_e_io "OMCAPS01_ERR code=70 reason=io\n"
+text cp_e_tamper "OMCAPS01_VERIFY FAIL code=75 reason=tamper_or_format\n"
+text cp_ok_pk "OMCAPS01_PACK PASS bytes="
+text cp_ok_in "OMCAPS01_INSPECT PASS bytes="
+text cp_ok_vr "OMCAPS01_VERIFY PASS bytes="
+text cp_ok_ex "OMCAPS01_EXTRACT PASS tag="
+text cp_ok_hs "OMCAPS01_HAS PASS tag="
+text cp_no_hs "OMCAPS01_HAS MISS tag="
+text cp_k_sec " sections="
+text cp_k_pay " payload_bytes="
+text cp_k_ver " version="
+text cp_k_hbits " hdr_sha_bits="
+text cp_k_sem "SEMANTIC_ID="
+text cp_k_hsha "HDR_TOC_SHA256="
+text cp_k_srow "SECTION "
+text cp_k_tag " tag="
+text cp_k_off " offset="
+text cp_k_len " length="
+text cp_k_by " bytes="
+text cp_k_sha " sha256="
+text cp_nl "\n"
+
+fn cp_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 65536
+    k = write fd s p sub n p
+    if le k 0
+      exit 80
+    end
+    p = add p ulong k
+  end
+end
+
+fn cp_wr_u64 fd int v ulong to void
+  if eq v 0
+    put cp_num 0 uchar 48
+    k = write fd cp_num 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put cp_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 32
+    t = get cp_num j
+    r = sub sub i 1 j
+    put cp_num j get cp_num r
+    put cp_num r t
+    j = add j 1
+  end
+  k = write fd cp_num 0 i
+end
+
+fn cp_fail_io to void
+  cp_wr 2 cp_e_io
+  exit CP_ERR_IO
+end
+
+fn cp_fail_caps to void
+  cp_wr 2 cp_e_tamper
+  exit CP_ERR_CAPS
+end
+
+fn cp_arg_eq idx ulong kw view uchar * to bool
+  n = argread idx cp_arg 0 127
+  if ne n long len kw
+    ret false
+  end
+  i = ulong 0
+  while lt i ulong n bound 128
+    if ne get cp_arg i get kw i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn cp_arg_is_dash idx ulong to bool
+  n = argread idx cp_arg 0 4095
+  if ne n 1
+    ret false
+  end
+  ret eq get cp_arg 0 45
+end
+
+fn cp_is_tag_char c uchar to bool
+  if and ge c 65 le c 90
+    ret true
+  end
+  if and ge c 48 le c 57
+    ret true
+  end
+  ret false
+end
+
+fn cp_arg_is_kv idx ulong to bool
+  n = argread idx cp_arg 0 4095
+  if lt n 6
+    ret false
+  end
+  if ne get cp_arg 4 61
+    ret false
+  end
+  for j ulong 4
+    if not cp_is_tag_char get cp_arg j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cp_kv_is_dash idx ulong to bool
+  n = argread idx cp_arg 0 4095
+  if ne n 6
+    ret false
+  end
+  if ne get cp_arg 4 61
+    ret false
+  end
+  ret eq get cp_arg 5 45
+end
+
+fn cp_put32 off ulong v ulong to void
+  for k ulong 4
+    put cp_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn cp_put64 off ulong v ulong to void
+  for k ulong 8
+    put cp_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn cp_get32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get cp_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn cp_get64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get cp_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn cp_sha_hex_from_buf off ulong to void
+  for i ulong 32
+    b = uint get cp_buf add off i
+    put cp_hex mul i 2 sh_hexd shr b 4
+    put cp_hex add mul i 2 1 sh_hexd and b 15
+  end
+end
+
+fn cp_hash_slice off ulong nbytes ulong to void
+  for i ulong nbytes bound 8388608
+    put sh_dat i get cp_buf add off i
+  end
+  sh_all nbytes
+end
+
+fn cp_hdr_toc_hash nsec ulong hdr_base ulong to void
+  for i ulong 56
+    put sh_dat i get cp_buf i
+  end
+  toc_bytes = mul nsec CP_TOC_SZ
+  for i ulong toc_bytes bound 2048
+    b = get cp_buf add hdr_base i
+    put sh_dat add 56 i b
+  end
+  sh_all add 56 toc_bytes
+end
+
+fn cp_read_path_at path_len ulong dst_off ulong to ulong
+  if eq path_len 0
+    cp_fail_io
+  end
+  fd = int fopen cp_path 0 path_len 0 0
+  if lt fd 0
+    cp_fail_io
+  end
+  tot = ulong 0
+  probe = new uchar 4 0
+  while lt add dst_off tot CP_MAX_BUF bound 2097152
+    avail = sub CP_MAX_BUF add dst_off tot
+    r = read fd cp_buf add dst_off tot avail
+    if lt r 0
+      z = fclose fd
+      cp_fail_io
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  if ge add dst_off tot CP_MAX_BUF
+    ex = read fd probe 0 1
+    z = fclose fd
+    if gt ex 0
+      cp_fail_io
+    end
+  else
+    z = fclose fd
+  end
+  ret tot
+end
+
+fn cp_read_file_at arg_idx ulong dst_off ulong to ulong
+  k = argread arg_idx cp_path 0 4095
+  if le k 0
+    cp_fail_io
+  end
+  ret cp_read_path_at ulong k dst_off
+end
+
+fn cp_write_slice arg_idx ulong off ulong nbytes ulong to void
+  k = argread arg_idx cp_path 0 4095
+  if le k 0
+    cp_fail_io
+  end
+  fd = int fopen cp_path 0 ulong k 577 420
+  if lt fd 0
+    cp_fail_io
+  end
+  p = ulong 0
+  while lt p nbytes bound 2097152
+    w = write fd cp_buf add off p sub nbytes p
+    if le w 0
+      z = fclose fd
+      cp_fail_io
+    end
+    p = add p ulong w
+  end
+  z = fclose fd
+end
+
+fn cp_is_ores_tag tb ulong to bool
+  if ne get cp_buf tb 79
+    ret false
+  end
+  if ne get cp_buf add tb 1 82
+    ret false
+  end
+  if ne get cp_buf add tb 2 69
+    ret false
+  end
+  if ne get cp_buf add tb 3 83
+    ret false
+  end
+  ret true
+end
+
+fn cp_tag_valid tb ulong to bool
+  for j ulong 4
+    if not cp_is_tag_char get cp_buf add tb j
+      ret false
+    end
+  end
+  for j ulong 4
+    if ne get cp_buf add add tb 4 j 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cp_tags_equal tb1 ulong tb2 ulong to bool
+  for j ulong 4
+    if ne get cp_buf add tb1 j get cp_buf add tb2 j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cp_check_no_dup hdr_base ulong sec_idx ulong to void
+  tb = add hdr_base mul sec_idx CP_TOC_SZ
+  for prev ulong sec_idx bound 16
+    ptb = add hdr_base mul prev CP_TOC_SZ
+    if cp_tags_equal tb ptb
+      cp_fail_caps
+    end
+  end
+end
+
+fn cp_write_toc_tag sec_idx ulong off ulong slen ulong to void
+  tb = add CP_HDR_SZ_V2 mul sec_idx CP_TOC_SZ
+  for j ulong 8
+    put cp_buf add tb j uchar 0
+  end
+  for j ulong 4
+    put cp_buf add tb j get cp_tag j
+  end
+  cp_put64 add tb 8 off
+  cp_put64 add tb 16 slen
+  for j ulong 32
+    put cp_buf add add tb 24 j get sh_dig j
+  end
+end
+
+fn cp_pack_one_pos slot ulong sec_idx ulong cur_off ulong to ulong
+  arg_idx = add 3 slot
+  slen = cp_read_file_at arg_idx cur_off
+  if eq slen 0
+    cp_fail_io
+  end
+  cp_hash_slice cur_off slen
+  sb = mul slot 4
+  for j ulong 4
+    put cp_tag j get cp_all_tags add sb j
+  end
+  if eq slot 0
+    for j ulong 32
+      put cp_sem j get sh_dig j
+    end
+    put cp_meta 3 1
+  end
+  cp_write_toc_tag sec_idx cur_off slen
+  cp_check_no_dup CP_HDR_SZ_V2 sec_idx
+  ret add cur_off slen
+end
+
+fn cp_pack_one_kv arg_idx ulong sec_idx ulong cur_off ulong to ulong
+  n = argread arg_idx cp_arg 0 4095
+  if lt n 6
+    cp_fail_caps
+  end
+  if ne get cp_arg 4 61
+    cp_fail_caps
+  end
+  for j ulong 4
+    c = get cp_arg j
+    if not cp_is_tag_char c
+      cp_fail_caps
+    end
+    put cp_tag j c
+  end
+  plen = sub ulong n 5
+  for j ulong plen bound 4096
+    put cp_path j get cp_arg add 5 j
+  end
+  slen = cp_read_path_at plen cur_off
+  if eq slen 0
+    cp_fail_io
+  end
+  cp_hash_slice cur_off slen
+  cp_write_toc_tag sec_idx cur_off slen
+  cp_check_no_dup CP_HDR_SZ_V2 sec_idx
+  tb = add CP_HDR_SZ_V2 mul sec_idx CP_TOC_SZ
+  if cp_is_ores_tag tb
+    for j ulong 32
+      put cp_sem j get sh_dig j
+    end
+    put cp_meta 3 1
+  end
+  ret add cur_off slen
+end
+
+fn cp_finish_pack nsec ulong hdr_sz ulong cur_off ulong to int
+  if eq get cp_meta 3 0
+    cp_fail_caps
+  end
+  for i ulong 8
+    put cp_buf i get cp_magic i
+  end
+  cp_put32 8 2
+  cp_put32 12 0
+  cp_put32 16 nsec
+  plen = sub cur_off hdr_sz
+  cp_put32 20 plen
+  for i ulong 32
+    put cp_buf add 24 i get cp_sem i
+  end
+  cp_hdr_toc_hash nsec CP_HDR_SZ_V2
+  for i ulong 32
+    put cp_buf add 56 i get sh_dig i
+  end
+  cp_write_slice 2 0 cur_off
+  cp_sha_hex_from_buf 24
+  cp_wr 1 cp_ok_pk
+  cp_wr_u64 1 cur_off
+  cp_wr 1 cp_k_sec
+  cp_wr_u64 1 nsec
+  cp_wr 1 cp_k_pay
+  cp_wr_u64 1 plen
+  cp_wr 1 cp_k_ver
+  cp_wr_u64 1 2
+  cp_wr 1 cp_k_hbits
+  cp_wr_u64 1 256
+  cp_wr 1 cp_nl
+  cp_wr 1 cp_k_sem
+  z = write 1 cp_hex 0 64
+  cp_wr 1 cp_nl
+  cp_sha_hex_from_buf 56
+  cp_wr 1 cp_k_hsha
+  z = write 1 cp_hex 0 64
+  cp_wr 1 cp_nl
+  ret 0
+end
+
+fn cp_do_pack_kv to int
+  nslots = sub ulong argcnt 3
+  if or eq nslots 0 gt nslots CP_MAX_SEC
+    cp_fail_io
+  end
+  nsec = ulong 0
+  for slot ulong nslots bound 16
+    aidx = add 3 slot
+    if not cp_arg_is_kv aidx
+      cp_fail_caps
+    end
+    if not cp_kv_is_dash aidx
+      nsec = add nsec 1
+    end
+  end
+  if or eq nsec 0 gt nsec CP_MAX_SEC
+    cp_fail_io
+  end
+  hdr_sz = add CP_HDR_SZ_V2 mul nsec CP_TOC_SZ
+  for i ulong hdr_sz bound 2048
+    put cp_buf i uchar 0
+  end
+  put cp_meta 3 0
+  cur_off = hdr_sz
+  sec_idx = ulong 0
+  for slot ulong nslots bound 16
+    aidx = add 3 slot
+    if not cp_kv_is_dash aidx
+      cur_off = cp_pack_one_kv aidx sec_idx cur_off
+      sec_idx = add sec_idx 1
+    end
+  end
+  ret cp_finish_pack nsec hdr_sz cur_off
+end
+
+fn cp_do_pack_pos to int
+  nslots = sub ulong argcnt 3
+  if or lt nslots 2 gt nslots CP_POS_TAGS
+    cp_wr 2 cp_use
+    ret 2
+  end
+  nsec = ulong 0
+  for slot ulong nslots bound 16
+    if not cp_arg_is_dash add 3 slot
+      nsec = add nsec 1
+    end
+  end
+  if or eq nsec 0 gt nsec CP_POS_TAGS
+    cp_fail_io
+  end
+  hdr_sz = add CP_HDR_SZ_V2 mul nsec CP_TOC_SZ
+  for i ulong hdr_sz bound 2048
+    put cp_buf i uchar 0
+  end
+  put cp_meta 3 0
+  cur_off = hdr_sz
+  sec_idx = ulong 0
+  for slot ulong nslots bound 16
+    if not cp_arg_is_dash add 3 slot
+      cur_off = cp_pack_one_pos slot sec_idx cur_off
+      sec_idx = add sec_idx 1
+    end
+  end
+  ret cp_finish_pack nsec hdr_sz cur_off
+end
+
+fn cp_do_pack to int
+  if or lt argcnt 4 gt argcnt 19
+    cp_wr 2 cp_use
+    ret 2
+  end
+  if cp_arg_is_kv 3
+    ret cp_do_pack_kv
+  end
+  ret cp_do_pack_pos
+end
+
+fn cp_verify_sec sec_idx ulong expect_off ulong file_len ulong hdr_base ulong to ulong
+  tb = add hdr_base mul sec_idx CP_TOC_SZ
+  if not cp_tag_valid tb
+    cp_fail_caps
+  end
+  cp_check_no_dup hdr_base sec_idx
+  off = cp_get64 add tb 8
+  slen = cp_get64 add tb 16
+  if ne off expect_off
+    cp_fail_caps
+  end
+  if eq slen 0
+    cp_fail_caps
+  end
+  if gt slen sub file_len off
+    cp_fail_caps
+  end
+  cp_hash_slice off slen
+  for j ulong 32
+    if ne get sh_dig j get cp_buf add add tb 24 j
+      cp_fail_caps
+    end
+  end
+  if cp_is_ores_tag tb
+    for j ulong 32
+      if ne get sh_dig j get cp_buf add 24 j
+        cp_fail_caps
+      end
+    end
+    put cp_meta 3 1
+  end
+  ret add off slen
+end
+
+fn cp_verify_all file_len ulong to void
+  if lt file_len CP_HDR_SZ_V1
+    cp_fail_caps
+  end
+  for i ulong 8
+    if ne get cp_buf i get cp_magic i
+      cp_fail_caps
+    end
+  end
+  ver = cp_get32 8
+  hdr_base = ulong 0
+  hchk = ulong 0
+  if eq ver 1
+    hdr_base = CP_HDR_SZ_V1
+    hchk = ulong 8
+  else
+    if eq ver 2
+      hdr_base = CP_HDR_SZ_V2
+      hchk = ulong 32
+    else
+      cp_fail_caps
+    end
+  end
+  if lt file_len hdr_base
+    cp_fail_caps
+  end
+  if ne cp_get32 12 0
+    cp_fail_caps
+  end
+  nsec = cp_get32 16
+  plen = cp_get32 20
+  if or eq nsec 0 gt nsec CP_MAX_SEC
+    cp_fail_caps
+  end
+  hdr_sz = add hdr_base mul nsec CP_TOC_SZ
+  if gt hdr_sz file_len
+    cp_fail_caps
+  end
+  if ne plen sub file_len hdr_sz
+    cp_fail_caps
+  end
+  cp_hdr_toc_hash nsec hdr_base
+  for i ulong hchk bound 32
+    if ne get sh_dig i get cp_buf add 56 i
+      cp_fail_caps
+    end
+  end
+  put cp_meta 3 0
+  expect_off = hdr_sz
+  for s ulong nsec bound 16
+    expect_off = cp_verify_sec s expect_off file_len hdr_base
+  end
+  if ne expect_off file_len
+    cp_fail_caps
+  end
+  if eq get cp_meta 3 0
+    cp_fail_caps
+  end
+  put cp_meta 0 file_len
+  put cp_meta 1 nsec
+  put cp_meta 2 plen
+  put cp_meta 4 ver
+  put cp_meta 5 hdr_base
+end
+
+fn cp_print_sec sec_idx ulong hdr_base ulong to void
+  tb = add hdr_base mul sec_idx CP_TOC_SZ
+  off = cp_get64 add tb 8
+  slen = cp_get64 add tb 16
+  cp_sha_hex_from_buf add tb 24
+  cp_wr 1 cp_k_srow
+  cp_wr_u64 1 sec_idx
+  cp_wr 1 cp_k_tag
+  z = write 1 cp_buf tb 4
+  cp_wr 1 cp_k_off
+  cp_wr_u64 1 off
+  cp_wr 1 cp_k_len
+  cp_wr_u64 1 slen
+  cp_wr 1 cp_k_sha
+  z = write 1 cp_hex 0 16
+  cp_wr 1 cp_nl
+end
+
+fn cp_do_inspect to int
+  if ne argcnt 3
+    cp_wr 2 cp_use
+    ret 2
+  end
+  flen = cp_read_file_at 2 0
+  cp_verify_all flen
+  nsec = get cp_meta 1
+  plen = get cp_meta 2
+  ver = get cp_meta 4
+  hdr_base = get cp_meta 5
+  hbits = ulong 64
+  if eq ver 2
+    hbits = ulong 256
+  end
+  cp_wr 1 cp_ok_in
+  cp_wr_u64 1 flen
+  cp_wr 1 cp_k_sec
+  cp_wr_u64 1 nsec
+  cp_wr 1 cp_k_pay
+  cp_wr_u64 1 plen
+  cp_wr 1 cp_k_ver
+  cp_wr_u64 1 ver
+  cp_wr 1 cp_k_hbits
+  cp_wr_u64 1 hbits
+  cp_wr 1 cp_nl
+  cp_sha_hex_from_buf 24
+  cp_wr 1 cp_k_sem
+  z = write 1 cp_hex 0 64
+  cp_wr 1 cp_nl
+  if eq ver 2
+    cp_sha_hex_from_buf 56
+    cp_wr 1 cp_k_hsha
+    z = write 1 cp_hex 0 64
+    cp_wr 1 cp_nl
+  end
+  for s ulong nsec bound 16
+    cp_print_sec s hdr_base
+  end
+  ret 0
+end
+
+fn cp_do_verify to int
+  if ne argcnt 3
+    cp_wr 2 cp_use
+    ret 2
+  end
+  flen = cp_read_file_at 2 0
+  cp_verify_all flen
+  nsec = get cp_meta 1
+  plen = get cp_meta 2
+  ver = get cp_meta 4
+  hbits = ulong 64
+  if eq ver 2
+    hbits = ulong 256
+  end
+  cp_wr 1 cp_ok_vr
+  cp_wr_u64 1 flen
+  cp_wr 1 cp_k_sec
+  cp_wr_u64 1 nsec
+  cp_wr 1 cp_k_pay
+  cp_wr_u64 1 plen
+  cp_wr 1 cp_k_ver
+  cp_wr_u64 1 ver
+  cp_wr 1 cp_k_hbits
+  cp_wr_u64 1 hbits
+  cp_wr 1 cp_nl
+  ret 0
+end
+
+fn cp_tag_eq_arg tb ulong tn ulong to bool
+  if ne tn 4
+    ret false
+  end
+  for j ulong 4
+    if ne get cp_buf add tb j get cp_arg j
+      ret false
+    end
+  end
+  for j ulong 4
+    if ne get cp_buf add add tb 4 j 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cp_do_extract to int
+  if ne argcnt 5
+    cp_wr 2 cp_use
+    ret 2
+  end
+  flen = cp_read_file_at 2 0
+  cp_verify_all flen
+  tn = argread 3 cp_arg 0 127
+  if ne tn 4
+    cp_fail_caps
+  end
+  nsec = get cp_meta 1
+  hdr_base = get cp_meta 5
+  for s ulong nsec bound 16
+    tb = add hdr_base mul s CP_TOC_SZ
+    if cp_tag_eq_arg tb ulong tn
+      off = cp_get64 add tb 8
+      slen = cp_get64 add tb 16
+      cp_write_slice 4 off slen
+      cp_sha_hex_from_buf add tb 24
+      cp_wr 1 cp_ok_ex
+      z = write 1 cp_arg 0 4
+      cp_wr 1 cp_k_by
+      cp_wr_u64 1 slen
+      cp_wr 1 cp_k_sha
+      z = write 1 cp_hex 0 16
+      cp_wr 1 cp_nl
+      ret 0
+    end
+  end
+  cp_fail_caps
+  ret CP_ERR_CAPS
+end
+
+fn cp_do_has to int
+  if ne argcnt 4
+    cp_wr 2 cp_use
+    ret 2
+  end
+  flen = cp_read_file_at 2 0
+  cp_verify_all flen
+  tn = argread 3 cp_arg 0 127
+  if ne tn 4
+    cp_fail_caps
+  end
+  nsec = get cp_meta 1
+  hdr_base = get cp_meta 5
+  for s ulong nsec bound 16
+    tb = add hdr_base mul s CP_TOC_SZ
+    if cp_tag_eq_arg tb ulong tn
+      cp_wr 1 cp_ok_hs
+      z = write 1 cp_arg 0 4
+      cp_wr 1 cp_nl
+      ret 0
+    end
+  end
+  cp_wr 1 cp_no_hs
+  z = write 1 cp_arg 0 4
+  cp_wr 1 cp_nl
+  ret 1
+end
+
+fn main to int
+  if lt argcnt 2
+    cp_wr 2 cp_use
+    ret 2
+  end
+  if cp_arg_eq 1 cp_cmd_pack
+    ret cp_do_pack
+  end
+  if cp_arg_eq 1 cp_cmd_insp
+    ret cp_do_inspect
+  end
+  if cp_arg_eq 1 cp_cmd_ver
+    ret cp_do_verify
+  end
+  if cp_arg_eq 1 cp_cmd_extr
+    ret cp_do_extract
+  end
+  if cp_arg_eq 1 cp_cmd_has
+    ret cp_do_has
+  end
+  cp_wr 2 cp_use
+  ret 2
+end

@@ -1,0 +1,591 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note principia1_capsule_extract.om -- Pure Seeded OM-2 OMSC01 Capsule-to-RLVR Tuple Extractor
+note Usage: principia1_capsule_extract <index.tsv> <train_out.txt> <held_out.txt>
+note Two-pass deterministic extractor:
+note   Pass 0: Verifies every 672-byte OMSC01 (.omp) capsule (size + OMSC01/10CSMO magic + FNV-1a),
+note           emits held-out bucket (src_fnv % 5 == 0) verbatim to <held_out.txt>, and indexes
+note           all non-trivial held-out lines (>= 24 B) in a 16384-slot FNV-1a leak table.
+note   Pass 1: Emits train bucket to <train_out.txt>, automatically pruning any line >= 24 B that
+note           collides with <held_out.txt> (guarantees 0-leakage under principia1_leak_audit).
+note Fails closed with rc=15 on any invalid/tampered .omp capsule, rc=2 on I/O error.
+
+const IDX_CAP   ulong 131072
+const OMP_CAP   ulong 700
+const OMP_SIZE  ulong 672
+const SRC_CAP   ulong 2048
+const PATH_CAP  ulong 512
+const HTAB_CAP  ulong 16384
+const HTAB_MASK ulong 16383
+const MIN_LINE  ulong 24
+const FNV_OFF   ulong 0xcbf29ce484222325
+const FNV_PRI   ulong 0x100000001b3
+
+global idx_buf  uchar 131072
+global omp_buf  uchar 700
+global src_buf  uchar 2048
+global htab     ulong 16384
+global pbuf     uchar 512
+global f_strand uchar 64
+global f_kind   uchar 64
+global f_omp    uchar 512
+global f_src    uchar 512
+global obuf     uchar 64
+global nul_b    uchar 2
+global st_len   ulong 4
+global stats    ulong 8
+
+text m_omp1 "OMSC01"
+text m_omp2 "10CSMO"
+text t_use  "CAPSULE_EXTRACT_FAIL reason=usage\n"
+text t_opn  "CAPSULE_EXTRACT_FAIL reason=open\n"
+text t_bad  "CAPSULE_EXTRACT_FAIL reason=bad_omp\n"
+text t_hdr1 "=== OMSC01_TUPLE strand="
+text t_hdr2 " kind="
+text t_hdr3 " omp_fnv=0x"
+text t_hdr4 " src_fnv=0x"
+text t_hdr5 " ===\n"
+text t_sum1 "CAPSULE_EXTRACT tuples="
+text t_sum2 " train="
+text t_sum3 " held="
+text t_sum4 " pruned="
+text t_sum5 " train_bytes="
+text t_sum6 " held_bytes="
+text t_sum7 " manifest_fnv=0x"
+text t_ok   " status=OK\n"
+
+fn wr_fd fd int s view uchar * to void
+  w = write fd s 0 len s
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn wr_obuf fd int n ulong to void
+  if eq n 0
+    ret
+  end
+  w = write fd obuf 0 n
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn wr_slice fd int s ulong n ulong to void
+  if eq n 0
+    ret
+  end
+  w = write fd src_buf s n
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn wr_u64 fd int v ulong to void
+  if eq v 0
+    put obuf 0 uchar 48
+    wr_obuf fd 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    d = rem x 10
+    put obuf n uchar add d 48
+    n = add n 1
+    x = div x 10
+  end
+  i = ulong 0
+  half = div n 2
+  while lt i half bound 12
+    j = sub sub n 1 i
+    a = get obuf i
+    b = get obuf j
+    put obuf i b
+    put obuf j a
+    i = add i 1
+  end
+  wr_obuf fd n
+  ret
+end
+
+fn wr_hex64 fd int v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      put obuf i uchar add nib 48
+    else
+      put obuf i uchar add sub nib 10 97
+    end
+  end
+  wr_obuf fd 16
+  ret
+end
+
+fn htab_insert h ulong to void
+  hv = h
+  if eq hv 0
+    hv = ulong 1
+  end
+  slot = and hv HTAB_MASK
+  i = ulong 0
+  while lt i HTAB_CAP bound 16384
+    cur = get htab slot
+    if eq cur 0
+      put htab slot hv
+      ret
+    end
+    if eq cur hv
+      ret
+    end
+    slot = and add slot 1 HTAB_MASK
+    i = add i 1
+  end
+  ret
+end
+
+fn htab_has h ulong to ulong
+  hv = h
+  if eq hv 0
+    hv = ulong 1
+  end
+  slot = and hv HTAB_MASK
+  i = ulong 0
+  while lt i HTAB_CAP bound 16384
+    cur = get htab slot
+    if eq cur 0
+      ret 0
+    end
+    if eq cur hv
+      ret 1
+    end
+    slot = and add slot 1 HTAB_MASK
+    i = add i 1
+  end
+  ret 0
+end
+
+fn fnv_omp n ulong to ulong
+  h = FNV_OFF
+  i = ulong 0
+  while lt i n bound 700
+    b = ulong get omp_buf i
+    h = mul xor h b FNV_PRI
+    i = add i 1
+  end
+  ret h
+end
+
+fn fnv_src_range s ulong e ulong to ulong
+  h = FNV_OFF
+  p = s
+  while lt p e bound 2048
+    b = ulong get src_buf p
+    h = mul xor h b FNV_PRI
+    p = add p 1
+  end
+  ret h
+end
+
+fn check_omp_magic to ulong
+  for i ulong 6
+    if ne get omp_buf i get m_omp1 i
+      ret 0
+    end
+  end
+  for j ulong 6
+    if ne get omp_buf add 42 j get m_omp2 j
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn verify_omp olen ulong to ulong
+  fd = fopen f_omp 0 olen 0 0
+  if lt fd 0
+    wr_fd 1 t_bad
+    exit 15
+  end
+  tot = ulong 0
+  while lt tot OMP_CAP bound 8
+    remb = sub OMP_CAP tot
+    k = read int fd omp_buf tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  if ne tot OMP_SIZE
+    wr_fd 1 t_bad
+    exit 15
+  end
+  if eq check_omp_magic 0
+    wr_fd 1 t_bad
+    exit 15
+  end
+  ret fnv_omp tot
+end
+
+fn read_src slen ulong to ulong
+  fd = fopen f_src 0 slen 0 0
+  if lt fd 0
+    wr_fd 1 t_opn
+    exit 2
+  end
+  tot = ulong 0
+  while lt tot SRC_CAP bound 8
+    remb = sub SRC_CAP tot
+    k = read int fd src_buf tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  ret tot
+end
+
+fn index_held_lines src_n ulong to void
+  ls = ulong 0
+  p = ulong 0
+  while lt p src_n bound 2048
+    if eq get src_buf p 10
+      lend = p
+      if gt lend ls
+        if eq get src_buf sub lend 1 13
+          lend = sub lend 1
+        end
+      end
+      if ge sub lend ls MIN_LINE
+        htab_insert fnv_src_range ls lend
+      end
+      ls = add p 1
+    end
+    p = add p 1
+  end
+  if lt ls src_n
+    if ge sub src_n ls MIN_LINE
+      htab_insert fnv_src_range ls src_n
+    end
+  end
+  ret
+end
+
+fn emit_hdr fd int omp_h ulong src_h ulong to ulong
+  wr_fd fd t_hdr1
+  w1 = write fd f_strand 0 get st_len 0
+  if lt w1 0
+    exit 2
+  end
+  wr_fd fd t_hdr2
+  w2 = write fd f_kind 0 get st_len 1
+  if lt w2 0
+    exit 2
+  end
+  wr_fd fd t_hdr3
+  wr_hex64 fd omp_h
+  wr_fd fd t_hdr4
+  wr_hex64 fd src_h
+  wr_fd fd t_hdr5
+  s0 = add get st_len 0 get st_len 1
+  ret add 73 s0
+end
+
+fn emit_eos fd int to ulong
+  put nul_b 0 uchar 10
+  put nul_b 1 uchar 0
+  w = write fd nul_b 0 2
+  if lt w 0
+    exit 2
+  end
+  ret 2
+end
+
+fn emit_train_filtered fd int src_n ulong to ulong
+  tot = ulong 0
+  ls = ulong 0
+  p = ulong 0
+  while lt p src_n bound 2048
+    if eq get src_buf p 10
+      lend = p
+      if gt lend ls
+        if eq get src_buf sub lend 1 13
+          lend = sub lend 1
+        end
+      end
+      skip = ulong 0
+      if ge sub lend ls MIN_LINE
+        if eq htab_has fnv_src_range ls lend 1
+          skip = ulong 1
+          put stats 6 add get stats 6 1
+        end
+      end
+      if eq skip 0
+        ln = add sub p ls 1
+        wr_slice fd ls ln
+        tot = add tot ln
+      end
+      ls = add p 1
+    end
+    p = add p 1
+  end
+  if lt ls src_n
+    skip2 = ulong 0
+    if ge sub src_n ls MIN_LINE
+      if eq htab_has fnv_src_range ls src_n 1
+        skip2 = ulong 1
+        put stats 6 add get stats 6 1
+      end
+    end
+    if eq skip2 0
+      ln2 = sub src_n ls
+      wr_slice fd ls ln2
+      tot = add tot ln2
+    end
+  end
+  ret tot
+end
+
+fn copy_field dst_id ulong s ulong e ulong to ulong
+  n = sub e s
+  if eq dst_id 0
+    if gt n 63
+      n = ulong 63
+    end
+    i = ulong 0
+    while lt i n bound 64
+      put f_strand i get idx_buf add s i
+      i = add i 1
+    end
+    put st_len 0 n
+    ret n
+  end
+  if eq dst_id 1
+    if gt n 63
+      n = ulong 63
+    end
+    i = ulong 0
+    while lt i n bound 64
+      put f_kind i get idx_buf add s i
+      i = add i 1
+    end
+    put st_len 1 n
+    ret n
+  end
+  if eq dst_id 2
+    if gt n 511
+      n = ulong 511
+    end
+    i = ulong 0
+    while lt i n bound 512
+      put f_omp i get idx_buf add s i
+      i = add i 1
+    end
+    put st_len 2 n
+    ret n
+  end
+  if gt n 511
+    n = ulong 511
+  end
+  i = ulong 0
+  while lt i n bound 512
+    put f_src i get idx_buf add s i
+    i = add i 1
+  end
+  put st_len 3 n
+  ret n
+end
+
+fn parse_fields ls ulong lend ulong to ulong
+  col = ulong 0
+  fs = ls
+  p = ls
+  while le p lend bound 2048
+    is_end = eq p lend
+    is_tab = false
+    if eq is_end false
+      if eq get idx_buf p 9
+        is_tab = true
+      end
+    end
+    if or is_end is_tab
+      if lt col 4
+        cf = copy_field col fs p
+        col = add col 1
+      end
+      fs = add p 1
+    end
+    p = add p 1
+  end
+  ret col
+end
+
+fn emit_held_rec fd_out int omp_h ulong src_h ulong src_n ulong to void
+  index_held_lines src_n
+  hb = emit_hdr fd_out omp_h src_h
+  wr_slice fd_out 0 src_n
+  eb = emit_eos fd_out
+  tot = add hb src_n
+  tot = add tot eb
+  put stats 2 add get stats 2 1
+  put stats 4 add get stats 4 tot
+  ret
+end
+
+fn emit_train_rec fd_out int omp_h ulong src_h ulong src_n ulong to void
+  hb = emit_hdr fd_out omp_h src_h
+  tb = emit_train_filtered fd_out src_n
+  eb = emit_eos fd_out
+  tot = add hb tb
+  tot = add tot eb
+  put stats 1 add get stats 1 1
+  put stats 3 add get stats 3 tot
+  ret
+end
+
+fn process_line pass ulong ls ulong lend ulong fd_out int to void
+  if eq ls lend
+    ret
+  end
+  if eq get idx_buf ls 35
+    ret
+  end
+  if lt parse_fields ls lend 4
+    ret
+  end
+  omp_h = verify_omp get st_len 2
+  src_n = read_src get st_len 3
+  src_h = fnv_src_range 0 src_n
+  is_held = eq rem src_h 5 0
+  if eq pass 0
+    put stats 0 add get stats 0 1
+    mf = mul xor get stats 5 omp_h FNV_PRI
+    put stats 5 mul xor mf src_h FNV_PRI
+    if is_held
+      emit_held_rec fd_out omp_h src_h src_n
+    end
+    ret
+  end
+  if eq is_held false
+    emit_train_rec fd_out omp_h src_h src_n
+  end
+  ret
+end
+
+fn run_pass pass ulong idx_n ulong fd_out int to void
+  ls = ulong 0
+  p = ulong 0
+  while lt p idx_n bound 131072
+    if eq get idx_buf p 10
+      lend = p
+      if gt lend ls
+        if eq get idx_buf sub lend 1 13
+          lend = sub lend 1
+        end
+      end
+      process_line pass ls lend fd_out
+      ls = add p 1
+    end
+    p = add p 1
+  end
+  if lt ls idx_n
+    process_line pass ls idx_n fd_out
+  end
+  ret
+end
+
+fn load_index argi ulong to ulong
+  plen = argread argi pbuf 0 PATH_CAP
+  if le plen 0
+    wr_fd 1 t_use
+    exit 1
+  end
+  fd = fopen pbuf 0 ulong plen 0 0
+  if lt fd 0
+    wr_fd 1 t_opn
+    exit 2
+  end
+  tot = ulong 0
+  while lt tot IDX_CAP bound 64
+    remb = sub IDX_CAP tot
+    k = read int fd idx_buf tot remb
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if lt cl 0
+    exit 2
+  end
+  ret tot
+end
+
+fn open_out argi ulong to int
+  plen = argread argi pbuf 0 PATH_CAP
+  if le plen 0
+    wr_fd 1 t_use
+    exit 1
+  end
+  fd = fopen pbuf 0 ulong plen 577 420
+  if lt fd 0
+    wr_fd 1 t_opn
+    exit 2
+  end
+  ret int fd
+end
+
+fn main to int
+  if lt argcnt 4
+    wr_fd 1 t_use
+    ret 1
+  end
+  idx_n = load_index 1
+  fd_tr = open_out 2
+  fd_he = open_out 3
+  put stats 0 ulong 0
+  put stats 1 ulong 0
+  put stats 2 ulong 0
+  put stats 3 ulong 0
+  put stats 4 ulong 0
+  put stats 5 FNV_OFF
+  put stats 6 ulong 0
+
+  run_pass 0 idx_n fd_he
+  run_pass 1 idx_n fd_tr
+
+  cl1 = fclose fd_tr
+  cl2 = fclose fd_he
+  if or lt cl1 0 lt cl2 0
+    ret 2
+  end
+
+  wr_fd 1 t_sum1
+  wr_u64 1 get stats 0
+  wr_fd 1 t_sum2
+  wr_u64 1 get stats 1
+  wr_fd 1 t_sum3
+  wr_u64 1 get stats 2
+  wr_fd 1 t_sum4
+  wr_u64 1 get stats 6
+  wr_fd 1 t_sum5
+  wr_u64 1 get stats 3
+  wr_fd 1 t_sum6
+  wr_u64 1 get stats 4
+  wr_fd 1 t_sum7
+  wr_hex64 1 get stats 5
+  wr_fd 1 t_ok
+  ret 0
+end

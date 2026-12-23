@@ -1,0 +1,1306 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_portable.om: Pure Seeded-OM-2 Real Binary WebAssembly 1.0 (.wasm) & Vulkan 1.3 SPIR-V (.spv) Backends + Auditors.
+note Composed after resir_cc.om, resir_ores3.om, and resir_ores4.om.
+note Zero C/C++/GCC/Python/LLVM/Node/JS. Compiles identically on a64macos, Linux aarch64, and x86linux.
+note   - BK_WASM  -> emits valid executable WebAssembly 1.0 binary (\0asm v1) exporting resir_run() -> i64
+note                 computing the bit-exact ORES04 COMPUTE_OUT_HASH (5-way parity with native CPUs & RV64).
+note   - BK_SPIRV -> emits valid Vulkan 1.3 SPIR-V binary (0x07230203, GLCompute, StorageBuffer) passing spirv-val.
+note   - audit-wasm / audit-spirv -> fail-closed Pure-Omega binary structure verifiers (exit 81 / exit 82).
+
+const PT_ERR_EMIT int 84
+const PT_ERR_WASM int 81
+const PT_ERR_SPV int 82
+
+global pt_buf uchar 8192
+global pt_body uchar 4096
+global pt_body2 uchar 4096
+global pt_st ulong 8
+
+text pt_w_exp1 "resir_run"
+text pt_w_exp2 "memory"
+text pt_w_exp3 "resir_run_mem"
+
+text pt_ok_w1 "RESIR_WASM_EMIT PASS bytes="
+text pt_ok_w2 " op_kind="
+text pt_ok_w3 " semantic_id="
+text pt_ok_s1 "RESIR_SPIRV_EMIT PASS words="
+text pt_ok_s2 " bytes="
+text pt_ok_s3 " local_size="
+text pt_ok_s4 " semantic_id="
+
+text pt_aw_ok "WASM_AUDIT PASS magic=0061736d ver=1 sections="
+text pt_aw_ok2 " bytes="
+text pt_aw_fail "WASM_AUDIT_FAIL BAD_WASM\n"
+text pt_as_ok "SPIRV_AUDIT PASS magic=07230203 ver=1.3 words="
+text pt_as_ok2 " bound="
+text pt_as_fail "SPIRV_AUDIT_FAIL BAD_SPIRV\n"
+
+note === Low-level buffer helpers ===
+
+fn pt_u8 v ulong to void
+  p = get pt_st 0
+  if ge p 8192
+    exit PT_ERR_EMIT
+  end
+  put pt_buf p uchar and v 255
+  put pt_st 0 add p 1
+end
+
+fn pt_u32 v ulong to void
+  pt_u8 v
+  pt_u8 shr v 8
+  pt_u8 shr v 16
+  pt_u8 shr v 24
+end
+
+fn pt_b_u8 v ulong to void
+  p = get pt_st 1
+  if ge p 4096
+    exit PT_ERR_EMIT
+  end
+  if eq get pt_st 3 0
+    put pt_body p uchar and v 255
+  else
+    put pt_body2 p uchar and v 255
+  end
+  put pt_st 1 add p 1
+end
+
+fn pt_uleb_buf v ulong to void
+  x = v
+  while true bound 16
+    b = and x 127
+    x = shr x 7
+    if ne x 0
+      pt_u8 or b 128
+    else
+      pt_u8 b
+      break
+    end
+  end
+end
+
+fn pt_uleb_body v ulong to void
+  x = v
+  while true bound 16
+    b = and x 127
+    x = shr x 7
+    if ne x 0
+      pt_b_u8 or b 128
+    else
+      pt_b_u8 b
+      break
+    end
+  end
+end
+
+note Signed 64-bit LEB128 encoding for Wasm i64.const (preserves exact 64-bit unsigned bit-pattern).
+fn pt_sleb64_body v ulong to void
+  x = v
+  is_neg = ne and shr v 63 1 0
+  while true bound 16
+    b = and x 127
+    x = shr x 7
+    if is_neg
+      x = or x 0xfe00000000000000
+    end
+    sign_bit = ne and b 64 0
+    done = or and eq x 0 not sign_bit and eq x 0xffffffffffffffff sign_bit
+    if done
+      pt_b_u8 b
+      break
+    end
+    pt_b_u8 or b 128
+  end
+end
+
+fn pt_wr_file out_arg ulong nbytes ulong to void
+  fd = rs_open_out out_arg
+  p = ulong 0
+  while lt p nbytes bound 8192
+    w = write fd pt_buf p sub nbytes p
+    if le w 0
+      exit PT_ERR_EMIT
+    end
+    p = add p ulong w
+  end
+  z = fclose fd
+end
+
+note === Part A: Real WebAssembly 1.0 Binary Emitter (BK_WASM) ===
+note Locals (10 x i64):
+note   0:i, 1:s, 2:x/acc/sm, 3:k/p0/c, 4:a/p1, 5:b, 6:h, 7:msk, 8:N, 9:steps
+
+fn pt_w_lget idx ulong to void
+  pt_b_u8 0x20
+  pt_b_u8 add idx get pt_st 2
+end
+
+fn pt_w_lset idx ulong to void
+  pt_b_u8 0x21
+  pt_b_u8 add idx get pt_st 2
+end
+
+fn pt_w_i64 v ulong to void
+  pt_b_u8 0x42
+  pt_sleb64_body v
+end
+
+note Push byte address (idx << 3) as i32 onto stack (assumes idx i64 is on top of stack)
+fn pt_w_addr_top to void
+  pt_w_i64 3
+  pt_b_u8 0x86
+  pt_b_u8 0xa7
+end
+
+note Load buf[idx] (idx i64 on stack -> leaves i64 value on stack)
+fn pt_w_ld_top to void
+  pt_w_addr_top
+  pt_b_u8 0x29
+  pt_b_u8 0x03
+  pt_b_u8 0x00
+end
+
+note Store i64 value from local val_l into buf[local idx_l]
+fn pt_w_st_loc idx_l ulong val_l ulong to void
+  pt_w_lget idx_l
+  pt_w_addr_top
+  pt_w_lget val_l
+  pt_b_u8 0x37
+  pt_b_u8 0x03
+  pt_b_u8 0x00
+end
+
+fn pt_w_emit_init seed ulong to void
+  note i = 0; loop { x = ((seed + i*2654435761 + 1) ^ (>>17)) * 2246822519; buf[i]=x; i++; br_if (i < N) }
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_i64 seed
+  pt_w_lget 0
+  pt_w_i64 2654435761
+  pt_b_u8 0x7e
+  pt_b_u8 0x7c
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 2
+  pt_w_lget 2
+  pt_w_lget 2
+  pt_w_i64 17
+  pt_b_u8 0x88
+  pt_b_u8 0x85
+  pt_w_i64 2246822519
+  pt_b_u8 0x7e
+  pt_w_lset 2
+  pt_w_st_loc 0 2
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+end
+
+fn pt_w_step_mm to void
+  note for i in 0..N: acc=0; for k in 0..4: acc += buf[(i+k)&msk] * (buf[(i*3+k+s)&msk] | 1); buf[i] = acc ^ (acc>>13)
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_i64 0
+  pt_w_lset 2
+  pt_w_i64 0
+  pt_w_lset 3
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 0
+  pt_w_lget 3
+  pt_b_u8 0x7c
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_w_lget 0
+  pt_w_i64 3
+  pt_b_u8 0x7e
+  pt_w_lget 3
+  pt_b_u8 0x7c
+  pt_w_lget 1
+  pt_b_u8 0x7c
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_w_i64 1
+  pt_b_u8 0x84
+  pt_b_u8 0x7e
+  pt_w_lget 2
+  pt_b_u8 0x7c
+  pt_w_lset 2
+  pt_w_lget 3
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 3
+  pt_w_lget 3
+  pt_w_i64 4
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+  pt_w_lget 2
+  pt_w_lget 2
+  pt_w_i64 13
+  pt_b_u8 0x88
+  pt_b_u8 0x85
+  pt_w_lset 2
+  pt_w_st_loc 0 2
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+end
+
+fn pt_w_step_gv to void
+  note for i in 0..N: p0=buf[i]*(buf[(i+s)&msk]|1); p1=buf[(i+1)&msk]*(buf[(i+s+1)&msk]|1); sm=p0+p1; buf[i]=sm^(sm>>11)
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 0
+  pt_w_ld_top
+  pt_w_lget 0
+  pt_w_lget 1
+  pt_b_u8 0x7c
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_w_i64 1
+  pt_b_u8 0x84
+  pt_b_u8 0x7e
+  pt_w_lset 3
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_w_lget 0
+  pt_w_lget 1
+  pt_b_u8 0x7c
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_w_i64 1
+  pt_b_u8 0x84
+  pt_b_u8 0x7e
+  pt_w_lget 3
+  pt_b_u8 0x7c
+  pt_w_lset 2
+  pt_w_lget 2
+  pt_w_lget 2
+  pt_w_i64 11
+  pt_b_u8 0x88
+  pt_b_u8 0x85
+  pt_w_lset 2
+  pt_w_st_loc 0 2
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+end
+
+fn pt_w_step_rd to void
+  note sm=sum(buf[0..N-1]); for i: buf[i] = (buf[i]+sm) ^ (sm>>7)
+  pt_w_i64 0
+  pt_w_lset 2
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 2
+  pt_w_lget 0
+  pt_w_ld_top
+  pt_b_u8 0x7c
+  pt_w_lset 2
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 0
+  pt_w_ld_top
+  pt_w_lget 2
+  pt_b_u8 0x7c
+  pt_w_lget 2
+  pt_w_i64 7
+  pt_b_u8 0x88
+  pt_b_u8 0x85
+  pt_w_lset 3
+  pt_w_st_loc 0 3
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+end
+
+fn pt_w_step_st to void
+  note c = buf[i]*4 + buf[(i+N-1)&msk] + buf[(i+1)&msk] + buf[(i+N-8)&msk] + buf[(i+8)&msk]; buf[i]=(c>>3)^(c*3)
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 0
+  pt_w_ld_top
+  pt_w_i64 4
+  pt_b_u8 0x7e
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x7c
+  pt_w_i64 1
+  pt_b_u8 0x7d
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_b_u8 0x7c
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_b_u8 0x7c
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x7c
+  pt_w_i64 8
+  pt_b_u8 0x7d
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_b_u8 0x7c
+  pt_w_lget 0
+  pt_w_i64 8
+  pt_b_u8 0x7c
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_b_u8 0x7c
+  pt_w_lset 3
+  pt_w_lget 3
+  pt_w_i64 3
+  pt_b_u8 0x88
+  pt_w_lget 3
+  pt_w_i64 3
+  pt_b_u8 0x7e
+  pt_b_u8 0x85
+  pt_w_lset 2
+  pt_w_st_loc 0 2
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+end
+
+fn pt_w_step_el to void
+  note a=buf[i]; b=buf[(i^(s&msk))&msk]; buf[i]=((a+b)*2654435761)^((a^b)>>15)
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 0
+  pt_w_ld_top
+  pt_w_lset 4
+  pt_w_lget 0
+  pt_w_lget 1
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_b_u8 0x85
+  pt_w_lget 7
+  pt_b_u8 0x83
+  pt_w_ld_top
+  pt_w_lset 5
+  pt_w_lget 4
+  pt_w_lget 5
+  pt_b_u8 0x7c
+  pt_w_i64 2654435761
+  pt_b_u8 0x7e
+  pt_w_lget 4
+  pt_w_lget 5
+  pt_b_u8 0x85
+  pt_w_i64 15
+  pt_b_u8 0x88
+  pt_b_u8 0x85
+  pt_w_lset 2
+  pt_w_st_loc 0 2
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+end
+
+fn pt_w_emit_hash opk ulong np2 ulong steps ulong to void
+  h0 = xor 0x517cc1b727220a95 mul opk 2654435761
+  h0 = xor h0 mul np2 2246822507
+  h0 = xor h0 mul steps 3266489909
+  pt_w_i64 h0
+  pt_w_lset 6
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 6
+  pt_w_lget 0
+  pt_w_ld_top
+  pt_b_u8 0x85
+  pt_w_i64 1099511628211
+  pt_b_u8 0x7e
+  pt_w_lset 6
+  pt_w_lget 6
+  pt_w_lget 6
+  pt_w_i64 29
+  pt_b_u8 0x88
+  pt_b_u8 0x85
+  pt_w_lset 6
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+  pt_w_lget 6
+  pt_b_u8 0x0b
+end
+
+fn pt_w_emit_hash_dyn opk ulong np2 ulong to void
+  base_h = xor 0x517cc1b727220a95 mul opk 2654435761
+  base_h = xor base_h mul np2 2246822507
+  pt_w_i64 base_h
+  pt_w_lget 9
+  pt_w_i64 3266489909
+  pt_b_u8 0x7e
+  pt_b_u8 0x85
+  pt_w_lset 6
+  pt_w_i64 0
+  pt_w_lset 0
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  pt_w_lget 6
+  pt_w_lget 0
+  pt_w_ld_top
+  pt_b_u8 0x85
+  pt_w_i64 1099511628211
+  pt_b_u8 0x7e
+  pt_w_lset 6
+  pt_w_lget 6
+  pt_w_lget 6
+  pt_w_i64 29
+  pt_b_u8 0x88
+  pt_b_u8 0x85
+  pt_w_lset 6
+  pt_w_lget 0
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 0
+  pt_w_lget 0
+  pt_w_lget 8
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+  pt_w_lget 6
+  pt_b_u8 0x0b
+end
+
+fn pt_w_build_body to void
+  put pt_st 1 0
+  put pt_st 2 0
+  put pt_st 3 0
+  note Local decl: 1 group of 10 i64 locals
+  pt_b_u8 0x01
+  pt_b_u8 0x0a
+  pt_b_u8 0x7e
+
+  if lt get rs_ir_ver 0 4
+    note For ORES01..03 emit deterministic 64-bit semantic witness return
+    v = ulong 0
+    for k ulong 8
+      v = or v shl ulong get rs_sem_sha k mul k 8
+    end
+    pt_w_i64 v
+    pt_b_u8 0x0b
+    ret
+  end
+
+  opk = get o4_cfg 8
+  np2 = get o4_cfg 13
+  steps = get o4_cfg 6
+  seed = get o4_cfg 7
+
+  pt_w_i64 np2
+  pt_w_lset 8
+  pt_w_i64 sub np2 1
+  pt_w_lset 7
+  pt_w_i64 steps
+  pt_w_lset 9
+
+  pt_w_emit_init seed
+
+  note Outer loop s = 0 .. steps-1
+  pt_w_i64 0
+  pt_w_lset 1
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  if eq opk 0
+    pt_w_step_mm
+  end
+  if eq opk 1
+    pt_w_step_gv
+  end
+  if eq opk 2
+    pt_w_step_rd
+  end
+  if eq opk 3
+    pt_w_step_st
+  end
+  if eq opk 4
+    pt_w_step_el
+  end
+  pt_w_lget 1
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 1
+  pt_w_lget 1
+  pt_w_lget 9
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+
+  pt_w_emit_hash opk np2 steps
+end
+
+fn pt_w_build_body_mem to void
+  put pt_st 1 0
+  put pt_st 2 1
+  put pt_st 3 1
+  note Param 0 is i32 steps; declare 10 i64 locals at raw indices 1..10
+  pt_b_u8 0x01
+  pt_b_u8 0x0a
+  pt_b_u8 0x7e
+
+  if lt get rs_ir_ver 0 4
+    v = ulong 0
+    for k ulong 8
+      v = or v shl ulong get rs_sem_sha k mul k 8
+    end
+    pt_w_i64 v
+    pt_b_u8 0x0b
+    ret
+  end
+
+  opk = get o4_cfg 8
+  np2 = get o4_cfg 13
+
+  note Clamp param 0 (i32) into 1..128 and widen to i64 local 9 (raw local 10)
+  pt_b_u8 0x20
+  pt_b_u8 0x00
+  pt_b_u8 0x41
+  pt_b_u8 0x01
+  pt_b_u8 0x48
+  pt_b_u8 0x04
+  pt_b_u8 0x40
+  pt_b_u8 0x41
+  pt_b_u8 0x01
+  pt_b_u8 0x21
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+
+  pt_b_u8 0x20
+  pt_b_u8 0x00
+  pt_b_u8 0x41
+  pt_b_u8 0x80
+  pt_b_u8 0x01
+  pt_b_u8 0x4a
+  pt_b_u8 0x04
+  pt_b_u8 0x40
+  pt_b_u8 0x41
+  pt_b_u8 0x80
+  pt_b_u8 0x01
+  pt_b_u8 0x21
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+
+  pt_b_u8 0x20
+  pt_b_u8 0x00
+  pt_b_u8 0xad
+  pt_w_lset 9
+
+  pt_w_i64 np2
+  pt_w_lset 8
+  pt_w_i64 sub np2 1
+  pt_w_lset 7
+
+  note Caller-populated linear memory [0 .. 8*N-1] is preserved (skip pt_w_emit_init)
+  pt_w_i64 0
+  pt_w_lset 1
+  pt_b_u8 0x03
+  pt_b_u8 0x40
+  if eq opk 0
+    pt_w_step_mm
+  end
+  if eq opk 1
+    pt_w_step_gv
+  end
+  if eq opk 2
+    pt_w_step_rd
+  end
+  if eq opk 3
+    pt_w_step_st
+  end
+  if eq opk 4
+    pt_w_step_el
+  end
+  pt_w_lget 1
+  pt_w_i64 1
+  pt_b_u8 0x7c
+  pt_w_lset 1
+  pt_w_lget 1
+  pt_w_lget 9
+  pt_b_u8 0x53
+  pt_b_u8 0x0d
+  pt_b_u8 0x00
+  pt_b_u8 0x0b
+
+  pt_w_emit_hash_dyn opk np2
+end
+
+fn pt_w_uleb_len v ulong to ulong
+  n = ulong 1
+  x = shr v 7
+  while ne x 0 bound 16
+    n = add n 1
+    x = shr x 7
+  end
+  ret n
+end
+
+fn rs_emit_wasm cid ulong out_arg ulong to void
+  rs_require_contract cid false
+  pt_w_build_body
+  blen1 = get pt_st 1
+  pt_w_build_body_mem
+  blen2 = get pt_st 1
+  put pt_st 2 0
+  put pt_st 3 0
+  put pt_st 0 0
+
+  note Magic + version 1
+  pt_u8 0x00
+  pt_u8 0x61
+  pt_u8 0x73
+  pt_u8 0x6d
+  pt_u32 1
+
+  note Section 1: Type 0=() -> i64, Type 1=(i32) -> i64
+  pt_u8 1
+  pt_u8 10
+  pt_u8 2
+  pt_u8 0x60
+  pt_u8 0
+  pt_u8 1
+  pt_u8 0x7e
+  pt_u8 0x60
+  pt_u8 1
+  pt_u8 0x7f
+  pt_u8 1
+  pt_u8 0x7e
+
+  note Section 3: Function (func 0 -> type 0, func 1 -> type 1)
+  pt_u8 3
+  pt_u8 3
+  pt_u8 2
+  pt_u8 0
+  pt_u8 1
+
+  note Section 5: Memory (1 page = 64 KiB)
+  pt_u8 5
+  pt_u8 3
+  pt_u8 1
+  pt_u8 0
+  pt_u8 1
+
+  note Section 7: Export ("resir_run" func 0, "resir_run_mem" func 1, "memory" mem 0)
+  pt_u8 7
+  pt_u8 38
+  pt_u8 3
+  pt_u8 9
+  for i ulong 9
+    pt_u8 ulong get pt_w_exp1 i
+  end
+  pt_u8 0
+  pt_u8 0
+  pt_u8 13
+  for i ulong 13
+    pt_u8 ulong get pt_w_exp3 i
+  end
+  pt_u8 0
+  pt_u8 1
+  pt_u8 6
+  for i ulong 6
+    pt_u8 ulong get pt_w_exp2 i
+  end
+  pt_u8 2
+  pt_u8 0
+
+  note Section 10: Code (2 bodies)
+  sec_len = add 1 add add pt_w_uleb_len blen1 blen1 add pt_w_uleb_len blen2 blen2
+  pt_u8 10
+  pt_uleb_buf sec_len
+  pt_u8 2
+  pt_uleb_buf blen1
+  for i ulong blen1 bound 4096
+    pt_u8 ulong get pt_body i
+  end
+  pt_uleb_buf blen2
+  for i ulong blen2 bound 4096
+    pt_u8 ulong get pt_body2 i
+  end
+
+  tot = get pt_st 0
+  pt_wr_file out_arg tot
+  rs_wr_all 1 pt_ok_w1
+  rs_wr_u64 1 tot
+  rs_wr_all 1 pt_ok_w2
+  rs_wr_u64 1 get o4_cfg 8
+  rs_wr_all 1 pt_ok_w3
+  z = write 1 rs_sem_hex 0 64
+  rs_wr_all 1 rs_nl
+end
+
+note === Part B: Real Vulkan 1.3 SPIR-V Binary Emitter (BK_SPIRV) ===
+
+fn pt_spv_op op ulong wc ulong to void
+  pt_u32 or shl wc 16 and op 65535
+end
+
+fn pt_spv_emit_decls wgx ulong to void
+  note Header: Magic 0x07230203, SPIR-V 1.3 (0x00010300), gen=0, bound=36, schema=0
+  pt_u32 0x07230203
+  pt_u32 0x00010300
+  pt_u32 0
+  pt_u32 36
+  pt_u32 0
+
+  note OpCapability Shader (17)
+  pt_spv_op 17 2
+  pt_u32 1
+  note OpMemoryModel Logical GLSL450 (14)
+  pt_spv_op 14 3
+  pt_u32 0
+  pt_u32 1
+  note OpEntryPoint GLCompute %4 "main" %17 (15)
+  pt_spv_op 15 6
+  pt_u32 5
+  pt_u32 4
+  pt_u32 0x6e69616d
+  pt_u32 0
+  pt_u32 17
+  note OpExecutionMode %4 LocalSize wgx 1 1 (16)
+  pt_spv_op 16 6
+  pt_u32 4
+  pt_u32 17
+  pt_u32 wgx
+  pt_u32 1
+  pt_u32 1
+
+  note Decorations
+  pt_spv_op 71 4
+  pt_u32 17
+  pt_u32 11
+  pt_u32 28
+  pt_spv_op 71 4
+  pt_u32 10
+  pt_u32 6
+  pt_u32 4
+  pt_spv_op 72 5
+  pt_u32 11
+  pt_u32 0
+  pt_u32 35
+  pt_u32 0
+  pt_spv_op 71 3
+  pt_u32 11
+  pt_u32 2
+  pt_spv_op 71 4
+  pt_u32 13
+  pt_u32 34
+  pt_u32 0
+  pt_spv_op 71 4
+  pt_u32 13
+  pt_u32 33
+  pt_u32 0
+  pt_spv_op 71 4
+  pt_u32 14
+  pt_u32 34
+  pt_u32 0
+  pt_spv_op 71 4
+  pt_u32 14
+  pt_u32 33
+  pt_u32 1
+end
+
+fn pt_spv_emit_types opk ulong to void
+  note %1=void, %2=fn()->void, %6=u32, %7=i32, %8=f32, %9=uvec3, %10=f32[], %11=struct{f32[]}
+  pt_spv_op 19 2
+  pt_u32 1
+  pt_spv_op 33 3
+  pt_u32 2
+  pt_u32 1
+  pt_spv_op 21 4
+  pt_u32 6
+  pt_u32 32
+  pt_u32 0
+  pt_spv_op 21 4
+  pt_u32 7
+  pt_u32 32
+  pt_u32 1
+  pt_spv_op 22 3
+  pt_u32 8
+  pt_u32 32
+  pt_spv_op 23 4
+  pt_u32 9
+  pt_u32 6
+  pt_u32 3
+  pt_spv_op 29 3
+  pt_u32 10
+  pt_u32 8
+  pt_spv_op 30 3
+  pt_u32 11
+  pt_u32 10
+  note %12=ptr StorageBuffer %11, %13=in_buf, %14=out_buf
+  pt_spv_op 32 4
+  pt_u32 12
+  pt_u32 12
+  pt_u32 11
+  pt_spv_op 59 4
+  pt_u32 12
+  pt_u32 13
+  pt_u32 12
+  pt_spv_op 59 4
+  pt_u32 12
+  pt_u32 14
+  pt_u32 12
+  note %15=ptr Input uvec3, %16=ptr Input u32, %17=gl_GlobalInvocationID, %18=ptr StorageBuffer f32
+  pt_spv_op 32 4
+  pt_u32 15
+  pt_u32 1
+  pt_u32 9
+  pt_spv_op 32 4
+  pt_u32 16
+  pt_u32 1
+  pt_u32 6
+  pt_spv_op 59 4
+  pt_u32 15
+  pt_u32 17
+  pt_u32 1
+  pt_spv_op 32 4
+  pt_u32 18
+  pt_u32 12
+  pt_u32 8
+  note Constants: %19=u32 0, %20=i32 0, %21=u32 1, %22=f32 alpha, %23=f32 beta
+  pt_spv_op 43 4
+  pt_u32 6
+  pt_u32 19
+  pt_u32 0
+  pt_spv_op 43 4
+  pt_u32 7
+  pt_u32 20
+  pt_u32 0
+  pt_spv_op 43 4
+  pt_u32 6
+  pt_u32 21
+  pt_u32 1
+  alpha = ulong 0x3f800000
+  beta = ulong 0x3f000000
+  if eq opk 3
+    alpha = ulong 0x3f000000
+    beta = ulong 0x3e000000
+  end
+  if eq opk 4
+    alpha = ulong 0x3fc00000
+    beta = ulong 0x3e800000
+  end
+  pt_spv_op 43 4
+  pt_u32 8
+  pt_u32 22
+  pt_u32 alpha
+  pt_spv_op 43 4
+  pt_u32 8
+  pt_u32 23
+  pt_u32 beta
+end
+
+fn pt_spv_emit_main opk ulong to void
+  note OpFunction %1 None %2 -> %4
+  pt_spv_op 54 5
+  pt_u32 1
+  pt_u32 4
+  pt_u32 0
+  pt_u32 2
+  note %5 = OpLabel
+  pt_spv_op 248 2
+  pt_u32 5
+  note %24 = &gl_GlobalInvocationID.x; %25 = gid
+  pt_spv_op 65 5
+  pt_u32 16
+  pt_u32 24
+  pt_u32 17
+  pt_u32 19
+  pt_spv_op 61 4
+  pt_u32 6
+  pt_u32 25
+  pt_u32 24
+  note %26 = &in_buf[gid]; %27 = in_buf[gid]
+  pt_spv_op 65 6
+  pt_u32 18
+  pt_u32 26
+  pt_u32 13
+  pt_u32 20
+  pt_u32 25
+  pt_spv_op 61 4
+  pt_u32 8
+  pt_u32 27
+  pt_u32 26
+  note %28 = gid + 1; %29 = &in_buf[gid+1]; %30 = in_buf[gid+1]
+  pt_spv_op 128 5
+  pt_u32 6
+  pt_u32 28
+  pt_u32 25
+  pt_u32 21
+  pt_spv_op 65 6
+  pt_u32 18
+  pt_u32 29
+  pt_u32 13
+  pt_u32 20
+  pt_u32 28
+  pt_spv_op 61 4
+  pt_u32 8
+  pt_u32 30
+  pt_u32 29
+  note Compute kernel body: %31 = v0*alpha, %32 = v1*beta, %33 = %31+%32, %34 = combine(%33, v0/v1)
+  pt_spv_op 133 5
+  pt_u32 8
+  pt_u32 31
+  pt_u32 27
+  pt_u32 22
+  pt_spv_op 133 5
+  pt_u32 8
+  pt_u32 32
+  pt_u32 30
+  pt_u32 23
+  pt_spv_op 129 5
+  pt_u32 8
+  pt_u32 33
+  pt_u32 31
+  pt_u32 32
+  if le opk 1
+    pt_spv_op 133 5
+    pt_u32 8
+    pt_u32 34
+    pt_u32 33
+    pt_u32 27
+  else
+    pt_spv_op 129 5
+    pt_u32 8
+    pt_u32 34
+    pt_u32 33
+    pt_u32 30
+  end
+  note %35 = &out_buf[gid]; store %34; return; end
+  pt_spv_op 65 6
+  pt_u32 18
+  pt_u32 35
+  pt_u32 14
+  pt_u32 20
+  pt_u32 25
+  pt_spv_op 62 3
+  pt_u32 35
+  pt_u32 34
+  pt_spv_op 253 1
+  pt_spv_op 56 1
+end
+
+fn rs_emit_spirv cid ulong out_arg ulong to void
+  rs_require_contract cid false
+  wgx = get rs_ch_subg cid
+  if lt wgx 16
+    wgx = ulong 32
+  end
+  opk = get o4_cfg 8
+  put pt_st 0 0
+  pt_spv_emit_decls wgx
+  pt_spv_emit_types opk
+  pt_spv_emit_main opk
+  tot = get pt_st 0
+  pt_wr_file out_arg tot
+  rs_wr_all 1 pt_ok_s1
+  rs_wr_u64 1 div tot 4
+  rs_wr_all 1 pt_ok_s2
+  rs_wr_u64 1 tot
+  rs_wr_all 1 pt_ok_s3
+  rs_wr_u64 1 wgx
+  rs_wr_all 1 pt_ok_s4
+  z = write 1 rs_sem_hex 0 64
+  rs_wr_all 1 rs_nl
+end
+
+note === Built-in Pure-Omega Binary Auditors: audit-wasm & audit-spirv ===
+
+fn pt_load_file arg_idx ulong to ulong
+  plen = argread arg_idx rs_path 0 4095
+  if le plen 0
+    ret 0
+  end
+  fd = fopen rs_path 0 ulong plen 0 0
+  if lt fd 0
+    ret 0
+  end
+  ifd = int fd
+  tot = ulong 0
+  done = false
+  while not done bound 1024
+    if ge tot 8192
+      done = true
+    else
+      r = read ifd pt_buf tot sub 8192 tot
+      if le r 0
+        done = true
+      else
+        tot = add tot ulong r
+      end
+    end
+  end
+  z = fclose ifd
+  ret tot
+end
+
+fn pt_rd32 off ulong to ulong
+  b0 = ulong get pt_buf off
+  b1 = ulong get pt_buf add off 1
+  b2 = ulong get pt_buf add off 2
+  b3 = ulong get pt_buf add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn pt_buf_eq off ulong n ulong kw view uchar * to bool
+  if ne n len kw
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 64
+    if ne get pt_buf add off i get kw i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn rs_audit_wasm_file arg_idx ulong to void
+  tot = pt_load_file arg_idx
+  if lt tot 16
+    rs_wr_all 2 pt_aw_fail
+    exit PT_ERR_WASM
+  end
+  if or ne pt_rd32 0 0x6d736100 ne pt_rd32 4 1
+    rs_wr_all 2 pt_aw_fail
+    exit PT_ERR_WASM
+  end
+  pos = ulong 8
+  nsec = ulong 0
+  saw_code = false
+  saw_exp1 = false
+  saw_exp3 = false
+  while lt pos tot bound 64
+    sid = ulong get pt_buf pos
+    pos = add pos 1
+    slen = ulong 0
+    sh = ulong 0
+    while lt pos tot bound 8
+      by = ulong get pt_buf pos
+      pos = add pos 1
+      slen = or slen shl and by 127 sh
+      sh = add sh 7
+      if eq and by 128 0
+        break
+      end
+    end
+    if gt add pos slen tot
+      rs_wr_all 2 pt_aw_fail
+      exit PT_ERR_WASM
+    end
+    if eq sid 2
+      note Refuse external imports in pure-compute Wasm modules
+      rs_wr_all 2 pt_aw_fail
+      exit PT_ERR_WASM
+    end
+    if eq sid 7
+      ep = pos
+      eend = add pos slen
+      if ge ep eend
+        rs_wr_all 2 pt_aw_fail
+        exit PT_ERR_WASM
+      end
+      ecnt = ulong get pt_buf ep
+      ep = add ep 1
+      ei = ulong 0
+      while lt ei ecnt bound 32
+        if ge ep eend
+          rs_wr_all 2 pt_aw_fail
+          exit PT_ERR_WASM
+        end
+        nlen = ulong get pt_buf ep
+        ep = add ep 1
+        if gt add ep add nlen 2 eend
+          rs_wr_all 2 pt_aw_fail
+          exit PT_ERR_WASM
+        end
+        ekind = ulong get pt_buf add ep nlen
+        if and eq ekind 0 pt_buf_eq ep nlen pt_w_exp1
+          saw_exp1 = true
+        end
+        if and eq ekind 0 pt_buf_eq ep nlen pt_w_exp3
+          saw_exp3 = true
+        end
+        ep = add ep add nlen 1
+        while lt ep eend bound 8
+          eb = ulong get pt_buf ep
+          ep = add ep 1
+          if eq and eb 128 0
+            break
+          end
+        end
+        ei = add ei 1
+      end
+      if ne ep eend
+        rs_wr_all 2 pt_aw_fail
+        exit PT_ERR_WASM
+      end
+    end
+    if eq sid 10
+      saw_code = true
+      if ne ulong get pt_buf sub add pos slen 1 0x0b
+        rs_wr_all 2 pt_aw_fail
+        exit PT_ERR_WASM
+      end
+    end
+    pos = add pos slen
+    nsec = add nsec 1
+  end
+  if or or ne pos tot not saw_code or not saw_exp1 not saw_exp3
+    rs_wr_all 2 pt_aw_fail
+    exit PT_ERR_WASM
+  end
+  rs_wr_all 1 pt_aw_ok
+  rs_wr_u64 1 nsec
+  rs_wr_all 1 pt_aw_ok2
+  rs_wr_u64 1 tot
+  rs_wr_all 1 rs_nl
+end
+
+fn rs_audit_spirv_file arg_idx ulong to void
+  tot = pt_load_file arg_idx
+  if or lt tot 32 ne rem tot 4 0
+    rs_wr_all 2 pt_as_fail
+    exit PT_ERR_SPV
+  end
+  if ne pt_rd32 0 0x07230203
+    rs_wr_all 2 pt_as_fail
+    exit PT_ERR_SPV
+  end
+  ver = pt_rd32 4
+  bnd = pt_rd32 12
+  if or ne ver 0x00010300 lt bnd 10
+    rs_wr_all 2 pt_as_fail
+    exit PT_ERR_SPV
+  end
+  pos = ulong 20
+  saw_cap = false
+  saw_ep = false
+  saw_end = false
+  while lt pos tot bound 2048
+    w = pt_rd32 pos
+    wc = shr w 16
+    op = and w 65535
+    if or eq wc 0 gt add pos mul wc 4 tot
+      rs_wr_all 2 pt_as_fail
+      exit PT_ERR_SPV
+    end
+    if eq op 17
+      saw_cap = true
+    end
+    if eq op 15
+      saw_ep = true
+    end
+    if eq op 56
+      saw_end = true
+    end
+    pos = add pos mul wc 4
+  end
+  if or ne pos tot or not saw_cap or not saw_ep not saw_end
+    rs_wr_all 2 pt_as_fail
+    exit PT_ERR_SPV
+  end
+  rs_wr_all 1 pt_as_ok
+  rs_wr_u64 1 div tot 4
+  rs_wr_all 1 pt_as_ok2
+  rs_wr_u64 1 bnd
+  rs_wr_all 1 rs_nl
+end

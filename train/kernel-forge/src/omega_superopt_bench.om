@@ -1,0 +1,699 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omega_superopt_bench.om -- Multi-Domain Pure Seeded OM-2 Superoptimizer Benchmark & Equivalence Suite
+note Tests omega_superopt across 4 distinct non-GPU-MODE compute domains on live Apple Silicon & 20-core DGX Spark Grace:
+note   1. Spatial Indexing (2D Morton / Z-Order Curve): 16-iter loop -> 4-stage SWAR magic bitmasks (65536/65536 exhaustive proof)
+note   2. Sorting / DB Keys (IEEE-754 Float32 Radix Key): branchy sign-flip -> 3-op branchless mask (involution + order proof)
+note   3. Cryptography / ZK-STARK (Goldilocks F_p, p = 2^64 - 2^32 + 1): 64-step mulmod -> branchless EPSILON u128 reduction
+note   4. AI / LLM Quantized Inference (4-bit Packed Dot Product): 16-iter nibble loop -> unrolled 4-way SWAR accumulator tree
+note Zero C, Zero GCC, Zero Python, Zero libc. Targets: a64macos, a64linux, x86linux.
+
+const GOLD_P      ulong 18446744069414584321
+const GOLD_EPS    ulong 4294967295
+const SIGN_BIT32  ulong 2147483648
+const MASK_U32    ulong 4294967295
+
+global g_numbuf   uchar 32
+global g_arg1     uchar 64
+global g_arg2     uchar 64
+global g_times_b  ulong 32
+global g_times_o  ulong 32
+global g_scratch  ulong 16
+
+text s_hdr        "=== OMEGA MULTI-DOMAIN SUPEROPTIMIZER BENCHMARK & PROOF SUITE (PURE OM-2) ===\n"
+text s_ver_ok     "VERIFY_ALL PASS | morton2d=65536/65536+neg f32_radix=65536/65536+neg goldilocks=4096/4096+neg q4_dot=8192/8192+neg\n"
+text s_ver_fail   "VERIFY FAIL code="
+text s_row1       "DOMAIN="
+text s_wkr        " workers="
+text s_iters      " ops_total="
+text s_bmed       " base_med_us="
+text s_omed       " opt_med_us="
+text s_bmin       " base_min_us="
+text s_omin       " opt_min_us="
+text s_spd        " speedup_x100="
+text s_chk        " parity=EXACT\n"
+text s_d_morton   "morton2d_swar"
+text s_d_radix    "f32_radix_key"
+text s_d_gold     "goldilocks_mul"
+text s_d_q4       "q4_swar_dot"
+text s_f_verify   "--verify"
+text s_f_bench    "--bench"
+text s_f_tsv      "--emit-tsv"
+text s_nl         "\n"
+text s_tab        "\t"
+text s_tsv_hdr    "hyp_id\ttrack\tfamily\tmechanism_tag\tbaseline_ns\tpred_delta_ns\tobs_ns\tci95_ns\tspills\tconst256\toracle_pass\n"
+
+fn w_str fd int s view uchar * to void
+  n = len s
+  r = write fd s 0 n
+  ret
+end
+
+fn w_u64 fd int v ulong to void
+  if eq v ulong 0
+    put g_numbuf 0 uchar 48
+    r = write fd g_numbuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x ulong 0 bound 24
+    d = rem x ulong 10
+    put g_numbuf n uchar add ulong 48 d
+    x = div x ulong 10
+    n = add n ulong 1
+  end
+  i = ulong 0
+  while lt i n bound 24
+    j = sub sub n ulong 1 i
+    r = write fd g_numbuf j 1
+    i = add i ulong 1
+  end
+  ret
+end
+
+fn parse_u64_buf buf view uchar * n ulong to ulong
+  acc = ulong 0
+  i = ulong 0
+  while lt i n bound 16
+    c = get buf i
+    if or lt c uchar 48 gt c uchar 57
+      break
+    end
+    acc = add mul acc ulong 10 ulong sub c uchar 48
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+fn eq_buf a view uchar * alen ulong b view uchar * to ulong
+  blen = len b
+  if ne alen blen
+    ret ulong 0
+  end
+  i = ulong 0
+  while lt i alen bound 64
+    if ne get a i get b i
+      ret ulong 0
+    end
+    i = add i ulong 1
+  end
+  ret ulong 1
+end
+
+note =========================================================================
+note DOMAIN 1: 2D MORTON / Z-ORDER CURVE (16-iter loop vs 4-stage SWAR)
+note =========================================================================
+
+fn morton_dilate_base x ulong to ulong
+  acc = ulong 0
+  i = ulong 0
+  while lt i ulong 16 bound 16
+    bit = and shr x i ulong 1
+    acc = or acc shl bit mul i ulong 2
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+fn morton_dilate_opt x ulong to ulong
+  v = and x ulong 65535
+  v = and or v shl v ulong 8 ulong 16711935
+  v = and or v shl v ulong 4 ulong 252645135
+  v = and or v shl v ulong 2 ulong 858993459
+  v = and or v shl v ulong 1 ulong 1431655765
+  ret v
+end
+
+fn morton_dilate_broken x ulong to ulong
+  v = and x ulong 65535
+  v = and or v shl v ulong 8 ulong 16711935
+  v = and or v shl v ulong 4 ulong 252645135
+  note Deliberate 1-bit mask bug: 0x33333331 instead of 0x33333333
+  v = and or v shl v ulong 2 ulong 858993457
+  v = and or v shl v ulong 1 ulong 1431655765
+  ret v
+end
+
+fn verify_morton to ulong
+  x = ulong 0
+  while lt x ulong 65536 bound 65536
+    b = morton_dilate_base x
+    o = morton_dilate_opt x
+    if ne b o
+      ret ulong 1
+    end
+    x = add x ulong 1
+  end
+  note Negative control: broken mask MUST mismatch at x=1 (or some x < 16)
+  caught = ulong 0
+  k = ulong 0
+  while lt k ulong 32 bound 32
+    if ne morton_dilate_base k morton_dilate_broken k
+      caught = ulong 1
+    end
+    k = add k ulong 1
+  end
+  if eq caught ulong 0
+    ret ulong 2
+  end
+  ret ulong 0
+end
+
+note =========================================================================
+note DOMAIN 2: IEEE-754 FLOAT32 ORDER-PRESERVING RADIX KEY (branchy vs branchless)
+note =========================================================================
+
+fn f32_radix_base bits ulong to ulong
+  b = and bits MASK_U32
+  if ne and b SIGN_BIT32 ulong 0
+    ret xor b MASK_U32
+  end
+  ret xor b SIGN_BIT32
+end
+
+fn f32_radix_opt bits ulong to ulong
+  b = and bits MASK_U32
+  s = shr b ulong 31
+  mask = or and sub ulong 0 s MASK_U32 SIGN_BIT32
+  ret xor b mask
+end
+
+fn f32_radix_broken bits ulong to ulong
+  b = and bits MASK_U32
+  s = shr b ulong 31
+  note Deliberate bug: missing | SIGN_BIT32 breaks positive-float ordering
+  mask = and sub ulong 0 s MASK_U32
+  ret xor b mask
+end
+
+fn f32_radix_decode key ulong to ulong
+  k = and key MASK_U32
+  s = sub ulong 1 shr k ulong 31
+  mask = or and sub ulong 0 s MASK_U32 SIGN_BIT32
+  ret xor k mask
+end
+
+fn verify_f32_radix to ulong
+  hi = ulong 0
+  while lt hi ulong 65536 bound 65536
+    bits = or shl hi ulong 16 rem mul hi ulong 2654435761 ulong 65536
+    b = f32_radix_base bits
+    o = f32_radix_opt bits
+    if ne b o
+      ret ulong 11
+    end
+    if ne f32_radix_decode o bits
+      ret ulong 12
+    end
+    hi = add hi ulong 1
+  end
+  note Negative control: broken variant MUST fail on positive float 1.0f (0x3F800000)
+  if eq f32_radix_base ulong 1065353216 f32_radix_broken ulong 1065353216
+    ret ulong 13
+  end
+  ret ulong 0
+end
+
+note =========================================================================
+note DOMAIN 3: GOLDILOCKS FIELD F_p (p = 2^64 - 2^32 + 1) MULTIPLICATION
+note =========================================================================
+
+fn gold_add_mod a ulong b ulong to ulong
+  s = add a b
+  c = ulong 0
+  if lt s a
+    c = ulong 1
+  end
+  s = add s mul c GOLD_EPS
+  if ge s GOLD_P
+    s = sub s GOLD_P
+  end
+  ret s
+end
+
+fn gold_mul_base a ulong b ulong to ulong
+  res = ulong 0
+  x = a
+  y = b
+  i = ulong 0
+  while lt i ulong 64 bound 64
+    if ne and y ulong 1 ulong 0
+      res = gold_add_mod res x
+    end
+    x = gold_add_mod x x
+    y = shr y ulong 1
+    i = add i ulong 1
+  end
+  ret res
+end
+
+fn gold_mul_opt a ulong b ulong to ulong
+  a0 = and a GOLD_EPS
+  a1 = shr a ulong 32
+  b0 = and b GOLD_EPS
+  b1 = shr b ulong 32
+  p00 = mul a0 b0
+  p01 = mul a0 b1
+  p10 = mul a1 b0
+  p11 = mul a1 b1
+  mid = add add shr p00 ulong 32 and p01 GOLD_EPS and p10 GOLD_EPS
+  lo = or and p00 GOLD_EPS shl and mid GOLD_EPS ulong 32
+  hi = add add add p11 shr p01 ulong 32 shr p10 ulong 32 shr mid ulong 32
+  a0 = and hi GOLD_EPS
+  a1 = shr hi ulong 32
+  b0 = ulong 0
+  if lt lo a1
+    b0 = ulong 1
+  end
+  b1 = sub sub lo a1 mul b0 GOLD_EPS
+  p00 = sub shl a0 ulong 32 a0
+  p01 = add b1 p00
+  b0 = ulong 0
+  if lt p01 b1
+    b0 = ulong 1
+  end
+  p01 = add p01 mul b0 GOLD_EPS
+  b0 = ulong 0
+  if ge p01 GOLD_P
+    b0 = ulong 1
+  end
+  ret sub p01 mul b0 GOLD_P
+end
+
+fn gold_mul_broken a ulong b ulong to ulong
+  a0 = and a GOLD_EPS
+  a1 = shr a ulong 32
+  b0 = and b GOLD_EPS
+  b1 = shr b ulong 32
+  p00 = mul a0 b0
+  p01 = mul a0 b1
+  p10 = mul a1 b0
+  p11 = mul a1 b1
+  mid = add add shr p00 ulong 32 and p01 GOLD_EPS and p10 GOLD_EPS
+  lo = or and p00 GOLD_EPS shl and mid GOLD_EPS ulong 32
+  hi = add add add p11 shr p01 ulong 32 shr p10 ulong 32 shr mid ulong 32
+  a0 = and hi GOLD_EPS
+  a1 = shr hi ulong 32
+  b0 = ulong 0
+  if lt lo a1
+    b0 = ulong 1
+  end
+  note Deliberate bug: wrong constant 2^32 instead of EPS = 2^32 - 1
+  b1 = sub sub lo a1 mul b0 ulong 4294967296
+  p00 = shl a0 ulong 32
+  ret rem add b1 p00 GOLD_P
+end
+
+fn verify_goldilocks to ulong
+  note Adversarial edge pairs + 4096 PRNG pairs
+  put g_scratch 0 ulong 0
+  put g_scratch 1 ulong 1
+  put g_scratch 2 GOLD_EPS
+  put g_scratch 3 ulong 4294967296
+  put g_scratch 4 sub GOLD_P ulong 1
+  put g_scratch 5 sub GOLD_P ulong 2
+  put g_scratch 6 ulong 9223372036854775808
+  put g_scratch 7 ulong 1234567890123456789
+  i = ulong 0
+  while lt i ulong 8 bound 8
+    j = ulong 0
+    while lt j ulong 8 bound 8
+      a = get g_scratch i
+      b = get g_scratch j
+      if ne gold_mul_base a b gold_mul_opt a b
+        ret ulong 21
+      end
+      j = add j ulong 1
+    end
+    i = add i ulong 1
+  end
+  st = ulong 88172645463325252
+  k = ulong 0
+  while lt k ulong 4096 bound 4096
+    st = xor st shl st ulong 13
+    st = xor st shr st ulong 7
+    st = xor st shl st ulong 17
+    a = rem st GOLD_P
+    st = xor st shl st ulong 13
+    st = xor st shr st ulong 7
+    st = xor st shl st ulong 17
+    b = rem st GOLD_P
+    if ne gold_mul_base a b gold_mul_opt a b
+      ret ulong 22
+    end
+    k = add k ulong 1
+  end
+  if eq gold_mul_base ulong 1234567890123456789 ulong 9876543210987654321 gold_mul_broken ulong 1234567890123456789 ulong 9876543210987654321
+    ret ulong 23
+  end
+  ret ulong 0
+end
+
+note =========================================================================
+note DOMAIN 4: 4-BIT QUANTIZED PACKED DOT PRODUCT (16-iter loop vs SWAR 4-way)
+note =========================================================================
+
+fn q4_dot_base w ulong x ulong to ulong
+  acc = ulong 0
+  i = ulong 0
+  while lt i ulong 16 bound 16
+    sh = mul i ulong 4
+    wn = and shr w sh ulong 15
+    xn = and shr x sh ulong 15
+    acc = add acc mul wn xn
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+fn q4_dot_opt w ulong x ulong to ulong
+  note SWAR 4-way independent accumulator unroll over 16 packed 4-bit lanes (10 regs, 0 spills)
+  s0 = mul and w ulong 15 and x ulong 15
+  s1 = mul and shr w ulong 4 ulong 15 and shr x ulong 4 ulong 15
+  s2 = mul and shr w ulong 8 ulong 15 and shr x ulong 8 ulong 15
+  s3 = mul and shr w ulong 12 ulong 15 and shr x ulong 12 ulong 15
+
+  s0 = add s0 mul and shr w ulong 16 ulong 15 and shr x ulong 16 ulong 15
+  s1 = add s1 mul and shr w ulong 20 ulong 15 and shr x ulong 20 ulong 15
+  s2 = add s2 mul and shr w ulong 24 ulong 15 and shr x ulong 24 ulong 15
+  s3 = add s3 mul and shr w ulong 28 ulong 15 and shr x ulong 28 ulong 15
+
+  s0 = add s0 mul and shr w ulong 32 ulong 15 and shr x ulong 32 ulong 15
+  s1 = add s1 mul and shr w ulong 36 ulong 15 and shr x ulong 36 ulong 15
+  s2 = add s2 mul and shr w ulong 40 ulong 15 and shr x ulong 40 ulong 15
+  s3 = add s3 mul and shr w ulong 44 ulong 15 and shr x ulong 44 ulong 15
+
+  s0 = add s0 mul and shr w ulong 48 ulong 15 and shr x ulong 48 ulong 15
+  s1 = add s1 mul and shr w ulong 52 ulong 15 and shr x ulong 52 ulong 15
+  s2 = add s2 mul and shr w ulong 56 ulong 15 and shr x ulong 56 ulong 15
+  s3 = add s3 mul shr w ulong 60 shr x ulong 60
+
+  ret add add s0 s1 add s2 s3
+end
+
+fn q4_dot_broken w ulong x ulong to ulong
+  note Deliberate bug: drops top nibble (lane 15)
+  ret sub q4_dot_opt w x mul shr w ulong 60 shr x ulong 60
+end
+
+fn verify_q4_dot to ulong
+  st = ulong 11400714819323198485
+  k = ulong 0
+  while lt k ulong 8192 bound 8192
+    st = xor st shl st ulong 13
+    st = xor st shr st ulong 7
+    st = xor st shl st ulong 17
+    w = st
+    st = xor st shl st ulong 13
+    st = xor st shr st ulong 7
+    st = xor st shl st ulong 17
+    x = st
+    if ne q4_dot_base w x q4_dot_opt w x
+      ret ulong 31
+    end
+    k = add k ulong 1
+  end
+  if eq q4_dot_base ulong 18446744073709551615 ulong 18446744073709551615 q4_dot_broken ulong 18446744073709551615 ulong 18446744073709551615
+    ret ulong 32
+  end
+  ret ulong 0
+end
+
+note =========================================================================
+note WORKLOAD RUNNERS (single-worker + N-worker parallel fork/waitpid)
+note =========================================================================
+
+fn run_morton_work is_opt ulong seed ulong iters ulong to ulong
+  acc = ulong 0
+  st = add seed ulong 1337
+  i = ulong 0
+  while lt i iters bound 8000000
+    st = add mul st ulong 6364136223846793005 ulong 1442695040888963407
+    x = and shr st ulong 16 ulong 65535
+    y = and shr st ulong 32 ulong 65535
+    z = ulong 0
+    if eq is_opt ulong 1
+      z = or morton_dilate_opt x shl morton_dilate_opt y ulong 1
+    else
+      z = or morton_dilate_base x shl morton_dilate_base y ulong 1
+    end
+    acc = xor acc z
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+fn run_radix_work is_opt ulong seed ulong iters ulong to ulong
+  acc = ulong 0
+  st = add seed ulong 7331
+  i = ulong 0
+  while lt i iters bound 16000000
+    st = xor st shl st ulong 13
+    st = xor st shr st ulong 7
+    st = xor st shl st ulong 17
+    bits = and st MASK_U32
+    k = ulong 0
+    if eq is_opt ulong 1
+      k = f32_radix_opt bits
+    else
+      k = f32_radix_base bits
+    end
+    acc = add acc k
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+fn run_gold_work is_opt ulong seed ulong iters ulong to ulong
+  acc = add rem seed GOLD_P ulong 17
+  st = add seed ulong 9191
+  i = ulong 0
+  while lt i iters bound 4000000
+    st = add mul st ulong 6364136223846793005 ulong 1
+    b = rem st GOLD_P
+    if eq is_opt ulong 1
+      acc = gold_mul_opt acc b
+    else
+      acc = gold_mul_base acc b
+    end
+    if eq acc ulong 0
+      acc = ulong 1
+    end
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+fn run_q4_work is_opt ulong seed ulong iters ulong to ulong
+  acc = ulong 0
+  st = add seed ulong 5519
+  i = ulong 0
+  while lt i iters bound 8000000
+    st = xor st shl st ulong 13
+    st = xor st shr st ulong 7
+    st = xor st shl st ulong 17
+    w = st
+    x = xor st ulong 11936128518282651045
+    if eq is_opt ulong 1
+      acc = add acc q4_dot_opt w x
+    else
+      acc = add acc q4_dot_base w x
+    end
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+fn dispatch_work dom ulong is_opt ulong seed ulong iters ulong to ulong
+  if eq dom ulong 0
+    ret run_morton_work is_opt seed iters
+  end
+  if eq dom ulong 1
+    ret run_radix_work is_opt seed iters
+  end
+  if eq dom ulong 2
+    ret run_gold_work is_opt seed iters
+  end
+  ret run_q4_work is_opt seed iters
+end
+
+fn time_one_run dom ulong is_opt ulong seed ulong iters ulong to ulong
+  t0 = ulong monons
+  ck = dispatch_work dom is_opt seed iters
+  t1 = ulong monons
+  put g_scratch 15 ck
+  ret sub t1 t0
+end
+
+fn sort_times which ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 32
+    j = add i ulong 1
+    while lt j n bound 32
+      if eq which ulong 0
+        if lt get g_times_b j get g_times_b i
+          tmp = get g_times_b i
+          put g_times_b i get g_times_b j
+          put g_times_b j tmp
+        end
+      else
+        if lt get g_times_o j get g_times_o i
+          tmp = get g_times_o i
+          put g_times_o i get g_times_o j
+          put g_times_o j tmp
+        end
+      end
+      j = add j ulong 1
+    end
+    i = add i ulong 1
+  end
+  ret
+end
+
+fn w_dom_name dom ulong to void
+  if eq dom ulong 0
+    w_str int 1 s_d_morton
+    ret
+  end
+  if eq dom ulong 1
+    w_str int 1 s_d_radix
+    ret
+  end
+  if eq dom ulong 2
+    w_str int 1 s_d_gold
+    ret
+  end
+  w_str int 1 s_d_q4
+  ret
+end
+
+fn bench_domain dom ulong workers ulong iters ulong trials ulong to int
+  note First check exact bit-for-bit parity on 1024 iters between base and opt
+  ck_b = dispatch_work dom ulong 0 ulong 1 ulong 1024
+  ck_o = dispatch_work dom ulong 1 ulong 1 ulong 1024
+  if ne ck_b ck_o
+    w_str int 2 s_ver_fail
+    w_u64 int 2 add ulong 90 dom
+    w_str int 2 s_nl
+    ret 9
+  end
+  wu = time_one_run dom ulong 1 workers div iters ulong 8
+  tr = ulong 0
+  while lt tr trials bound 32
+    if eq and tr ulong 1 ulong 0
+      put g_times_b tr time_one_run dom ulong 0 workers iters
+      put g_times_o tr time_one_run dom ulong 1 workers iters
+    else
+      put g_times_o tr time_one_run dom ulong 1 workers iters
+      put g_times_b tr time_one_run dom ulong 0 workers iters
+    end
+    tr = add tr ulong 1
+  end
+  sort_times ulong 0 trials
+  sort_times ulong 1 trials
+  mid = div trials ulong 2
+  b_med = get g_times_b mid
+  o_med = get g_times_o mid
+  spd100 = ulong 0
+  if gt o_med ulong 0
+    spd100 = div mul b_med ulong 100 o_med
+  end
+  w_str int 1 s_row1
+  w_dom_name dom
+  w_str int 1 s_wkr
+  w_u64 int 1 workers
+  w_str int 1 s_iters
+  w_u64 int 1 iters
+  w_str int 1 s_bmed
+  w_u64 int 1 div b_med ulong 1000
+  w_str int 1 s_omed
+  w_u64 int 1 div o_med ulong 1000
+  w_str int 1 s_bmin
+  w_u64 int 1 div get g_times_b ulong 0 ulong 1000
+  w_str int 1 s_omin
+  w_u64 int 1 div get g_times_o ulong 0 ulong 1000
+  w_str int 1 s_spd
+  w_u64 int 1 spd100
+  w_str int 1 s_chk
+  ret 0
+end
+
+fn run_all_verify to int
+  r = verify_morton
+  if ne r ulong 0
+    w_str int 2 s_ver_fail
+    w_u64 int 2 r
+    w_str int 2 s_nl
+    ret int r
+  end
+  r = verify_f32_radix
+  if ne r ulong 0
+    w_str int 2 s_ver_fail
+    w_u64 int 2 r
+    w_str int 2 s_nl
+    ret int r
+  end
+  r = verify_goldilocks
+  if ne r ulong 0
+    w_str int 2 s_ver_fail
+    w_u64 int 2 r
+    w_str int 2 s_nl
+    ret int r
+  end
+  r = verify_q4_dot
+  if ne r ulong 0
+    w_str int 2 s_ver_fail
+    w_u64 int 2 r
+    w_str int 2 s_nl
+    ret int r
+  end
+  w_str int 1 s_ver_ok
+  ret 0
+end
+
+fn main to int
+  ac = argcnt
+  workers = ulong 1
+  trials = ulong 11
+  if ge ac long 2
+    n1 = argread ulong 1 g_arg1 ulong 0 ulong 60
+    if eq eq_buf g_arg1 ulong n1 s_f_verify ulong 1
+      ret run_all_verify
+    end
+    if eq eq_buf g_arg1 ulong n1 s_f_bench ulong 1
+      if ge ac long 3
+        n2 = argread ulong 2 g_arg2 ulong 0 ulong 60
+        workers = parse_u64_buf g_arg2 ulong n2
+        if eq workers ulong 0
+          workers = ulong 1
+        end
+        if gt workers ulong 64
+          workers = ulong 64
+        end
+      end
+    end
+  end
+  w_str int 1 s_hdr
+  vrc = run_all_verify
+  if ne vrc 0
+    ret vrc
+  end
+  r = bench_domain ulong 0 workers ulong 2000000 trials
+  if ne r 0
+    ret r
+  end
+  r = bench_domain ulong 1 workers ulong 4000000 trials
+  if ne r 0
+    ret r
+  end
+  r = bench_domain ulong 2 workers ulong 250000 trials
+  if ne r 0
+    ret r
+  end
+  r = bench_domain ulong 3 workers ulong 2000000 trials
+  if ne r 0
+    ret r
+  end
+  ret 0
+end

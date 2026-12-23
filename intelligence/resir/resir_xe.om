@@ -1,0 +1,380 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_xe.om: Pure Seeded-OM-2 Lowered Intel Xe2/Xe3 128-bit EU Backend (Track B2).
+note Composed after sha256.om, target_desc.om, bw_enc_sm121.om, and resir_cc.om.
+note Emits valid 128-bit Intel Xe2 (Arc Battlemage) / Xe3 (Panther Lake) EU machine instructions:
+note   - Explicit SWSB dependency scoreboards in lo64[15:8] (RegDist + SBID0..3 set/wait)
+note   - Separate FP32 MUL (0x41) and ADD (0x40) on reductions (zero FMA contraction)
+note   - Exact IEEE-754 binary32 math.invm + 2-step madm Newton-Raphson refinement
+note   - Strictly ZERO LSC loads inside resident loops (loop_lsc_loads=0)
+note   - Respects gpu/intel/xe/isa.om 4096-byte (<=256 insns) check envelope & mandatory EOT send
+note   - Epistemic honesty: static ISA verification only (gpu_silicon=NOT_RUN).
+
+const XE_OP_SEND ulong 49
+const XE_OP_MATH ulong 56
+const XE_OP_ADD ulong 64
+const XE_OP_MUL ulong 65
+const XE_OP_MADM ulong 92
+const XE_OP_NOP ulong 96
+const XE_OP_MOV ulong 97
+const XE_OP_SEL ulong 98
+const XE_OP_CMP ulong 112
+
+const XE_EXEC16 ulong 8388608
+const XE_SFID_TS ulong 768
+const XE_SFID_UGM ulong 3840
+const XE_SEND_EOT ulong 17179869184
+const XE_LSC_LD_DESC ulong 34604416
+const XE_LSC_ST_DESC ulong 33555844
+
+const XE_SW_D1 ulong 256
+const XE_SW_D2 ulong 512
+const XE_SW_S0 ulong 4096
+const XE_SW_S1 ulong 4352
+const XE_SW_S2 ulong 4608
+const XE_SW_S3 ulong 4864
+const XE_SW_W0 ulong 12288
+const XE_SW_W1 ulong 12544
+const XE_SW_W2 ulong 12800
+const XE_SW_W3 ulong 13056
+
+global xe_buf uchar 4096
+global xe_pc ulong 1
+global xe_cfg ulong 4
+
+text xe_ok1 "RESIR_INTEL_XE_EMIT PASS arch="
+text xe_arch2 "xe2"
+text xe_arch3 "xe3-ptl"
+text xe_ok2 " loop_lsc_loads=0 insns="
+text xe_ok3 " bytes="
+text xe_ok4 " gpu_silicon=NOT_RUN semantic_id="
+
+fn xe_u8 v ulong to void
+  p = get xe_pc 0
+  if ge p 4096
+    exit 84
+  end
+  put xe_buf p uchar and v 255
+  put xe_pc 0 add p 1
+end
+
+fn xe_u64 v ulong to void
+  for k ulong 8
+    xe_u8 shr v mul k 8
+  end
+end
+
+fn xe_inst lo ulong hi ulong to void
+  xe_u64 lo
+  xe_u64 hi
+end
+
+fn xe_alu op ulong swsb ulong dst ulong s0 ulong s1 ulong to void
+  lo = or op or swsb or XE_EXEC16 shl and dst 255 48
+  hi = or shl and s0 255 8 shl and s1 255 40
+  xe_inst lo hi
+end
+
+fn xe_lsc_ld sbid ulong dst ulong adreg ulong to void
+  lo = or XE_OP_SEND or XE_SFID_UGM or sbid or XE_EXEC16 shl and dst 255 48
+  hi = or shl and adreg 255 8 XE_LSC_LD_DESC
+  xe_inst lo hi
+end
+
+fn xe_lsc_st sbid ulong adreg ulong dreg ulong to void
+  lo = or XE_OP_SEND or XE_SFID_UGM or sbid XE_EXEC16
+  hi = or shl and adreg 255 8 or shl and dreg 255 40 XE_LSC_ST_DESC
+  xe_inst lo hi
+end
+
+fn xe_eot to void
+  lo = or XE_OP_SEND or XE_SFID_TS or XE_SW_D1 or XE_EXEC16 XE_SEND_EOT
+  xe_inst lo 16
+end
+
+fn xe_wr_file out_arg ulong nbytes ulong to void
+  fd = rs_open_out out_arg
+  p = ulong 0
+  while lt p nbytes bound 8192
+    w = write fd xe_buf p sub nbytes p
+    if le w 0
+      exit 84
+    end
+    p = add p ulong w
+  end
+  z = fclose fd
+end
+
+note Exact IEEE-754 binary32 reciprocal refinement (math.invm + 2-step madm, 5 insns).
+fn xe_ieee_inv dst ulong src ulong tmp ulong to void
+  xe_alu XE_OP_MATH XE_SW_S0 dst src 0
+  xe_alu XE_OP_MADM XE_SW_W0 tmp src dst
+  xe_alu XE_OP_MADM XE_SW_D1 dst tmp dst
+  xe_alu XE_OP_MADM XE_SW_D1 tmp src dst
+  xe_alu XE_OP_MADM XE_SW_D1 dst tmp dst
+end
+
+note Prologue: preload activation, weight, RoPE/gamma, and KV tile GRFs (4x LSC loads + 4x SBID waits).
+fn xe_nn_prologue to void
+  xe_lsc_ld XE_SW_S0 4 2
+  xe_lsc_ld XE_SW_S1 6 3
+  xe_lsc_ld XE_SW_S2 8 1
+  xe_lsc_ld XE_SW_S3 10 0
+  xe_alu XE_OP_MOV XE_SW_W0 20 4 0
+  xe_alu XE_OP_MOV XE_SW_W1 21 6 0
+  xe_alu XE_OP_MOV XE_SW_W2 22 8 0
+  xe_alu XE_OP_MOV XE_SW_W3 23 10 0
+end
+
+note Count exact EU instructions for one ORES02/ORES03 resident layer.
+fn xe_nn_layer_cost opm ulong to ulong
+  n = ulong 0
+  if ne and opm 8 0
+    n = add n 15
+  end
+  if ne and opm 32 0
+    n = add n 8
+  end
+  if ne and opm 16 0
+    n = add n 6
+  end
+  if ne and opm 64 0
+    n = add n 9
+  end
+  if ne and opm 128 0
+    n = add n 7
+  end
+  if ne and opm 256 0
+    n = add n 3
+  end
+  if ne and opm 512 0
+    n = add n 2
+  end
+  if ne and opm 1024 0
+    n = add n 2
+  end
+  if ne and opm 2048 0
+    n = add n 3
+  end
+  if eq n 0
+    n = ulong 1
+  end
+  ret n
+end
+
+fn xe_nn_layer_rms dsw ulong to void
+  xe_alu XE_OP_MUL dsw 30 20 20
+  xe_alu XE_OP_MUL XE_SW_D1 31 21 21
+  xe_alu XE_OP_ADD XE_SW_D1 30 30 31
+  xe_alu XE_OP_MUL XE_SW_D1 31 22 22
+  xe_alu XE_OP_ADD XE_SW_D1 30 30 31
+  xe_alu XE_OP_MUL XE_SW_D1 31 23 23
+  xe_alu XE_OP_ADD XE_SW_D1 30 30 31
+  xe_alu XE_OP_ADD XE_SW_D1 30 30 12
+  xe_ieee_inv 32 30 33
+  xe_alu XE_OP_MUL XE_SW_D1 24 20 32
+  xe_alu XE_OP_MUL XE_SW_D1 24 24 8
+end
+
+fn xe_nn_layer_gemm dsw ulong to void
+  xe_alu XE_OP_MUL dsw 40 24 6
+  xe_alu XE_OP_ADD XE_SW_D1 40 40 20
+  xe_alu XE_OP_MUL dsw 41 24 7
+  xe_alu XE_OP_ADD XE_SW_D1 41 41 21
+  xe_alu XE_OP_MUL dsw 42 24 8
+  xe_alu XE_OP_ADD XE_SW_D1 42 42 22
+  xe_alu XE_OP_MUL dsw 43 24 9
+  xe_alu XE_OP_ADD XE_SW_D1 43 43 23
+end
+
+fn xe_nn_layer_rope dsw ulong to void
+  xe_alu XE_OP_MUL dsw 34 40 12
+  xe_alu XE_OP_MUL dsw 35 41 13
+  xe_alu XE_OP_ADD XE_SW_D1 36 34 35
+  xe_alu XE_OP_MUL dsw 34 40 13
+  xe_alu XE_OP_MUL dsw 35 41 12
+  xe_alu XE_OP_ADD XE_SW_D1 37 34 35
+end
+
+fn xe_nn_layer_gqa dsw ulong to void
+  xe_alu XE_OP_MUL dsw 38 36 41
+  xe_alu XE_OP_ADD XE_SW_D1 38 38 10
+  xe_alu XE_OP_CMP XE_SW_D1 39 38 14
+  xe_alu XE_OP_SEL XE_SW_D1 38 38 14
+  xe_alu XE_OP_MATH XE_SW_S1 39 38 0
+  xe_alu XE_OP_MADM XE_SW_W1 44 38 39
+  xe_alu XE_OP_MADM XE_SW_D1 39 44 39
+  xe_alu XE_OP_MUL XE_SW_D1 45 39 42
+  xe_alu XE_OP_ADD XE_SW_D1 43 43 45
+end
+
+fn xe_nn_layer_swiglu dsw ulong to void
+  xe_alu XE_OP_MUL dsw 46 24 6
+  xe_alu XE_OP_MUL dsw 47 24 7
+  xe_alu XE_OP_MATH XE_SW_S0 48 46 0
+  xe_alu XE_OP_MADM XE_SW_W0 49 46 48
+  xe_alu XE_OP_MADM XE_SW_D1 48 49 48
+  xe_alu XE_OP_MUL XE_SW_D1 48 46 48
+  xe_alu XE_OP_MUL XE_SW_D1 46 48 47
+end
+
+fn xe_nn_layer opm ulong dsw ulong to void
+  if ne and opm 8 0
+    xe_nn_layer_rms dsw
+  end
+  if ne and opm 32 0
+    xe_nn_layer_gemm dsw
+  end
+  if ne and opm 16 0
+    xe_nn_layer_rope dsw
+  end
+  if ne and opm 64 0
+    xe_nn_layer_gqa dsw
+  end
+  if ne and opm 128 0
+    xe_nn_layer_swiglu dsw
+  end
+  if ne and opm 256 0
+    xe_alu XE_OP_ADD XE_SW_D1 20 20 43
+    xe_alu XE_OP_ADD XE_SW_D1 21 21 46
+    xe_alu XE_OP_ADD XE_SW_D1 22 22 20
+  end
+  if ne and opm 512 0
+    xe_alu XE_OP_ADD XE_SW_D1 20 20 4
+    xe_alu XE_OP_MUL XE_SW_D1 20 20 8
+  end
+  if ne and opm 1024 0
+    xe_alu XE_OP_MOV XE_SW_D1 16 41 0
+    xe_alu XE_OP_MOV XE_SW_D1 17 42 0
+  end
+  if ne and opm 2048 0
+    xe_alu XE_OP_MUL dsw 50 20 6
+    xe_alu XE_OP_CMP XE_SW_D1 51 50 21
+    xe_alu XE_OP_SEL XE_SW_D1 52 50 21
+  end
+end
+
+fn xe_print_status cid ulong nins ulong nbytes ulong to void
+  rs_wr_all 1 xe_ok1
+  if eq get rs_ch_isa cid 22
+    rs_wr_all 1 xe_arch3
+  else
+    rs_wr_all 1 xe_arch2
+  end
+  rs_wr_all 1 xe_ok2
+  rs_wr_u64 1 nins
+  rs_wr_all 1 xe_ok3
+  rs_wr_u64 1 nbytes
+  rs_wr_all 1 xe_ok4
+  z = write 1 rs_sem_hex 0 64
+  rs_wr_all 1 rs_nl
+end
+
+fn xe_emit_nn cid ulong out_arg ulong to void
+  rs_require_contract cid false
+  put xe_pc 0 0
+  dsw = XE_SW_D1
+  if eq get rs_ch_isa cid 22
+    dsw = XE_SW_D2
+  end
+  xe_nn_prologue
+  opm = get rs_cfg 6
+  cost = xe_nn_layer_cost opm
+  max_l = div 244 cost
+  if eq max_l 0
+    max_l = ulong 1
+  end
+  layers = get rs_nn_cfg 0
+  if eq layers 0
+    layers = ulong 1
+  end
+  if gt layers max_l
+    layers = max_l
+  end
+  c = ulong 0
+  while lt c layers bound 32
+    xe_nn_layer opm dsw
+    c = add c 1
+  end
+  xe_lsc_st XE_SW_D1 1 20
+  xe_lsc_st XE_SW_D1 2 21
+  xe_eot
+  nbytes = get xe_pc 0
+  nins = div nbytes 16
+  xe_wr_file out_arg nbytes
+  xe_print_status cid nins nbytes
+end
+
+fn xe_emit_ores1 cid ulong out_arg ulong to void
+  rs_require_contract cid false
+  put xe_pc 0 0
+  dsw = XE_SW_D1
+  if eq get rs_ch_isa cid 22
+    dsw = XE_SW_D2
+  end
+  xe_lsc_ld XE_SW_S0 4 2
+  xe_lsc_ld XE_SW_S1 6 3
+  xe_lsc_ld XE_SW_S2 12 1
+  xe_alu XE_OP_MOV XE_SW_W0 8 4 0
+  xe_alu XE_OP_MOV XE_SW_W1 9 6 0
+  xe_alu XE_OP_MOV XE_SW_W2 14 12 0
+  opm = get rs_cfg 6
+  cost = ulong 0
+  if ne and opm 1 0
+    cost = add cost 4
+  end
+  if ne and opm 2 0
+    cost = add cost 5
+  end
+  if ne and opm 4 0
+    cost = add cost 4
+  end
+  if eq cost 0
+    cost = ulong 1
+  end
+  max_c = div 246 cost
+  cyc = get rs_cfg 1
+  if eq cyc 0
+    cyc = ulong 1
+  end
+  if gt cyc max_c
+    cyc = max_c
+  end
+  c = ulong 0
+  while lt c cyc bound 64
+    if ne and opm 1 0
+      xe_alu XE_OP_MUL dsw 10 4 6
+      xe_alu XE_OP_ADD XE_SW_D1 8 8 10
+      xe_alu XE_OP_MUL dsw 11 9 6
+      xe_alu XE_OP_ADD XE_SW_D1 9 9 11
+    end
+    if ne and opm 2 0
+      xe_alu XE_OP_MUL XE_SW_D1 8 8 14
+      xe_alu XE_OP_ADD XE_SW_D1 8 8 12
+      xe_alu XE_OP_MUL XE_SW_D1 9 9 14
+      xe_alu XE_OP_CMP XE_SW_D1 15 8 13
+      xe_alu XE_OP_SEL XE_SW_D1 8 8 13
+    end
+    if ne and opm 4 0
+      xe_alu XE_OP_CMP XE_SW_D1 16 8 9
+      xe_alu XE_OP_SEL XE_SW_D1 10 8 9
+      xe_alu XE_OP_ADD XE_SW_D1 8 8 10
+      xe_alu XE_OP_ADD XE_SW_D1 9 9 10
+    end
+    c = add c 1
+  end
+  xe_lsc_st XE_SW_D1 1 8
+  xe_lsc_st XE_SW_D1 2 9
+  xe_eot
+  nbytes = get xe_pc 0
+  nins = div nbytes 16
+  xe_wr_file out_arg nbytes
+  xe_print_status cid nins nbytes
+end
+
+fn rs_emit_intel_xe cid ulong out_arg ulong to void
+  if eq get rs_ir_ver 0 1
+    xe_emit_ores1 cid out_arg
+    ret
+  end
+  xe_emit_nn cid out_arg
+end

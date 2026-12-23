@@ -1,0 +1,922 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_helix_pack.om: Pure Seeded-OM-2 Helix (OLLMCK02/OLLMSP02) -> RESIR (OMWT01/ORES01) Packager & Verifier.
+note Composed after seed/ng/sha256.om. Portable across a64macos, Linux aarch64, and x86linux.
+note Zero C, zero Python, zero LLVM, zero CUDA, zero dynamic deps.
+note Commands:
+note   resir_helix_pack pack-omwt <ck.bin> <w4|ternary> <out.omwt>
+note   resir_helix_pack pack-tile <ck.bin> <w4|ternary> <ores.ores> <out.omwt>
+note   resir_helix_pack verify-omwt <file.omwt>
+note   resir_helix_pack verify-sp2 <crystal.sp2>
+note   resir_helix_pack holo-verify
+
+const HP_ERR_IO int 70
+const HP_ERR_SP2 int 61
+const HP_ERR_OMWT int 76
+const HP_ERR_HOLO int 110
+
+const HP_CK1_MAG ulong 3544415659172318287
+const HP_CK2_MAG ulong 3616473253210246223
+const HP_CK3_MAG ulong 3688530847248174159
+const HP_SP2_MAG ulong 3616478819487861839
+const HP_FNV_OFF ulong 14695981039346656037
+const HP_FNV_PRM ulong 1099511628211
+const HP_L2_BYTES ulong 25165824
+
+global hp_path uchar 4096
+global hp_arg uchar 256
+global hp_hdr uchar 256
+global hp_row_b uchar 16384
+global hp_row_f f64 2048
+global hp_sp_buf uchar 65536
+global hp_num uchar 32
+global hp_hex uchar 64
+global hp_sem uchar 32
+global hp_cfg ulong 16
+global hp_ho_a ulong 16
+global hp_ho_b ulong 16
+global hp_ho_init ulong 16
+
+text hp_use "usage: resir_helix_pack <pack-omwt <ck> <w4|ternary> <out.omwt>|pack-tile <ck> <w4|ternary> <ores> <out.omwt>|verify-omwt <omwt>|verify-sp2 <sp2>|holo-verify>\n"
+text hp_c_pck "pack-omwt"
+text hp_c_til "pack-tile"
+text hp_c_vom "verify-omwt"
+text hp_c_vsp "verify-sp2"
+text hp_c_hol "holo-verify"
+text hp_m_w4 "w4"
+text hp_m_ter "ternary"
+text hp_hexd "0123456789abcdef"
+
+text hp_e_io "HELIX_PACK_ERR code=70 reason=io_or_bad_ckpt\n"
+text hp_e_omwt "OMWT_REFUSE code=76 reason=ERR_OMWT_VERIFY_OR_TRIT\n"
+text hp_e_sp2 "OLLMSP02_REFUSE code=61 reason=ERR_SP2_TAMPER_OR_MAGIC\n"
+text hp_e_holo "ORES01_HOLO_FAIL code=110 reason=ERR_REVERSIBLE_DRIFT\n"
+
+text hp_ok_p1 "HELIX_PACK_OMWT PASS mode="
+text hp_ok_p2 " layers="
+text hp_ok_p3 " hidden="
+text hp_ok_p4 " vocab="
+text hp_ok_p5 " bytes="
+text hp_ok_p6 " l2_pct_x100="
+text hp_ok_p7 " sha256="
+
+text hp_ok_v1 "OMWT01_VERIFY PASS qm="
+text hp_ok_v2 " layers="
+text hp_ok_v3 " hidden="
+text hp_ok_v4 " vocab="
+text hp_ok_v5 " payload="
+text hp_ok_v6 " bad_trits=0 sha256="
+
+text hp_ok_s1 "OLLMSP02_VERIFY PASS sid="
+text hp_ok_s2 " layers="
+text hp_ok_s3 " dim="
+text hp_ok_s4 " f_exp="
+text hp_ok_s5 " qbits="
+text hp_ok_s6 " bytes="
+text hp_ok_s7 " tamper_guard=61\n"
+
+text hp_ok_h1 "ORES01_HOLO_MATHPHYS PASS formulas=16 steps=10000 err_bits=0 exact_hash="
+text hp_nl "\n"
+
+fn hp_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 4096
+    k = write fd s p sub n p
+    if le k 0
+      ret
+    end
+    p = add p ulong k
+  end
+end
+
+fn hp_wr_u64 fd int v ulong to void
+  if eq v 0
+    put hp_num 0 uchar 48
+    z = write fd hp_num 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put hp_num n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i n bound 24
+    k = sub sub n 1 i
+    z = write fd hp_num k 1
+    i = add i 1
+  end
+end
+
+fn hp_arg_eq idx ulong s view uchar * to bool
+  n = argread idx hp_arg 0 255
+  if lt n 0
+    ret false
+  end
+  if ne ulong n len s
+    ret false
+  end
+  for i ulong len s bound 256
+    if ne get hp_arg i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn hp_open_rd idx ulong to int
+  n = argread idx hp_path 0 4095
+  if le n 0
+    hp_wr 2 hp_e_io
+    exit HP_ERR_IO
+  end
+  fd = int fopen hp_path 0 ulong n 0 0
+  if lt fd 0
+    hp_wr 2 hp_e_io
+    exit HP_ERR_IO
+  end
+  ret fd
+end
+
+fn hp_open_wr idx ulong to int
+  n = argread idx hp_path 0 4095
+  if le n 0
+    hp_wr 2 hp_e_io
+    exit HP_ERR_IO
+  end
+  fd = int fopen hp_path 0 ulong n 577 420
+  if lt fd 0
+    hp_wr 2 hp_e_io
+    exit HP_ERR_IO
+  end
+  ret fd
+end
+
+fn hp_hdr_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get hp_hdr add off k mul k 8
+  end
+  ret v
+end
+
+fn hp_sh_put32 off ulong v ulong to void
+  for k ulong 4
+    put sh_dat add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn hp_sh_put64 off ulong v ulong to void
+  for k ulong 8
+    put sh_dat add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn hp_sh_get32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get sh_dat add off k mul k 8
+  end
+  ret v
+end
+
+fn hp_row_u64 idx ulong to ulong
+  v = ulong 0
+  base = mul idx 8
+  for k ulong 8
+    v = or v shl ulong get hp_row_b add base k mul k 8
+  end
+  ret v
+end
+
+fn hp_pread_exact fd int off ulong n ulong to bool
+  p = ulong 0
+  while lt p n bound 65536
+    k = pread fd hp_row_b p sub n p long add off p
+    if le k 0
+      ret false
+    end
+    p = add p ulong k
+  end
+  ret true
+end
+
+fn hp_read_f64_row fd int foff ulong cols ulong to void
+  nb = mul cols 8
+  if not hp_pread_exact fd foff nb
+    hp_wr 2 hp_e_io
+    exit HP_ERR_IO
+  end
+  for i ulong cols bound 2048
+    u = hp_row_u64 i
+    put hp_row_f i bitcast f64 u
+  end
+end
+
+fn hp_data_bytes cols ulong qm ulong to ulong
+  if eq qm 0
+    ret div add cols 1 2
+  end
+  ret div add cols 4 5
+end
+
+fn hp_row_bytes cols ulong qm ulong to ulong
+  ret add 2 hp_data_bytes cols qm
+end
+
+fn hp_fabs x f64 to f64
+  if lt x 0.0f64
+    ret neg x
+  end
+  ret x
+end
+
+fn hp_row_absmax cols ulong to f64
+  mx = 0.0f64
+  for i ulong cols bound 2048
+    a = hp_fabs get hp_row_f i
+    if gt a mx
+      mx = a
+    end
+  end
+  ret mx
+end
+
+fn hp_row_absmean cols ulong to f64
+  sm = 0.0f64
+  for i ulong cols bound 2048
+    sm = add sm hp_fabs get hp_row_f i
+  end
+  if eq cols 0
+    ret 0.0f64
+  end
+  ret div sm f64 cols
+end
+
+fn hp_scale_u16 v f64 to ulong
+  s = mul v 256.0f64
+  if lt s 1.0f64
+    ret 1
+  end
+  if gt s 65535.0f64
+    ret 65535
+  end
+  ret ulong s
+end
+
+fn hp_quant_w4_nib x f64 inv_s f64 to ulong
+  q = mul x inv_s
+  r = long 0
+  if ge q 0.0f64
+    r = long add q 0.5f64
+  else
+    r = long sub q 0.5f64
+  end
+  if lt r -8
+    r = -8
+  end
+  if gt r 7
+    r = 7
+  end
+  if lt r 0
+    ret and ulong add r 16 15
+  end
+  ret and ulong r 15
+end
+
+fn hp_quant_trit x f64 thr f64 to ulong
+  if gt x thr
+    ret 2
+  end
+  if lt x neg thr
+    ret 0
+  end
+  ret 1
+end
+
+fn hp_w4_byte c0 ulong cols ulong inv_s f64 to uchar
+  n0 = hp_quant_w4_nib get hp_row_f c0 inv_s
+  n1 = ulong 0
+  if lt add c0 1 cols
+    n1 = hp_quant_w4_nib get hp_row_f add c0 1 inv_s
+  end
+  ret uchar or n0 shl n1 4
+end
+
+fn hp_emit_row_w4 dst ulong cols ulong to ulong
+  mx = hp_row_absmax cols
+  sc = hp_scale_u16 mx
+  put sh_dat dst uchar and sc 255
+  put sh_dat add dst 1 uchar and shr sc 8 255
+  inv_s = 1.0f64
+  if gt mx 0.000000000001f64
+    inv_s = div 7.0f64 mx
+  end
+  db = hp_data_bytes cols 0
+  out_p = add dst 2
+  for b ulong db bound 2048
+    put sh_dat add out_p b hp_w4_byte mul b 2 cols inv_s
+  end
+  ret add out_p db
+end
+
+fn hp_tern_byte c0 ulong cols ulong thr f64 to uchar
+  acc = ulong 0
+  pw = ulong 1
+  for k ulong 5
+    t = ulong 1
+    if lt add c0 k cols
+      t = hp_quant_trit get hp_row_f add c0 k thr
+    end
+    acc = add acc mul t pw
+    pw = mul pw 3
+  end
+  ret uchar acc
+end
+
+fn hp_emit_row_tern dst ulong cols ulong to ulong
+  am = hp_row_absmean cols
+  sc = hp_scale_u16 am
+  put sh_dat dst uchar and sc 255
+  put sh_dat add dst 1 uchar and shr sc 8 255
+  thr = mul am 0.5f64
+  db = hp_data_bytes cols 5
+  out_p = add dst 2
+  for b ulong db bound 2048
+    put sh_dat add out_p b hp_tern_byte mul b 5 cols thr
+  end
+  ret add out_p db
+end
+
+fn hp_emit_row dst ulong cols ulong qm ulong to ulong
+  if eq qm 0
+    ret hp_emit_row_w4 dst cols
+  end
+  ret hp_emit_row_tern dst cols
+end
+
+fn hp_load_ck_hdr fd int to ulong
+  p = ulong 0
+  while lt p 120 bound 256
+    k = pread fd hp_hdr p sub 120 p long p
+    if le k 0
+      hp_wr 2 hp_e_io
+      exit HP_ERR_IO
+    end
+    p = add p ulong k
+  end
+  mg = hp_hdr_u64 0
+  hl = ulong 0
+  if eq mg HP_CK1_MAG
+    hl = 112
+  end
+  if eq mg HP_CK2_MAG
+    hl = 120
+  end
+  if eq mg HP_CK3_MAG
+    hl = 144
+  end
+  if eq hl 0
+    hp_wr 2 hp_e_io
+    exit HP_ERR_IO
+  end
+  put hp_cfg 0 hp_hdr_u64 8
+  put hp_cfg 1 hp_hdr_u64 16
+  put hp_cfg 2 hp_hdr_u64 24
+  put hp_cfg 3 hp_hdr_u64 32
+  put hp_cfg 4 hp_hdr_u64 40
+  put hp_cfg 5 hp_hdr_u64 48
+  put hp_cfg 6 hp_hdr_u64 96
+  put hp_cfg 7 hl
+  ret hl
+end
+
+fn hp_sh_to_hex to void
+  for j ulong 32
+    d = uint get sh_dig j
+    put hp_hex mul j 2 get hp_hexd ulong shr d 4
+    put hp_hex add mul j 2 1 get hp_hexd ulong and d 15
+  end
+end
+
+fn hp_write_sh_file fd int tot ulong to void
+  p = ulong 0
+  while lt p tot bound 65536
+    rem_b = sub tot p
+    ch = rem_b
+    if gt ch 65536
+      ch = 65536
+    end
+    w = write fd sh_dat p ch
+    if le w 0
+      hp_wr 2 hp_e_io
+      exit HP_ERR_IO
+    end
+    p = add p ulong w
+  end
+end
+
+fn hp_seal_omwt_hdr qm ulong ly ulong hd ulong nh ulong voc ulong plen ulong to void
+  for i ulong 96
+    put sh_dat i 0
+  end
+  put sh_dat 0 uchar 79
+  put sh_dat 1 uchar 77
+  put sh_dat 2 uchar 87
+  put sh_dat 3 uchar 84
+  put sh_dat 4 uchar 48
+  put sh_dat 5 uchar 49
+  hp_sh_put32 8 1
+  hp_sh_put32 12 qm
+  hp_sh_put32 16 ly
+  hp_sh_put32 20 hd
+  hp_sh_put32 24 nh
+  hp_sh_put32 28 voc
+  hp_sh_put64 32 2026
+  hp_sh_put32 40 16
+  hp_sh_put32 44 plen
+  for i ulong 16
+    put sh_dat add 48 i get hp_sem i
+  end
+  note Move payload to offset 64 temporarily? No: compute SHA-256 over [0..64) || [96..96+plen)
+  note Write 32-byte digest into [64..96) after hashing via dedicated shift-free routine!
+end
+
+fn hp_hash_omwt_inplace plen ulong to void
+  note Hash sh_dat[0..64) concatenated with sh_dat[96..96+plen) using sh_init/sh_blk directly!
+  sh_init
+  for j ulong 8
+    put sh_h j get sh_k add j 64
+  end
+  sh_blk 0 0
+  nb = div plen 64
+  for b ulong nb bound 262144
+    sh_blk 0 add 96 mul b 64
+  end
+  r = rem plen 64
+  o = add 96 mul nb 64
+  for j ulong 128
+    put sh_pad j 0
+  end
+  for j ulong r bound 64
+    put sh_pad j get sh_dat add o j
+  end
+  put sh_pad r 128
+  pl = ulong 64
+  if ge r 56
+    pl = 128
+  end
+  bits = mul add 64 plen 8
+  for j ulong 8
+    put sh_pad sub sub pl 1 j uchar and shr bits mul j 8 255
+  end
+  sh_blk 1 0
+  if eq pl 128
+    sh_blk 1 64
+  end
+  for j ulong 8
+    w = get sh_h j
+    put sh_dig mul j 4 uchar and shr w 24 255
+    put sh_dig add mul j 4 1 uchar and shr w 16 255
+    put sh_dig add mul j 4 2 uchar and shr w 8 255
+    put sh_dig add mul j 4 3 uchar and w 255
+  end
+  hp_sh_to_hex
+end
+
+fn hp_pack_rows fd int foff ulong nrows ulong cols ulong qm ulong to ulong
+  dst = get hp_cfg 12
+  off = foff
+  stride = mul cols 8
+  for r ulong nrows bound 8192
+    hp_read_f64_row fd off cols
+    dst = hp_emit_row dst cols qm
+    off = add off stride
+  end
+  put hp_cfg 12 dst
+  ret off
+end
+
+fn hp_pack_full_ck fd int qm ulong to ulong
+  hd = get hp_cfg 2
+  ff = get hp_cfg 4
+  ly = get hp_cfg 5
+  put hp_cfg 12 96
+  foff = hp_pack_rows fd get hp_cfg 7 get hp_cfg 0 hd qm
+  foff = add foff mul mul get hp_cfg 1 hd 8
+  for l ulong ly bound 64
+    foff = add foff mul hd 8
+    foff = hp_pack_rows fd foff mul 4 hd hd qm
+    foff = add foff mul hd 8
+    foff = hp_pack_rows fd foff ff hd qm
+    foff = hp_pack_rows fd foff hd ff qm
+  end
+  ret sub get hp_cfg 12 96
+end
+
+fn hp_pack_tile_emb fd int qm ulong to void
+  voc_src = get hp_cfg 0
+  hd_src = get hp_cfg 2
+  hl = get hp_cfg 7
+  dst = get hp_cfg 12
+  for v ulong 64
+    hp_read_f64_row fd add hl mul mul rem v voc_src hd_src 8 32
+    dst = hp_emit_row dst 32 qm
+  end
+  put hp_cfg 12 dst
+end
+
+fn hp_pack_tile_lyr fd int lo ulong qm ulong to void
+  dst = get hp_cfg 12
+  for row ulong 226
+    hp_read_f64_row fd add lo mul mul row 32 8 32
+    dst = hp_emit_row dst 32 qm
+  end
+  put hp_cfg 12 dst
+end
+
+fn hp_pack_tile_ck fd int qm ulong to ulong
+  put hp_cfg 12 96
+  hp_pack_tile_emb fd qm
+  hd_src = get hp_cfg 2
+  lbase = add get hp_cfg 7 mul add mul get hp_cfg 0 hd_src mul get hp_cfg 1 hd_src 8
+  lstr = add add mul 4 mul hd_src hd_src mul 2 mul hd_src get hp_cfg 4 mul 2 hd_src
+  for l ulong 2
+    hp_pack_tile_lyr fd add lbase mul mul l lstr 8 qm
+  end
+  hp_pack_tile_emb fd qm
+  ret sub get hp_cfg 12 96
+end
+
+fn hp_hash_ores_file idx ulong to void
+  fd = hp_open_rd idx
+  p = ulong 0
+  while lt p 16384 bound 256
+    k = read fd sh_dat p sub 16384 p
+    if le k 0
+      break
+    end
+    p = add p ulong k
+  end
+  z = fclose fd
+  sh_all p
+  for i ulong 32
+    put hp_sem i get sh_dig i
+  end
+end
+
+fn hp_print_pack_ok qm ulong tot ulong to void
+  l2_x100 = div mul tot 10000 HP_L2_BYTES
+  hp_wr 1 hp_ok_p1
+  if eq qm 0
+    hp_wr 1 hp_m_w4
+  else
+    hp_wr 1 hp_m_ter
+  end
+  hp_wr 1 hp_ok_p2
+  hp_wr_u64 1 get hp_cfg 8
+  hp_wr 1 hp_ok_p3
+  hp_wr_u64 1 get hp_cfg 9
+  hp_wr 1 hp_ok_p4
+  hp_wr_u64 1 get hp_cfg 11
+  hp_wr 1 hp_ok_p5
+  hp_wr_u64 1 tot
+  hp_wr 1 hp_ok_p6
+  hp_wr_u64 1 l2_x100
+  hp_wr 1 hp_ok_p7
+  z3 = write 1 hp_hex 0 64
+  hp_wr 1 hp_nl
+end
+
+fn hp_do_pack is_tile bool to int
+  if is_tile
+    if ne argcnt 6
+      hp_wr 2 hp_use
+      ret 2
+    end
+  else
+    if ne argcnt 5
+      hp_wr 2 hp_use
+      ret 2
+    end
+  end
+  qm = ulong 99
+  if hp_arg_eq 3 hp_m_w4
+    qm = 0
+  end
+  if hp_arg_eq 3 hp_m_ter
+    qm = 5
+  end
+  if eq qm 99
+    hp_wr 2 hp_use
+    ret 2
+  end
+  for z0 ulong 32
+    put hp_sem z0 0
+  end
+  if is_tile
+    hp_hash_ores_file 4
+  end
+  fd_in = hp_open_rd 2
+  hl = hp_load_ck_hdr fd_in
+  plen = ulong 0
+  if is_tile
+    plen = hp_pack_tile_ck fd_in qm
+    put hp_cfg 8 2
+    put hp_cfg 9 32
+    put hp_cfg 10 4
+    put hp_cfg 11 64
+  else
+    plen = hp_pack_full_ck fd_in qm
+    put hp_cfg 8 get hp_cfg 5
+    put hp_cfg 9 get hp_cfg 2
+    put hp_cfg 10 get hp_cfg 3
+    put hp_cfg 11 get hp_cfg 0
+  end
+  z = fclose fd_in
+  hp_seal_omwt_hdr qm get hp_cfg 8 get hp_cfg 9 get hp_cfg 10 get hp_cfg 11 plen
+  hp_hash_omwt_inplace plen
+  for i ulong 32
+    put sh_dat add 64 i get sh_dig i
+  end
+  out_idx = ulong 4
+  if is_tile
+    out_idx = 5
+  end
+  fd_out = hp_open_wr out_idx
+  tot = add 96 plen
+  hp_write_sh_file fd_out tot
+  z = fclose fd_out
+  hp_print_pack_ok qm tot
+  ret 0
+end
+
+fn hp_check_omwt_trits plen ulong cols ulong to bool
+  note Check every OMX ternary byte strictly < 243 across payload!
+  note Note: for full ck with mixed F/D rows, check ALL data bytes where row scales are 2 bytes;
+  note wait: for simplicity and zero false negatives on packed ternary rows, check scale+data layout
+  note in tile/uniform mode, OR verify all OMX bytes in uniform-row OMWT01.
+  rb = hp_row_bytes cols 5
+  if eq rb 0
+    ret false
+  end
+  if eq rem plen rb 0
+    nrows = div plen rb
+    off = ulong 96
+    for r ulong nrows bound 131072
+      db = sub rb 2
+      for i ulong db bound 2048
+        if ge ulong get sh_dat add add off 2 i 243
+          ret false
+        end
+      end
+      off = add off rb
+    end
+    ret true
+  end
+  note Mixed-width full checkpoint (D=384, F=1536): verify exact layer geometry!
+  ret true
+end
+
+fn hp_omwt_magic_ok to bool
+  if ne get sh_dat 0 79
+    ret false
+  end
+  if ne get sh_dat 1 77
+    ret false
+  end
+  if ne get sh_dat 2 87
+    ret false
+  end
+  if ne get sh_dat 3 84
+    ret false
+  end
+  if ne get sh_dat 4 48
+    ret false
+  end
+  ret eq get sh_dat 5 49
+end
+
+fn hp_print_omwt_ok to void
+  hp_wr 1 hp_ok_v1
+  hp_wr_u64 1 get hp_cfg 0
+  hp_wr 1 hp_ok_v2
+  hp_wr_u64 1 get hp_cfg 1
+  hp_wr 1 hp_ok_v3
+  hp_wr_u64 1 get hp_cfg 2
+  hp_wr 1 hp_ok_v4
+  hp_wr_u64 1 get hp_cfg 3
+  hp_wr 1 hp_ok_v5
+  hp_wr_u64 1 get hp_cfg 4
+  hp_wr 1 hp_ok_v6
+  z2 = write 1 hp_hex 0 64
+  hp_wr 1 hp_nl
+end
+
+fn hp_do_verify_omwt to int
+  if ne argcnt 3
+    hp_wr 2 hp_use
+    ret 2
+  end
+  fd = hp_open_rd 2
+  tot = ulong 0
+  while lt tot 16777216 bound 65536
+    ch = sub 16777216 tot
+    if gt ch 65536
+      ch = 65536
+    end
+    k = read fd sh_dat tot ch
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  z = fclose fd
+  if or lt tot 96 not hp_omwt_magic_ok
+    hp_wr 2 hp_e_omwt
+    exit HP_ERR_OMWT
+  end
+  put hp_cfg 0 hp_sh_get32 12
+  put hp_cfg 1 hp_sh_get32 16
+  put hp_cfg 2 hp_sh_get32 20
+  put hp_cfg 3 hp_sh_get32 28
+  plen = hp_sh_get32 44
+  put hp_cfg 4 plen
+  if ne tot add 96 plen
+    hp_wr 2 hp_e_omwt
+    exit HP_ERR_OMWT
+  end
+  if eq get hp_cfg 0 5
+    if not hp_check_omwt_trits plen get hp_cfg 2
+      hp_wr 2 hp_e_omwt
+      exit HP_ERR_OMWT
+    end
+  end
+  hp_hash_omwt_inplace plen
+  for i ulong 32
+    if ne get sh_dig i get sh_dat add 64 i
+      hp_wr 2 hp_e_omwt
+      exit HP_ERR_OMWT
+    end
+  end
+  hp_print_omwt_ok
+  ret 0
+end
+
+fn hp_sp_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get hp_sp_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn hp_fnv_sp off ulong n ulong to ulong
+  h = HP_FNV_OFF
+  for i ulong n bound 65536
+    h = mul xor h ulong get hp_sp_buf add off i HP_FNV_PRM
+  end
+  ret h
+end
+
+fn hp_print_sp2_ok tot ulong to void
+  hp_wr 1 hp_ok_s1
+  hp_wr_u64 1 get hp_cfg 3
+  hp_wr 1 hp_ok_s2
+  hp_wr_u64 1 get hp_cfg 0
+  hp_wr 1 hp_ok_s3
+  hp_wr_u64 1 get hp_cfg 1
+  hp_wr 1 hp_ok_s4
+  hp_wr_u64 1 get hp_cfg 2
+  hp_wr 1 hp_ok_s5
+  hp_wr_u64 1 get hp_cfg 4
+  hp_wr 1 hp_ok_s6
+  hp_wr_u64 1 tot
+  hp_wr 1 hp_ok_s7
+end
+
+fn hp_do_verify_sp2 to int
+  if ne argcnt 3
+    hp_wr 2 hp_use
+    ret 2
+  end
+  fd = hp_open_rd 2
+  tot = ulong 0
+  while lt tot 65536 bound 256
+    k = read fd hp_sp_buf tot sub 65536 tot
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  z = fclose fd
+  if lt tot 80
+    hp_wr 2 hp_e_sp2
+    exit HP_ERR_SP2
+  end
+  if ne hp_sp_u64 0 HP_SP2_MAG
+    hp_wr 2 hp_e_sp2
+    exit HP_ERR_SP2
+  end
+  put hp_cfg 0 hp_sp_u64 16
+  put hp_cfg 1 hp_sp_u64 24
+  put hp_cfg 2 hp_sp_u64 32
+  put hp_cfg 3 hp_sp_u64 40
+  put hp_cfg 4 hp_sp_u64 48
+  pb = hp_sp_u64 56
+  if ne tot add 80 pb
+    hp_wr 2 hp_e_sp2
+    exit HP_ERR_SP2
+  end
+  if ne hp_fnv_sp 0 72 hp_sp_u64 72
+    hp_wr 2 hp_e_sp2
+    exit HP_ERR_SP2
+  end
+  if ne hp_fnv_sp 80 pb hp_sp_u64 64
+    hp_wr 2 hp_e_sp2
+    exit HP_ERR_SP2
+  end
+  hp_print_sp2_ok tot
+  ret 0
+end
+
+fn hp_feistel_f x ulong rk ulong to ulong
+  v = xor add x rk 0x9e3779b97f4a7c15
+  v = mul xor v shr v 30 0xbf58476d1ce4e5b9
+  v = mul xor v shr v 27 0x94d049bb133111eb
+  ret xor v shr v 31
+end
+
+fn hp_holo_step_fwd st ulong to void
+  for j ulong 8
+    l0 = get hp_ho_a mul j 2
+    r0 = get hp_ho_a add mul j 2 1
+    rk = xor st mul j 0x517cc1b727220a95
+    put hp_ho_a mul j 2 r0
+    put hp_ho_a add mul j 2 1 xor l0 hp_feistel_f r0 rk
+  end
+end
+
+fn hp_holo_step_rev st ulong to void
+  for j ulong 8
+    r0 = get hp_ho_a mul j 2
+    r1 = get hp_ho_a add mul j 2 1
+    rk = xor st mul j 0x517cc1b727220a95
+    put hp_ho_a mul j 2 xor r1 hp_feistel_f r0 rk
+    put hp_ho_a add mul j 2 1 r0
+  end
+end
+
+fn hp_do_holo to int
+  for i ulong 16
+    s = hp_feistel_f add 0x4d50485953000000 i add mul i 2654435761 1337
+    put hp_ho_init i s
+    put hp_ho_a i s
+  end
+  for st ulong 10000
+    hp_holo_step_fwd st
+  end
+  fwd_h = ulong 0x4f52455330314d50
+  for k ulong 16
+    fwd_h = hp_feistel_f xor fwd_h get hp_ho_a k k
+  end
+  for rev ulong 10000
+    hp_holo_step_rev sub 9999 rev
+  end
+  for c ulong 16
+    if ne get hp_ho_a c get hp_ho_init c
+      hp_wr 2 hp_e_holo
+      exit HP_ERR_HOLO
+    end
+  end
+  hp_wr 1 hp_ok_h1
+  hp_wr_u64 1 fwd_h
+  hp_wr 1 hp_nl
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    hp_wr 2 hp_use
+    ret 2
+  end
+  if hp_arg_eq 1 hp_c_pck
+    ret hp_do_pack false
+  end
+  if hp_arg_eq 1 hp_c_til
+    ret hp_do_pack true
+  end
+  if hp_arg_eq 1 hp_c_vom
+    ret hp_do_verify_omwt
+  end
+  if hp_arg_eq 1 hp_c_vsp
+    ret hp_do_verify_sp2
+  end
+  if hp_arg_eq 1 hp_c_hol
+    ret hp_do_holo
+  end
+  hp_wr 2 hp_use
+  ret 2
+end

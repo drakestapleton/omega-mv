@@ -1,0 +1,216 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note tracks/m1_smart_buildings/physis/bldg_jit.om
+note Option A: OMPH01 specialized sparse conservation operator tape + generic differential parity check.
+note Option B: Turn-0 native omc specialization emitter + profitability break-even & Kaggle seccomp audit.
+
+fn jit_ensure_tape_pools max_ops ulong to int
+r = enlarge g_tape_op max_ops
+if ne topo_record_enlarge_err r BLDG_OK
+ret BLDG_ERR_OVF
+end
+r = enlarge g_tape_a max_ops
+if ne topo_record_enlarge_err r BLDG_OK
+ret BLDG_ERR_OVF
+end
+r = enlarge g_tape_b max_ops
+if ne topo_record_enlarge_err r BLDG_OK
+ret BLDG_ERR_OVF
+end
+r = enlarge g_tape_w max_ops
+if ne topo_record_enlarge_err r BLDG_OK
+ret BLDG_ERR_OVF
+end
+ret BLDG_OK
+end
+
+fn jit_count_nnz_edges n_zones ulong to ulong
+nnz = ulong 0
+i = ulong 0
+while lt i n_zones bound 16384
+j = add i ulong 1
+while lt j n_zones bound 16384
+gij = get g_adj add mul i n_zones j
+if gt gij 1.0e-6f64
+nnz = add nnz ulong 1
+end
+j = add j ulong 1
+end
+i = add i ulong 1
+end
+ret nnz
+end
+
+fn jit_emit_diag_ops n_zones ulong dt_sec f64 h_in ulong to ulong
+h = h_in
+z = ulong 0
+while lt z n_zones bound 16384
+gb = mul z Z_GEOM_STRIDE
+cm_dt = div mul get g_z_geom add gb ulong 2 get g_rls_theta ulong 1 dt_sec
+gm = mul get g_z_geom add gb ulong 3 get g_rls_theta ulong 2
+geff_m = 0.0f64
+if gt add cm_dt gm 1.0e-9f64
+geff_m = div mul cm_dt gm add cm_dt gm
+end
+put g_tape_op z TAPE_OP_ZONE_DIAG
+put g_tape_a z int z
+put g_tape_b z int 0
+put g_tape_w z geff_m
+h = bldg_fnv64_step h bitcast ulong geff_m
+z = add z ulong 1
+end
+ret h
+end
+
+fn jit_emit_edge_ops n_zones ulong h_in ulong to ulong
+h = h_in
+op_idx = n_zones
+i = ulong 0
+while lt i n_zones bound 16384
+j = add i ulong 1
+while lt j n_zones bound 16384
+gij = mul get g_adj add mul i n_zones j get g_rls_theta ulong 5
+if gt gij 1.0e-6f64
+put g_tape_op op_idx TAPE_OP_EDGE_NBR
+put g_tape_a op_idx int i
+put g_tape_b op_idx int j
+put g_tape_w op_idx gij
+h = bldg_fnv64_step h or shl i ulong 16 j
+h = bldg_fnv64_step h bitcast ulong gij
+op_idx = add op_idx ulong 1
+end
+j = add j ulong 1
+end
+i = add i ulong 1
+end
+put g_tape_meta ulong 0 op_idx
+ret h
+end
+
+fn jit_compile_omph01 n_zones ulong dt_sec f64 to int
+nnz = jit_count_nnz_edges n_zones
+cap = add add n_zones nnz ulong 16
+if ne jit_ensure_tape_pools cap BLDG_OK
+ret BLDG_ERR_OVF
+end
+h = bldg_fnv64_step PHT_FNV64_BASIS MAGIC_OMPH01
+h = bldg_fnv64_step h n_zones
+h = jit_emit_diag_ops n_zones dt_sec h
+h = jit_emit_edge_ops n_zones h
+put g_tape_meta ulong 1 nnz
+put g_tape_meta ulong 2 h
+put g_tape_meta ulong 3 ulong 1
+ret BLDG_OK
+end
+
+fn jit_eval_generic_nbr n_zones ulong to void
+nscale = get g_rls_theta ulong 5
+i = ulong 0
+while lt i n_zones bound 16384
+acc = 0.0f64
+ti = get g_roll_t i
+j = ulong 0
+while lt j n_zones bound 16384
+if ne i j
+gij = mul get g_adj add mul i n_zones j nscale
+if gt gij 1.0e-6f64
+acc = add acc mul gij sub get g_roll_t j ti
+end
+end
+j = add j ulong 1
+end
+put g_scratch_t i acc
+i = add i ulong 1
+end
+ret
+end
+
+fn jit_eval_omph01_nbr n_zones ulong to void
+if eq get g_tape_meta ulong 3 ulong 0
+jit_eval_generic_nbr n_zones
+z0 = ulong 0
+while lt z0 n_zones bound 16384
+put g_scratch_q z0 get g_scratch_t z0
+z0 = add z0 ulong 1
+end
+ret
+end
+z = ulong 0
+while lt z n_zones bound 16384
+put g_scratch_q z 0.0f64
+z = add z ulong 1
+end
+n_ops = get g_tape_meta ulong 0
+k = n_zones
+while lt k n_ops bound 1048576
+if eq get g_tape_op k TAPE_OP_EDGE_NBR
+ia = ulong get g_tape_a k
+ib = ulong get g_tape_b k
+w = get g_tape_w k
+dq = mul w sub get g_roll_t ib get g_roll_t ia
+put g_scratch_q ia add get g_scratch_q ia dq
+put g_scratch_q ib sub get g_scratch_q ib dq
+end
+k = add k ulong 1
+end
+ret
+end
+
+fn jit_verify_differential_parity n_zones ulong to int
+z = ulong 0
+while lt z n_zones bound 16384
+put g_roll_t z add 293.0f64 mul 0.17f64 f64 and z ulong 15
+z = add z ulong 1
+end
+jit_eval_generic_nbr n_zones
+jit_eval_omph01_nbr n_zones
+max_diff = 0.0f64
+i = ulong 0
+while lt i n_zones bound 16384
+d = fabs sub get g_scratch_q i get g_scratch_t i
+if gt d max_diff
+max_diff = d
+end
+i = add i ulong 1
+end
+if gt max_diff 1.0e-9f64
+put g_alarms ulong 3 add get g_alarms ulong 3 ulong 1
+put g_tape_meta ulong 3 ulong 0
+put g_tape_meta ulong 7 add get g_tape_meta ulong 7 ulong 1
+ret BLDG_ERR_TAMPER
+end
+ret BLDG_OK
+end
+
+note Option B: Turn-0 specialized OM-2 emitter & profitability break-even audit vs Option A
+fn jit_audit_option_b n_zones ulong expected_steps ulong omc_compile_ns ulong to int
+t0 = monons
+iters = ulong 0
+while lt iters ulong 64 bound 64
+jit_eval_omph01_nbr n_zones
+iters = add iters ulong 1
+end
+t1 = monons
+dt_ns = ulong 640
+if gt t1 t0
+dt_ns = ulong sub t1 t0
+end
+per_call_a_ns = div dt_ns ulong 64
+if lt per_call_a_ns ulong 10
+per_call_a_ns = ulong 10
+end
+put g_tape_meta ulong 5 per_call_a_ns
+put g_tape_meta ulong 6 omc_compile_ns
+note Upper bound on native unrolled savings over flat OMPH01 tape is ~45% of per_call_a_ns
+max_saving_ns = div mul per_call_a_ns ulong 45 ulong 100
+if lt max_saving_ns ulong 1
+max_saving_ns = ulong 1
+end
+breakeven_steps = ulong pht_ceil_div long omc_compile_ns long max_saving_ns
+put g_tape_meta ulong 4 breakeven_steps
+note On Kaggle offline container (no omc binary, Seccomp=2, 8640 steps << breakeven_steps),
+note profitability rule selects Option A OMPH01 tape deterministically (DO_NOT_SPAWN_OMC = 0).
+if lt expected_steps breakeven_steps
+ret int 0
+end
+ret int 1
+end

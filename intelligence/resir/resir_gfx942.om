@@ -1,0 +1,1599 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_gfx942.om: Pure Seeded-OM-2 Native AMD CDNA3 (gfx942 / MI300X, isa=19) Backend & Static Auditor.
+note Composed after sha256.om, target_desc.om, bw_enc_sm121.om, resir_cc.om, resir_ores3.om, resir_rv64.om, resir_xe.om, resir_sm121.om.
+note Compiles identically on Apple Silicon (a64macos), DGX Spark (Linux aarch64), and x86linux (zero memfd_create).
+note Emits complete HSA v5 AMDGPU_HSACO ELF64 (EM_AMDGPU=224, e_flags=0x54c, .rodata KD, .note MessagePack v1.2):
+note   - MFMA Tensor-Core Prefill kernel (resir_gfx942_mfma): v_mfma_f32_16x16x16_bf16 + s_nop 10 guard + scale FMA
+note   - 4-Wave Split-K FP8 Decode kernel (resir_gfx942_splitk): v_cvt_pk_f32_fp8 + v_pk_fma_f32 + DPP + 64B LDS reduction
+note   - Built-in audit-gfx942 verifier: enforces ELF64/KD, s_endpgm, s_nop>=10 MFMA->VALU guard, and CDNA3 SGPR top-6 rule.
+
+const G942_ERR_EMIT int 85
+const G942_ERR_AUDIT int 78
+const G942_ERR_MFMA_HAZ int 79
+
+global g942_code uchar 4096
+global g942_elf uchar 16384
+global g942_st ulong 32
+
+text g942_owner "AMDGPU"
+text g942_kdsuf ".kd"
+text g942_target "amdgcn-amd-amdhsa--gfx942"
+text g942_ver "amdhsa.version"
+text g942_kernels "amdhsa.kernels"
+text g942_tgtkey "amdhsa.target"
+text g942_kname ".name"
+text g942_ksym ".symbol"
+text g942_kargs ".args"
+text g942_ksize ".kernarg_segment_size"
+text g942_kalign ".kernarg_segment_align"
+text g942_kgroup ".group_segment_fixed_size"
+text g942_kpriv ".private_segment_fixed_size"
+text g942_kwave ".wavefront_size"
+text g942_ksgpr ".sgpr_count"
+text g942_kvgpr ".vgpr_count"
+text g942_kagpr ".agpr_count"
+text g942_kmax ".max_flat_workgroup_size"
+text g942_aname ".name"
+text g942_aoffset ".offset"
+text g942_asize ".size"
+text g942_akind ".value_kind"
+text g942_aspace ".address_space"
+text g942_aglobal "global"
+text g942_abuffer "global_buffer"
+text g942_avalue "by_value"
+
+text g942_stext ".text"
+text g942_sdata ".rodata"
+text g942_snote ".note"
+text g942_sstr ".strtab"
+text g942_ssym ".symtab"
+text g942_sds ".dynstr"
+text g942_sdyn ".dynsym"
+text g942_shstr ".shstrtab"
+text g942_sdynamic ".dynamic"
+text g942_shash ".hash"
+
+text g942_kn_mfma "resir_gfx942_mfma"
+text g942_kn_sk "resir_gfx942_splitk"
+text g942_kn_rd "resir_gfx942_reduce"
+text g942_kn_st "resir_gfx942_stencil"
+text g942_kn_el "resir_gfx942_elem"
+text g942_a_A "A"
+text g942_a_B "B"
+text g942_a_C "C"
+text g942_a_W "W"
+text g942_a_x "x"
+text g942_a_y "y"
+text g942_a_sc "scale"
+text g942_a_M "M"
+text g942_a_N "N"
+text g942_a_K "K"
+text g942_a_in "in_ptr"
+text g942_a_out "out_ptr"
+text g942_a_al "alpha"
+text g942_a_be "beta"
+text g942_a_H "H"
+
+text g942_ok1 "RESIR_GFX942_EMIT PASS kernel="
+text g942_ok2 " insns="
+text g942_ok3 " code_bytes="
+text g942_ok4 " hsaco_bytes="
+text g942_ok5 " semantic_id="
+
+text g942_ap1 "GFX942_AUDIT PASS insns="
+text g942_ap2 " mfma="
+text g942_ap3 " max_sgpr="
+text g942_ap4 " sgpr_limit="
+text g942_ap5 " endpgm=1\n"
+
+text g942_af_hdr "GFX942_AUDIT_FAIL BAD_ELF_OR_KD\n"
+text g942_af_end "GFX942_AUDIT_FAIL NO_ENDPGM\n"
+text g942_af_haz "GFX942_AUDIT_FAIL MFMA_HAZARD\n"
+text g942_af_sgp "GFX942_AUDIT_FAIL SGPR_TOP6_OVERLAP\n"
+
+note === Code buffer helpers ===
+
+fn g942_w32 v ulong to void
+  p = get g942_st 0
+  if gt add p 4 4096
+    exit G942_ERR_EMIT
+  end
+  put g942_code p uchar and v 255
+  put g942_code add p 1 uchar and shr v 8 255
+  put g942_code add p 2 uchar and shr v 16 255
+  put g942_code add p 3 uchar and shr v 24 255
+  put g942_st 0 add p 4
+end
+
+fn g942_w64 w0 ulong w1 ulong to void
+  g942_w32 w0
+  g942_w32 w1
+end
+
+fn g942_patch_branch pos ulong target ulong to void
+  next_pc = add pos 4
+  rel = ulong 0
+  if ge target next_pc
+    rel = div sub target next_pc 4
+  else
+    d = div sub next_pc target 4
+    rel = sub 65536 d
+  end
+  put g942_code pos uchar and rel 255
+  put g942_code add pos 1 uchar and shr rel 8 255
+end
+
+note === Native CDNA3 (gfx942) ISA Instruction Encoders ===
+
+fn g942_s_load_x4 sdst ulong off ulong to void
+  g942_w64 or 0xc00a0000 shl sdst 6 off
+end
+
+fn g942_s_load_x2 sdst ulong off ulong to void
+  g942_w64 or 0xc0060000 shl sdst 6 off
+end
+
+fn g942_s_load_d1 sdst ulong off ulong to void
+  g942_w64 or 0xc0020000 shl sdst 6 off
+end
+
+fn g942_s_nop n ulong to void
+  g942_w32 or 0xbf800000 and n 65535
+end
+
+fn g942_s_endpgm to void
+  g942_w32 0xbf810000
+end
+
+fn g942_s_barrier to void
+  g942_w32 0xbf8a0000
+end
+
+fn g942_s_wait_lgkm0 to void
+  g942_w32 0xbf8cc07f
+end
+
+fn g942_s_wait_vm0 to void
+  g942_w32 0xbf8c0f70
+end
+
+fn g942_s_cbranch_scc0 rel ulong to void
+  g942_w32 or 0xbf840000 and rel 65535
+end
+
+fn g942_s_cbranch_scc1 rel ulong to void
+  g942_w32 or 0xbf850000 and rel 65535
+end
+
+fn g942_s_mov_b32 sdst ulong ssrc ulong to void
+  g942_w32 or 0xbe800000 or shl sdst 16 and ssrc 255
+end
+
+fn g942_s_and_saveexec_vcc sdst ulong to void
+  g942_w32 or 0xbe80206a shl sdst 16
+end
+
+fn g942_s_mov_b64_exec ssrc ulong to void
+  g942_w32 or 0xbefe0100 and ssrc 255
+end
+
+fn g942_sop2 op ulong sdst ulong s0 ulong s1 ulong to void
+  w = or 0x80000000 shl op 23
+  w = or w shl sdst 16
+  w = or w shl and s1 255 8
+  g942_w32 or w and s0 255
+end
+
+fn g942_s_add_u32 sdst ulong s0 ulong s1 ulong to void
+  g942_sop2 0 sdst s0 s1
+end
+
+fn g942_s_addc_u32 sdst ulong s0 ulong s1 ulong to void
+  g942_sop2 4 sdst s0 s1
+end
+
+fn g942_s_lshl_b32 sdst ulong s0 ulong s1 ulong to void
+  g942_sop2 28 sdst s0 s1
+end
+
+fn g942_s_mul_i32 sdst ulong s0 ulong s1 ulong to void
+  g942_sop2 36 sdst s0 s1
+end
+
+fn g942_s_cmp_lt_u32 s0 ulong s1 ulong to void
+  g942_w32 or 0xbf0a0000 or shl and s1 255 8 and s0 255
+end
+
+fn g942_v_mov_b32 vdst ulong src0 ulong to void
+  g942_w32 or 0x7e000200 or shl vdst 17 and src0 511
+end
+
+fn g942_v_cvt_pk_f32_fp8 vdst ulong vsrc ulong to void
+  g942_w32 or 0x7e00ac00 or shl vdst 17 add 256 vsrc
+end
+
+fn g942_vop2 op ulong vdst ulong src0 ulong vsrc1 ulong to void
+  w = or shl op 25 shl vdst 17
+  w = or w shl vsrc1 9
+  g942_w32 or w and src0 511
+end
+
+fn g942_v_add_f32 vdst ulong v0 ulong v1 ulong to void
+  g942_vop2 1 vdst add 256 v0 v1
+end
+
+fn g942_v_lshrrev_b32 vdst ulong src0 ulong v1 ulong to void
+  g942_vop2 16 vdst src0 v1
+end
+
+fn g942_v_lshlrev_b32 vdst ulong src0 ulong v1 ulong to void
+  g942_vop2 18 vdst src0 v1
+end
+
+fn g942_v_and_b32 vdst ulong src0 ulong v1 ulong to void
+  g942_vop2 19 vdst src0 v1
+end
+
+fn g942_v_add_co_u32 vdst ulong src0 ulong v1 ulong to void
+  g942_vop2 25 vdst src0 v1
+end
+
+fn g942_v_addc_co_u32 vdst ulong src0 ulong v1 ulong to void
+  g942_vop2 28 vdst src0 v1
+end
+
+fn g942_v_add_u32 vdst ulong src0 ulong v1 ulong to void
+  g942_vop2 52 vdst src0 v1
+end
+
+fn g942_v_subrev_u32 vdst ulong src0 ulong v1 ulong to void
+  g942_vop2 54 vdst src0 v1
+end
+
+fn g942_v_cmp_eq_u32 src0 ulong v1 ulong to void
+  g942_w32 or 0x7d940000 or shl v1 9 and src0 511
+end
+
+fn g942_v_cmp_lt_u32_e64 v0 ulong s1 ulong to void
+  g942_w64 0xd0c9006a or shl s1 9 add 256 v0
+end
+
+fn g942_v_mul_lo_u32 vdst ulong v0 ulong src1 ulong to void
+  w0 = or 0xd2850000 vdst
+  w1 = or shl src1 9 add 256 v0
+  g942_w64 w0 w1
+end
+
+fn g942_v_fma_f32_s0 vdst ulong v0 ulong s1 ulong to void
+  w0 = or 0xd1cb0000 vdst
+  w1 = or shl ulong 128 18 or shl s1 9 add 256 v0
+  g942_w64 w0 w1
+end
+
+fn g942_v_fma_f32_sv vdst ulong v0 ulong s1 ulong v2 ulong to void
+  w0 = or 0xd1cb0000 vdst
+  w1 = or shl add 256 v2 18 or shl s1 9 add 256 v0
+  g942_w64 w0 w1
+end
+
+fn g942_v_mfma_16x16x16_bf16 vdst ulong va ulong vb ulong vc ulong to void
+  w0 = or 0xd3e10000 vdst
+  w1 = or shl add 256 vc 18 or shl add 256 vb 9 add 256 va
+  g942_w64 w0 w1
+end
+
+fn g942_v_pk_fma_f32 vdst ulong va ulong vb ulong vc ulong to void
+  w0 = or 0xd3b04000 vdst
+  w1 = or 0x18000000 or shl add 256 vc 18 or shl add 256 vb 9 add 256 va
+  g942_w64 w0 w1
+end
+
+fn g942_v_add_f32_dpp vdst ulong ctrl ulong mask ulong to void
+  w0 = or 0x020000fa or shl vdst 17 shl vdst 9
+  w1 = or shl mask 24 or 0x00010000 or shl ctrl 8 vdst
+  g942_w64 w0 w1
+end
+
+fn g942_ds_write_b32 vaddr ulong vdata ulong to void
+  g942_w64 0xd81a0000 or shl vdata 8 vaddr
+end
+
+fn g942_ds_read_b32 vdst ulong vaddr ulong off ulong to void
+  g942_w64 or 0xd86c0000 and off 65535 or shl vdst 24 vaddr
+end
+
+fn g942_global_load_d1 vdst ulong vaddr ulong to void
+  g942_w64 0xdc508000 or shl vdst 24 or 0x007f0000 vaddr
+end
+
+fn g942_global_load_d2 vdst ulong vaddr ulong to void
+  g942_w64 0xdc548000 or shl vdst 24 or 0x007f0000 vaddr
+end
+
+fn g942_global_load_d4 vdst ulong vaddr ulong to void
+  g942_w64 0xdc5c8000 or shl vdst 24 or 0x007f0000 vaddr
+end
+
+fn g942_global_store_d1 vaddr ulong vdata ulong off ulong to void
+  g942_w64 or 0xdc708000 and off 4095 or 0x007f0000 or shl vdata 8 vaddr
+end
+
+note === Kernel A: CDNA3 MFMA 16x16x16 BF16 Tensor-Core GEMM (resir_gfx942_mfma) ===
+note Kernargs (40 B, align 8): A(0,u64) B(8,u64) C(16,u64) scale(24,f32) M(28,u32) N(32,u32) K(36,u32)
+note Grid: 2D (wg_x=N/16, wg_y=M/16), 64 threads (1 wave64) per 16x16 output tile, 64 SGPR / 64 VGPR.
+note Computes C[m,n] = scale * sum_{k=0..K-1} bf16(A[m,k]) * bf16(B[n,k]).
+
+fn g942_build_mfma to void
+  put g942_st 0 0
+  note Load kernargs: s[4:7]=A,B; s[8:11]=C,scale,M; s[12:13]=N,K
+  g942_s_load_x4 4 0
+  g942_s_load_x4 8 16
+  g942_s_load_x2 12 32
+  g942_s_wait_lgkm0
+
+  note s14 = 2*K (row byte stride of A and B in BF16), s15 = 4*N (row byte stride of C in FP32)
+  g942_s_lshl_b32 14 13 129
+  g942_s_lshl_b32 15 12 130
+
+  note s16 = wg_y * 16 (row base in A/C), s17 = wg_x * 16 (row base in B / col base in C)
+  g942_s_lshl_b32 16 3 132
+  g942_s_lshl_b32 17 2 132
+
+  note v1 = tid & 15 (lane_m), v2 = tid >> 4 (lane_kgroup 0..3)
+  g942_v_and_b32 1 143 0
+  g942_v_lshrrev_b32 2 132 0
+
+  note v3 = lane_kgroup * 8 (byte offset of 4 BF16s within 16-wide K tile)
+  g942_v_lshlrev_b32 3 131 2
+
+  note Compute initial A ptr in v[20:21]: A + (s16 + lane_m) * s14 + v3
+  g942_v_add_u32 10 16 1
+  g942_v_mul_lo_u32 10 10 14
+  g942_v_add_u32 10 266 3
+  g942_v_add_co_u32 20 4 10
+  g942_v_mov_b32 21 5
+  g942_v_addc_co_u32 21 128 21
+
+  note Compute initial B ptr in v[22:23]: B + (s17 + lane_m) * s14 + v3
+  g942_v_add_u32 11 17 1
+  g942_v_mul_lo_u32 11 11 14
+  g942_v_add_u32 11 267 3
+  g942_v_add_co_u32 22 6 11
+  g942_v_mov_b32 23 7
+  g942_v_addc_co_u32 23 128 23
+
+  note Zero 4 FP32 MFMA accumulators v[4:7]
+  g942_v_mov_b32 4 128
+  g942_v_mov_b32 5 128
+  g942_v_mov_b32 6 128
+  g942_v_mov_b32 7 128
+
+  note Use s44 as K loop counter (legal at 64 SGPRs: 44 < 58; caught by audit-gfx942 if rsrc1 shaved to 48 SGPRs!)
+  g942_s_mov_b32 44 128
+
+  loop_top = get g942_st 0
+  g942_global_load_d2 14 20
+  g942_global_load_d2 16 22
+  g942_s_wait_vm0
+  g942_v_mfma_16x16x16_bf16 4 14 16 4
+
+  note Advance A and B pointers by 32 bytes (16 BF16 elements)
+  g942_v_add_co_u32 20 160 20
+  g942_v_addc_co_u32 21 128 21
+  g942_v_add_co_u32 22 160 22
+  g942_v_addc_co_u32 23 128 23
+
+  note s44 += 16; loop while s44 < K (s13)
+  g942_s_add_u32 44 44 144
+  g942_s_cmp_lt_u32 44 13
+  br_pos = get g942_st 0
+  g942_s_cbranch_scc1 0
+  g942_patch_branch br_pos loop_top
+
+  note Mandatory CDNA3 MFMA->VALU hazard guard (s_nop 10 before reading v[4:7] in VALU)
+  g942_s_nop 10
+
+  note Epilogue: scale v[4:7] by s10 (scale)
+  g942_v_fma_f32_s0 4 4 10
+  g942_v_fma_f32_s0 5 5 10
+  g942_v_fma_f32_s0 6 6 10
+  g942_v_fma_f32_s0 7 7 10
+
+  note Store 4 output rows: row_c0 = s16 + 4*lane_kgroup, col_c = s17 + lane_m
+  g942_v_lshlrev_b32 10 130 2
+  g942_v_add_u32 10 16 10
+  g942_v_mul_lo_u32 10 10 15
+  g942_v_add_u32 11 17 1
+  g942_v_lshlrev_b32 11 130 11
+  g942_v_add_u32 10 266 11
+  g942_v_add_co_u32 24 8 10
+  g942_v_mov_b32 25 9
+  g942_v_addc_co_u32 25 128 25
+
+  note Store row 0..3 advancing C ptr by s15 (4*N bytes) each row
+  g942_global_store_d1 24 4 0
+  g942_v_add_co_u32 24 15 24
+  g942_v_addc_co_u32 25 128 25
+  g942_global_store_d1 24 5 0
+  g942_v_add_co_u32 24 15 24
+  g942_v_addc_co_u32 25 128 25
+  g942_global_store_d1 24 6 0
+  g942_v_add_co_u32 24 15 24
+  g942_v_addc_co_u32 25 128 25
+  g942_global_store_d1 24 7 0
+  g942_s_endpgm
+
+  put g942_st 4 0
+  put g942_st 16 0
+  put g942_st 17 40
+  put g942_st 18 64
+  put g942_st 19 15
+  put g942_st 20 0xaf01c7
+  put g942_st 21 0x184
+  put g942_st 22 8
+end
+
+note === Kernel B: 4-Wave Split-K FP8 GEMV (resir_gfx942_splitk) ===
+note Kernargs (32 B, align 8): W(0,u64 FP8[M,K]) x(8,u64 FP32[K]) y(16,u64 FP32[M]) scale(24,f32) K(28,u32, mult of 1024)
+note Grid: 1D (wg_x=M), 256 threads (4 waves) per WG, 64 B LDS, 64 SGPR / 64 VGPR.
+note Computes y[m] = scale * sum_{k=0..K-1} fp8(W[m,k]) * x[k].
+
+fn g942_build_splitk to void
+  put g942_st 0 0
+  note Load kernargs: s[4:7]=W,x; s[8:11]=y,scale,K
+  g942_s_load_x4 4 0
+  g942_s_load_x4 8 16
+  g942_s_wait_lgkm0
+
+  note s14 = wg_x * K (byte offset of row m in W), advance W base s[4:5]
+  g942_s_mul_i32 14 2 11
+  g942_s_add_u32 4 4 14
+  g942_s_addc_u32 5 5 128
+
+  note v1 = tid * 4 (FP8 byte offset), v2 = tid * 16 (FP32 byte offset)
+  g942_v_lshlrev_b32 1 130 0
+  g942_v_lshlrev_b32 2 132 0
+
+  note Initial W ptr in v[20:21] = W_row + v1
+  g942_v_add_co_u32 20 4 1
+  g942_v_mov_b32 21 5
+  g942_v_addc_co_u32 21 128 21
+
+  note Initial x ptr in v[22:23] = x + v2
+  g942_v_add_co_u32 22 6 2
+  g942_v_mov_b32 23 7
+  g942_v_addc_co_u32 23 128 23
+
+  note Zero packed FP32 accumulators v[4:5]
+  g942_v_mov_b32 4 128
+  g942_v_mov_b32 5 128
+
+  note s44 = k_base = 0 (legal at 64 SGPRs: 44 < 58), s16 = 1024 (step), s17 = 4096 (x byte step)
+  g942_s_mov_b32 44 128
+  g942_s_mov_b32 16 129
+  g942_s_lshl_b32 16 16 138
+  g942_s_lshl_b32 17 16 130
+
+  loop_top = get g942_st 0
+  g942_global_load_d1 14 20
+  g942_global_load_d4 16 22
+  g942_s_wait_vm0
+
+  note Unpack 4 FP8 bytes via CDNA3 v_cvt_pk_f32_fp8 + v_pk_fma_f32
+  g942_v_cvt_pk_f32_fp8 24 14
+  g942_v_pk_fma_f32 4 24 16 4
+  g942_v_lshrrev_b32 15 144 14
+  g942_v_cvt_pk_f32_fp8 26 15
+  g942_v_pk_fma_f32 4 26 18 4
+
+  note Advance W ptr by 1024 B (s16) and x ptr by 4096 B (s17)
+  g942_v_add_co_u32 20 16 20
+  g942_v_addc_co_u32 21 128 21
+  g942_v_add_co_u32 22 17 22
+  g942_v_addc_co_u32 23 128 23
+
+  note s44 += 1024; loop while s44 < K (s11)
+  g942_s_add_u32 44 44 16
+  g942_s_cmp_lt_u32 44 11
+  br_pos = get g942_st 0
+  g942_s_cbranch_scc1 0
+  g942_patch_branch br_pos loop_top
+
+  note Combine packed pair v4 += v5, then 6-stage DPP wave64 reduction (s_nop 1 before every DPP for CDNA3 RAW hazard)
+  g942_v_add_f32 4 4 5
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x11 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x12 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x14 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x18 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x42 0xaf
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x43 0xcf
+
+  note Lane 63 of each of the 4 waves writes its partial sum to LDS[wave_id * 4]
+  g942_v_and_b32 27 191 0
+  g942_v_lshrrev_b32 28 134 0
+  g942_v_lshlrev_b32 28 130 28
+  g942_v_cmp_eq_u32 191 27
+  g942_s_and_saveexec_vcc 20
+  g942_ds_write_b32 28 4
+  g942_s_mov_b64_exec 20
+
+  g942_s_wait_lgkm0
+  g942_s_barrier
+
+  note Thread 0 sums the 4 wave partial sums from LDS, applies scale (s10), stores y[wg_x]
+  g942_v_cmp_eq_u32 128 0
+  g942_s_and_saveexec_vcc 20
+  g942_v_mov_b32 28 128
+  g942_ds_read_b32 30 28 0
+  g942_ds_read_b32 31 28 4
+  g942_ds_read_b32 32 28 8
+  g942_ds_read_b32 33 28 12
+  g942_s_wait_lgkm0
+  g942_v_add_f32 30 30 31
+  g942_v_add_f32 32 32 33
+  g942_v_add_f32 30 30 32
+  g942_v_fma_f32_s0 30 30 10
+  g942_s_lshl_b32 18 2 130
+  g942_v_mov_b32 24 18
+  g942_v_add_co_u32 24 8 24
+  g942_v_mov_b32 25 9
+  g942_v_addc_co_u32 25 128 25
+  g942_global_store_d1 24 30 0
+  g942_s_mov_b64_exec 20
+  g942_s_endpgm
+
+  put g942_st 4 1
+  put g942_st 16 64
+  put g942_st 17 32
+  put g942_st 18 256
+  put g942_st 19 15
+  put g942_st 20 0xaf01c7
+  put g942_st 21 0x84
+  put g942_st 22 8
+end
+
+note === Kernel C: 4-Wave DPP + 64B LDS Parallel Reduction (resir_gfx942_reduce) ===
+note Kernargs (24 B, align 8): in_ptr(0,u64) out_ptr(8,u64) N(16,u32, mult of 256)
+note Grid: 1D (wg_x=row), 256 threads (4 waves), 64 B LDS, 64 SGPR / 64 VGPR.
+
+fn g942_build_reduce to void
+  put g942_st 0 0
+  g942_s_load_x4 4 0
+  g942_s_load_d1 8 16
+  g942_s_wait_lgkm0
+
+  note s14 = wg_x * N * 4; advance in_ptr s[4:5]
+  g942_s_mul_i32 14 2 8
+  g942_s_lshl_b32 14 14 130
+  g942_s_add_u32 4 4 14
+  g942_s_addc_u32 5 5 128
+
+  note v1 = tid * 4; v[20:21] = in_ptr + v1
+  g942_v_lshlrev_b32 1 130 0
+  g942_v_add_co_u32 20 4 1
+  g942_v_mov_b32 21 5
+  g942_v_addc_co_u32 21 128 21
+
+  g942_v_mov_b32 4 128
+  g942_s_mov_b32 44 128
+  g942_s_mov_b32 16 129
+  g942_s_lshl_b32 16 16 136
+  g942_s_lshl_b32 17 16 130
+
+  loop_top = get g942_st 0
+  g942_global_load_d1 14 20
+  g942_s_wait_vm0
+  g942_v_add_f32 4 4 14
+  g942_v_add_co_u32 20 17 20
+  g942_v_addc_co_u32 21 128 21
+  g942_s_add_u32 44 44 16
+  g942_s_cmp_lt_u32 44 8
+  br_pos = get g942_st 0
+  g942_s_cbranch_scc1 0
+  g942_patch_branch br_pos loop_top
+
+  note 6-stage DPP wave64 reduction with s_nop 1 RAW guards
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x11 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x12 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x14 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x18 0xff
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x42 0xaf
+  g942_s_nop 1
+  g942_v_add_f32_dpp 4 0x43 0xcf
+
+  g942_v_and_b32 27 191 0
+  g942_v_lshrrev_b32 28 134 0
+  g942_v_lshlrev_b32 28 130 28
+  g942_v_cmp_eq_u32 191 27
+  g942_s_and_saveexec_vcc 20
+  g942_ds_write_b32 28 4
+  g942_s_mov_b64_exec 20
+  g942_s_wait_lgkm0
+  g942_s_barrier
+
+  g942_v_cmp_eq_u32 128 0
+  g942_s_and_saveexec_vcc 20
+  g942_v_mov_b32 28 128
+  g942_ds_read_b32 30 28 0
+  g942_ds_read_b32 31 28 4
+  g942_ds_read_b32 32 28 8
+  g942_ds_read_b32 33 28 12
+  g942_s_wait_lgkm0
+  g942_v_add_f32 30 30 31
+  g942_v_add_f32 32 32 33
+  g942_v_add_f32 30 30 32
+  g942_s_lshl_b32 18 2 130
+  g942_v_mov_b32 24 18
+  g942_v_add_co_u32 24 6 24
+  g942_v_mov_b32 25 7
+  g942_v_addc_co_u32 25 128 25
+  g942_global_store_d1 24 30 0
+  g942_s_mov_b64_exec 20
+  g942_s_endpgm
+
+  put g942_st 4 2
+  put g942_st 16 64
+  put g942_st 17 20
+  put g942_st 18 256
+  put g942_st 19 15
+  put g942_st 20 0xaf01c7
+  put g942_st 21 0x84
+  put g942_st 22 8
+end
+
+note === Kernel D: 2D 5-Point PDE Stencil / Convolution (resir_gfx942_stencil) ===
+note Kernargs (32 B, align 8): in_ptr(0,u64) out_ptr(8,u64) alpha(16,f32) beta(20,f32) W(24,u32) H(28,u32)
+note Grid: 2D (wg_x=(W-2)/64, wg_y=H-2), 64 threads/WG, 0 B LDS, 64 SGPR / 64 VGPR.
+note Computes out[y,x] = alpha*in[y,x] + beta*(in[y,x-1]+in[y,x+1]+in[y-1,x]+in[y+1,x]) for interior points.
+
+fn g942_build_stencil to void
+  put g942_st 0 0
+  g942_s_load_x4 4 0
+  g942_s_load_x4 8 16
+  g942_s_wait_lgkm0
+
+  note s44 = wg_y + 1 (interior row), s14 = W*4 (row byte stride), s15 = wg_x*64 + 1 (interior col base)
+  g942_s_add_u32 44 3 129
+  g942_s_lshl_b32 14 10 130
+  g942_s_lshl_b32 15 2 134
+  g942_s_add_u32 15 15 129
+  g942_s_mul_i32 16 44 14
+
+  note v1 = center byte offset = row*stride + (col_base + tid)*4
+  g942_v_add_u32 1 15 0
+  g942_v_lshlrev_b32 1 130 1
+  g942_v_add_u32 1 16 1
+
+  note Center, Left (-4), Right (+4), Up (-stride), Down (+stride) pointers & loads
+  g942_v_add_co_u32 20 4 1
+  g942_v_mov_b32 21 5
+  g942_v_addc_co_u32 21 128 21
+  g942_global_load_d1 10 20
+
+  g942_v_add_u32 2 196 1
+  g942_v_add_co_u32 22 4 2
+  g942_v_mov_b32 23 5
+  g942_v_addc_co_u32 23 128 23
+  g942_global_load_d1 11 22
+
+  g942_v_add_u32 2 132 1
+  g942_v_add_co_u32 24 4 2
+  g942_v_mov_b32 25 5
+  g942_v_addc_co_u32 25 128 25
+  g942_global_load_d1 12 24
+
+  g942_v_subrev_u32 2 14 1
+  g942_v_add_co_u32 26 4 2
+  g942_v_mov_b32 27 5
+  g942_v_addc_co_u32 27 128 27
+  g942_global_load_d1 13 26
+
+  g942_v_add_u32 2 14 1
+  g942_v_add_co_u32 28 4 2
+  g942_v_mov_b32 29 5
+  g942_v_addc_co_u32 29 128 29
+  g942_global_load_d1 14 28
+
+  g942_s_wait_vm0
+
+  g942_v_add_f32 11 11 12
+  g942_v_add_f32 13 13 14
+  g942_v_add_f32 11 11 13
+  g942_v_fma_f32_s0 10 10 8
+  g942_v_fma_f32_sv 10 11 9 10
+
+  g942_v_add_co_u32 30 6 1
+  g942_v_mov_b32 31 7
+  g942_v_addc_co_u32 31 128 31
+  g942_global_store_d1 30 10 0
+  g942_s_endpgm
+
+  put g942_st 4 3
+  put g942_st 16 0
+  put g942_st 17 32
+  put g942_st 18 64
+  put g942_st 19 15
+  put g942_st 20 0xaf01c7
+  put g942_st 21 0x184
+  put g942_st 22 8
+end
+
+note === Kernel E: Streaming Vector FMA / AXPY / Recurrence (resir_gfx942_elem) ===
+note Kernargs (36 B, align 8): A(0,u64) B(8,u64) C(16,u64) alpha(24,f32) beta(28,f32) N(32,u32)
+note Grid: 1D (ceil(N/256)), 256 threads/WG, 0 B LDS, 64 SGPR / 64 VGPR.
+note Computes C[i] = alpha*A[i] + beta*B[i] for i < N.
+
+fn g942_build_elem to void
+  put g942_st 0 0
+  g942_s_load_x4 4 0
+  g942_s_load_x4 8 16
+  g942_s_load_d1 12 32
+  g942_s_wait_lgkm0
+
+  note s44 = wg_x * 256; v1 = s44 + tid; guard v1 < N (s12)
+  g942_s_lshl_b32 44 2 136
+  g942_v_add_u32 1 44 0
+  g942_v_cmp_lt_u32_e64 1 12
+  g942_s_and_saveexec_vcc 20
+
+  g942_v_lshlrev_b32 2 130 1
+  g942_v_add_co_u32 20 4 2
+  g942_v_mov_b32 21 5
+  g942_v_addc_co_u32 21 128 21
+  g942_global_load_d1 10 20
+
+  g942_v_add_co_u32 22 6 2
+  g942_v_mov_b32 23 7
+  g942_v_addc_co_u32 23 128 23
+  g942_global_load_d1 11 22
+
+  g942_s_wait_vm0
+  g942_v_fma_f32_s0 10 10 10
+  g942_v_fma_f32_sv 10 11 11 10
+
+  g942_v_add_co_u32 24 8 2
+  g942_v_mov_b32 25 9
+  g942_v_addc_co_u32 25 128 25
+  g942_global_store_d1 24 10 0
+  g942_s_mov_b64_exec 20
+  g942_s_endpgm
+
+  put g942_st 4 4
+  put g942_st 16 0
+  put g942_st 17 36
+  put g942_st 18 256
+  put g942_st 19 15
+  put g942_st 20 0xaf01c7
+  put g942_st 21 0x84
+  put g942_st 22 8
+end
+
+note === In-Memory HSA v5 AMDGPU_HSACO ELF64 Writer (Darwin + Linux AArch64 + x86_64 safe) ===
+
+fn g942_e_u8 v ulong to void
+  p = get g942_st 1
+  if eq get g942_st 2 0
+    if ge p 16384
+      exit G942_ERR_EMIT
+    end
+    put g942_elf p uchar and v 255
+  end
+  put g942_st 1 add p 1
+end
+
+fn g942_e_le v ulong n ulong to void
+  for i ulong n bound 8
+    g942_e_u8 shr v mul i 8
+  end
+end
+
+fn g942_e_be v ulong n ulong to void
+  for i ulong n bound 8
+    g942_e_u8 shr v mul sub sub n 1 i 8
+  end
+end
+
+fn g942_e_zeros n ulong to void
+  for i ulong n bound 1024
+    g942_e_u8 0
+  end
+end
+
+fn g942_e_padto target ulong to void
+  cur = get g942_st 1
+  if gt cur target
+    exit G942_ERR_EMIT
+  end
+  g942_e_zeros sub target cur
+end
+
+fn g942_e_bytes s view uchar * to void
+  n = len s
+  for i ulong n bound 128
+    g942_e_u8 ulong get s i
+  end
+end
+
+fn g942_e_strz s view uchar * to void
+  g942_e_bytes s
+  g942_e_u8 0
+end
+
+fn g942_mp_uint v ulong to void
+  if le v 127
+    g942_e_u8 v
+    ret
+  end
+  if le v 255
+    g942_e_u8 204
+    g942_e_be v 1
+    ret
+  end
+  if le v 65535
+    g942_e_u8 205
+    g942_e_be v 2
+    ret
+  end
+  g942_e_u8 206
+  g942_e_be v 4
+end
+
+fn g942_mp_head n ulong to void
+  if le n 31
+    g942_e_u8 add 160 n
+  else
+    g942_e_u8 217
+    g942_e_be n 1
+  end
+end
+
+fn g942_mp_str s view uchar * to void
+  g942_mp_head len s
+  g942_e_bytes s
+end
+
+fn g942_mp_kv key view uchar * v ulong to void
+  g942_mp_str key
+  g942_mp_uint v
+end
+
+fn g942_mp_arg nm view uchar * off ulong sz ulong is_ptr bool to void
+  if is_ptr
+    g942_e_u8 133
+    g942_mp_str g942_aspace
+    g942_mp_str g942_aglobal
+  else
+    g942_e_u8 132
+  end
+  g942_mp_str g942_aname
+  g942_mp_str nm
+  g942_mp_kv g942_aoffset off
+  g942_mp_kv g942_asize sz
+  g942_mp_str g942_akind
+  if is_ptr
+    g942_mp_str g942_abuffer
+  else
+    g942_mp_str g942_avalue
+  end
+end
+
+fn g942_kn_len to ulong
+  k = get g942_st 4
+  if eq k 0
+    ret len g942_kn_mfma
+  end
+  if eq k 1
+    ret len g942_kn_sk
+  end
+  if eq k 2
+    ret len g942_kn_rd
+  end
+  if eq k 3
+    ret len g942_kn_st
+  end
+  ret len g942_kn_el
+end
+
+fn g942_e_kname to void
+  k = get g942_st 4
+  if eq k 0
+    g942_e_bytes g942_kn_mfma
+    ret
+  end
+  if eq k 1
+    g942_e_bytes g942_kn_sk
+    ret
+  end
+  if eq k 2
+    g942_e_bytes g942_kn_rd
+    ret
+  end
+  if eq k 3
+    g942_e_bytes g942_kn_st
+    ret
+  end
+  g942_e_bytes g942_kn_el
+end
+
+fn g942_mp_meta_args to void
+  k = get g942_st 4
+  if eq k 0
+    g942_e_u8 151
+    g942_mp_arg g942_a_A 0 8 true
+    g942_mp_arg g942_a_B 8 8 true
+    g942_mp_arg g942_a_C 16 8 true
+    g942_mp_arg g942_a_sc 24 4 false
+    g942_mp_arg g942_a_M 28 4 false
+    g942_mp_arg g942_a_N 32 4 false
+    g942_mp_arg g942_a_K 36 4 false
+    ret
+  end
+  if eq k 1
+    g942_e_u8 149
+    g942_mp_arg g942_a_W 0 8 true
+    g942_mp_arg g942_a_x 8 8 true
+    g942_mp_arg g942_a_y 16 8 true
+    g942_mp_arg g942_a_sc 24 4 false
+    g942_mp_arg g942_a_K 28 4 false
+    ret
+  end
+  if eq k 2
+    g942_e_u8 147
+    g942_mp_arg g942_a_in 0 8 true
+    g942_mp_arg g942_a_out 8 8 true
+    g942_mp_arg g942_a_N 16 4 false
+    ret
+  end
+  if eq k 3
+    g942_e_u8 150
+    g942_mp_arg g942_a_in 0 8 true
+    g942_mp_arg g942_a_out 8 8 true
+    g942_mp_arg g942_a_al 16 4 false
+    g942_mp_arg g942_a_be 20 4 false
+    g942_mp_arg g942_a_W 24 4 false
+    g942_mp_arg g942_a_H 28 4 false
+    ret
+  end
+  g942_e_u8 150
+  g942_mp_arg g942_a_A 0 8 true
+  g942_mp_arg g942_a_B 8 8 true
+  g942_mp_arg g942_a_C 16 8 true
+  g942_mp_arg g942_a_al 24 4 false
+  g942_mp_arg g942_a_be 28 4 false
+  g942_mp_arg g942_a_N 32 4 false
+end
+
+fn g942_mp_meta to void
+  g942_e_u8 131
+  g942_mp_str g942_kernels
+  g942_e_u8 145
+  g942_e_u8 140
+  g942_mp_kv g942_kagpr 0
+  g942_mp_str g942_kargs
+  g942_mp_meta_args
+  g942_mp_kv g942_kgroup get g942_st 16
+  g942_mp_kv g942_kalign 8
+  g942_mp_kv g942_ksize get g942_st 17
+  g942_mp_kv g942_kmax get g942_st 18
+  g942_mp_str g942_kname
+  g942_mp_head g942_kn_len
+  g942_e_kname
+  g942_mp_kv g942_kpriv 0
+  g942_mp_kv g942_ksgpr 64
+  g942_mp_str g942_ksym
+  g942_mp_head add g942_kn_len len g942_kdsuf
+  g942_e_kname
+  g942_e_bytes g942_kdsuf
+  g942_mp_kv g942_kvgpr 64
+  g942_mp_kv g942_kwave 64
+  g942_mp_str g942_tgtkey
+  g942_mp_str g942_target
+  g942_mp_str g942_ver
+  g942_e_u8 146
+  g942_e_u8 1
+  g942_e_u8 2
+end
+
+fn g942_roundup n ulong a ulong to ulong
+  ret mul div add n sub a 1 a a
+end
+
+fn g942_nameidx n ulong to ulong
+  if eq n 1
+    ret 1
+  end
+  if eq n 2
+    ret add g942_nameidx 1 add len g942_stext 1
+  end
+  if eq n 3
+    ret add g942_nameidx 2 add len g942_sdata 1
+  end
+  if eq n 4
+    ret add g942_nameidx 3 add len g942_snote 1
+  end
+  if eq n 5
+    ret add g942_nameidx 4 add len g942_sstr 1
+  end
+  if eq n 6
+    ret add g942_nameidx 5 add len g942_ssym 1
+  end
+  if eq n 7
+    ret add g942_nameidx 6 add len g942_sds 1
+  end
+  if eq n 8
+    ret add g942_nameidx 7 add len g942_sdyn 1
+  end
+  if eq n 9
+    ret add g942_nameidx 8 add len g942_shstr 1
+  end
+  if eq n 10
+    ret add g942_nameidx 9 add len g942_sdynamic 1
+  end
+  ret 0
+end
+
+fn g942_e_ph ty ulong flg ulong off ulong sz ulong al ulong to void
+  g942_e_le ty 4
+  g942_e_le flg 4
+  g942_e_le off 8
+  g942_e_le off 8
+  g942_e_le off 8
+  g942_e_le sz 8
+  g942_e_le sz 8
+  g942_e_le al 8
+end
+
+fn g942_e_shdr nm ulong ty ulong flg ulong off ulong sz ulong al ulong to void
+  g942_e_le g942_nameidx nm 4
+  g942_e_le ty 4
+  g942_e_le flg 8
+  if ne flg 0
+    g942_e_le off 8
+  else
+    g942_e_le 0 8
+  end
+  g942_e_le off 8
+  g942_e_le sz 8
+  if eq ty 2
+    g942_e_le 4 4
+    g942_e_le 1 4
+  else
+    if eq ty 11
+      g942_e_le 6 4
+      g942_e_le 1 4
+    else
+      if eq ty 6
+        g942_e_le 6 4
+        g942_e_le 0 4
+      else
+        if eq ty 5
+          g942_e_le 7 4
+          g942_e_le 0 4
+        else
+          g942_e_le 0 4
+          g942_e_le 0 4
+        end
+      end
+    end
+  end
+  g942_e_le al 8
+  if or eq ty 2 eq ty 11
+    g942_e_le 24 8
+  else
+    if eq ty 6
+      g942_e_le 16 8
+    else
+      if eq ty 5
+        g942_e_le 4 8
+      else
+        g942_e_le 0 8
+      end
+    end
+  end
+end
+
+fn g942_e_sym nm ulong info ulong vis ulong sec ulong val ulong sz ulong to void
+  g942_e_le nm 4
+  g942_e_le info 1
+  g942_e_le vis 1
+  g942_e_le sec 2
+  g942_e_le val 8
+  g942_e_le sz 8
+end
+
+fn g942_e_syms to void
+  g942_e_zeros 24
+  g942_e_sym 1 18 3 1 768 get g942_st 0
+  g942_e_sym add g942_kn_len 2 17 0 2 512 64
+end
+
+fn g942_e_kdesc to void
+  g942_e_le get g942_st 16 4
+  g942_e_le 0 4
+  g942_e_le get g942_st 17 4
+  g942_e_zeros 4
+  g942_e_le 256 8
+  g942_e_zeros 20
+  g942_e_le get g942_st 19 4
+  g942_e_le get g942_st 20 4
+  g942_e_le get g942_st 21 4
+  g942_e_le get g942_st 22 2
+  g942_e_zeros 6
+end
+
+fn g942_e_dyn tag ulong val ulong to void
+  g942_e_le tag 8
+  g942_e_le val 8
+end
+
+fn g942_strsize to ulong
+  ret add mul g942_kn_len 2 add len g942_kdsuf 3
+end
+
+fn g942_layout_elf to ulong
+  code_len = get g942_st 0
+  note_off = g942_roundup add 768 code_len 64
+  put g942_st 5 note_off
+  put g942_st 1 0
+  put g942_st 2 1
+  g942_mp_meta
+  msz = get g942_st 1
+  put g942_st 3 msz
+  put g942_st 1 0
+  put g942_st 2 0
+
+  note_sz = g942_roundup add msz 20 4
+  put g942_st 6 note_sz
+  str_off = add note_off note_sz
+  put g942_st 7 str_off
+  sym_off = g942_roundup add str_off g942_strsize 8
+  put g942_st 8 sym_off
+  put g942_st 9 add sym_off 72
+  put g942_st 10 add sym_off 144
+  put g942_st 11 add sym_off 240
+  put g942_st 12 add sym_off 264
+  shstr_sz = add g942_nameidx 10 add len g942_shash 1
+  put g942_st 15 shstr_sz
+  shdr_off = g942_roundup add add sym_off 264 shstr_sz 8
+  put g942_st 13 shdr_off
+  elf_tot = add shdr_off mul ulong 11 64
+  put g942_st 14 elf_tot
+  ret elf_tot
+end
+
+fn g942_emit_elf_body to void
+  note .rodata KD at 512
+  g942_e_padto 512
+  g942_e_kdesc
+
+  note .text at 768
+  g942_e_padto 768
+  code_len = get g942_st 0
+  for i ulong code_len bound 4096
+    g942_e_u8 ulong get g942_code i
+  end
+
+  note .note (NT_AMDGPU_METADATA = 32)
+  g942_e_padto get g942_st 5
+  g942_e_le 7 4
+  g942_e_le get g942_st 3 4
+  g942_e_le 32 4
+  g942_e_strz g942_owner
+  g942_e_u8 0
+  g942_mp_meta
+
+  note .strtab / .dynstr
+  g942_e_padto get g942_st 7
+  g942_e_u8 0
+  g942_e_kname
+  g942_e_u8 0
+  g942_e_kname
+  g942_e_strz g942_kdsuf
+
+  note .symtab and .dynsym
+  g942_e_padto get g942_st 8
+  g942_e_syms
+  g942_e_padto get g942_st 9
+  g942_e_syms
+
+  note .dynamic
+  g942_e_padto get g942_st 10
+  g942_e_dyn 5 get g942_st 7
+  g942_e_dyn 10 g942_strsize
+  g942_e_dyn 6 get g942_st 9
+  g942_e_dyn 11 24
+  g942_e_dyn 4 get g942_st 11
+  g942_e_dyn 0 0
+
+  note SysV .hash
+  g942_e_le 1 4
+  g942_e_le 3 4
+  g942_e_le 1 4
+  g942_e_le 0 4
+  g942_e_le 2 4
+  g942_e_le 0 4
+end
+
+fn g942_emit_elf_tail to void
+  note .shstrtab
+  g942_e_padto get g942_st 12
+  g942_e_u8 0
+  g942_e_strz g942_stext
+  g942_e_strz g942_sdata
+  g942_e_strz g942_snote
+  g942_e_strz g942_sstr
+  g942_e_strz g942_ssym
+  g942_e_strz g942_sds
+  g942_e_strz g942_sdyn
+  g942_e_strz g942_shstr
+  g942_e_strz g942_sdynamic
+  g942_e_strz g942_shash
+
+  note 11 Section headers
+  g942_e_padto get g942_st 13
+  g942_e_zeros 64
+  g942_e_shdr 1 1 6 768 get g942_st 0 256
+  g942_e_shdr 2 1 2 512 64 64
+  g942_e_shdr 3 7 2 get g942_st 5 get g942_st 6 4
+  g942_e_shdr 4 3 0 get g942_st 7 g942_strsize 1
+  g942_e_shdr 5 2 0 get g942_st 8 72 8
+  g942_e_shdr 6 3 2 get g942_st 7 g942_strsize 1
+  g942_e_shdr 7 11 2 get g942_st 9 72 8
+  g942_e_shdr 8 3 0 get g942_st 12 get g942_st 15 1
+  g942_e_shdr 9 6 2 get g942_st 10 96 8
+  g942_e_shdr 10 5 2 get g942_st 11 24 4
+end
+
+fn g942_build_elf to ulong
+  elf_tot = g942_layout_elf
+  note ELF64 header (EM_AMDGPU=224, OSABI=64, ABIVER=3, e_flags=0x54c gfx942)
+  g942_e_le 0x464c457f 4
+  g942_e_le 2 1
+  g942_e_le 1 1
+  g942_e_le 1 1
+  g942_e_le 64 1
+  g942_e_le 3 1
+  g942_e_zeros 7
+  g942_e_le 3 2
+  g942_e_le 224 2
+  g942_e_le 1 4
+  g942_e_le 0 8
+  g942_e_le 64 8
+  g942_e_le get g942_st 13 8
+  g942_e_le 0x54c 4
+  g942_e_le 64 2
+  g942_e_le 56 2
+  g942_e_le 4 2
+  g942_e_le 64 2
+  g942_e_le 11 2
+  g942_e_le 8 2
+
+  note 4 Program headers
+  g942_e_ph 1 5 0 elf_tot 256
+  g942_e_ph 4 4 get g942_st 5 get g942_st 6 4
+  g942_e_ph 2 4 get g942_st 10 96 8
+  g942_e_ph 0x6474e551 6 0 0 8
+
+  g942_emit_elf_body
+  g942_emit_elf_tail
+
+  if ne get g942_st 1 elf_tot
+    exit G942_ERR_EMIT
+  end
+  ret elf_tot
+end
+
+fn g942_wr_file out_arg ulong nbytes ulong to void
+  fd = rs_open_out out_arg
+  p = ulong 0
+  while lt p nbytes bound 16384
+    w = write fd g942_elf p sub nbytes p
+    if le w 0
+      exit G942_ERR_EMIT
+    end
+    p = add p ulong w
+  end
+  z = fclose fd
+end
+
+fn g942_emit_kind kind ulong cid ulong out_arg ulong to void
+  rs_require_contract cid false
+  if eq kind 0
+    g942_build_mfma
+  end
+  if eq kind 1
+    g942_build_splitk
+  end
+  if eq kind 2
+    g942_build_reduce
+  end
+  if eq kind 3
+    g942_build_stencil
+  end
+  if eq kind 4
+    g942_build_elem
+  end
+  tot = g942_build_elf
+  g942_wr_file out_arg tot
+  rs_wr_all 1 g942_ok1
+  if eq kind 0
+    rs_wr_all 1 g942_kn_mfma
+  end
+  if eq kind 1
+    rs_wr_all 1 g942_kn_sk
+  end
+  if eq kind 2
+    rs_wr_all 1 g942_kn_rd
+  end
+  if eq kind 3
+    rs_wr_all 1 g942_kn_st
+  end
+  if eq kind 4
+    rs_wr_all 1 g942_kn_el
+  end
+  rs_wr_all 1 g942_ok2
+  rs_wr_u64 1 div get g942_st 0 4
+  rs_wr_all 1 g942_ok3
+  rs_wr_u64 1 get g942_st 0
+  rs_wr_all 1 g942_ok4
+  rs_wr_u64 1 tot
+  rs_wr_all 1 g942_ok5
+  z = write 1 rs_sem_hex 0 64
+  rs_wr_all 1 rs_nl
+end
+
+fn rs_emit_gfx942 cid ulong out_arg ulong to void
+  if eq get rs_ir_ver 0 4
+    g942_emit_kind get o4_cfg 8 cid out_arg
+    ret
+  end
+  if eq get rs_ir_ver 0 1
+    g942_emit_kind 1 cid out_arg
+    ret
+  end
+  g942_emit_kind 0 cid out_arg
+end
+
+fn rs_emit_gfx942_mfma cid ulong out_arg ulong to void
+  g942_emit_kind 0 cid out_arg
+end
+
+fn rs_emit_gfx942_splitk cid ulong out_arg ulong to void
+  g942_emit_kind 1 cid out_arg
+end
+
+fn rs_emit_gfx942_reduce cid ulong out_arg ulong to void
+  g942_emit_kind 2 cid out_arg
+end
+
+fn rs_emit_gfx942_stencil cid ulong out_arg ulong to void
+  g942_emit_kind 3 cid out_arg
+end
+
+fn rs_emit_gfx942_elem cid ulong out_arg ulong to void
+  g942_emit_kind 4 cid out_arg
+end
+
+note === Built-in Pure-Omega CDNA3 (gfx942) Static HSACO Verifier (audit-gfx942) ===
+note Enforces:
+note   1. ELF64 EM_AMDGPU (224), e_flags=0x54c (gfx942), valid .rodata KD at offset 512 (entry_off=256).
+note   2. Mandatory s_endpgm (0xbf810000) terminator.
+note   3. Mandatory CDNA3 MFMA->VALU hazard guard: >= 10 s_nop cycles after v_mfma before non-MFMA VALU.
+note   4. CDNA3 SGPR top-6 reservation rule: max_sgpr_used < allocated_sgprs - 6 (vcc/flat_scratch/xnack_mask).
+
+fn g942_rd_u16 off ulong to ulong
+  b0 = ulong get g942_elf off
+  b1 = ulong get g942_elf add off 1
+  ret or b0 shl b1 8
+end
+
+fn g942_rd_u32 off ulong to ulong
+  lo = g942_rd_u16 off
+  hi = g942_rd_u16 add off 2
+  ret or lo shl hi 16
+end
+
+fn g942_is_64bit w0 ulong to bool
+  hi8 = and shr w0 24 255
+  if eq and hi8 0xfc 0xc0
+    ret true
+  end
+  if eq and hi8 0xf8 0xd0
+    ret true
+  end
+  if eq and hi8 0xfc 0xd8
+    ret true
+  end
+  if eq and hi8 0xfc 0xdc
+    ret true
+  end
+  if eq and w0 0x1ff 0xfa
+    ret true
+  end
+  ret false
+end
+
+fn g942_upd_sgpr cur ulong s ulong to ulong
+  if lt s 106
+    if gt s cur
+      ret s
+    end
+  end
+  ret cur
+end
+
+fn g942_scan_sgpr w0 ulong cur ulong to ulong
+  hi8 = and shr w0 24 255
+  note SMEM s_load_dword*: dst in bits [12:6]
+  if eq and hi8 0xfc 0xc0
+    sd = and shr w0 6 127
+    ret g942_upd_sgpr cur sd
+  end
+  note SOP2: top 2 bits == 10 (0x80..0xbf), excluding SOPK/SOP1/SOPC/SOPP (>=0xb0)
+  if and ge hi8 0x80 lt hi8 0xb0
+    sd = and shr w0 16 127
+    s0 = and w0 255
+    s1 = and shr w0 8 255
+    cur = g942_upd_sgpr cur sd
+    cur = g942_upd_sgpr cur s0
+    ret g942_upd_sgpr cur s1
+  end
+  note SOP1: 0xbe800000..0xbefeffff
+  if eq hi8 0xbe
+    sd = and shr w0 16 127
+    s0 = and w0 255
+    cur = g942_upd_sgpr cur sd
+    ret g942_upd_sgpr cur s0
+  end
+  note SOPC: 0xbf000000..0xbf7fffff
+  if and eq hi8 0xbf lt and shr w0 16 255 0x80
+    s0 = and w0 255
+    s1 = and shr w0 8 255
+    cur = g942_upd_sgpr cur s0
+    ret g942_upd_sgpr cur s1
+  end
+  ret cur
+end
+
+fn g942_audit_load arg_idx ulong to ulong
+  plen = argread arg_idx rs_path 0 4095
+  if le plen 0
+    rs_wr_all 2 g942_af_hdr
+    exit G942_ERR_AUDIT
+  end
+  fd = fopen rs_path 0 ulong plen 0 0
+  if lt fd 0
+    rs_wr_all 2 g942_af_hdr
+    exit G942_ERR_AUDIT
+  end
+  ifd = int fd
+  tot = ulong 0
+  done = false
+  while not done bound 1024
+    if ge tot 16384
+      done = true
+    else
+      r = read ifd g942_elf tot sub 16384 tot
+      if le r 0
+        done = true
+      else
+        tot = add tot ulong r
+      end
+    end
+  end
+  z = fclose ifd
+
+  if lt tot 800
+    rs_wr_all 2 g942_af_hdr
+    exit G942_ERR_AUDIT
+  end
+  if ne g942_rd_u32 0 0x464c457f
+    rs_wr_all 2 g942_af_hdr
+    exit G942_ERR_AUDIT
+  end
+  if ne g942_rd_u16 18 224
+    rs_wr_all 2 g942_af_hdr
+    exit G942_ERR_AUDIT
+  end
+  if ne g942_rd_u32 48 0x54c
+    rs_wr_all 2 g942_af_hdr
+    exit G942_ERR_AUDIT
+  end
+  if ne g942_rd_u32 528 256
+    rs_wr_all 2 g942_af_hdr
+    exit G942_ERR_AUDIT
+  end
+  ret tot
+end
+
+fn g942_audit_scan tot ulong sgpr_lim ulong to void
+  pos = ulong 768
+  nins = ulong 0
+  nmfma = ulong 0
+  max_s = ulong 0
+  saw_end = false
+  mfma_wait = ulong 0
+  mfma_pend = false
+
+  while lt add pos 4 tot bound 1024
+    w0 = g942_rd_u32 pos
+    nins = add nins 1
+    max_s = g942_scan_sgpr w0 max_s
+
+    if eq w0 0xbf810000
+      saw_end = true
+      break
+    end
+
+    if eq and w0 0xffff0000 0xd3e10000
+      nmfma = add nmfma 1
+      mfma_pend = true
+      mfma_wait = ulong 0
+    else
+      if mfma_pend
+        if eq and w0 0xffff0000 0xbf800000
+          mfma_wait = add mfma_wait add and w0 65535 1
+          if ge mfma_wait 10
+            mfma_pend = false
+          end
+        else
+          if eq and w0 0xffff0000 0xd1cb0000
+            if lt mfma_wait 10
+              rs_wr_all 2 g942_af_haz
+              exit G942_ERR_MFMA_HAZ
+            end
+            mfma_pend = false
+          end
+        end
+      end
+    end
+
+    if g942_is_64bit w0
+      pos = add pos 8
+    else
+      pos = add pos 4
+    end
+  end
+
+  if not saw_end
+    rs_wr_all 2 g942_af_end
+    exit G942_ERR_AUDIT
+  end
+  if ge max_s sgpr_lim
+    rs_wr_all 2 g942_af_sgp
+    exit G942_ERR_AUDIT
+  end
+
+  rs_wr_all 1 g942_ap1
+  rs_wr_u64 1 nins
+  rs_wr_all 1 g942_ap2
+  rs_wr_u64 1 nmfma
+  rs_wr_all 1 g942_ap3
+  rs_wr_u64 1 max_s
+  rs_wr_all 1 g942_ap4
+  rs_wr_u64 1 sgpr_lim
+  rs_wr_all 1 g942_ap5
+end
+
+fn rs_audit_gfx942_file arg_idx ulong to void
+  tot = g942_audit_load arg_idx
+  rsrc1 = g942_rd_u32 560
+  sgpr_blk = and shr rsrc1 6 15
+  alloc_sgpr = mul add sgpr_blk 1 8
+  if le alloc_sgpr 6
+    rs_wr_all 2 g942_af_sgp
+    exit G942_ERR_AUDIT
+  end
+  g942_audit_scan tot sub alloc_sgpr 6
+end
