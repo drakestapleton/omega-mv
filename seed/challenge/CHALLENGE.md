@@ -25,7 +25,7 @@ cd omega-mv
 sh seed/challenge/run.sh
 ```
 
-Without `--expect`, `run.sh` selects `seed/challenge/expected.txt` on `Linux/aarch64` and `seed/challenge/expected-x86_64.txt` on `Linux/x86_64`. With `--expect FILE`, it checks the table's `arch` line (default `aarch64`) against `uname -s`/`uname -m` and prints `CHALLENGE NOT_RUN` (exit 3) on mismatch. It never emulates.
+Without `--expect`, [the launcher](run.sh) selects the reference for the native host. With `--expect FILE`, it checks the table's `arch` line (default `aarch64`) against `uname -s`/`uname -m` and prints `CHALLENGE NOT_RUN` (exit 3) on mismatch. It never emulates.
 
 It prints one line per input file and per rung, and ends with `CHALLENGE PASS` (exit 0) or `CHALLENGE FAIL` (exit 1). The full log, with every hash, is `build/seed/challenge/challenge.log`.
 
@@ -41,9 +41,10 @@ The challenge is versioned. Each version is a table naming a pin and the sha256 
 |---|---|---|---|---|
 | v2 (AArch64 default) | `seed/challenge/expected.txt` | `aarch64` | `c945f974674cd5ba0276759d161888bc6735fd56` | om4's function table grows from 512 to 4096 entries (omega#1013) |
 | v1 | `seed/challenge/expected-v1.txt` | `aarch64` | `369dbc96daa1684db2d7c2c7085bbf16b3fd77ee` | first published table |
-| x86-64 v1 (x86-64 default) | `seed/challenge/expected-x86_64.txt` | `x86_64` | `fdec00b34d770c99a54a8385e59d6b0561130b03` | native x86-64 Linux ladder (`seed0_x86_64` through `omc_uni`) |
+| Guarded calls on Omega 1.6 (x86-64 default) | [expected-x86_64-guard16.txt](expected-x86_64-guard16.txt) | `x86_64` | See the linked pin | Check dynamic indices after inlining |
+| Omega 1.6 submission | [expected-x86_64.txt](expected-x86_64.txt) | `x86_64` | See the linked pin | Original bootstrap before the index repair |
 
-`sh seed/challenge/run.sh` checks `expected.txt` on AArch64 or `expected-x86_64.txt` on x86-64; `sh seed/challenge/run.sh --expect seed/challenge/expected-v1.txt` checks v1 on AArch64. Until omega#1013 the v1 table was `expected.txt`.
+Use `sh seed/challenge/run.sh --expect seed/challenge/expected-v1.txt` to check v1 on AArch64.
 
 AArch64 v2:
 
@@ -57,17 +58,7 @@ AArch64 v2:
 
 v1 differs in om4 (`d0da40e45f1fcc45d9a39c9c52c9d745b545e076970729e51c12d76ef519efab`, 14,224 B) and omc (`2c82480596bbdc50cda9626866209ef662d5834f278f839ff4ce0250c495029f`, 325,524 B); seed0, hex1 and asm2 are the same.
 
-x86-64 v1 (`seed/x86_64/`):
-
-| Rung | Written by | Bytes | sha256 |
-|---|---|---:|---|
-| seed0 | `load0.sh` from `seed0_x86_64.hex` | 328 | `8b288c766cdcf5383af109364d7712c5d173fd79925eb7eaa350a9ce4d667d15` |
-| hex1 | seed0 from `hex1_x86_64.hex` | 888 | `5afcf55cb4c097ab5c70352d751e65e9613d17199f5718a9fc7cc823136e82e9` |
-| asm2 | hex1 from `asm2_x86_64.hex1` | 2,134 | `709b9daf5bd1d8ccc93cbba38b6c009e97862547ee42b38118eb18f653a1edd3` |
-| om4 | asm2 from `table_x86_64.s2 om4_x86_64.s` | 15,950 | `45c2542787dea12c6e21a5678c4c8448030ba59cf1ff1154f065d6be7e1d91c3` |
-| omc_s1 (stage 1) | om4 from `seed/omc/omc.om` | 1,464,203 | `52cb30e42fcde656f2b10ba2db705fbaaa282b2663f7208e8d53d75b5c8490d8` |
-| omc (stages 2 and 3) | stage1, then stage2, from `target-x86linux.om seed/omc/omc.om` | 1,746,794 | `58a9b41cfa4458a8100a0fe63c7480de3c9bc0746545075ecbfbb909acbc1fcb` |
-| omc_uni | stage3 via `omc_compose.om` + `omc-uni.units` (at pin `eb2413b8`) | 4,581,862 | `b35b29b1269a8918ac404605d360151dafa24f5373e2de773f77811074293640` |
+Each x86-64 reference lists its source pin, inputs and reconstructed binaries. The guarded compiler was reconstructed under QEMU on AArch64 Linux. Native x86-64 replay and external acceptance remain open.
 
 Besides the hashes, the script checks that seed0 and hex1 rebuild themselves, that `om4.s` `p_filesz` (and on x86-64 `om4_x86_64.s` `p_filesz`/`p_memsz`) already holds the size of the image it describes, that stage3 compiles `seed/rung4/tests/r5b_fwd.om` (with `target-x86linux.om` on x86-64) into a program that exits 7, and on x86-64 that `omc_uni` self-rebuilds identically to `seed/out/omc-x86_64`.
 

@@ -34,7 +34,7 @@ HOST_ID="$(uname -s)/$(uname -m)"
 if [ -z "$EXP" ]; then
   case "$HOST_ID" in
     Linux/aarch64) EXP=$R/seed/challenge/expected.txt ;;
-    Linux/x86_64)  EXP=$R/seed/challenge/expected-x86_64.txt ;;
+    Linux/x86_64)  EXP=$R/seed/challenge/expected-x86_64-guard16.txt ;;
     *) echo "CHALLENGE NOT_RUN: supported hosts are Linux/aarch64 and Linux/x86_64; this host is $HOST_ID"; exit 3 ;;
   esac
 fi
