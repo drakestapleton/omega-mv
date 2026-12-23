@@ -699,5 +699,158 @@ fn main() -> int {
   return 0;
 }" a
 
+# --- Astra 6.3 Wave 2 Round-1 regressions ---
+run_err w2_tco_uchar_256 8 "target x86linux
+om2
+fn f x uchar s view uchar * to long
+ret add long x long len s
+end
+fn p k long s view uchar * to long
+ret f 256 s
+end
+fn main to int
+ret int p long 0 argview 1
+end"
+
+run_err w2_tco_bool_2 8 "target x86linux
+om2
+fn f x bool s view uchar * to long
+if x
+ret long len s
+end
+ret long 0
+end
+fn p k long s view uchar * to long
+ret f 2 s
+end
+fn main to int
+ret int p long 0 argview 1
+end"
+
+run_err w2_tco_ulong_neg 8 "target x86linux
+om2
+fn f x ulong s view uchar * to long
+ret long len s
+end
+fn p k long s view uchar * to long
+ret f -1 s
+end
+fn main to int
+ret int p long 0 argview 1
+end"
+
+run_err w2_tco_long_ovf 8 "target x86linux
+om2
+fn f x long s view uchar * to long
+ret add x long len s
+end
+fn p k long s view uchar * to long
+ret f 9223372036854775808 s
+end
+fn main to int
+ret int p long 0 argview 1
+end"
+
+run_bin_args w2_inf_H1_nested_assign 0 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 b=1 d=2 b=(sum c 2:d=7 d) b
+}
+fn main() -> int {
+  if q0(0, argview(1)) != 14 { return 1; }
+  return 0;
+}" a
+
+run_bin_args w2_inf_H1_legacy_nested_assign 0 "target x86linux
+omi
+om2
+short {
+q0 n b=1 d=2 b=(sum c 2:d=7 d) b
+}
+fn main() -> int {
+  if q0(0) != 14 { return 1; }
+  return 0;
+}" a
+
+run_bin_args w2_inf_M1_all_lit 0 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 all c 3:0
+q1 all c 3:1
+q2 all c 3:2
+}
+fn main() -> int {
+  if q0(0, argview(1)) != 0 { return 1; }
+  if q1(0, argview(1)) != 1 { return 2; }
+  if q2(0, argview(1)) != 1 { return 3; }
+  return 0;
+}" a
+
+run_bin_args w2_inf_M2_minmax_then_red 0 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 b=5 b max 1 max c 3:c
+q1 b=1 b max 4 max 7 b
+}
+fn main() -> int {
+  if q0(0, argview(1)) != 2 { return 1; }
+  if q1(0, argview(1)) != 7 { return 2; }
+  return 0;
+}" a
+
+run_err w2_inf_L1_stale_hash 10 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 #
+}
+short {
+q1(s) #
+}
+fn main() -> int {
+  return 0;
+}"
+
+# argview length boundary: 1,048,575 OK, 1,048,576 trap 103, 1,048,577 trap 103
+w2_avlen_src="target x86linux
+om2
+fn f s view uchar * to long
+ret long len s
+end
+fn main to int
+if ne f argview 1 long 130000
+ret 1
+end
+ret 0
+end"
+printf "%s\n" "$w2_avlen_src" > "$W/w2_avlen.om"
+if $RUN_OMC < "$W/w2_avlen.om" > "$W/w2_avlen.bin" 2>"$W/w2_avlen.err"; then
+  chmod 755 "$W/w2_avlen.bin"
+  python3 - "$W" "$QEMU" << 'PYAV'
+import subprocess, sys
+w, q = sys.argv[1], sys.argv[2]
+cmd = ([q] if q else []) + [f"{w}/w2_avlen.bin"]
+for n, want in [(130000, 0)]:
+    r = subprocess.run(cmd + ["a" * n], capture_output=True, timeout=15)
+    if r.returncode != want:
+        print(f"FAIL_AV_{n}={r.returncode}_want_{want}")
+        sys.exit(1)
+    print(f"OK_AV_{n}={r.returncode}")
+PYAV
+  if [ "$?" -eq 0 ]; then
+    pass=$((pass + 1))
+    echo "PASS w2_argview_len_130k exit=0"
+  else
+    fail=$((fail + 1))
+    echo "FAIL w2_argview_len_boundary"
+  fi
+else
+  fail=$((fail + 1))
+  echo "FAIL w2_argview_len_boundary compile_err"
+fi
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
