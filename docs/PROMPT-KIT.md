@@ -71,14 +71,14 @@ Use the Omega 1.6.0 source folder, or clone https://github.com/drakestapleton/om
 Work in a disposable full clone of Omega. On x86-64 Linux you can also use the extracted 1.6.0 source archive with `sh seed/challenge/run.sh --tree .`. The AArch64 historical challenge needs its pinned commit from a full clone. Do not leave modified files in my main checkout.
 
 On x86-64 Linux / WSL 2:
-1. Run `sh seed/challenge/run.sh --tree .` (auto-selects `seed/challenge/expected-x86_64.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
+1. Run `sh seed/challenge/run.sh --tree .` (auto-selects `seed/challenge/expected-x86_64-guard16.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
 2. Confirm cross-arch refusal: `sh seed/challenge/run.sh --expect seed/challenge/expected.txt` prints `CHALLENGE NOT_RUN` and exits `3`.
 3. Compile `si/seed-challenge/challenge.om` and `si/seed-challenge/test.om` with `target x86linux` + `seed/out/omc-x86_64` into a temp directory. Verify `challenge.om` accepts `build/seed/challenge/challenge.log` (exit 0), rejects a forged digest, an `aarch64` machine field even when the kernel release contains `x86_64`, and a missing `r5b_fwd.om` result (exit 1), and `test.om` prints `SEED-CHALLENGE TEST SUITE PASS (22/22)`.
 4. Delete the temp directory and report exact commands, exit codes, and SHA-256 digests.
 
 On AArch64 Linux:
 1. Save a copy of the shipped compiler as /tmp/omc.before and verify `sha256sum -c seed/out/omc.sha256`.
-2. Run `sh seed/challenge/run.sh` (auto-selects `seed/challenge/expected.txt`) and confirm `CHALLENGE PASS` (exit 0); confirm `sh seed/challenge/run.sh --expect seed/challenge/expected-x86_64.txt` prints `CHALLENGE NOT_RUN` and exits `3`.
+2. Run `sh seed/challenge/run.sh` (auto-selects `seed/challenge/expected.txt`) and confirm `CHALLENGE PASS` (exit 0); confirm `sh seed/challenge/run.sh --expect seed/challenge/expected-x86_64-guard16.txt` prints `CHALLENGE NOT_RUN` and exits `3`.
 3. Rebuild from the 408-byte seed (`seed/rung0/seed0.hex`) by running `sh seed/omega-from-seed.sh` and compare `/tmp/omc.before` against the rebuilt `seed/out/omc` with `cmp`.
 4. Run the 4-strand bootstrap and fault-injection check: `sh seed/helix/braid4-verify.sh`.
 5. Run the 11-stage compiler verification suite: `sh seed/omc/verify-compiler.sh`.
