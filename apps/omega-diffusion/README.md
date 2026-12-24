@@ -2,7 +2,7 @@
 
 **A 100% Pure-Omega SDXL Turbo diffusion engine that beats `stable-diffusion.cpp` in image quality, speed, RAM, and binary size, while adding proof-carrying features no C++ or Python engine ships.**
 
-Drop one `334 KB` static ARM64 ELF64 binary (compiled from Omega's 408-byte seed with zero C, zero C++, zero Python, zero `libc`, zero `ggml`, and zero `stb_image`) straight into `sigmapulsar`'s `bin/sd-worker` slot. You get DSLR-grade `512x512` renders in **`34.8 - 35.1 s`** (`454 - 470 MB` RAM, 11x less than `stable-diffusion.cpp`'s `5.1 GB`), anatomically self-rectifying **Middle-Block Decoder-Only PAG** (`omega_pro`), 3-seed **Step-0 K/V-Cached Latent Coherence Scouting** (`omega_scout`), zero-duplication **`768x768` Cross-Resolution K/V-Cached 2-Stage Catmull-Rom Hi-Res Refinement** (`omega_hires`, `< 1 GB` RAM), and **cryptographically self-verifying `oMGa` PNG receipts** (`--verify <file.png>`) that catch a 1-bit pixel or metadata tamper in `< 5 ms` with `0-ULP` cross-thread determinism.
+Drop one `337 KB` static ARM64 ELF64 binary (`638 KB` on `x86linux`, compiled from Omega's 408-byte seed with zero C, zero C++, zero Python, zero `libc`, zero `ggml`, and zero `stb_image`) straight into `sigmapulsar`'s `bin/sd-worker` slot (or `./bin/omega-sd-worker` with `--worker`). You get DSLR-grade `512x512` renders in **`34.8 - 35.1 s`** (`454 - 470 MB` RAM, 11x less than `stable-diffusion.cpp`'s `5.1 GB`), anatomically self-rectifying **Middle-Block Decoder-Only PAG** (`omega_pro`), 3-seed **Step-0 K/V-Cached Latent Coherence Scouting** (`omega_scout`), zero-duplication **`768x768` Cross-Resolution K/V-Cached 2-Stage Catmull-Rom Hi-Res Refinement** (`omega_hires`, `< 1 GB` RAM), and **cryptographically self-verifying `oMGa` PNG receipts** (`--verify <file.png>`) that catch a 1-bit pixel or metadata tamper in `< 5 ms` with `0-ULP` cross-thread determinism.
 
 ## Why It Looks Sharper Than Standard 4-Step SDXL Turbo
 
@@ -24,7 +24,7 @@ Measured on DGX Spark (`sd_xl_turbo_1.0_fp16.safetensors`, `6.94 GB`, 10x Cortex
 
 | Metric | `stable-diffusion.cpp` (`d47b15f`) | `apps/omega-diffusion` (Pure OM-2, Quality + Exclusives) |
 |---|---:|---|
-| Full worker binary size (`a64linux`) | `52 MB` (dynamic C++ + `ggml`) | **`334 KB`** static ELF64 (**160x smaller**) |
+| Full worker binary size (`a64linux` / `x86linux`, Omega 1.7.1) | `52 MB` (dynamic C++ + `ggml`) | **`337 KB` / `638 KB`** static ELF64 (**158x smaller** on ARM64) |
 | Cold safetensors header index (`2,515` tensors) | `~2,450 ms` | **`1-2 ms`** (`O(1)` FNV-1a hash table) |
 | Dual CLIP + ADM (`586` tensors: CLIP-L + OpenCLIP-G) | `1.43 s` | **`0.75 - 0.84 s`** (**1.8x faster**, `cos_sim >= 0.99999964`, `0-ULP` `W=1 == W=16`) |
 | SDXL UNet (`1,680` F16 tensors, 4 steps, `512x512`) | `24.74 s` (`6.19 s/step`, FP16 NEON) | **`27.27 s`** (`6.82 s/step` avg, cached cross-attn K/V, F32 NEON, `cos_sim=1.00000000`, `0-ULP` `W=1 == W=16`) |
@@ -53,39 +53,43 @@ Legacy `0-ULP` core parity remains intact across every module (`unet_16.f32` gol
 
 ## Build & Verify (from `omega-mv` root)
 
-Resolve the live compiler PIN first (`cat si/release/CURRENT.tsv` and `sha256sum -c seed/out/omc.sha256`), then build with `apps/omega-diffusion/src/hot_bufs.om` **first** after the target header so `omc` pins all 5 hot compute arrays into `X18..X22`:
+Resolve the live compiler PIN first (`cat si/release/CURRENT.tsv` and `sha256sum -c seed/out/omc.sha256` or `(cd seed/out && sha256sum -c omc-x86_64.sha256)`), then build with `apps/omega-diffusion/src/hot_bufs.om` **first** after the target header so `omc` pins all 5 hot compute arrays into `X18..X22`. Select `a64` (`target a64linux`, NEON `vfma`) or `x86` (`target x86linux`, SSE2 `vadd`/`vmul`):
 
 ```sh
 mkdir -p build/omega-diffusion
 
+# Set ARCH=a64 TARGET=a64linux OMC=./seed/out/omc (ARM64 Linux)
+# or  ARCH=x86 TARGET=x86linux OMC=./seed/out/omc-x86_64 (x86-64 Linux; ./seed/out/omc also cross-compiles both)
+ARCH=a64; TARGET=a64linux; OMC=./seed/out/omc
+
 # M1 unit suite (7/7 PASS)
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/tests/test_m1.om; } > build/omega-diffusion/test_m1.om
-./seed/out/omc --out build/omega-diffusion/test_m1 < build/omega-diffusion/test_m1.om && chmod 755 build/omega-diffusion/test_m1
+{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/tests/test_m1.om; } > build/omega-diffusion/test_m1.om
+"$OMC" --out build/omega-diffusion/test_m1 < build/omega-diffusion/test_m1.om && chmod 755 build/omega-diffusion/test_m1
 ./build/omega-diffusion/test_m1
 
 # M2 SDXL VAE decoder (64x64 0-ULP determinism + golden FNV-64 parity + 512x512 bench)
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/tests/test_m2_vae.om; } > build/omega-diffusion/test_m2_vae.om
-./seed/out/omc --out build/omega-diffusion/test_m2_vae < build/omega-diffusion/test_m2_vae.om && chmod 755 build/omega-diffusion/test_m2_vae
+{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/vae_simd_${ARCH}.om apps/omega-diffusion/tests/test_m2_vae.om; } > build/omega-diffusion/test_m2_vae.om
+"$OMC" --out build/omega-diffusion/test_m2_vae < build/omega-diffusion/test_m2_vae.om && chmod 755 build/omega-diffusion/test_m2_vae
 ./build/omega-diffusion/test_m2_vae
 
 # M3a Dual CLIP + BPE + ADM (0-ULP determinism + golden FNV-64 parity)
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/tests/test_m3_clip.om; } > build/omega-diffusion/test_m3_clip.om
-./seed/out/omc --out build/omega-diffusion/test_m3_clip < build/omega-diffusion/test_m3_clip.om && chmod 755 build/omega-diffusion/test_m3_clip
+{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/tests/test_m3_clip.om; } > build/omega-diffusion/test_m3_clip.om
+"$OMC" --out build/omega-diffusion/test_m3_clip < build/omega-diffusion/test_m3_clip.om && chmod 755 build/omega-diffusion/test_m3_clip
 ./build/omega-diffusion/test_m3_clip
 
 # M3b 1,680-tensor SDXL UNet (0-ULP determinism + golden FNV-64 + K/V cache + Exact 2D-DFT FreeU + Middle-Block Decoder-Only PAG)
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/tests/test_m3_unet.om; } > build/omega-diffusion/test_m3_unet.om
-./seed/out/omc --out build/omega-diffusion/test_m3_unet < build/omega-diffusion/test_m3_unet.om && chmod 755 build/omega-diffusion/test_m3_unet
+{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/unet_simd_${ARCH}.om apps/omega-diffusion/tests/test_m3_unet.om; } > build/omega-diffusion/test_m3_unet.om
+"$OMC" --out build/omega-diffusion/test_m3_unet < build/omega-diffusion/test_m3_unet.om && chmod 755 build/omega-diffusion/test_m3_unet
 ./build/omega-diffusion/test_m3_unet
 
 # M3c Unit gate (11 checks: Discrete, Trailing, AYS, DPM++ 2M, Catmull-Rom Bicubic, Coherence Scout, oMGa CRC/Adler/FNV + tamper) + full E2E
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/sampler.om apps/omega-diffusion/tests/test_m3_e2e.om; } > build/omega-diffusion/test_m3_e2e.om
-./seed/out/omc --out build/omega-diffusion/test_m3_e2e < build/omega-diffusion/test_m3_e2e.om && chmod 755 build/omega-diffusion/test_m3_e2e
+{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/unet_simd_${ARCH}.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/vae_simd_${ARCH}.om apps/omega-diffusion/src/sampler.om apps/omega-diffusion/tests/test_m3_e2e.om; } > build/omega-diffusion/test_m3_e2e.om
+"$OMC" --out build/omega-diffusion/test_m3_e2e < build/omega-diffusion/test_m3_e2e.om && chmod 755 build/omega-diffusion/test_m3_e2e
 ./build/omega-diffusion/test_m3_e2e unit
 
-# Drop-in sigmapulsar worker + standalone cryptographic PNG verifier (334 KB static ELF64)
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/sampler.om apps/omega-diffusion/src/worker.om; } > build/omega-diffusion/omega-sd-worker.om
-./seed/out/omc --out build/omega-diffusion/omega-sd-worker < build/omega-diffusion/omega-sd-worker.om && chmod 755 build/omega-diffusion/omega-sd-worker
+# Drop-in sigmapulsar worker + standalone cryptographic PNG verifier (337 KB a64linux / 638 KB x86linux static ELF64 on Omega 1.7.1)
+{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/unet_simd_${ARCH}.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/vae_simd_${ARCH}.om apps/omega-diffusion/src/sampler.om apps/omega-diffusion/src/worker.om; } > build/omega-diffusion/omega-sd-worker.om
+"$OMC" --out build/omega-diffusion/omega-sd-worker < build/omega-diffusion/omega-sd-worker.om && chmod 755 build/omega-diffusion/omega-sd-worker
 
 # Render (modes: omega, omega_pro, omega_scout, omega_hires, omega_freeu, trailing, ays, dpmpp_2m, dpmpp_sde, euler, legacy)
 printf 'out.png\t512\t512\t4\t1.0\t42\tomega\t\ta red fox in snow\n' | ./build/omega-diffusion/omega-sd-worker /path/to/sd_xl_turbo_1.0_fp16.safetensors
@@ -104,24 +108,26 @@ printf 'out_768.png\t768\t768\t4\t1.0\t42\tomega_hires\t\ta red fox in snow\n' |
 | `src/safetensors.om` | Dynamic safetensors header parser, `32,768`-slot `O(1)` FNV-1a tensor index, and `st_pread_tensor` direct positional reads |
 | `src/vae_math.om` | Exact IEEE-754 `vm_f16_to_f32`, `vm_exp_f32`, `vm_silu`, fused `vm_group_norm_silu`, `vm_conv2d_3x3_s1_p1`, `vm_upsample_nearest_2x` |
 | `src/bpe.om` | Pure-OM-2 OpenAI CLIP byte-level BPE tokenizer (`clip_bpe.bin` binary merge table) |
-| `src/clip.om` | 586-tensor CLIP-L + OpenCLIP-G + SDXL `adm[2816]` with optional high-res `cl_orig_h`/`cl_orig_w` micro-conditioning, stateless `pread`, sequential F16 LUT unpack, packed-4 2x NEON `dot4x8`, and dynamic pipe queue |
-| `src/unet.om` | 1,680-tensor F16 SDXL UNet (`128..1024` ready): stateless `pread`, shared-pipe dynamic queue (`W=19`), packed-4 2x NEON `dot4x8`, fused `attn1` QKV, 64-bit-hashed cross-resolution K/V cache, zero-copy `AB_SWAP`, 3-row streaming `UN_OP_DOWNSAMPLE`, Exact 9-mode 2D-DFT FreeU (`output_blocks.0..5`), and Middle-Block Decoder-Only Re-entry PAG (`un_shm_mid`) |
-| `src/vae.om` | 140-tensor F16 SDXL VAE decoder (`128..1024` ready): persistent `MAP_SHARED` pool + dynamic queue (`W=19`), packed-4 Winograd `F(2x2, 3x3)` + 2x NEON `dot4x8`, 4-key `mid_attn`, bulk `f64` GroupNorm+SiLU, row-by-row RGB pull with exact `+0.5` rounding |
+| `src/clip.om` + `src/clip_simd_{a64,x86}.om` | 586-tensor CLIP-L + OpenCLIP-G + SDXL `adm[2816]` with optional high-res `cl_orig_h`/`cl_orig_w` micro-conditioning, stateless `pread`, sequential F16 LUT unpack, packed-4 2x NEON `vfma` / SSE2 `vadd+vmul` `dot4x8`, and dynamic pipe queue |
+| `src/unet.om` + `src/unet_simd_{a64,x86}.om` | 1,680-tensor F16 SDXL UNet (`128..1024` ready): stateless `pread`, shared-pipe dynamic queue (`W=19`), packed-4 2x NEON/SSE2 `dot4x8`, fused `attn1` QKV, 64-bit-hashed cross-resolution K/V cache, zero-copy `AB_SWAP`, 3-row streaming `UN_OP_DOWNSAMPLE`, Exact 9-mode 2D-DFT FreeU (`output_blocks.0..5`), and Middle-Block Decoder-Only Re-entry PAG (`un_shm_mid`) |
+| `src/vae.om` + `src/vae_simd_{a64,x86}.om` | 140-tensor F16 SDXL VAE decoder (`128..1024` ready): persistent `MAP_SHARED` pool + dynamic queue (`W=19`), packed-4 Winograd `F(2x2, 3x3)` + 2x NEON/SSE2 `dot4x8`, 4-key `mid_attn`, bulk `f64` GroupNorm+SiLU, row-by-row RGB pull with exact `+0.5` rounding |
 | `src/sampler.om` | Discrete, SDXL-Turbo Trailing `[999,749,499,249]`, and NVIDIA AYS schedules; Euler, Euler-A, 2nd-order DPM++ 2M, and DPM++ 2M SDE; CFG `> 1.0`; Step-0 K/V-Cached Latent Coherence Scout; separable 4-tap Catmull-Rom bicubic latent upscaler + 2-stage hi-res refiner; `oMGa` receipt builder |
-| `src/worker.om` | Drop-in `sigmapulsar` 9-column TSV worker (`334 KB` static ELF64, `128..1024`, preset router, and `--verify <file.png>` cryptographic audit CLI) |
+| `src/worker.om` | Drop-in `sigmapulsar` 9-column TSV worker (`337 KB` `a64linux` / `638 KB` `x86linux` static ELF64 on Omega 1.7.1, `128..1024`, portable `clip_bpe.bin` lookup, preset router, and `--verify <file.png>` cryptographic audit CLI) |
 | `tests/test_m1.om` | 7-group M1 unit suite (CRC-32, Adler-32, FP16 bits, GroupNorm+SiLU, Conv2d+Upsample, PNG, SDXL Turbo index) |
-| `tests/test_m2_vae.om` | M2 SDXL VAE `64x64` `0-ULP` determinism + golden FNV-64 digest (`13727809437606742350`) + `512x512` bench |
-| `tests/test_m3_clip.om` | M3a BPE + CLIP-L + OpenCLIP-G + ADM `0-ULP` determinism + golden FNV-64 digests (`7662068684247218372`, `10779259589573983809`) |
-| `tests/test_m3_unet.om` | M3b 1,680-tensor SDXL UNet `16x16` `0-ULP` determinism + golden FNV-64 (`9241678956156104098`) + K/V cache hit/invalidation + Exact 2D-DFT FreeU `0-ULP` + Middle-Block Decoder-Only PAG `0-ULP` |
+| `tests/test_m2_vae.om` | M2 SDXL VAE `64x64` `0-ULP` determinism + dual golden FNV-64 digests (`a64` NEON `vfma`: `13727809437606742350`, `x86` SSE2: `11889213589955149152`) + `512x512` bench |
+| `tests/test_m3_clip.om` | M3a BPE + CLIP-L + OpenCLIP-G + ADM `0-ULP` determinism + dual golden FNV-64 digests (`a64`: `7662068684247218372`/`10779259589573983809`, `x86`: `13253439374490348146`/`7352485223369140994`) |
+| `tests/test_m3_unet.om` | M3b 1,680-tensor SDXL UNet `16x16` `0-ULP` determinism + dual golden FNV-64 (`a64`: `9241678956156104098`, `x86`: `7031783440588855149`) + K/V cache hit/invalidation + Exact 2D-DFT FreeU `0-ULP` + Middle-Block Decoder-Only PAG `0-ULP` |
 | `tests/test_m3_e2e.om` | M3c 11-check unit gate (Discrete, Trailing, AYS, DPM++ 2M, Catmull-Rom Bicubic, Scale-Invariant Coherence Scout, `oMGa` CRC/Adler/FNV + tamper rejection) + full `512x512` `omega` E2E render & verify |
 
 ## Verification & Mutation Controls
 
-- **Static audit:** `omega-inspector scan` exits `0` (`CLEAN`) across all 15 `.om` files (`0` `zeon_retry_trap`, `0` `unbounded_while`, `0` `nested_new`, `0` `long_ident`, `0` `call_cycles`).
-- **Mutation self-checks (21/21 killed across M1-M3 + Pass 4 + Quality/Omega Exclusives):**
+- **Static audit:** `omega-inspector scan --strict` exits `0` (`CLEAN`) across all 21 `.om` files (`0` `zeon_retry_trap`, `0` `unbounded_while`, `0` `nested_new`, `0` `long_ident`, `0` `call_cycles`).
+- **Dual-arch `x86linux` + `a64linux` parity (Omega 1.7.1):** All 2,515 SDXL Turbo weights verified `0-ULP` bit-for-bit identical between `x86linux` (`qemu-x86_64`) and `a64linux` SSE2 (`clip_simd_x86`, `unet_simd_x86`, `vae_simd_x86`), and `cos_sim=1.0000000000` vs `a64linux` NEON `vfma` (`CLIP ctx max_abs=4.91e-5`, `CLIP adm max_abs=4.89e-6`, `UNet max_abs=2.56e-6`, `VAE max_abs=1.35e-5`, `0` NaN/Inf); `x86linux` `test_m1` `7/7`, `test_m3_e2e unit` `11/11`, `omega-sd-worker READY`, and `--verify` `VERIFY PASS` under `qemu-x86_64`.
+- **Mutation self-checks (24/24 killed across M1-M3 + Pass 4 + Quality/Omega Exclusives + Dual-Arch SSE2):**
   - M1-M3 + Pass 4 (`14/14`): M2 VAE (`3/3`), M3 CLIP/UNet/sampler (`6/6`), and Pass 4 hot paths (`5/5`).
   - Quality & Omega Exclusives (`7/7`): `Q1` Trailing schedule off-by-one (`test_m3_e2e unit rc=13`), `Q2` DPM++ 2M dropped 2nd-order `c2` term (`rc=21`), `Q3` Catmull-Rom bicubic `w_0` sign bug (`rc=22`, also caught and fixed a real sign bug during test bring-up), `Q4` Coherence Scout inverted burnout sign (`rc=25`, exposed scale-sensitivity and drove upgrading salience to scale-invariant `cm/(cm+bm+0.15)`), `Q5` `png_verify_omga` skipped `rgb_fnv` equality check (`rc=29`), `Q6` Decoder-Only PAG skipped identity `O = V` bypass (`test_m3_unet rc=23`), and `Q7` Exact 2D-DFT FreeU disabled silently (`test_m3_unet rc=19`).
-- **Host & hardware scope:** `host_cpu_spark_a64=HOST_VERIFIED` (`PASS`), `physical_gb10_gpu`: `Verdict: BLOCKED_HARDWARE` (`ollm-gb10-dory2` currently occupies `18,352 MiB` on GB10).
+  - Dual-arch SSE2 (`3/3`): `X1` `clip_simd_x86` lane index shift (`test_m3_clip rc=10`), `X2` `unet_simd_x86` `vadd` accumulator drop (`test_m3_unet rc=15`), `X3` `vae_simd_x86` `vext` lane swap (`test_m2_vae rc=8`).
+- **Host & hardware scope:** `host_cpu_spark_a64=HOST_VERIFIED` (`PASS`), `emulated_x86linux_qemu=EMULATOR_VERIFIED` (`PASS`, `0-ULP` across all 2,515 tensors; native x86-64 host timing `NOT_RUN`), `physical_gb10_gpu`: `Verdict: BLOCKED_HARDWARE` (`ollm-gb10-dory2` currently occupies `18,352 MiB` on GB10).
 
 ## Milestones
 
@@ -129,4 +135,5 @@ printf 'out_768.png\t768\t768\t4\t1.0\t42\tomega_hires\t\ta red fox in snow\n' |
 - **M2 (DONE):** 140-tensor F16 SDXL VAE decoder (`6.39 - 6.47 s` at `512x512`, `cos_sim=1.00000012`, `0-ULP` `W=1 == W=16`, golden FNV-64 verified).
 - **M3 + Speed Passes 1-4 (DONE):** Complete end-to-end SDXL Turbo CPU engine (`295 KB` -> `334 KB` static ELF64, `454 - 474 MB` Max RSS) beating `stable-diffusion.cpp` both cold (`41.37 s`) and warm (`37.91 s`).
 - **Quality & Omega-Exclusive Pass (DONE):** Eliminated 4-step image artifacts (`trailing [999,749,499,249]`, `orig_res=1024`, `+0.5` VAE rounding) and shipped 5 Omega-exclusive capabilities: Middle-Block Decoder-Only Re-entry PAG (`omega_pro`, `39.26 s`), Step-0 K/V-Cached 3-Seed Coherence Scout (`omega_scout`, `50.25 s`), 2-Stage Cross-Resolution K/V-Cached Catmull-Rom `768x768`/`1024x1024` Hi-Res Refiner (`omega_hires`, `80.64 - 86.88 s`, `984 MB` RSS), Exact 9-mode 2D-DFT FreeU (`omega_freeu`), and self-verifying `oMGa` PNG receipts (`--verify`, `< 5 ms`, catches 1-bit pixel/metadata tamper), `15/15` `omega-inspector` exit `0`, `21/21` mutants killed.
+- **Dual-Arch `x86linux` + `a64linux` SIMD Split on Omega 1.7.1 (DONE):** Split all 25 `vfma` leaf SIMD kernels into target-specific NEON (`*_simd_a64.om`) and SSE2 (`*_simd_x86.om`) files (`337 KB` `a64linux` / `638 KB` `x86linux` static ELF64), replaced hardcoded BPE fallback with portable `<model_dir>/clip_bpe.bin` lookup, verified `0-ULP` cross-architecture parity across all 2,515 SDXL Turbo weights (`cos_sim=1.0000000000` vs NEON `vfma`), `21/21` `omega-inspector --strict CLEAN`, and `3/3` SSE2 Rule 24 mutants killed (`24/24` cumulative).
 - **M4 (`BLOCKED_HARDWARE`):** Zero-CUDA GB10 SM121 GPU backend (`gpu/tile/`) + Vulkan SPIR-V + FLUX.3 Image Klein DiT (deferred while GB10 runs `ollm-gb10-dory2`).
