@@ -1496,5 +1496,137 @@ else
   fail=$((fail + 1)); echo "FAIL v17c_short_for_forms compile: $(cat "$W/v17c_short_for_forms.err")"
 fi
 
+cat > "$W/v17d_if_break_fold.om" << 'EOF'
+target x86linux
+om2
+fn f_fold n ulong to ulong
+  s = ulong 0
+  for i ulong n bound 1000
+    if eq i 3
+      continue
+    end
+    if eq i 7
+      break
+    end
+    s = add s i
+  end
+  ret s
+end
+fn main to int
+  if ne f_fold 10 18
+    ret 1
+  end
+  if ne f_fold 4 3
+    ret 2
+  end
+  ret 0
+end
+EOF
+if $RUN_OMC < "$W/v17d_if_break_fold.om" > "$W/v17d_if_break_fold.bin" 2>"$W/v17d_if_break_fold.err"; then
+  chmod 755 "$W/v17d_if_break_fold.bin"
+  set +e
+  $QEMU "$W/v17d_if_break_fold.bin"
+  fbrc=$?
+  set -e
+  if [ "$fbrc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17d_if_break_fold exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17d_if_break_fold got=$fbrc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    fbd=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x78 "$W/v17d_if_break_fold.bin" | awk 'NR>1{print} /ret/{if(NR>4)exit}')
+    bojc=$(printf '%s\n' "$fbd" | awk '/\tj[a-z]+/{prev=1; next} prev && /\tjmp/{c++} {prev=0} END{print c+0}')
+    if [ "$bojc" -eq 0 ]; then
+      pass=$((pass + 1)); echo "PASS v17d_if_break_fold_disasm zero_jcc_over_jmp"
+    else
+      fail=$((fail + 1)); echo "FAIL v17d_if_break_fold_disasm bojc=$bojc: $fbd"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17d_if_break_fold compile: $(cat "$W/v17d_if_break_fold.err")"
+fi
+
+cat > "$W/v17d_short_direct_bnd_and_if.om" << 'EOF'
+target x86linux
+omi
+om2
+short s, t[257] {
+  qd1 sum c a..5 c
+  qd2 sum c a to 5 c
+  qd3 sum c (-10)..(-3) c
+  qd4 for i a { a=0 b+=i } b
+  qd5 t 0=1 for b 1 to a t b=0 for b 1 to a for c b to a t c=(t c+t[c-b])%1000003 t a
+  qd6 for c a..# b+=c b
+  qd7 if a>0 and a<5 b=1 else b=2 b
+  qd8 if a>0 and a<5 b=1 b
+}
+fn main() -> int {
+  if qd1(-5, argview(1)) != -5 { return 1; }
+  if qd2(-5, argview(1)) != 0 { return 2; }
+  if qd3(0, argview(1)) != -49 { return 3; }
+  if qd4(5, argview(1)) != 10 { return 4; }
+  if qd5(5, argview(1)) != 7 { return 5; }
+  if qd6(2, argview(1)) != 5 { return 6; }
+  if qd7(0, argview(1)) != 2 { return 7; }
+  if qd7(3, argview(1)) != 1 { return 8; }
+  if qd7(9, argview(1)) != 2 { return 9; }
+  if qd8(0, argview(1)) != 0 { return 10; }
+  if qd8(3, argview(1)) != 1 { return 11; }
+  if qd8(9, argview(1)) != 0 { return 12; }
+  return 0;
+}
+EOF
+if $RUN_OMC < "$W/v17d_short_direct_bnd_and_if.om" > "$W/v17d_short_direct_bnd_and_if.bin" 2>"$W/v17d_short_direct_bnd_and_if.err"; then
+  chmod 755 "$W/v17d_short_direct_bnd_and_if.bin"
+  set +e
+  $QEMU "$W/v17d_short_direct_bnd_and_if.bin" "abcd"
+  dbre=$?
+  set -e
+  if [ "$dbre" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17d_short_direct_bnd_and_if exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17d_short_direct_bnd_and_if got=$dbre want=0"
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17d_short_direct_bnd_and_if compile: $(cat "$W/v17d_short_direct_bnd_and_if.err")"
+fi
+
+cat > "$W/v17d_short_pairs_nospill.om" << 'EOF'
+target x86linux
+omi
+om2
+short s, t[257] {
+  qp count a # for b a:s b<s a
+}
+fn main() -> int {
+  if qp(0, argview(1)) != 6 { return 1; }
+  return 0;
+}
+EOF
+if $RUN_OMC < "$W/v17d_short_pairs_nospill.om" > "$W/v17d_short_pairs_nospill.bin" 2>"$W/v17d_short_pairs_nospill.err"; then
+  chmod 755 "$W/v17d_short_pairs_nospill.bin"
+  set +e
+  $QEMU "$W/v17d_short_pairs_nospill.bin" "abcd"
+  qprc=$?
+  set -e
+  if [ "$qprc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17d_short_pairs_nospill exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17d_short_pairs_nospill got=$qprc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    qpd=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x78 "$W/v17d_short_pairs_nospill.bin" | awk 'NR>1{print} /ret/{if(NR>4)exit}')
+    rmwc=$(printf '%s\n' "$qpd" | grep -cE 'subq?[[:space:]]+\$0x1,-0x' || true)
+    spc=$(printf '%s\n' "$qpd" | grep -cE '\-0x1[0-9a-f]{2}\(%rbp\)' || true)
+    if [ "$rmwc" -eq 0 ] && [ "$spc" -eq 0 ]; then
+      pass=$((pass + 1)); echo "PASS v17d_short_pairs_nospill_disasm zero_rmw_zero_spcap"
+    else
+      fail=$((fail + 1)); echo "FAIL v17d_short_pairs_nospill_disasm rmwc=$rmwc spc=$spc"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17d_short_pairs_nospill compile: $(cat "$W/v17d_short_pairs_nospill.err")"
+fi
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
