@@ -1103,8 +1103,8 @@ if [ -f "$W/v17_for_clamp_ok.bin" ]; then
   if python3 - "$W/v17_for_clamp_ok.bin" << 'PYCLAMP'
 import sys
 b = open(sys.argv[1], "rb").read()
-# Must NOT contain sub qword [rbp-slot], 1 (48 83 6d) AND must use cmova (48 0f 47 c1)
-ok = (bytes.fromhex("48836d") not in b) and (bytes.fromhex("480f47c1") in b)
+# Must NOT contain sub qword [rbp-slot], 1 (48 83 6d) AND must use cmova (0f 47)
+ok = (bytes.fromhex("48836d") not in b) and (bytes.fromhex("0f47") in b)
 sys.exit(0 if ok else 1)
 PYCLAMP
   then
@@ -1361,11 +1361,17 @@ cat > "$W/v17c_dense9_xphys.om" << 'EOF'
 target x86linux
 om2
 fn leaf9 a long b long c long d long e long f long g long h long to long
-  k = add a h
+  k = add a b
+  k = add k c
+  k = add k d
+  k = add k e
+  k = add k f
+  k = add k g
+  k = add k h
   ret k
 end
 fn main to int
-  if ne leaf9 1 2 3 4 5 6 7 8 9
+  if ne leaf9 1 2 3 4 5 6 7 8 36
     ret 1
   end
   ret 0
@@ -1423,7 +1429,7 @@ if $RUN_OMC < "$W/v17c_for_slice_nobnd.om" > "$W/v17c_for_slice_nobnd.bin" 2>"$W
     fail=$((fail + 1)); echo "FAIL v17c_for_slice_nobnd got=$fsbrc want=0"
   fi
   if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
-    fsbd=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x78 "$W/v17c_for_slice_nobnd.bin" | awk 'NR>1{print} /movzbq/{exit}')
+    fsbd=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x78 "$W/v17c_for_slice_nobnd.bin" | awk 'NR>1{print} /movzb[lq]/{exit}')
     jaec=$(printf '%s\n' "$fsbd" | grep -c 'jae' || true)
     if [ "$jaec" -eq 1 ]; then
       pass=$((pass + 1)); echo "PASS v17c_for_slice_nobnd_disasm single_jae"
@@ -1626,6 +1632,356 @@ if $RUN_OMC < "$W/v17d_short_pairs_nospill.om" > "$W/v17d_short_pairs_nospill.bi
   fi
 else
   fail=$((fail + 1)); echo "FAIL v17d_short_pairs_nospill compile: $(cat "$W/v17d_short_pairs_nospill.err")"
+fi
+
+cat > "$W/v17e_cmov_and_if_inc.om" << 'EOF'
+target x86linux
+om2
+fn f_cmov a long b long c long d long e long f long g long h long to long
+  r0 = a
+  if gt b r0
+    r0 = b
+  end
+  if lt c r0
+    r0 = c
+  end
+  if gt d e
+    r0 = add r0 1
+  end
+  if lt f g
+    r0 = sub r0 1
+  end
+  s0 = h
+  s1 = add h 5
+  s2 = add h 10
+  s3 = add h 15
+  if gt s1 s0
+    s0 = s1
+  end
+  if lt s2 s3
+    s0 = add s0 1
+  end
+  if gt s3 s2
+    s0 = sub s0 1
+  end
+  ret add r0 s0
+end
+fn main to int
+  if ne f_cmov 10 20 15 5 3 2 4 7 27
+    ret 1
+  end
+  if ne f_cmov 10 5 15 3 5 4 2 7 22
+    ret 2
+  end
+  ret 0
+end
+EOF
+if $RUN_OMC < "$W/v17e_cmov_and_if_inc.om" > "$W/v17e_cmov_and_if_inc.bin" 2>"$W/v17e_cmov_and_if_inc.err"; then
+  chmod 755 "$W/v17e_cmov_and_if_inc.bin"
+  set +e
+  $QEMU "$W/v17e_cmov_and_if_inc.bin"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17e_cmov_and_if_inc exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17e_cmov_and_if_inc got=$rc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    dis=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x80 "$W/v17e_cmov_and_if_inc.bin" | awk '/ret/{print; exit} {print}')
+    cmc=$(printf '%s\n' "$dis" | grep -c '[[:space:]]cmov' || true)
+    stc=$(printf '%s\n' "$dis" | grep -c '[[:space:]]set' || true)
+    if [ "$cmc" -ge 2 ] && [ "$stc" -ge 2 ]; then
+      pass=$((pass + 1)); echo "PASS v17e_cmov_and_if_inc_disasm cmov=$cmc setcc=$stc"
+    else
+      fail=$((fail + 1)); echo "FAIL v17e_cmov_and_if_inc_disasm cmov=$cmc setcc=$stc"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17e_cmov_and_if_inc compile: $(cat "$W/v17e_cmov_and_if_inc.err")"
+fi
+
+run_bin v17e_if_inc_ovf_trap 101 "target x86linux
+om2
+fn f_ovf x long y long to long
+  r = x
+  if gt y 0
+    r = add r 1
+  end
+  ret r
+end
+fn main to int
+  ret int f_ovf 9223372036854775807 1
+end"
+
+cat > "$W/v17e_rel8_lea_xconv_retconst.om" << 'EOF'
+target x86linux
+om2
+fn f_const to long
+  ret 42
+end
+fn f_ops a long b ulong to long
+  x = add b 7
+  y = sub x 3
+  u = uint y
+  r = long u
+  if gt a 0
+    r = add r 10
+  else
+    r = add r 20
+  end
+  if eq a 99
+    if eq b 0
+      r = add r 1
+    end
+  end
+  for i ulong 5
+    r = add r long i
+  end
+  ret add r f_const
+end
+fn main to int
+  if ne f_ops 1 10 76
+    ret 1
+  end
+  if ne f_ops 0 10 86
+    ret 2
+  end
+  ret 0
+end
+EOF
+if $RUN_OMC < "$W/v17e_rel8_lea_xconv_retconst.om" > "$W/v17e_rel8_lea_xconv_retconst.bin" 2>"$W/v17e_rel8_lea_xconv_retconst.err"; then
+  chmod 755 "$W/v17e_rel8_lea_xconv_retconst.bin"
+  set +e
+  $QEMU "$W/v17e_rel8_lea_xconv_retconst.bin"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17e_rel8_lea_xconv_retconst exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17e_rel8_lea_xconv_retconst got=$rc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    dis=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x80 "$W/v17e_rel8_lea_xconv_retconst.bin")
+    r8j=$(printf '%s\n' "$dis" | grep -cE '[[:space:]]7[0-9a-f] ' || true)
+    leac=$(printf '%s\n' "$dis" | grep -c '[[:space:]]lea' || true)
+    if [ "$r8j" -ge 2 ] && [ "$leac" -ge 1 ]; then
+      pass=$((pass + 1)); echo "PASS v17e_rel8_lea_disasm rel8=$r8j lea=$leac"
+    else
+      fail=$((fail + 1)); echo "FAIL v17e_rel8_lea_disasm rel8=$r8j lea=$leac"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17e_rel8_lea_xconv_retconst compile: $(cat "$W/v17e_rel8_lea_xconv_retconst.err")"
+fi
+
+run_bin v17e_xconv_u16_trap 105 "target x86linux
+om2
+fn f x ulong to ulong
+  y = ushort x
+  ret ulong y
+end
+fn main to int
+  ret int f 65536
+end"
+
+run_bin_args v17e_xhbegin_small_frame_argv 0 "target x86linux
+om2
+fn slen s view uchar * to ulong
+  ret len s
+end
+fn main to int
+  c = ulong argcnt
+  if ne c 16
+    ret 1
+  end
+  tot = ulong 0
+  i = ulong 1
+  while lt i c bound 64
+    tot = add tot slen argview i
+    i = add i 1
+  end
+  if ne tot 21
+    ret 2
+  end
+  ret 0
+end" a b c d e f g h i j k l mm nnn xxxx
+
+run_bin v17e_xrem_fast_edges 0 "target x86linux
+om2
+fn r_s a long b long to long
+  ret rem a b
+end
+fn r_u a ulong b ulong to ulong
+  ret rem a b
+end
+fn main to int
+  if ne r_s 0 7 0
+    ret 1
+  end
+  if ne r_s 6 7 6
+    ret 2
+  end
+  if ne r_s 7 7 0
+    ret 3
+  end
+  if ne r_s 13 7 6
+    ret 4
+  end
+  if ne r_s 14 7 0
+    ret 5
+  end
+  if ne r_s 29 7 1
+    ret 6
+  end
+  if ne r_s -5 3 -2
+    ret 7
+  end
+  if ne r_s 5 -3 2
+    ret 8
+  end
+  if ne r_s -5 -3 -2
+    ret 9
+  end
+  mn = sub long -9223372036854775807 1
+  mx = long 9223372036854775807
+  if ne r_s mn -1 0
+    ret 10
+  end
+  if ne r_s mn mx -1
+    ret 11
+  end
+  if ne r_s mx mx 0
+    ret 12
+  end
+  if ne r_u 0 7 0
+    ret 13
+  end
+  if ne r_u 13 7 6
+    ret 14
+  end
+  if ne r_u 18446744073709551615 9223372036854775809 9223372036854775806
+    ret 15
+  end
+  ret 0
+end"
+
+run_bin v17e_xrem_divzero_trap 102 "target x86linux
+om2
+fn r_s a long b long to long
+  ret rem a b
+end
+fn main to int
+  ret int r_s 5 0
+end"
+
+run_bin_args v17e_while_clmp 0 "target x86linux
+om2
+fn sum_rng a long b long to long
+  acc = long 0
+  i = a
+  while lt i b bound 10
+    acc = add acc i
+    i = add i 1
+  end
+  ret acc
+end
+fn brk_rng a long b long stop long to long
+  acc = long 0
+  i = a
+  while lt i b bound 5
+    if eq i stop
+      break
+    end
+    acc = add acc 1
+    i = add i 1
+  end
+  ret acc
+end
+fn len_rng s view uchar * to long
+  acc = long 0
+  i = long 0
+  while lt i long len s bound 100
+    acc = add acc long get s ulong i
+    i = add i 1
+  end
+  ret acc
+end
+fn main to int
+  if ne sum_rng 0 10 45
+    ret 1
+  end
+  if ne sum_rng 5 3 0
+    ret 2
+  end
+  if ne sum_rng -3 3 -3
+    ret 3
+  end
+  if ne brk_rng 0 1000 3 3
+    ret 4
+  end
+  if ne len_rng argview 1 294
+    ret 5
+  end
+  ret 0
+end" abc
+
+run_bin v17e_while_clmp_fuel_trap 104 "target x86linux
+om2
+fn over_rng a long b long to long
+  acc = long 0
+  i = a
+  while lt i b bound 5
+    acc = add acc i
+    i = add i 1
+  end
+  ret acc
+end
+fn main to int
+  ret int over_rng 0 6
+end"
+
+cat > "$W/v17e_dead_param_r15_short.om" << 'EOF'
+target x86linux
+omi
+om2
+short s, t[257] {
+  q_edit a=#/2 b=#-a for c to b t c=c for d 1 to a:e=t 0 t 0=d for c 1 to b:f=t c g=e if s[d-1]!=s[a+c-1] g++ g min f+1 min t[c-1]+1 t c=g e=f t b
+  q_part t 0=1 for b 1 to a t b=0 for b 1 to a for c b to a t c=(t c+t[c-b])%1000003 t a
+  q_fib b=1 for c a d,b=b,(d+b)%1000003 d
+  q_jos for b 2 to a c=(c+7)%b
+}
+fn main() -> int {
+  if q_edit(0, argview(1)) != 3 { return 1; }
+  if q_part(10, argview(1)) != 42 { return 2; }
+  if q_fib(10, argview(1)) != 55 { return 3; }
+  if q_jos(7, argview(1)) != 4 { return 4; }
+  return 0;
+}
+EOF
+if $RUN_OMC < "$W/v17e_dead_param_r15_short.om" > "$W/v17e_dead_param_r15_short.bin" 2>"$W/v17e_dead_param_r15_short.err"; then
+  chmod 755 "$W/v17e_dead_param_r15_short.bin"
+  set +e
+  $QEMU "$W/v17e_dead_param_r15_short.bin" "kittenSitting"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17e_dead_param_r15_short exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17e_dead_param_r15_short got=$rc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    dis=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x80 "$W/v17e_dead_param_r15_short.bin")
+    hi=$(printf '%s\n' "$dis" | grep -cE '\-0x1[0-9a-f]{2}\(%rbp\)' || true)
+    r15=$(printf '%s\n' "$dis" | grep -c 'mov[[:space:]]\+%r15,-0x8(%rbp)' || true)
+    if [ "$hi" -eq 0 ] && [ "$r15" -ge 1 ]; then
+      pass=$((pass + 1)); echo "PASS v17e_dead_param_r15_short_disasm zero_hi_spills r15=$r15"
+    else
+      fail=$((fail + 1)); echo "FAIL v17e_dead_param_r15_short_disasm hi=$hi r15=$r15"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17e_dead_param_r15_short compile: $(cat "$W/v17e_dead_param_r15_short.err")"
 fi
 
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"

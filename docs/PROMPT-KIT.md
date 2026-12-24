@@ -9,7 +9,7 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 - **Ask for receipts, not claims.** Every prompt below asks for exact commands, exit codes, and SHA-256 digests.
 - **Keep hardware scope separate.** Host CPU tests prove CPU behavior only (`HOST_VERIFIED`). GPU hardware tests require a real GPU and report `NOT_RUN` when no GPU is present.
 - **Stay in Pure Omega.** First-party Omega programs use `.om` and `seed/out/omc` (`omc-macos` on Apple Silicon, `omc-x86_64` on x86-64 Linux). No C compiler, CUDA, ROCm, or Python scaffolding is needed to build Omega code.
-- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`098b045e45a5c277a9be5e0466c11225ee5d1d52527d97798abe30bb4b153a42`), `seed/out/omc-macos.sha256` (`7245a906038aa4851f8fde3451cda354fcdac2039ae19b88ec3a84352df0b6b9`), or `seed/out/omc-x86_64.sha256` (`e059ea43077cea04d56a2383fbc546af0f36e2bc85dba312b3b126d3dbfac02b`).
+- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`2644306ca0f7d2b61abcbd8d392137d94a5af8f7dce7f46c20073f1d4215e05f`), `seed/out/omc-macos.sha256` (`cf923392ef14a9241f62189447e94be8f8975300a902b5f742e0470fb8bbdff0`), or `seed/out/omc-x86_64.sha256` (`eaa83a35c9db5e9aed64ffb53e7c6507a3822aec85c24364718ba4c6309b5551`).
 
 ## Prompt index
 
