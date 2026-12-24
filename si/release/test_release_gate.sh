@@ -55,7 +55,7 @@ run_gate "$ROOT"
 make_shadow() {
   dst="$1"
   rm -rf "$dst"
-  mkdir -p "$dst/seed/out" "$dst/seed/omc/proofs" "$dst/si/release" "$dst/si/release-1.7" \
+  mkdir -p "$dst/seed/out" "$dst/seed/omc/proofs" "$dst/si/release" "$dst/si/release-1.7.1" \
            "$dst/si/harness/prompts" "$dst/docs/releases" "$dst/docs/handbook" "$dst/docs/img/launch"
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/AGENTS.md" "$ROOT/CITATION.cff" "$dst/"
   cp "$ROOT/seed/README.md" "$dst/seed/README.md"
@@ -69,8 +69,8 @@ make_shadow() {
   ln -s "$ROOT/seed/out/omc-x86_64" "$dst/seed/out/omc-x86_64"
   cp "$ROOT/seed/out/omc.sha256" "$ROOT/seed/out/omc-macos.sha256" "$ROOT/seed/out/omc-x86_64.sha256" "$dst/seed/out/"
   cp "$ROOT/si/release/CURRENT.tsv" "$dst/si/release/CURRENT.tsv"
-  cp "$ROOT/si/release-1.7/SHA256SUMS.txt" "$dst/si/release-1.7/SHA256SUMS.txt"
-  cp "$ROOT/docs/releases/v1.7.0.md" "$dst/docs/releases/v1.7.0.md"
+  cp "$ROOT/si/release-1.7.1/SHA256SUMS.txt" "$dst/si/release-1.7.1/SHA256SUMS.txt"
+  cp "$ROOT/docs/releases/v1.7.1.md" "$dst/docs/releases/v1.7.1.md"
   cp "$ROOT/docs/PROMPT-KIT.md" "$dst/docs/PROMPT-KIT.md"
   cp "$ROOT/si/harness/prompts/OMEGA-SYSTEM-PROMPT.md" "$dst/si/harness/prompts/OMEGA-SYSTEM-PROMPT.md"
   cp "$ROOT/docs/handbook/README.md" "$ROOT/docs/handbook/03-language-specification.md" \
@@ -84,13 +84,13 @@ make_shadow() {
 resign_sums() {
   dst="$1"
   (cd "$dst" && sha256sum \
-    LICENSE README.md docs/releases/v1.7.0.md \
+    LICENSE README.md docs/releases/v1.7.1.md \
     docs/img/launch/omega.png docs/img/launch/26-Omega-1-7-Improvements.jpg \
     docs/img/launch/27-Omega-1-7-Three-ISA.jpg docs/img/omega-social-preview.jpg \
     seed/out/omc seed/out/omc-macos seed/out/omc-x86_64 \
     seed/omc/omc.om seed/omc/proofs/for_clamp_sound.evp seed/omc/proofs/for_clamp_sound.omev2 \
     si/release/CURRENT.tsv docs/PROMPT-KIT.md si/harness/prompts/OMEGA-SYSTEM-PROMPT.md AGENTS.md \
-    > si/release-1.7/SHA256SUMS.txt)
+    > si/release-1.7.1/SHA256SUMS.txt)
 }
 
 run_mutant() {
@@ -122,11 +122,11 @@ m_stale_pk() {
   resign_sums "$1"
 }
 m_stale_hb() {
-  sed -i.bak 's/27f0dced8d8a5ced9ecbe660d3712f4406eec3a692dfb3ebb396ffd40db3338f/0000000000000000000000000000000000000000000000000000000000000000/' "$1/docs/handbook/README.md"
+  sed -i.bak 's/c2db71f522477acf74676f40faa5de0cbe5685d1ae04f320242001545368445b/0000000000000000000000000000000000000000000000000000000000000000/' "$1/docs/handbook/README.md"
   rm -f "$1/docs/handbook/README.md.bak"
 }
 m_stale_seed() {
-  sed -i.bak 's/d072085941ae2bda380ba8ecb6c67ed15c1b332da63ab1441868e04f3e6ce9e4/1111111111111111111111111111111111111111111111111111111111111111/' "$1/seed/README.md"
+  sed -i.bak 's/4d0f7119e165b1a9900e91294546e6e5c2f31c43aa38d864600f61420a01d034/1111111111111111111111111111111111111111111111111111111111111111/' "$1/seed/README.md"
   rm -f "$1/seed/README.md.bak"
 }
 m_big_img() {
@@ -137,7 +137,7 @@ m_big_img() {
   resign_sums "$1"
 }
 m_banned() {
-  printf '\nLanguage Index comparison\n' >> "$1/docs/releases/v1.7.0.md"
+  printf '\nLanguage Index comparison\n' >> "$1/docs/releases/v1.7.1.md"
   resign_sums "$1"
 }
 

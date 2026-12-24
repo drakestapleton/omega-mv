@@ -9,7 +9,7 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 - **Ask for receipts, not claims.** Every prompt below asks for exact commands, exit codes, and SHA-256 digests.
 - **Keep hardware scope separate.** Host CPU tests prove CPU behavior only (`HOST_VERIFIED`). GPU hardware tests require a real GPU and report `NOT_RUN` when no GPU is present.
 - **Stay in Pure Omega.** First-party Omega programs use `.om` and `seed/out/omc` (`omc-macos` on Apple Silicon, `omc-x86_64` on x86-64 Linux). No C compiler, CUDA, ROCm, or Python scaffolding is needed to build Omega code.
-- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`9998ecf70ac276ac8ea47c0e69561e03daa2c7014ea5e6164184c80bfd181895`), `seed/out/omc-macos.sha256` (`9ae185dd45f27069136547e88d94c927b17bfdb71657b1403482b879433372d4`), or `seed/out/omc-x86_64.sha256` (`27f0dced8d8a5ced9ecbe660d3712f4406eec3a692dfb3ebb396ffd40db3338f`).
+- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`8f2411772d7bb7a6ccdc7b18dce64f9c65a1cfa8d20a9e6d1f0be2b7ba00ee4c`), `seed/out/omc-macos.sha256` (`e1049e7a5e3c5ae88cdc25e93c3a256db1ddc195f92ae13d0fd891937ac8e368`), or `seed/out/omc-x86_64.sha256` (`c2db71f522477acf74676f40faa5de0cbe5685d1ae04f320242001545368445b`).
 
 ## Prompt index
 
@@ -40,7 +40,7 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Use the Omega 1.7.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.7.0 into ./omega-mv.
+Use the Omega 1.7.1 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.7.1 into ./omega-mv.
 
 1. Detect my OS and CPU architecture and pick the right compiler:
    - Apple Silicon macOS: seed/out/omc-macos (check seed/out/omc-macos.sha256, prepend `target a64macos`)
