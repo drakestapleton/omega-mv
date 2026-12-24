@@ -121,5 +121,16 @@ sh om/gpu/q36/install-spark.sh .
 ### Canonical Forge, Licensing & Attribution
 
 - **Canonical repository:** `https://interplane.io/drakestapleton/omega-mv` (mirrored to GitHub).
-- **License:** `Apache-2.0 WITH LLVM-exception` (see [`LICENSE`](../../LICENSE) and [`NOTICE`](../../NOTICE) for trade-name reservations).
+- **License:** `LicenseRef-SRCL-1.3` (see [`LICENSE`](../../LICENSE) and [`NOTICE`](../../NOTICE) for trade-name reservations).
 - **Attribution:** Record work in [`CONTRIBUTORS.md`](../../CONTRIBUTORS.md) and keep [`FOLDERS.md`](../../FOLDERS.md) accurate whenever adding or changing a directory's purpose.
+
+---
+
+## Release Governance Gate (`release-governance-gate`)
+
+Every non-scheduled pipeline on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags runs the blocking **`release-governance-gate`** job in `.gitlab-ci.yml`:
+
+- **Single source of truth:** `si/release/CURRENT.tsv` records `release_version`, `release_tag`, live compiler/source digests and sizes, proof paths, release notes, manifest path, image paths, and `max_image_bytes`.
+- **Pure-OM-2 checker:** `si/release/release_gate.om` verifies `CURRENT.tsv`, `LICENSE`, all 3 Rung-6 compilers + `omc.om`, `.sha256` files, `si/release-<series>/SHA256SUMS.txt`, release notes, `README.md`, PNG/JPEG image magic and size limits, `AGENTS.md`, `docs/PROMPT-KIT.md`, `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md`, `docs/handbook/*`, `seed/README.md`, and `CITATION.cff`.
+- **Self-test:** `sh si/release/test_release_gate.sh` checks `.` and proves 5 negative-control mutants are caught (`mut_stale_prompt_kit`, `mut_stale_handbook_hash`, `mut_stale_seed_readme`, `mut_oversized_image`, `mut_banned_word`).
+- **Automated tag release:** `gitlab-release` runs on `v*` tags only after `linux-arm64-phase1a`, `linux-x86_64-seed-verify`, and `release-governance-gate` all pass.

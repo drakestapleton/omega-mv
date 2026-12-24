@@ -124,3 +124,12 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 | **SPIR-V (OpenCL & Vulkan)** | `ir` → `seed/spirv/irspirv.om`, `gpu/spirv/`, unified `omc --target spirv` | SPIR-V binary | **Implemented & Pure-Omega Host-Executed** (`emit.om`, `val.om`, `run.om`, `conform.om`); GPU device execution `NOT_RUN`. |
 | **NVIDIA Blackwell SM121** | `gpu/nvidia/`, `gpu/tile/`, `om/gpu/q36/`, unified `omc --target sm121` | Native SM121 SASS / QMD / `HXP1` | **Silicon-Verified** on DGX Spark GB10 (incl. single-file mixed host+GPU M6 receipt `omc-uni-m6-20261218`). |
 | **NVIDIA Hopper SM90 / AMD gfx942 / Intel Xe / WGSL / StableHLO / NKI / Tensix** | `gpu/tile/`, `gpu/amd/`, `gpu/intel/`, `seed/{stablehlo,nki,tensix}/`, unified `omc` | SASS / HSACO / Xe batch / WGSL / MLIR / NKI / RV32IM | **Implemented & Host/Simulator-Verified** (Hopper SM90 live-verified on H200 SXM; AMD MI300X launcher exercised; Intel Xe & others host-verified, physical GPU `NOT_RUN` unless receipted). |
+
+---
+
+## Omega 1.6 x86-64 Codegen & Range Proof (`rg_ubnd_sound.omev2`)
+
+- **Single-`PT_LOAD`, zero-`.bss` static ELF (`x86linux`):** Static executables pack hot code from Page 0 into one `R E` segment with zero `.bss`/`.data`. Note: `a64linux` emits 2 `PT_LOAD` segments (`R E` + demand-paged `RW` `.bss`).
+- **Compact lowering:** Dense `match` compiles to 2-byte offset jump tables, sibling 2-arg `(scalar, view)` tail calls (`x_tco_sv`) apply strict literal-range guards (`pt == 9 && tbig == 0 && a0v < 2^63`), `r15` holds the stack limit on `x86linux`, `xbackcc` emits `rel8` backward branches, and `xlpslot` keeps loop fuel in `[rbp - (c+1)*8]` even when `bound N > 2147483647`.
+- **Compiler size:** Unified `seed/out/omc-x86_64` shrank from `6,185,006 B` (`v1.5.0`) to `4,580,710 B` (`-25.9%`).
+- **Formal interval proof:** `seed/omc/proofs/rg_ubnd_sound.omev2` replays zero-axiom (`decls=20`, `axiom_mask=0`), with weakened negative control `seed/omc/proofs/rg_ubnd_bad.evp` rejected (`rc=76`). Scope: Peano interval lemmas; compiler-to-ASM lowering correspondence is not yet formalized.

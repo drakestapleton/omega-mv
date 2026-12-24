@@ -184,3 +184,10 @@ end
 ```
 
 With `om2 diag`, `omc` emits machine-readable records showing every runtime trap site (`omc-site`) and every constructor invariant check that was proved erasable from the exact constructor body (`omc-check 1 erased line=... rule=dup32`).
+
+---
+
+## Omega 1.6 Extensions: `short` Blocks and `argview(i)`
+
+- **Opt-in `short` blocks (`seed/ng/infix/infix_front.om`):** `short { ... }` and dense `short s, t[257] { ... }` lower to checked Pure Omega with zero unsafe escapes, zero FFI, and zero libc. Supports word operators (`and`, `or`, `to`, `in`, `min`, `max`, `abs`), compound `min=`/`max=`, direct slice iteration (`for x in s`, `for i, x in s`), checked reductions (`sum`, `count`, `max`, `all`, `any`), and dense `#s` length.
+- **Zero-copy `argview(i)` builtin:** Returns a bounds-checked read-only view of `argv[i]` on `x86linux`, `a64linux`, and `a64macos` without copying (max `1,048,575` non-NUL bytes; traps exit `103` when missing or `>= 1,048,576` B). Refused cleanly on `edit` (error `20`) and EFI targets (error `25`).

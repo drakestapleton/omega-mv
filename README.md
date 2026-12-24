@@ -1,10 +1,25 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-![Omega 1.5: One unified, fast, verifiable computing stack you can audit from scratch.](docs/img/launch/omega.png)
+![Omega 1.6: Compact 3-target native compilation (x86-64 and ARM64) with OMEV02 proofs and dual cold seeds.](docs/img/launch/omega.png)
 
-**Omega 1.5** is an open, self-hosted computing stack where one small compiler builds everything from operating system kernels and TLS 1.3 servers to zero-CUDA AI inference directly from a 408-byte seed. Instead of stitching together gigabytes of opaque Python, CUDA, ROCm, and C++ runtimes, all 178 Sovereign Intelligence repositories, 2,427 verified Pure-Omega units, and 67 zero-axiom math proofs now live in one repository you can clone, compile, and verify on your own machine.
+**Omega 1.6.0** is an open, self-hosted computing stack where one small compiler builds everything from compact CLI tools and TLS 1.3 servers to operating system kernels and zero-CUDA AI inference directly from a 408-byte AArch64 seed (328 bytes on x86-64). Omega 1.6 adds compact `short` syntax across Linux x86-64, Linux ARM64, and Apple Silicon macOS, single-`PT_LOAD` zero-`.bss` static executables, a 26% smaller unified x86-64 compiler (`4.58 MB`), a machine-checked Evidentia `OMEV02` interval proof (`rg_ubnd_sound.omev2`), and dual-arch native CI verification (`DUAL_ARCH_PASS`) with safety traps always on.
 
-[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.5.0)](docs/releases/v1.5.0.md) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md)
+[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.6.0)](docs/releases/v1.6.0.md) · [What improved in 1.6](#what-improved-in-omega-16) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md) · [System Prompt](si/harness/prompts/OMEGA-SYSTEM-PROMPT.md) · [Release Metadata](si/release/CURRENT.tsv)
+
+---
+
+## What improved in Omega 1.6
+
+![What improved in Omega 1.6 across syntax, executable layout, proofs, and cold-seed trust.](docs/img/launch/24-Omega-1-6-Improvements.jpg)
+
+1. **Compact `short` syntax across 3 native platform targets (x86-64 and ARM64):** Write concise checked logic with word operators (`and`/`or`, `to`, `in`, `min`/`max`, `abs`), reductions (`sum`/`count`/`max`/`all`/`any`), and zero-copy bounds-checked `argview(i)` on Linux x86-64, Linux ARM64, and Apple Silicon macOS (zero unsafe escapes, zero FFI, zero libc).
+2. **Single-`PT_LOAD`, zero-`.bss` binaries and `-26%` smaller x86-64 compiler:** Page-0 hot packing, dense 2-byte offset `match` jump tables, sibling `(scalar, view)` tail calls, and compact trap checks cut the unified x86-64 compiler from `6,185,006 B` (`v1.5.0`) to `4,580,710 B` (`-25.9%`).
+3. **Evidentia `OMEV02` interval proof with traps always on:** `seed/omc/proofs/rg_ubnd_sound.omev2` replays zero-axiom (`decls=20`, `axiom_mask=0`, weakened mutant rejected `rc=76`) while overflow (`101`), div0 (`102`), bounds (`103`), loop-fuel (`104`), MSB (`105`), and stack (`106`) traps stay enabled (`66/66` x86-64 and frontend regressions).
+4. **Dual cold-seed trust root verified on native Xeon + ARM64 CI:** Both the 408-byte AArch64 seed and 328-byte x86-64 seed reach bit-exact Rung-6 fixpoints with zero C/LLVM/Rust. GitLab pipeline [`3241495452`](https://gitlab.com/drakestapleton/omega-mv/-/pipelines/3241495452) passed `DUAL_ARCH_PASS` (`SEED-CHALLENGE 22/22`, `OM2EVERY 1,642` cases / `77` mutants, Crucible `3/3` golden + `7/7` mutants).
+
+![One Pure-Omega source compiled directly to Linux x86-64 ELF, Linux ARM64 ELF, and Apple Silicon Mach-O.](docs/img/launch/25-Omega-1-6-Three-ISA.jpg)
+
+Full details, hashes, and verification receipts live in [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md).
 
 ---
 
@@ -22,7 +37,7 @@
 
 ## Inside the monorepo: What every folder does
 
-![The unified Omega 1.5 monorepo layout across 8 verified layers and 178 consolidated repositories.](docs/img/launch/23-Omega-1-5-Ecosystem.jpg)
+![Historical Omega 1.5 monorepo baseline across 8 verified layers and 178 consolidated repositories.](docs/img/launch/23-Omega-1-5-Ecosystem.jpg)
 
 Every folder in `omega-mv` plays one clear role, with 2,427 registered Pure-Omega units verified 2x-deterministic across all 8 layers:
 
@@ -43,7 +58,7 @@ Every folder in `omega-mv` plays one clear role, with 2,427 registered Pure-Omeg
 
 ## Everyday tools: `omega` CLI & Omega Studio
 
-Omega 1.5 folds the everyday developer and operator tools directly into the monorepo in Pure Seeded Omega (zero Python/Node runtime required for core daemons):
+Since the v1.5.0 monorepo baseline, everyday developer and operator tools live directly in the repository in Pure Seeded Omega (zero Python/Node runtime required for core daemons):
 
 - **32-tool `omega` CLI (`si/harness/om/`):** Native Pure-Omega coding CLI with Pure-OM-2 RFC 8446 TLS 1.3 `web_fetch` and `web_search`, `--no-web` offline mode, `/web` interactive commands, router model aliases (`default`/`tier2`), and `--trace-file` JSONL audit logging.
 - **Unified 6-view Omega Studio Cockpit (`core/droids/cockpit/`):** Local HTTP/SSE studio hub (`studio_ops.om`, `hub_http.om`, `mac_control.om`) with live Loom tool dispatch, 1-click patch apply + byte-exact `OMBTJ01` undo, `OMCG01` safety guardrails, and native macOS AppKit support.
@@ -119,7 +134,7 @@ All numbers below come from full transformer runs on physical GPUs with exact FP
 
 ### Compiler speed & memory: AIEN Crucible v1 & v2
 
-With runtime bounds checks active on every run, Omega 1.5's overflow-safe range-bounds pass speeds up Crucible v1 on both Linux ARM64 (`457.8 MiB/s`, up from `415.5 MiB/s`) and Apple Silicon (`347.1 MiB/s`, up from `327.5 MiB/s`), and passes Crucible v2 `14/14 EXACT` on Apple Silicon at `13,408 KiB` peak RSS (`13.1 MiB`):
+Historical v1.5.0 baseline: with runtime bounds checks active on every run, the overflow-safe range-bounds pass speeds up Crucible v1 on both Linux ARM64 (`457.8 MiB/s`, up from `415.5 MiB/s`) and Apple Silicon (`347.1 MiB/s`, up from `327.5 MiB/s`), and passes Crucible v2 `14/14 EXACT` on Apple Silicon at `13,408 KiB` peak RSS (`13.1 MiB`):
 
 | Suite | Host | Status | Wall / p50 (ms) | Throughput / Peak RSS | Build / Bin |
 | --- | --- | --- | ---: | ---: | --- |
@@ -157,7 +172,7 @@ sh seed/qualification/om2/every.sh  # 31/31 OM-2 suites (1,642 cases, 77 mutants
 - **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU + pure-OM `mk_qemu_disk.om` gate is `HOST_AND_QEMU_VERIFIED`; physical Spark silicon USB boot remains `NOT_RUN` (zero UEFI NVRAM/SPI writes).
 - **Calibrated inline wattmeter & idle-host 18-trial energy sweep:** Spark GB10 wall energy uses 10 W-quantized host UPS telemetry (`calibration=UNKNOWN`); an idle-host multi-trial v1.5.0 sweep without parallel compiles remains `NOT_RUN`.
 - **Absent external cloud GPUs & native Windows `.exe`:** `H200`, `B200`, `MI325X`, `H100`, `Intel Xe`, and Pascal (`sm_61`) v1.5.0 reruns and a native Windows `.exe` compiler host remain `NOT_RUN` (Windows runs `omc-x86_64` inside WSL 2).
-- **Release history & citations:** Release notes live in [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); citation metadata lives in [CITATION.cff](CITATION.cff).
+- **Release history & citations:** Release notes live in [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md), [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); citation metadata lives in [CITATION.cff](CITATION.cff).
 
 ---
 

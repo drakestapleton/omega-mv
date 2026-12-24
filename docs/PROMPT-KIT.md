@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# Omega 1.3 Agent Prompt Kit
+# Omega 1.6 Agent Prompt Kit
 
 Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal coding agent. No plugins or custom setup are required. Each prompt tells the agent what to run, what to verify, and what proof to hand back so you never have to guess whether a result is real.
 
@@ -9,13 +9,13 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 - **Ask for receipts, not claims.** Every prompt below asks for exact commands, exit codes, and SHA-256 digests.
 - **Keep hardware scope separate.** Host CPU tests prove CPU behavior only (`HOST_VERIFIED`). GPU hardware tests require a real GPU and report `NOT_RUN` when no GPU is present.
 - **Stay in Pure Omega.** First-party Omega programs use `.om` and `seed/out/omc` (`omc-macos` on Apple Silicon, `omc-x86_64` on x86-64 Linux). No C compiler, CUDA, ROCm, or Python scaffolding is needed to build Omega code.
-- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`0ca853b6af366b294d3835640bac81b4251b15e42c6f174e9576cf262585a1d8`), `seed/out/omc-macos.sha256` (`37d646cb756142a0e9b1fc639a2e2979890e41cc0f1fbc4c71cf081756abcae9`), or `seed/out/omc-x86_64.sha256` (`cbffc17ce01858c85bde3e6fca477e3c269a26a9ee595b612755efaf7ab41d55`).
+- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`9494e2ab16a45c4700288c85def3ed109b223dce8178e2d5902461c284629cda`), `seed/out/omc-macos.sha256` (`dcddc1b5ca66cc427bb89bc26f18e7d0a6e6698b0280011f958f9ab2de5445ed`), or `seed/out/omc-x86_64.sha256` (`0cb13508f17befe5329256add0f6f9adf6c3ac441d8d871754ec2fd8b6d01e1d`).
 
 ## Prompt index
 
 | # | Prompt | Platforms | What it unlocks |
 | ---: | --- | --- | --- |
-| 1 | [Install and run the 5 starter lessons](#1-install-and-run-the-5-starter-lessons) | Mac, ARM Linux, x86-64 Linux | Clone or unpack Omega 1.3, check the compiler hash, and run all 5 starter programs |
+| 1 | [Install and run the 5 starter lessons](#1-install-and-run-the-5-starter-lessons) | Mac, ARM Linux, x86-64 Linux | Clone or unpack Omega 1.6.0, check the compiler hash, and run all 5 starter programs |
 | 2 | [Verify every byte from the seed](#2-verify-every-byte-from-the-seed) | ARM Linux, x86-64 Linux | Rebuild `omc` from `seed0.hex` (ARM, 408 B) or `seed0_x86_64.hex` (x86-64, 328 B) and run the challenge and gate checks |
 | 3 | [Compile a GPU kernel with omgc and mixed host+GPU](#3-compile-a-gpu-kernel-with-omgc-and-mixed-hostgpu) | Mac, ARM Linux, x86-64 Linux | Emit raw NVFP4 SM121 GPU instructions on CPU and inspect single-file mixed host+GPU syntax |
 | 4 | [Run the tilec proof-carrying tile compiler across backends](#4-run-the-tilec-proof-carrying-tile-compiler-across-backends) | Mac, ARM Linux | Build `tilec`, run `selftest`, verify `mxfp4_gemv` emission and `rc=72` unsupported-op refusal |
@@ -28,17 +28,19 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 | 11 | [Replay Evidentia OMEV02 proofs](#11-replay-evidentia-omev02-proofs) | ARM Linux | Verify formal `.evp` proofs and confirm broken controls are rejected |
 | 12 | [Audit SPIR-V, Intel Xe UXL, and Aienux](#12-audit-spir-v-intel-xe-uxl-and-aienux) | Mac, ARM Linux, x86-64 Linux | Run offline UXL checks, SPIR-V kernel lint, and Aienux L554 replay |
 | 13 | [Contribute a verified patch through Interplane](#13-contribute-a-verified-patch-through-interplane) | Mac, ARM Linux, x86-64 Linux | Prepare a clean branch, run checks, and submit a signed patch |
+| 14 | [Write compact `short` code with `argview(i)` on 3 ISAs](#14-write-compact-short-code-with-argviewi-on-3-isas) | Mac, ARM Linux, x86-64 Linux | Lower opt-in `short` blocks and zero-copy `argview(i)` with all traps active |
+| 15 | [Run the release governance gate and cut a release](#15-run-the-release-governance-gate-and-cut-a-release) | ARM Linux, x86-64 Linux | Verify `si/release/CURRENT.tsv`, prompt packs, and blocking GitLab CI release jobs |
 
 ---
 
 ## 1. Install and run the 5 starter lessons
 
-**What this unlocks:** Get a working Omega 1.3 compiler on your machine and confirm every starter lesson behaves exactly as documented.
+**What this unlocks:** Get a working Omega 1.6.0 compiler on your machine and confirm every starter lesson behaves exactly as documented.
 
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Use the Omega 1.3.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.3.0 into ./omega-mv.
+Use the Omega 1.6.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.6.0 into ./omega-mv.
 
 1. Detect my OS and CPU architecture and pick the right compiler:
    - Apple Silicon macOS: seed/out/omc-macos (check seed/out/omc-macos.sha256, prepend `target a64macos`)
@@ -66,7 +68,7 @@ Use the Omega 1.3.0 source folder, or clone https://github.com/drakestapleton/om
 **Platforms:** AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Work in a disposable full clone of Omega. On x86-64 Linux you can also use the extracted 1.3.0 source archive with `sh seed/challenge/run.sh --tree .`. The AArch64 historical challenge needs its pinned commit from a full clone. Do not leave modified files in my main checkout.
+Work in a disposable full clone of Omega. On x86-64 Linux you can also use the extracted 1.6.0 source archive with `sh seed/challenge/run.sh --tree .`. The AArch64 historical challenge needs its pinned commit from a full clone. Do not leave modified files in my main checkout.
 
 On x86-64 Linux / WSL 2:
 1. Run `sh seed/challenge/run.sh --tree .` (auto-selects `seed/challenge/expected-x86_64.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
@@ -95,7 +97,7 @@ On AArch64 Linux:
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Using this Omega 1.3 checkout, compile the NVFP4 Tile example with `omgc` on the CPU (no GPU required) and inspect single-file mixed host+GPU compilation:
+Using this Omega 1.6.0 checkout, compile the NVFP4 Tile example with `omgc` on the CPU (no GPU required) and inspect single-file mixed host+GPU compilation:
 
 1. Read `gpu/tile/OMGC.md` and `gpu/tile/README.md` (section "Unified `omc` Integration (Rung-6 M5/M6)").
 2. Pick the host alias: `seed/out/omgc-macos` (Apple Silicon), `seed/out/omgc` (AArch64 Linux), or `seed/out/omgc-x86_64` (x86-64 Linux).
@@ -263,7 +265,7 @@ Read `train/forge/README.md` and `docs/evidence/forge-gb10-overnight/RECEIPT.md`
 **Platforms:** AArch64 Linux.
 
 ```text
-Inspect Omega's native Evidentia OMEV02 proof artifacts under `proofs/g9/residual.evp`, `proofs/l554/channel.evp`, and `proofs/flow/` (especially `proofs/flow/authority.evp` alongside `proofs/flow/authority-broken.evp`).
+Inspect Omega's native Evidentia OMEV02 proof artifacts under `seed/omc/proofs/rg_ubnd_sound.evp` (with `.omev2` and weakened negative control `seed/omc/proofs/rg_ubnd_bad.evp`, expected `rc=76`), plus `proofs/g9/residual.evp`, `proofs/l554/channel.evp`, and `proofs/flow/` (`authority.evp` alongside `authority-broken.evp`).
 
 1. List which proof checker or verifier script exists in this repo to replay `.evp` / `.omev2` files. Report honestly if a verifier binary is external or missing rather than faking a replay.
 2. Replay at least one valid proof and its matching broken negative control.
@@ -310,3 +312,43 @@ I want to contribute this change to Omega (`https://interplane.io/drakestapleton
 ```
 
 **What your agent should show back:** Clean isolated branch, full diff summary, passing test + mutant-killed evidence, clean `git diff --check`, and ready-to-run `interplane patch drakestapleton/omega-mv` command awaiting your confirmation.
+
+---
+
+## 14. Write compact `short` code with `argview(i)` on 3 ISAs
+
+**What this unlocks:** Use Omega 1.6.0's compact `short` syntax and zero-copy bounds-checked `argview(i)` across Linux x86-64, Linux ARM64, and Apple Silicon macOS with runtime traps active.
+
+**Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux.
+
+```text
+Load the canonical system prompt in `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md` and read `si/release/CURRENT.tsv`.
+Write a small Pure-Omega tool using opt-in `short { ... }` syntax with word operators (`and`/`or`, `to`, `in`, `min`/`max`, `abs`), reductions (`sum`/`count`/`max`/`all`/`any`), and zero-copy `argview(1)`.
+
+1. Verify `seed/out/omc*` against `si/release/CURRENT.tsv` first.
+2. Compile natively for `x86linux` (`seed/out/omc-x86_64`), `a64linux` (`seed/out/omc`), or `a64macos` (`seed/out/omc-macos` + `codesign -s - -f`).
+3. Verify both a normal input (exit 0) and a missing argument (`argview(argc)`) triggering bounds trap `103` (note: `argview` itself accepts at most `1,048,575` non-NUL bytes, while OS `execve` caps a single argument at `MAX_ARG_STRLEN=131,072` on Linux).
+4. Delete scratch binaries and report exact exit codes and byte sizes.
+```
+
+**What your agent should show back:** Verified compiler SHA-256, native build size, positive output (exit `0`), negative-control bounds trap (`103`), and clean working tree.
+
+---
+
+## 15. Run the release governance gate and cut a release
+
+**What this unlocks:** Catch stale prompt packs, mismatched compiler digests, oversized images, or banned prose automatically before any release tag ships through GitLab CI.
+
+**Platforms:** AArch64 Linux, x86-64 Linux.
+
+```text
+Run the Pure-OM-2 release governance gate and prepare a verified Omega 1.6.0 release check.
+
+1. Read `si/release/CURRENT.tsv` and `si/release/release_gate.om`.
+2. Run `sh si/release/test_release_gate.sh` and confirm `RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=5/5`.
+3. Run `sha256sum -c seed/out/omc.sha256 si/release-1.6/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)`.
+4. Confirm `.gitlab-ci.yml` keeps `release-governance-gate` blocking on `main`, `feat/*`, `ci/submit-*`, merge requests, and `v*.*.*` tags, and wires `gitlab-release` on `v*` tags after all 3 blocking jobs pass.
+5. Report exact gate output, negative controls killed, and clean diff status.
+```
+
+**What your agent should show back:** `RELEASE_GOVERNANCE_GATE PASS`, `mutants=5/5`, checksum verification table, and GitLab CI pipeline status.
