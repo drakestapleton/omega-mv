@@ -14,7 +14,7 @@
 | **Domain Separation** | `"OMEGA-ZK-STARK-GL64-V1"` | **`"OMEGA-ZK-STARK-GL64-EXT2-X1"`** stored in header (`48..79`) and absorbed via `FS_TAG_DOMAIN = 0` |
 | **PoW Grinding** | None | **20-bit Proof-of-Work** (`SHA256("OMEGA-ZK-POW-V2" \|\| fs_state[32] \|\| le64(pow_nonce))` with `>= 20` leading zero bits) absorbed via `FS_TAG_POW = 21` before query sampling |
 | **Soundness Modes** | Fixed `16` queries | **Default (`36` queries, `103,128 B`):** `128`-bit conjectured (`74.0`-bit proven Johnson); **`--johnson-120` (`67` queries, `191,416 B`):** `221`-bit conjectured (`120.5`-bit proven Johnson) |
-| **Timing & Purity** | Zero floats | Integer `monons` timing (`prove_ms`, `verify_ms`), **100% pure seeded OM-2** (zero C, zero libc, zero floats) + **Lean 4.36.0** |
+| **Timing & Purity** | Zero floats | Integer `monons` timing (`prove_ms`, `verify_ms`), **100% pure seeded OM-2** (zero floats) + **Lean 4.36.0** |
 | **Attack & Mutant Gate** | `18` attack controls (`ATK1..ATK7`), `5` mutants | **`32` attack controls (`ATK1..ATK10`)** + **`8` live OMC mutants** (`exit 76` `WEAK_PARAM`, `exit 77` `POW_FAIL` / `TRANSCRIPT_TAMPER`) |
 
 ---

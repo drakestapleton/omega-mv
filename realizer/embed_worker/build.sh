@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build standalone pure seeded OM-2 omega-embed-worker (Tier 2 CPU BERT/BGE engine).
-# Zero Rust, zero ONNX, zero Python, zero C, zero gcc.
+# Pure Seeded Omega.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

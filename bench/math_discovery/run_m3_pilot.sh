@@ -4,7 +4,7 @@
 # Copyright 2026 Drake Stapleton (AIEN / aien-dev)
 #
 # bench/math_discovery/run_m3_pilot.sh
-# Reusable M3 24+24 paired BrokenArXiv pilot runner (zero Python/C).
+# Reusable M3 24+24 paired BrokenArXiv pilot runner.
 # Checks BOARD.md, nvidia-smi compute apps, AND active GPU server/window procs
 # BEFORE claiming the GPU or touching 127.0.0.1:18090.
 set -eu

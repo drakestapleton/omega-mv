@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/spark/build_spark_efi.sh -- thin compatibility shim over pure seeded-Omega seed/build/sparkefi.om.
-# Zero Python on the bare-metal SPARK.EFI delivery path (word-boundary namespacing + PE32+ verification
+# Standalone Pure Omega on the bare-metal SPARK.EFI delivery path (word-boundary namespacing + PE32+ verification
 # all execute inside pure seeded Omega).
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)

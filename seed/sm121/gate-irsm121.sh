@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only CPU verification of seed/sm121/irsm121.om (OSC IR v1 -> Blackwell sm_121 SASS).
 # 100% pure seeded Omega tools (irsm121, sim_sm121, sm121dis, bwhz_cli, monk_check, hxp1_id):
-# zero C, zero gcc, zero Python, zero GPU device touch (physical GB10 execution is NOT_RUN).
+# Standalone Pure Omega, zero GPU device touch (physical GB10 execution is NOT_RUN).
 # Exit 0 PASS, 1 FAIL, 3 NOT_RUN. Every artifact stays under build/seed/irsm121.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -28,7 +28,7 @@ say "COMPILER $OMC sha256=$pin"
 say "PLATFORM $(uname -srm)"
 say "PHYSICAL_GB10 NOT_RUN (host CPU verification only)"
 
-# Build all 6 pure-Omega tools with pinned omc (zero C, zero Python)
+# Build all 6 pure-Omega tools with pinned omc
 "$OMC" < seed/sm121/irsm121.om > "$B/irsm121" 2> "$B/irsm121.err" || fail 'irsm121 compile failed'
 [ ! -s "$B/irsm121.err" ] || fail 'irsm121 compile stderr'
 chmod +x "$B/irsm121"

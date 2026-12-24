@@ -4,7 +4,7 @@
 
 Pure seeded OM-2 (`.om`) implementation of **Pillar 1 (`omega-metabd`, DRA-1072)**: continuous background self-specialization of hot multi-block ΩIR functions with shared-memory hot-path profiling, equality-saturation `EGP3` structural proofs verified by zero-shared-code `egp3_checker.om`, strict `W^X` (`RW -> SHA-256 -> RX`, never `RWX`) native AArch64 code sealing, cooperative `fabWtbl` atomic slot hot-swap on efficiency cores (`TID_A725`), and instant `SLAB_MUTABLE_ALARMED` / `ORACLE` out-of-domain rollback.
 
-Zero C, zero Python, zero Rust on production paths. Links existing `seed/ng/*` units unchanged. Never maps `RWX` pages, never touches UEFI/SPI, and never opens physical GPU hardware.
+Standalone Pure Omega on production paths. Links existing `seed/ng/*` units unchanged. Never maps `RWX` pages, never touches UEFI/SPI, and never opens physical GPU hardware.
 
 ## Files
 

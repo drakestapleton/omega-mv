@@ -8,7 +8,7 @@
 #   src/omega_gpu_fp8_slots.c
 #   src/omega_gpu_serving.c
 #   src/omega_gpu_decode_graph.c
-# Zero CUDA, zero libc, static AArch64 ELF.
+# Native, static AArch64 ELF.
 # Two modes:
 #   test-gb10-gpu-2-host    : CPU-only structural/API/negative-control test (zero /dev/nvidia* access)
 #   test-gb10-gpu-2-silicon : Live GB10 silicon value/parity test (run only inside a spark-window GB10 slot)

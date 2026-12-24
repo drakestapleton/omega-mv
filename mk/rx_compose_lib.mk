@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 # COMPOSITION-2 host ABI facade in pure seeded OM-2 (src/runtime/rxc_host_abi.om,
 # src/runtime/rx_compose.om, tests/runtime/rxc_host_abi_test.om,
-# tests/runtime/rxc_host_abi_unit.om). Zero C, zero external authority archive.
+# tests/runtime/rxc_host_abi_unit.om). Standalone Pure Omega, zero external authority archive.
 # ---------------------------------------------------------------------------
 ifndef RX_COMPOSE_LIB_MK_LOADED
 RX_COMPOSE_LIB_MK_LOADED := 1

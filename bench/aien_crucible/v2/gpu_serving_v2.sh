@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 - Optional DGX Spark GB10 GPU & Serving Tier (M15 / M16)
-# Invoked by run_v2.sh --with-gpu. Zero Python/C scaffolding.
+# Invoked by run_v2.sh --with-gpu.
 #
 # Safety:
 #   - Never opens /dev/nvidia0 off Linux_aarch64 DGX Spark.

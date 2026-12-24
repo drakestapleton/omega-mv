@@ -1,6 +1,6 @@
 # `OM_WAIST_V1.1`: Omega Halo Globally Aligned Immortal Hourglass Waist Specification
 
-**Status:** Normative for Omega Halo Milestones 2 through 7 (Complete Immortal Compute Waist; pure Seeded Omega `OM-2`, zero C/gcc, zero Python/shell hot-path scaffolding; declarative manifest header remains `# OM_WAIST_V1` for wire/CLI backwards compatibility).
+**Status:** Normative for Omega Halo Milestones 2 through 7 (Complete Immortal Compute Waist; pure Seeded Omega `OM-2`, standalone Pure Omega hot-path scaffolding; declarative manifest header remains `# OM_WAIST_V1` for wire/CLI backwards compatibility).
 **License:** Apache-2.0 WITH LLVM-exception (see [LICENSE](../LICENSE) and [NOTICE](../NOTICE)).
 **Canonical Policy IRs:**
 - [src/halo_enroll_policy.om](../src/halo_enroll_policy.om) -> `artifacts/halo_enroll_policy.oir` (`SHA-256 0c6db1cdbfdcae793e179e3d745f597ebc807447406ce615e15f921f9394ef68`)
@@ -627,7 +627,7 @@ Used by `omega-halo-seed` (`src/halo_seed_boot.om`) to seal and verify a complet
 - **Zero-Lean Deductive Proof Path (`omega-evidentia` `3c5f77a`):** Pure-OM-2 `OMEV01` zero-axiom deductive kernel (`evidentia_kernel`, patched `EVID-SOUNDNESS-002` `0e664d3d...`, strict positivity, large-elimination guards, zero dataset/network I/O) + `OMEV02` zero-Lean kernel v2 (`evidentia_kernel_v2`, `d5211fa1...`) + 3-axis empirical certificate engine (`evidentia_cert`) + `LEAN_SEVERANCE`. Halo dual-verifies M3-M7 policy and lattice invariants with `OMEV01` (No-Lean `PATH=/usr/bin:/bin`) + Lean 4.36.0 (`128/128` theorems) and verified air-gapped zero-Lean self-verification in M7.
 - **Fail-Closed `OSC1IR v2` (`omega-inspector` `904ef25`):** Targets `OSC1IR v2` (`version=10`) with 28-byte contract lifting, fail-closed `PR_ERR_IR = 4` refusal on unhandled opcodes, `@pure` Lean proofs, and `672 B` `OMSC01` capsules (`32 + 10 * 64`).
 - **6-Droid Science Council (`omega-droids` `752d817`):** Autonomous Pure-OM-2 science council (`sci_bio`, `sci_evidentia`, `sci_adversary`, and sibling droids) emitting verifiable `OMBN01` / `OMSW01` work shards in M2+/M6.
-- **Cross-Vendor Pure-OM-2 GPU Fabric (`omega-mv` `fc2ce4982`, `18bb4b14f`):** M3 personal `OMPR01` inference wormholes (`om://spark.drake`) and M6 `OMRC01`-gated `oh-infer` / `OMSW01` compute dispatch target Zero-CUDA Pure-OM-2 silicon across **NVIDIA Blackwell GB10** (`q36-35b`), **NVIDIA Hopper H100 `sm_90`** (`Qwen3.8-27B-FP8`, `omega-serve-nv`), **AMD Instinct MI300X / MI325X** (`omega-serve-amd`), Apple Silicon, and `Omega 1..6` checkpoints (direct GPU kernel execution inside `omega-halo`: `verdict: NOT_RUN`, `XID_DELTA=0`; M3 wormholes proxy encrypted traffic to an already-running `omega-router` endpoint without claiming the GPU).
+- **Cross-Vendor Pure-OM-2 GPU Fabric (`omega-mv` `fc2ce4982`, `18bb4b14f`):** M3 personal `OMPR01` inference wormholes (`om://spark.drake`) and M6 `OMRC01`-gated `oh-infer` / `OMSW01` compute dispatch target Native Pure-OM-2 silicon across **NVIDIA Blackwell GB10** (`q36-35b`), **NVIDIA Hopper H100 `sm_90`** (`Qwen3.8-27B-FP8`, `omega-serve-nv`), **AMD Instinct MI300X / MI325X** (`omega-serve-amd`), Apple Silicon, and `Omega 1..6` checkpoints (direct GPU kernel execution inside `omega-halo`: `verdict: NOT_RUN`, `XID_DELTA=0`; M3 wormholes proxy encrypted traffic to an already-running `omega-router` endpoint without claiming the GPU).
 
 ---
 

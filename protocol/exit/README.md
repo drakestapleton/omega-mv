@@ -4,7 +4,7 @@
 
 ## Loop 4 — Sealed Single-Purpose Network Exit Appliance
 
-`omega-exit` is a sealed, single-purpose encrypted egress appliance compiled from **100% Pure Seeded Omega (`OM-2`)**—zero C, zero `libc`, zero Go, zero Rust, zero Docker, zero `.ko` kernel modules, zero third-party coordination planes, and zero root daemons on macOS. Rather than bolting a `609 MiB` commercial VPN client, privileged root helper, and kernel network extension onto a host, `omega-exit` reduces authenticated egress to a `117.4 KiB` static Linux ARM64 ELF server and a `162.2 KiB` macOS client where no interactive shell, no `libc`, and no unverified syscall surface exists to exploit.
+`omega-exit` is a sealed, single-purpose encrypted egress appliance compiled from **100% Pure Seeded Omega (`OM-2`)**—standalone Pure Omega kernel modules, zero third-party coordination planes, and zero root daemons on macOS. Rather than bolting a `609 MiB` commercial VPN client, privileged root helper, and kernel network extension onto a host, `omega-exit` reduces authenticated egress to a `117.4 KiB` static Linux ARM64 ELF server and a `162.2 KiB` macOS client where no interactive shell, no `libc`, and no unverified syscall surface exists to exploit.
 
 Think of it like a **sealed, single-purpose cryptographic bulkhead**: every connection is gated by mutual RFC 8032 Ed25519 allowlisting, ephemeral X25519 + ChaCha20-Poly1305 (`OMTN01`), a `memfd` anti-replay ring, and a fail-closed SSRF guard (`127.0.0.1` and `169.254.169.254` refused before dial)—built both for autonomous machine-native nodes on bare silicon and for personal self-hosted exits on a spare Raspberry Pi 5 or Linux VM.
 

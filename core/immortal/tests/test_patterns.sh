@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Pure Seeded OM-2 Pattern Discovery & OMPT01 v4 verification suite (Wave 1..3 + Dormant; zero C/gcc/Python).
+# Pure Seeded OM-2 Pattern Discovery & OMPT01 v4 verification suite (Wave 1..3 + Dormant).
 # Strictly read-only on Astra/0c/phase1..5/dormant runs and Qwen/merged_rh_ns_orth.sp; never opens omega-immortal-sealed/.
 
 set -u

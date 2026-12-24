@@ -12,7 +12,7 @@ Drop this prompt into any coding agent session working on Pure Seeded Omega (`.o
   - `seed/out/omc-macos` (Apple Silicon macOS, `3,517,216 B`): `e1049e7a5e3c5ae88cdc25e93c3a256db1ddc195f92ae13d0fd891937ac8e368`
   - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `4,510,423 B`): `c2db71f522477acf74676f40faa5de0cbe5685d1ae04f320242001545368445b`
   - `seed/omc/omc.om` (Rung-5 compiler source, `873,082 B`): `4d0f7119e165b1a9900e91294546e6e5c2f31c43aa38d864600f61420a01d034`
-- Cold-seed roots: 408-byte AArch64 (`sh seed/omega-from-seed.sh --verify`) and 328-byte x86-64 (`seed/substrate/m2_multi_isa/seed0_x86_64.hex`). Zero C, zero LLVM, zero Rust, zero Python scaffolding.
+- Cold-seed roots: 408-byte AArch64 (`sh seed/omega-from-seed.sh --verify`) and 328-byte x86-64 (`seed/substrate/m2_multi_isa/seed0_x86_64.hex`), self-hosted directly into standalone native binaries.
 
 ## Three Native Targets
 
@@ -30,7 +30,7 @@ seed/out/omc < prog.om > prog && chmod +x prog
 ## Core `.om` Prefix Syntax & Omega 1.6 Extensions
 
 - **Core prefix OM-2:** `fn name arg type to ret_type ... end`, `ret expr`, `if cond ... else ... end`, `while cond [bound N] ... end`, `for i type lim [bound N] ... end`, `global`, `const`, `text`, `get`, `put`, `len`, `add`, `sub`, `mul`, `div`, `rem`, `and`, `or`, `xor`, `shl`, `shr`.
-- **Compact `short` blocks (`seed/ng/infix/infix_front.om`):** Opt-in `short { ... }` and dense `short s, t[257] { ... }` lower cleanly to checked Pure Omega with zero unsafe escapes, zero FFI, and zero libc.
+- **Compact `short` blocks (`seed/ng/infix/infix_front.om`):** Opt-in `short { ... }` and dense `short s, t[257] { ... }` lower cleanly to bounds-checked standalone Pure Omega.
   - Word operators: `and`, `or`, `to`, `in`, `min`, `max`, `abs`, compound `min=` / `max=`.
   - Direct slice byte iteration: `for x in s`, `for i, x in s`, dense `#s` length.
   - Checked reductions: `sum`, `count`, `max`, `all`, `any`.

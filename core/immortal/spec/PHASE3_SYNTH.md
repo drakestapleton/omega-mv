@@ -20,7 +20,7 @@ Every Phase 3 reverse-designed circuit MUST satisfy these hard provenance invari
 | `pretraining_tokens` | `0` | Deterministic Pure-OM-2 compiler transcript (no corpus input opened) |
 | `gradient_steps` | `0` | Static audit (`omega-inspector --strict`) confirms zero optimizer/backprop code |
 | `copied_weight_bytes` | `0` | Provenance check confirms zero bytes read from `C5`, `C3`, `C4`, `C6`, or `Qwen3.6` weight files |
-| Implementation Language | Pure Seeded OM-2 (`.om`) | Compiled solely by pinned `omc` (`6ac2b1e7...`); zero C/gcc/Python hot-path |
+| Implementation Language | Pure Seeded OM-2 (`.om`) | Compiled solely by pinned `omc` (`6ac2b1e7...`); standalone Pure Omega hot-path |
 | Runtime Memory Model | Static arenas only | Zero heap, zero GC, bounded loops (`omega-inspector --strict CLEAN`) |
 
 ---

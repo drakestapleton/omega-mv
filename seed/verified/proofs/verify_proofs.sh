@@ -8,7 +8,7 @@
 # .omev2 SHA-256 parity, verifies all 227 required headline theorems across 01..18, verifies all
 # 18 *-broken.evp semantic negative controls fail with rc=76, and verifies 1-byte certificate tamper
 # detection on 18_v4_ddc_closure.omev2 (rc=74). Zero binary .omev2 files are committed to git.
-# Zero C/Python/Rust/Lean invoked.
+# Standalone Pure Omega/Lean invoked.
 
 set -eu
 

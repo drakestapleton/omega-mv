@@ -136,7 +136,7 @@ if [ "$DRY" -eq 0 ] && [ -e /dev/kfd ] && [ -n "${AMDSERVE_WEIGHTS:-}" ] && [ -d
   C24_PROMPT="248045,846,198,7734,264,351,709,421,4523,279,7875,314,1330,52883,13,248046,198,248045,74455,198,248068,271,248069,271"
   C24_GOLDEN="OMEGA_PLAN ids=[71093,66,198,390,1866,1494,264,11,514,292,8,313,198,262,460,318,64,835,292,8,907,264,535,292]"
 
-  # Emit all 5 plans in pure Omega (zero Python/PyTorch/safetensors)
+  # Emit all 5 plans in pure Omega (standalone Pure Omega/safetensors)
   emit_one() {
     lbl=$1; pfile=$2; cap=$3; ngen=$4; mode=$5; pcsv=$6
     t0=$(date +%s%N)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded-Omega build & static SM121 audit for Meta Muse Glimmer 1.5 (30B NVFP4).
-# Zero C, zero CUDA, zero Python. Compiles directly via seed/out/omc.
+# Pure Seeded Omega. Compiles directly via seed/out/omc.
 set -eu
 out=${1:?usage: sh om/gpu/glimmer/build.sh OUTPUT_DIR}
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
@@ -17,7 +17,7 @@ trap 'rm -rf "$TMP"' EXIT
 chmod 755 "$TMP/lookup"
 "$TMP/lookup" > "$out/decode.f32le"
 
-# 2. Build static zero-CUDA AArch64 ELF glimmer-native (with embedded sm121_addresses.om auditor)
+# 2. Build static native AArch64 ELF glimmer-native (with embedded sm121_addresses.om auditor)
 {
   printf 'om2\n'
   cat gpu/tile/sha256_dyn.om
@@ -34,7 +34,7 @@ chmod 755 "$TMP/lookup"
 "$OMC" < "$TMP/glimmer-native.om" > "$out/glimmer-native"
 chmod 755 "$out/glimmer-native"
 
-# 3. Verify static ELF (zero dynamic libraries / zero libcuda.so.1) on Linux
+# 3. Verify static ELF (zero dynamic libraries / standalone Pure Omega.1) on Linux
 if command -v ldd >/dev/null 2>&1; then
   if ldd "$out/glimmer-native" 2>&1 | grep -qv "not a dynamic executable\|statically linked"; then
     echo "FAIL: glimmer-native is not a static executable" >&2
@@ -56,7 +56,7 @@ while read -r kind name regs smem args; do
   "$TMP/kpack" 121-tk "$name" "$TMP/$name.bin" "$out/$name.cubin" "$regs" "$smem" $args
 done < om/gpu/glimmer/kernels.list
 
-# 6. Build static zero-CUDA AArch64 ELF glimmer-decode (52-layer real-weight text decoder)
+# 6. Build static native AArch64 ELF glimmer-decode (52-layer real-weight text decoder)
 {
   printf 'om2\n'
   cat gpu/tile/sha256_dyn.om
@@ -83,7 +83,7 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
-# 7. Build static zero-CUDA AArch64 ELF glimmer-vision (50-layer ViT-G/14 vision encoder)
+# 7. Build static native AArch64 ELF glimmer-vision (50-layer ViT-G/14 vision encoder)
 "$OMC" < om/gpu/glimmer/vision/lookup_vis.om > "$out/lookup_vis"
 chmod 755 "$out/lookup_vis"
 {

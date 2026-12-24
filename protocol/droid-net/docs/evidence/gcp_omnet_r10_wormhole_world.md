@@ -2,7 +2,7 @@
 
 - **4th `omega-droid-net` Binary (`omega-wormhole-relay`):**
   - Source: `/Users/drakestapleton/workspace/omega-droid-net/src/wormhole_gene_relay.om` (`omega-inspector scan --strict --json` -> `rc=0 CLEAN`, `functions=33`, `max_regs=13`, `reg_over=0`, `eager_bounds=0`, `unbounded_while=0`)
-  - Static ELFs (100% pure seeded `OM-2`, zero C, zero `libc`, zero Wolfram, zero `iptables` edits):
+  - Static ELFs (100% pure seeded `OM-2`, standalone Pure Omega edits):
     - `bin/omega-wormhole-relay-a64linux` (`24,260 B`, sha256 `ed28d4fbe0d457e1e5f243eeb71e72078d53b82af4d2783eb77030c525548441`)
     - `bin/omega-wormhole-relay-x86linux` (`144,958 B`, sha256 `4e6d87735f6c61be9f9975fac145def79354843b5a0a4813610b0417289e71e9`)
   - **Existing 6 `omega-droid-net/bin/` Binaries:** 100% byte-for-byte untouched and verified `8/8 OK` via `bin/SHA256SUMS.txt`.

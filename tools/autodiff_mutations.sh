@@ -30,7 +30,7 @@ DIV_B_SIGN|omega_autodiff.om|{n;s/-1\.0f32/1.0f32/;}
 DIV_FORMULA|omega_autodiff.om|{n;s/ot_binary OT_TB_DIV ys yg bs bg tmp/ot_binary OT_TB_MUL gs gg ys yg tmp/;s/ot_binary OT_TB_MUL gs gg get tmp 0 get tmp 1 c2/ot_binary OT_TB_DIV get tmp 0 get tmp 1 bs bg c2/;}'
 
 # Runs on the shared runner tools/mutation_runner.sh (marker reader) using pure
-# seeded OM-2 (seed/out/omc), zero C compiler and zero external bridge checkout.
+# seeded OM-2 (seed/out/omc), standalone Pure Omega and zero external bridge checkout.
 OMC=${AUTODIFF_OMC:-seed/out/omc}
 OM_SRCS="src/tensor/tensor_shape.om src/tensor/tensor_ops.om src/train/tg_sha256.om src/tensor/omega_tensor_cpu.om src/tensor/omega_tensor.om src/autodiff/gradient_shape.om src/autodiff/omega_autodiff.om src/autodiff/test_autodiff.om"
 BUILD="(printf 'om2\n'; sed -e '/^om2$/d' -e 's/^export fn /fn /' $OM_SRCS) | $OMC > t && chmod +x t"

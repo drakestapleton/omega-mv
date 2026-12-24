@@ -8,7 +8,7 @@
   (`apps/omega-zk/goldilocks_stark.om` and `apps/omega-zk/gate_zk.om`).
 
   Zero `sorry`, zero `native_decide`, zero warnings (`-DwarningAsError=true`),
-  zero Mathlib dependency, standard Lean 4 core axioms only
+  standalone Lean 4 core, standard Lean 4 core axioms only
   (`propext`, `Classical.choice`, `Quot.sound`).
 
   Model-to-system link (`apps/omega-zk/goldilocks_stark.om`):

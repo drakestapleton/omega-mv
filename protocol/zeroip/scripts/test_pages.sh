@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # scripts/test_pages.sh: Pure seeded OM-2 compile + live loopback E2E + negative/mutant gate
 # for Lane 4 (Interplane Pages over omega-zeroip + omega-browser Dual-Entry Resolver).
-# Runs on Linux AArch64 (DGX Spark) using pinned seed/out/omc. Zero C/Python/Node/JS.
+# Runs on Linux AArch64 (DGX Spark) using pinned seed/out/omc. Standalone Pure Omega/JS.
 
 set -eu
 
@@ -305,7 +305,7 @@ if ! grep -q "RELAY_RATE_CAP_ENFORCED" "$WORK_DIR/rcap.log"; then
 fi
 PASS_CNT=$((PASS_CNT + 1))
 
-echo "=== PURITY CHECK (ZERO C/PY/JS) ==="
+echo "=== PURITY CHECK (standalone Pure Omega/PY/JS) ==="
 if find "$REPO_ROOT/om/pages" -type f \( -name '*.c' -o -name '*.h' -o -name '*.py' -o -name '*.js' -o -name '*.ts' \) | grep -q .; then
   echo "FAIL: non-.om source file found in om/pages" >&2
   exit 1

@@ -97,7 +97,7 @@ fi
 
 BAD_LANG="$(find "$REPO_ROOT/om" -maxdepth 1 \( -name 'p3_*.c' -o -name 'p3_*.h' -o -name 'p3_*.py' -o -name 'tensor_geom.c' -o -name 'tensor_geom.py' \) | wc -l | tr -d ' ')"
 if [ "$BAD_LANG" -eq 0 ]; then
-  pass "zero C/Python/header sources in Phase 3 modules"
+  pass "standalone Pure Omega/header sources in Phase 3 modules"
 else
   fail "forbidden non-Omega Phase 3 sources found ($BAD_LANG)"
 fi

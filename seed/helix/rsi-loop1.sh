@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/rsi-loop1.sh -- Four-Wall Loop-1 Helical RSI Containment & Generational Cold-Regrowth Gate.
 #
-# Snaps ALL FOUR containment walls together in 100% pure seeded Omega + Lean 4 (zero C, zero Python, zero CUDA):
+# Snaps ALL FOUR containment walls together in 100% pure seeded Omega + Lean 4:
 #   Wall 1 (The Proposer -- Untrusted):
 #     Predator + Arboris running in an isolated ephemeral sandbox, proposing candidate SM121 schedules
 #     and EGP2 kernel-IR optimizations.

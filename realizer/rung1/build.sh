@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# Build pure seeded OM-2 Rung 1 pipeline harness (zero Python, zero C, zero gcc).
+# Build pure seeded OM-2 Rung 1 pipeline harness.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

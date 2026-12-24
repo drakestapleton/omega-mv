@@ -15,7 +15,7 @@ Think of an `OMMP01` file like **one signed architectural blueprint + safety pas
 **What Is NOT Run / Claimed Here:**
 - **Physical GB10 GPU kernel execution (`sm121`): `NOT_RUN`** (`hw_writes=0`; zero `/dev/nvidia*` opens). SM121 SASS (`512 B`) and its `200 B` `HXP1` certificate are built by `bw_enc_sm121.om` and structurally verified by `monk_check.om` (`MONK PASS`).
 - **Physical x86-64 and RISC-V silicon execution:** `ELF BUILT + EMULATED` on DGX Spark via `/usr/bin/qemu-x86_64` and `/usr/bin/qemu-riscv64`.
-- **Zero C / Python / Rust / GCC:** 100% pure seeded OM-2 (`.om`) compiled with pinned `seed/out/omc`.
+- **standalone Pure Omega:** 100% pure seeded OM-2 (`.om`) compiled with pinned `seed/out/omc`.
 
 ---
 

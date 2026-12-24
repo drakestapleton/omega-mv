@@ -4,7 +4,7 @@
 
 | Upstream Dependency | Status in `omega-rumble` |
 | --- | --- |
-| Rust `nightly-2026-08-15`, Cargo, `rustc`, `rust-lld` | **Removed** (zero Rust in runtime or TCB) |
+| Rust `nightly-2026-08-15`, Cargo, `rustc`, `rust-lld` | **Removed** (standalone Pure Omega in runtime or TCB) |
 | `musl`, `mimalloc`, `libc`, `serde_json`, `num-bigint` | **Removed** (zero external C/Rust crates) |
 | `bazel` / `bazelisk`, `bootstrap/image/`, `rattle/reference/` | **Removed** |
 | `antt-elab` (400K+ LOC), LSP, IDE, CLI tactics | **Outside TCB** (only serialized core terms enter kernel) |

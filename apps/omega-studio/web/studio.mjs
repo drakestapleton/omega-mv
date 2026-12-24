@@ -1032,7 +1032,7 @@ async function pollTelemetry() {
       $("tel-size-meta").textContent = `${binCount} static OM-2 binaries`;
     } else {
       $("tel-size").textContent = `${binCount || 7} static binaries`;
-      $("tel-size-meta").textContent = "Zero libc · Zero dynamic libs";
+      $("tel-size-meta").textContent = "standalone Pure Omega";
     }
 
     const routerUp = d.router_online ?? d.router_18090_online;

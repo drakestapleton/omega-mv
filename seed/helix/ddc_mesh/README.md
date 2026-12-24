@@ -6,7 +6,7 @@
 
 In 1984, Ken Thompson's Turing Award lecture *"Reflections on Trusting Trust"* showed that reading clean source code isn't enough: a compromised compiler binary can silently inject a backdoor whenever it compiles a target program, and re-inject itself whenever it compiles a new compiler.
 
-David Wheeler's **Diverse Double-Compiling (DDC)** breaks that self-referential loop by compiling with independent compilers. **`DDC-3HOST`** takes DDC physical and cryptographic across **three separate real machines** in pure seeded Omega (`.om`) with zero C, zero GCC, zero Python, zero Rust, and zero third-party crypto:
+David Wheeler's **Diverse Double-Compiling (DDC)** breaks that self-referential loop by compiling with independent compilers. **`DDC-3HOST`** takes DDC physical and cryptographic across **three separate real machines** in pure seeded Omega (`.om`) in standalone Pure Omega, and zero third-party crypto:
 
 | Traditional Single-Host Build | `DDC-3HOST` Across Three Physical Machines |
 |---|---|

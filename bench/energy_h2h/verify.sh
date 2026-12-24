@@ -1,6 +1,6 @@
 #!/bin/sh
 # CPU-only full verification gate for bench/energy_h2h (M1.1 + v2 suite + comparator).
-# Zero GPU contact, zero driver loads, zero Python/C/gcc.
+# Zero GPU contact, zero driver loads.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)

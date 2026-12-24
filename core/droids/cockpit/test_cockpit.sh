@@ -28,7 +28,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[test_cockpit] 1. Policy hygiene checks (zero Python/C/node_modules/Web Speech API/CDN)..."
+echo "[test_cockpit] 1. Policy hygiene checks (standalone Pure Omega_modules/Web Speech API/CDN)..."
 if find "$SCRIPT_DIR/src" "$SCRIPT_DIR/ui" -type f \( -name '*.py' -o -name '*.c' -o -name '*.h' \) | grep -q .; then
   echo "FAIL: found forbidden Python/C source in cockpit" >&2
   exit 1

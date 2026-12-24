@@ -16,7 +16,7 @@ Every measured number below comes directly from [evidence/comparison-receipt.txt
 | **Linux x86_64 Server Binary** | **`701.4 KiB`** (`718,219 B`) static ELF | Closed-source vendor infra | ~25–35 MiB Go binary |
 | **Linux ARM64 / x86_64 Client** | **`107.5 KiB`** / **`651.6 KiB`** static ELF | Closed-source daemon | Go daemon (`tailscaled`) |
 | **Dynamic Libraries (macOS)** | **`1`** (`/usr/lib/libSystem.B.dylib`) | App bundle frameworks + helper + Shield extension | System Extension + Swift/Go frameworks |
-| **Dynamic Libraries (Linux)** | **`0`** (statically linked, zero libc) | libc + OpenSSL/WireGuard/Go/etc. | Go runtime |
+| **Dynamic Libraries (Linux)** | **`0`** (statically linked) | libc + OpenSSL/WireGuard/Go/etc. | Go runtime |
 | **macOS Idle RAM (Disconnected)** | **`0 B`** (`launchd` `inetdCompatibility` spawns only when a socket opens) | **`24.7 MiB` RSS** (`10,336 KiB` `com.nordvpn.macos.helper` + `14,976 KiB` `com.nordvpn.macos.Shield`) | Background Network Extension + UI helper |
 | **macOS Active RAM (10 Live Streams)** | **`11.52 MiB` total** (`1,179 KiB`/stream average) | `NOT_RUN` (disconnected) | `NOT_RUN` (stopped) |
 | **Linux ARM64 Daemon RAM** | **`220 KiB` RSS** server, **`204 KiB` RSS** client | N/A | Tens of MiB (Go GC heap) |

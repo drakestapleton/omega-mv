@@ -4,7 +4,7 @@
 # seed/helix/hive_shield/hive_shield_gate.sh
 # Unified Multi-Strand Pure-Omega Hive Shield Verification Gate (Strands 5, 6, 7, 8, 9 + Lean 4):
 #   - Strand 5 (The Aegis):    OM-3 Zero-Pointer Linear Silicon Capabilities + OIR v2 + OMEGA-MEMO + om2 DDC
-#   - Strand 6 (The Sentinel): Zero-C Ratchet + Rogue .ko Quarantine + UEFI/SPI Hardware Lock
+# - Strand 6 (The Sentinel): Pure-Omega Ratchet + Rogue .ko Quarantine + UEFI/SPI Hardware Lock
 #   - Strand 7 (The Warden):   Multi-Node Hive CBF (Spark GB10, Pi 5, MacBook Air) + Live Spark RO Audit
 #   - Strand 8 (The Notary):   Pure-OM-2 SHA256SUMS Verifier + Dual-Law Consensus (1-of-K Veto + BFT) + OMEGA-MEMO
 #   - Strand 9 (The Arbiter):  Zero-Trust Mesh Bind Guard + Remote Command & SSH-Storm Guard

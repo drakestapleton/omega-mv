@@ -1,6 +1,6 @@
 # Rung 9 Live 7-Region, 5-Continent `omega-droid-net` `OMTN01`+`OMBG01` Encrypted Federation & 3-Platform Offline Ed25519 Ledger Receipt (`GCP_OMNET_R9_FEDERATION`)
 
-- **Relay Engine:** `/Users/drakestapleton/workspace/omega-droid-net/src/droid_relay_ombg01.om` (`127,760 B` `target x86linux`, `20,892 B` `a64linux`; pure seeded `OM-2`, zero C, zero `libc`, zero Wolfram, zero `iptables` touches; `6/6` existing `omega-droid-net/bin/SHA256SUMS.txt` binaries verified `OK` & untouched).
+- **Relay Engine:** `/Users/drakestapleton/workspace/omega-droid-net/src/droid_relay_ombg01.om` (`127,760 B` `target x86linux`, `20,892 B` `a64linux`; pure seeded `OM-2`, standalone Pure Omega touches; `6/6` existing `omega-droid-net/bin/SHA256SUMS.txt` binaries verified `OK` & untouched).
 - **Ed25519 Receipt Signer & Offline Verifier:**
   - `/tmp/om-r9-stage/omdn01_sign.om` (`omega-inspector scan --strict --json` -> `rc=0 CLEAN`, `max_regs=13`, `reg_over=0`, `eager_bounds=0`)
   - `/tmp/om-r9-stage/plat_macos.om` (`omega-inspector scan --strict --json` -> `rc=0 CLEAN`, `max_regs=5`, `reg_over=0`)

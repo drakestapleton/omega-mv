@@ -2,7 +2,7 @@
 
 `omega-immortal` builds a verifiable, non-destructive, self-exceeding sovereign intelligence lineage (`Omega 1..6`) anchored to a tiny frozen mathematical kernel (`< 1,500 LOC`), weight-free mechanism contracts (`OMUM01`), a 7-dimension interference memory (`OMIA01`), a self-verifying native pattern engine (`OMPT01`), and a tamper-evident zero-regression promotion ratchet (`OMGN01`).
 
-Everything in the software stack (kernel, ledger, mechanism tools, interference atlas, pattern memory, neural circuit compiler, `RV64IM` emitter, and contract validator) is written in **Pure Seeded Omega (`OM-2`)** compiled by the pinned `omc` binary (`6ac2b1e7...`), with zero C, zero `gcc`, and zero Python or shell hot-path logic, plus an open-source synthesizable Verilog `RV64IM` RTL core (`rtl/rv64_om_core.v`) for cross-ISA hardware replay of the frozen kernel.
+Everything in the software stack (kernel, ledger, mechanism tools, interference atlas, pattern memory, neural circuit compiler, `RV64IM` emitter, and contract validator) is written in **Pure Seeded Omega (`OM-2`)** compiled by the pinned `omc` binary (`6ac2b1e7...`) in standalone Pure Omega or shell hot-path logic, plus an open-source synthesizable Verilog `RV64IM` RTL core (`rtl/rv64_om_core.v`) for cross-ISA hardware replay of the frozen kernel.
 
 ## What This Unlocks
 

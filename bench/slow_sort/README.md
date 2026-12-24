@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded Omega vs. `tczajka/slow-sort`
 
-`bench/slow_sort/omega_sort.om` is a 100% Pure Seeded OM-2 streaming line sorter (zero C, zero `gcc`, zero Python) built to test Omega directly against the four 100,000,000-byte adversarial datasets from https://github.com/tczajka/slow-sort across both Apple Silicon macOS (`a64macos`) and DGX Spark Grace ARMv9 Linux (`a64linux`).
+`bench/slow_sort/omega_sort.om` is a 100% Pure Seeded OM-2 streaming line sorter built to test Omega directly against the four 100,000,000-byte adversarial datasets from https://github.com/tczajka/slow-sort across both Apple Silicon macOS (`a64macos`) and DGX Spark Grace ARMv9 Linux (`a64linux`).
 
 **What this unlocks:** A single-threaded, dependency-free Omega binary (`omega_sort`) beats GNU `sort`, Apple BSD `sort`, GCC `libstdc++`, Apple Clang++ (`libc++`), and Rust (`sort_unstable` / `ipnsort`) in both wall time and peak memory on every 100 MB dataset across both platforms, reproducing zero quadratic blowups while all three standard-library introsort implementations time out past 60 seconds on their adversarial inputs.
 

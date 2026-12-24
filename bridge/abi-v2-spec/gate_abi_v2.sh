@@ -861,7 +861,7 @@ else
     rec neg_link_abi_mismatch control FAIL "mismatched_abi_linked_unexpectedly"
 fi
 
-# 11. FR-7 Path A: Pure-Omega bridge/shlib/shlib.om ELF64 ET_DYN built with ZERO C/linker + dlopen/dlsym probe
+# 11. FR-7 Path A: Pure-Omega bridge/shlib/shlib.om ELF64 ET_DYN built in standalone Pure Omega/linker + dlopen/dlsym probe
 {
     printf 'object\n'
     cat "$REPO_ROOT/bridge/shlib/test.om"

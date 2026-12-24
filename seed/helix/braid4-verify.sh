@@ -9,7 +9,7 @@
 #   - Strand 1 (The Predator):  seedB0.b0 (396B W^X, 0x500000) -> hexB1 -> omB2 (memory-stack machine) -> omc
 #   - Strand 2 (The Trickster): seedC0.c0 (404B W^X, 0x600000) -> asmC1 -> omC2 (3-addr reg allocator) -> omc
 #   - Strand 3 (The Ascetic):   seedD0.d0 (404B W^X, 0x700000) -> hexD1 -> omD2_vm (ZERO-CODEGEN bytecode VM) -> omc
-# Total 4-strand stem-cell DNA: 1,612 bytes! Zero C, zero Python, zero CUDA, zero prebuilt binaries.
+# Total 4-strand stem-cell DNA: 1,612 bytes! Standalone Pure Omega.
 #
 # Verifies:
 #   1. All 4 seeds & Rung 1 assemblers self-rebuild bit-for-bit; all 4 Stage-1 ELFs are distinct

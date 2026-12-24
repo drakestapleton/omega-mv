@@ -9,7 +9,7 @@ OUT="$HERE/results-m10a"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-echo "=== Burst 10A: B300 288GB Spot (sm_103) Zero-CUDA Bring-Up & 47/47 ktest ===" | tee "$OUT/summary.log"
+echo "=== Burst 10A: B300 288GB Spot (sm_103) Native Bring-Up & 47/47 ktest ===" | tee "$OUT/summary.log"
 (cd "$HERE" && sha256sum -c --quiet SHA256SUMS)
 echo "STAGE_M10A_SHA256SUMS=PASS" | tee -a "$OUT/summary.log"
 

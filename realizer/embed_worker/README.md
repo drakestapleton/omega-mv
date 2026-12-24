@@ -2,8 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Realizer Tier 2 Neural Semantic Encoder (`realizer/embed_worker/`)
 
-Pure seeded OM-2 CPU BERT/BGE forward engine, WordPiece tokenizer, `OMBG01` / `safetensors` weight loader, loopback HTTP server, and `OMEM01` binary IPC protocol. Zero Rust, zero ONNX, zero Python, zero C, zero `gcc`.
-
+Pure seeded OM-2 CPU BERT/BGE forward engine, WordPiece tokenizer, `OMBG01` / `safetensors` weight loader, loopback HTTP server, and `OMEM01` binary IPC protocol.
 ## Honest Weight Availability Audit (2026-12-18)
 
 Spark was audited read-only for `bge-small` / `bge-base` / `bge-reranker` weights:

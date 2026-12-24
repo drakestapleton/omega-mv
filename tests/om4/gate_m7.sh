@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M7 Qualification Gate: Engineered Intelligence, Conditional Idempotence & Neuralese Receiver Benchmark
-# Pure POSIX sh (zero C, zero Python). Fail-closed across all M7 invariants.
+# Pure POSIX sh. Fail-closed across all M7 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

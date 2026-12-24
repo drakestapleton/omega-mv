@@ -5,7 +5,7 @@
 # All birth logic (Rung-0..5: seed0 -> hex1 -> asm2 -> om4 -> omc_boot 3-stage fixpoint ->
 # diaggen -> 8-case size-record -> 4 names-pass probes; Rung-6: omc_compose -> omc-uni.units ->
 # uni_stage1 -> uni_stage2 == uni_stage3 bit-exact fixpoint -> seed/out/omc) lives in pure seeded
-# Omega: seed/build/birth.om. Zero Python on the delivery path. Always cold-bootstraps stage1
+# Omega: seed/build/birth.om. Standalone Pure Omega on the delivery path. Always cold-bootstraps stage1
 # from seed0.hex so no committed unverified seed/out/omc binary is ever trusted on the bootstrap path.
 set -eu
 if [ "$(uname -s)-$(uname -m)" != "Linux-aarch64" ]; then

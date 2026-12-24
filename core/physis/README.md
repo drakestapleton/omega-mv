@@ -47,7 +47,7 @@ Think of a modern building, a battery microgrid, and a high-density processor on
 
 ## Quick Build and Verification Commands
 
-All Physis units compile exclusively with the seeded Omega compiler (`~/.local/bin/omc` with `target a64macos` on Apple Silicon macOS, or `seed/out/omc` on Linux AArch64 / `target x86linux`). Zero C, Python, Rust, or external solver toolchains are used.
+All Physis units compile exclusively with the seeded Omega compiler (`~/.local/bin/omc` with `target a64macos` on Apple Silicon macOS, or `seed/out/omc` on Linux AArch64 / `target x86linux`). Standalone Pure Omega, Python, Rust, or external solver toolchains are used.
 
 ### 1. Replay Native Evidentia `OMEV02` Proof Slabs (`axiom_mask == 0`)
 

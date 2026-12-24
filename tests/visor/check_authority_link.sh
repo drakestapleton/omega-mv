@@ -5,7 +5,7 @@
 # "The Visor can ask. The Visor cannot grant."
 #
 # Checks:
-#  1. Zero C/H files remain under src/visor (Visor is 100% pure seeded OM-2).
+# 1. Standalone Pure Omega/H files remain under src/visor (Visor is 100% pure seeded OM-2).
 #  2. OM-2 sources: the omega binary is pure seeded OM-2 with no symbol table,
 #     so `nm` sees nothing in it. Its isolation is checked on the sources it is
 #     built from (every tools/omega.om, tools/omega_*.om, om/visor/*.om,

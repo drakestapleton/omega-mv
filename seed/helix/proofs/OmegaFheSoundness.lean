@@ -6,7 +6,7 @@
   128-bit Classical Security Pure Seeded-OM-2 Exact-Integer RNS/CRT-NTT Ring-LWE / Leveled BFV
   (`apps/omega-fhe/fhe_rlwe.om`, `apps/omega-fhe/fhe_check.om`, `apps/omega-fhe/gate_fhe.om`).
 
-  Zero `sorry`, zero warnings (`-DwarningAsError=true`), zero Mathlib dependency,
+  Standalone Lean 4 core, zero warnings (`-DwarningAsError=true`),
   zero `native_decide`, standard Lean 4 core axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
   Model-to-system link:

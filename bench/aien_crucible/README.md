@@ -12,7 +12,7 @@ Full v2.0 specification: [`SPEC_V2.md`](SPEC_V2.md). Original v1.0 specification
 
 - **One apples-to-apples scoreboard across 17 languages/compilers plus GPU and serving:** Compares AOT native compilers (Omega, C++20 Clang/GCC 15, Rust LLVM/Forge, Swift, Go, Fortran, Firelang, Metal-lang, Rattle), JIT VMs (Java 17, Node v22, Deno 2.9), classic interpreters (Lua 5.5, PHP 8.4, Ruby 2.6, Perl 5), an adversarial unchecked-overflow control (`cpp_unchecked_ctrl`), and DGX Spark GB10 live GPU/serving (`M15`/`M16`).
 - **Real-world bug discovery:** Running the exact same adversarial fixtures against stock standard libraries exposed real safety bugs immediately: stock Ruby 2.6.10 `JSON.parse` accepts invalid UTF-8 lone surrogate `\uDC00` and silently mangles `\uD800\u0041` (`M02:DISQUALIFIED_UTF8`, `13/14 PARTIAL`), and backtracking regex engines in Java `Pattern`, V8 `RegExp`, PHP PCRE2, Ruby Onigmo, and Swift `Regex` stall exponentially on ReDoS inputs (`R0..R3`), requiring linear-time Thompson NFA guards.
-- **Anti-cheat and negative controls built in:** `run_v2.sh` verifies a random nonce seed every run (`--seed-check` on by default), probes M06 constant-time behavior (`--ct-check`), measures peak RSS and leak delta, tracks cold build vs verify vs steady p50/p99 latency with 95% bootstrap CIs via pure seeded OM-2 (`v2/harness_calc.om`, zero Python/Perl/C scaffolding), and `gate_crucible_v2.sh` kills 42/42 single-bug mutants across Omega, C++20, and Rust plus a hardcoded-output cheat binary and a 1 MiB RSS limit check.
+- **Anti-cheat and negative controls built in:** `run_v2.sh` verifies a random nonce seed every run (`--seed-check` on by default), probes M06 constant-time behavior (`--ct-check`), measures peak RSS and leak delta, tracks cold build vs verify vs steady p50/p99 latency with 95% bootstrap CIs via pure seeded OM-2 (`v2/harness_calc.om`, standalone Pure Omega/Perl/C scaffolding), and `gate_crucible_v2.sh` kills 42/42 single-bug mutants across Omega, C++20, and Rust plus a hardcoded-output cheat binary and a 1 MiB RSS limit check.
 
 ## Quick Reproduce Commands
 
@@ -169,8 +169,8 @@ Verified live on physical DGX Spark GB10 (`Linux 7.0.0-1019-nvidia aarch64`, dri
   - Live 48-SM execution (`gpu/tile/run_gb10.om`, byte-identical 9,728 B SASS): `tiles=4096`, `single_us=3667`, `batch100_us=13019`, `out_sha256=be721c85a7f5382d669766bd53201cba66a6df4506c74df8863202d7ce834be2`, `oracle.om` `CONFORM wrong=0 unwritten=0`.
   - Live GPU mutant killed (`tile_oracle check` caught `wrong=4034`, `rc=1`).
 - **M16 (`:18090` + `:18091` live post-window + H2H `~/tortoise-bench/results/*.json`, `runs=3`, `warmup=1`, `max_tokens=256`):**
-  - `omega-q36-tile-t3-h3fix-w4` (Zero-CUDA W4 + Arboris): `68.88` (`short_prose`), `68.70` (`short_code`), `66.05` (`i256_o256_prose`), `65.64` (`i256_o256_code`), `49.47` (`long_ctx_2k`) mean e2e tok/s.
-  - `omega-q36-zero-cuda-w4` (Zero-CUDA W4 + Arboris): `64.78`, `64.67`, `61.82`, `61.15`, `43.96` e2e tok/s.
+  - `omega-q36-tile-t3-h3fix-w4` (Native W4 + Arboris): `68.88` (`short_prose`), `68.70` (`short_code`), `66.05` (`i256_o256_prose`), `65.64` (`i256_o256_code`), `49.47` (`long_ctx_2k`) mean e2e tok/s.
+  - `omega-q36-native-w4` (Native W4 + Arboris): `64.78`, `64.67`, `61.82`, `61.15`, `43.96` e2e tok/s.
   - `tortoise-v0.1.22-plain` (CUDA NVFP4, no spec): `76.95`, `75.64`, `73.69`, `72.75`, `62.57` e2e tok/s.
   - `tortoise-v0.1.22-run-default` (CUDA NVFP4, `dflash2+sam`): `93.20`, `107.24`, `94.99`, `106.39`, `66.92` e2e tok/s.
 - **Cross-arch parity (`Linux_aarch64` vs `Darwin_arm64`):** `v2/cpp/crucible_v2_pure.cpp` (`g++ 13.3.0`) returned `14/14 EXACT`, `ALL(pure)=74194a0ddcea865917918aa5f8becb8b4f33a2bf902bb405e05d5f1dd53df1c6` (`wall_ms=219.228`), bit-exact with Apple M2.

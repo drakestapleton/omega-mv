@@ -4,7 +4,7 @@
 # seed/helix/ollm_factory/closed-loop-gate.sh
 # 5-Stage Closed-Loop Verified Self-Play & Training Factory Gate for Omega LLM.
 #
-# 100% pure seeded Omega + Lean 4 (zero C, zero Python, zero CUDA on host):
+# 100% pure seeded Omega + Lean 4:
 #   Stage 1: Cold-regrow 4-strand BFT seeds (or reuse regrown omc_A & omc_B_fast) + build
 #            dual-strand identical `rlvr_factory`, `arboris_train`, `bench`, `ollm`, `ollm-helix-gb10`.
 #   Stage 2: Infinite Mechanical RLVR Filter + Zero-Leakage Guarantee:

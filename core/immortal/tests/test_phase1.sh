@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Phase 1 verification suite (Pure Seeded OM-2 + POSIX sh, zero Python/C/gcc).
+# Phase 1 verification suite (Pure Seeded OM-2 + POSIX sh).
 # Never writes inside /home/drakestapleton/work/omega-coder-20261211-SIDxkJhV/
 # and never reads /home/drakestapleton/work/omega-immortal-sealed/.
 

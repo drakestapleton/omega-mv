@@ -1,10 +1,10 @@
 # omega-qwen38-27b
 
-**Qwen 3.8 27B Dense running on the Pure Seeded-Omega Zero-CUDA GB10 Engine & Full-Chip APU Stack.**
+**Qwen 3.8 27B Dense running on the Pure Seeded-Omega Native GB10 Engine & Full-Chip APU Stack.**
 
-This repository is a standalone, pinned-dependency deployment and benchmark harness (`omega-mv.lock` → `omega-mv@37e6d7247c82`) for running **Qwen 3.8 27B Dense** (`Qwen3_5ForConditionalGeneration`: 64 layers, 48 Gated DeltaNet `16K/48V` + 16 Full-Attention `24Q/4KV` `hd=256`, `H=5120`, `I=17408`, `vocab=248,320`, `131,072`-token / `128K` context window) on **NVIDIA DGX Spark (GB10, SM 12.1)** with **zero CUDA userspace** (`ldd: not a dynamic executable` — zero `libcuda.so.1`, zero cuBLAS/cuDNN, zero `libc`, zero C, zero Rust, zero Python on the inference path).
+This repository is a standalone, pinned-dependency deployment and benchmark harness (`omega-mv.lock` → `omega-mv@37e6d7247c82`) for running **Qwen 3.8 27B Dense** (`Qwen3_5ForConditionalGeneration`: 64 layers, 48 Gated DeltaNet `16K/48V` + 16 Full-Attention `24Q/4KV` `hd=256`, `H=5120`, `I=17408`, `vocab=248,320`, `131,072`-token / `128K` context window) on **NVIDIA DGX Spark (GB10, SM 12.1)** with **native userspace** (`ldd: not a dynamic executable` — standalone Pure Omega on the inference path).
 
-> **Driver & Firmware Disclosure:** "Zero CUDA" means zero NVIDIA userspace libraries or CUDA toolkit. Execution still opens `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` through Linux kernel open modules (`nvidia` / `nvidia-uvm` `580.173.02`) and NVIDIA's signed GSP firmware.
+> **Driver & Firmware Disclosure:** "Native" means zero NVIDIA userspace libraries or CUDA toolkit. Execution still opens `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` through Linux kernel open modules (`nvidia` / `nvidia-uvm` `580.173.02`) and NVIDIA's signed GSP firmware.
 
 ---
 
@@ -102,11 +102,11 @@ All stacks measured on the **same NVIDIA DGX Spark GB10** on Qwen 3.8 27B:
 
 | Stack / Engine | Userspace Runtime | Load Time | Decode (`N=1` / Native MTP) | Batched (`N=8`) | Cold Prefill Throughput | Status / Notes |
 |---|---|---:|---:|---:|---:|---|
-| **Omega `q38` Full-W4 Super-HMMA + MTP (this repo)** | **Zero-CUDA static ELF (`1,022 KB`)** | `14–23 s` | **`13.52 tok/s`** · **`17.27 tok/s` MTP** (`PARITY=EXACT`) | **`50.83 tok/s`** (`50.76` Spec-8) | **`474 tok/s`** (1K) · **`460 tok/s`** (4K) · **`404 tok/s`** (16K) | **FULL_WORKLOAD_GPU_PASS (`XID_DELTA=0`, 128K KV, Zero-CUDA)** |
-| **Omega `q38-decode` Exact FP8 (this repo)** | **Zero-CUDA static ELF (`1,021 KB`)** | `15.47 s` | `6.93 tok/s` | — | — | FULL_WORKLOAD_GPU_PASS (`XID_DELTA=0`, 24/24 bit-identical to Full-W4) |
-| Unoptimized `omega-qwen38` (`aien-serve-http`) | Legacy C/Rust Zero-CUDA (FP8) | — | `8.04 tok/s` | — | `210 tok/s` (3.2K) · `206 tok/s` (13K) | Superseded by pure-OM2 `q38` (`2.15×` MTP, `2.26×` prefill) |
+| **Omega `q38` Full-W4 Super-HMMA + MTP (this repo)** | **Native static ELF (`1,022 KB`)** | `14–23 s` | **`13.52 tok/s`** · **`17.27 tok/s` MTP** (`PARITY=EXACT`) | **`50.83 tok/s`** (`50.76` Spec-8) | **`474 tok/s`** (1K) · **`460 tok/s`** (4K) · **`404 tok/s`** (16K) | **FULL_WORKLOAD_GPU_PASS (`XID_DELTA=0`, 128K KV)** |
+| **Omega `q38-decode` Exact FP8 (this repo)** | **Native static ELF (`1,021 KB`)** | `15.47 s` | `6.93 tok/s` | — | — | FULL_WORKLOAD_GPU_PASS (`XID_DELTA=0`, 24/24 bit-identical to Full-W4) |
+| Unoptimized `omega-qwen38` (`aien-serve-http`) | Legacy C/Rust Native (FP8) | — | `8.04 tok/s` | — | `210 tok/s` (3.2K) · `206 tok/s` (13K) | Superseded by pure-OM2 `q38` (`2.15×` MTP, `2.26×` prefill) |
 | Omega First-Cut Prefill (`2026-10-18`) | Legacy FP8 prefill-only prototype | — | — | — | `165.7 tok/s` (`197.7 s` @ 32K) | Superseded (`2.44×` faster at 16K) |
-| **TandemLLM v0.11.4** | CUDA NVFP4 (4-bit) + drafters | — | — | — | **`685.5 tok/s`** (`47.8 s` @ 32K, `206.5 s` @ 128K) | Faster long-context prefill via CUDA NVFP4 Tensor Cores (adds 812 hidden conductor tokens; not Zero-CUDA) |
+| **TandemLLM v0.11.4** | CUDA NVFP4 (4-bit) + drafters | — | — | — | **`685.5 tok/s`** (`47.8 s` @ 32K, `206.5 s` @ 128K) | Faster long-context prefill via CUDA NVFP4 Tensor Cores (adds 812 hidden conductor tokens) |
 | **CUDA + PyTorch `2.14.0+cu130`** | Python + PyTorch + `transformers 5.17.0` | `171.8 s` | **CRASH** | **CRASH** | **CRASH** | **`ImportError: finegrained-fp8 kernel unavailable`** on GB10 |
 
 ### 4. Full-Chip GB10 APU Engine (`apu-fullchip`)
@@ -117,7 +117,7 @@ All stacks measured on the **same NVIDIA DGX Spark GB10** on Qwen 3.8 27B:
 | `FULLCHIP_APU_20CPU_48SM_2B` | 20 ARM CPU + 48 Blackwell SM121 SMs | `2,000,000,000` | `1,360 µs` | `4.412 T ops/s` | `BIT_EXACT=PASS` |
 | **`FULLCHIP_APU_20CPU_48SM_20B`** | **20 ARM CPU + 48 Blackwell SM121 SMs (6,164 cores)** | **`20,000,000,000`** | **`13,569 µs`** | **`4.422 T ops/s`** | **`BIT_EXACT=PASS`** |
 
-### 5. Zero-CUDA Static Binary Manifest (`omega-mv@37e6d7247c82`)
+### 5. Native Static Binary Manifest (`omega-mv@37e6d7247c82`)
 
 All binaries are compiled purely by `seed/out/omc` (`not a dynamic executable` under `ldd`) from pinned `omega-mv@37e6d7247c82c18ee44fee041ca3c63e7397f6f5` and shipped in release [`v0.1.0-fp8-reference`](https://github.com/drakestapleton/omega-qwen38-27b/releases/tag/v0.1.0-fp8-reference):
 

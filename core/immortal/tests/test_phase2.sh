@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Milestone 2 (Phase 2) verification suite (Pure Seeded OM-2 + POSIX sh, zero Python/C/gcc).
+# Milestone 2 (Phase 2) verification suite (Pure Seeded OM-2 + POSIX sh).
 # Verifies immutable inputs, Qwen3.6 shard manifests, live router isolation, disk safety,
 # static omega-inspector CLEAN, P2DLTA01/OMUM01/OMIA01/OMCR01/RNS17 positive & negative controls,
 # exact G2/G3 norm parity across all 40 randomized overlays, G1-G5 quantitative gates,

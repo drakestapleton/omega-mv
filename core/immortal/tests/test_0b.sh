@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # tests/test_0b.sh -- Milestone 0B Pure Seeded OM-2 Kernel, Crumb Ledger & 17-Prime RNS Reflection Gate
-# Zero C, zero gcc, zero Python. All builds and verifications wrapped in 60s timeouts.
+# Pure Seeded Omega. All builds and verifications wrapped in 60s timeouts.
 set -eu
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -30,7 +30,7 @@ fail() {
 }
 
 flip_bit() {
-  # Flip 1 bit (XOR 1) at byte offset $2 of file $1 -> writes to $3 (POSIX od/printf/dd, zero Python)
+  # Flip 1 bit (XOR 1) at byte offset $2 of file $1 -> writes to $3 (POSIX od/printf/dd)
   src="$1"
   off="$2"
   dst="$3"

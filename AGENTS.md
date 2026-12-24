@@ -29,7 +29,7 @@ Shared rules: read https://www.aienos.com/agents/RULES.md first. This file adds 
 
 ## Installation
 
-Native seeded compiler binaries run directly with zero C compiler required on:
+Native seeded compiler binaries run directly as standalone executables on:
 - **AArch64 Linux:** `seed/out/omc` (static ELF64; cold-bootstrapped from the 408-byte seed via `sh seed/omega-from-seed.sh`).
 - **Apple Silicon macOS:** `seed/out/omc-macos` (arm64 Mach-O with embedded ad-hoc `LC_CODE_SIGNATURE`, `target a64macos`).
 - **x86-64 Linux / Windows WSL 2:** `seed/out/omc-x86_64` (static ELF64, `target x86linux`).
@@ -63,7 +63,7 @@ sh seed/omega-from-seed.sh                                              # seeded
 ./uxl-run.sh                                                            # native multi-platform UXL gate (AArch64 Linux, Apple Silicon macOS, x86-64 Linux)
 tests/gates/run.sh seed                                                 # OMEGA-SEED: fixpoint and host conformance checks
 tests/gates/run.sh om-units                                             # Omega units: bridge ABI regeneration, SHA-256/BLAKE3 parity, mutants
-make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-gpu-stage2-host # pure OM-2 GPU stage-2 host & zero-C audit suite
+make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-gpu-stage2-host # pure OM-2 GPU stage-2 host & pure-Omega audit suite
 make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-numeric-om      # pure OM-2 E1 CPU numerics (supersedes stubbed test-numeric-cpu)
 make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-realize         # pure OM-2 algebra realization
 tests/gates/run.sh zero-disk-secrets                                    # no plaintext .env files

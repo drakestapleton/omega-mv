@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 Multi-Language Benchmark Harness
 # Clean POSIX sh + Pure Seeded Omega helper (bench/aien_crucible/v2/harness_calc.om).
-# Zero Python/Perl/C scaffolding.
+# Standalone Pure Omega/Perl/C scaffolding.
 #
 # Usage:
 #   sh bench/aien_crucible/run_v2.sh
@@ -129,7 +129,7 @@ TMP="/tmp/aien_crucible_v2_$$"
 mkdir -p "$TMP"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
-# Compile pure seeded OM-2 harness_calc helper (zero Python/Perl/C scaffolding)
+# Compile pure seeded OM-2 harness_calc helper (standalone Pure Omega/Perl/C scaffolding)
 HCALC="$TMP/harness_calc"
 if [ "$OS" = "Darwin" ]; then
   { printf 'target a64macos\n'; cat "$SCRIPT_DIR/v2/harness_calc.om"; } | "$OMC_BIN" > "$HCALC"

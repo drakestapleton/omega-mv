@@ -8,7 +8,7 @@
 #   src/omega_gpu_engine.c
 #   src/omega_blackwell_engine.c
 #   src/omega_blackwell_submit.c
-# Zero CUDA, zero libc, static AArch64 ELF.
+# Native, static AArch64 ELF.
 # Two modes:
 #   test-gb10-gpu-1-host    : CPU-only structural/API/negative-control test (zero /dev/nvidia* access)
 #   test-gb10-gpu-1-silicon : Live GB10 silicon value/parity test (run only inside a spark-window GB10 slot)

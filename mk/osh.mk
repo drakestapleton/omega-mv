@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # osh shell core (aien-architecture#158). Picked up by `-include mk/*.mk`; not part of `all` or `test`.
-# Pure seeded OM-2 implementation built with seed/out/omc (zero C on the osh path).
+# Pure seeded OM-2 implementation built with seed/out/omc (standalone Pure Omega on the osh path).
 #   make test-osh-lex     pure OM-2 lexer driver (vectors + chunked + ABI + fuzz)
 #   make test-osh-parse   pure OM-2 parser driver (vectors + parse_vectors + chunked + fuzz)
 #   make test-osh-expand  pure OM-2 expander + request decoder driver

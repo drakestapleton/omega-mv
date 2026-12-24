@@ -5,12 +5,12 @@
 # Pure Seeded OM-2 AArch64 Host Verification Gate for the Neuro-Symbolic Stack:
 #   - om_synth.om        (Obs-Equiv BFS + Branch + Fold + Wave-2 Wake-Sleep Mining)
 #   - om_synth_sm121.om  (SM121 L2 Table Contract & Invariant Simulator)
-#   - om_synth_gb10.om   (Zero-CUDA Static AArch64 ELF SM121 GPU Kernel Emitter & Launcher)
+# - om_synth_gb10.om (Native Static AArch64 ELF SM121 GPU Kernel Emitter & Launcher)
 #   - om_prior.om        (24-Feature L1-Cache-Resident I/O Operator Prior)
 #   - om_sketch.om       (151-Skeleton Recursion-Scheme Sketcher across all 5 shapes)
 #   - om_retriever.om    (Zero-Weight Verified Idiom Retriever)
 #   - om_formalize.om    (Zero-Leakage English-Only Dual-Pass Formalizer)
-# Zero GPU required in host gate; zero expect.txt leakage; zero C/Python in the engines.
+# Zero GPU required in host gate; zero expect.txt leakage; standalone Pure Omega in the engines.
 set -eu
 R=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$R"

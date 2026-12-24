@@ -2,9 +2,9 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Qwen 3.6 35B-A3B FP8 Pure Seeded-Omega Native GB10 Runner & Arboris Prefetcher
 
-`om/gpu/q36/` implements a **100% pure seeded-Omega, zero-CUDA native GB10 runner (`q36-native`)** for **Qwen 3.6 35B-A3B FP8** (`Qwen3_5MoeForConditionalGeneration`: 40 layers, 30 Gated DeltaNet + 10 Full-Attention `hd=256`, `D=2048`, 256 experts, top-8, `vocab=248320`) with **13 SM121 high-speed SASS kernels** (`emit_fast.om`) and an **Arboris online adaptive sum-over-paths expert prefetcher** (`arboris/prefetch.om`).
+`om/gpu/q36/` implements a **100% pure seeded-Omega native GB10 runner (`q36-native`)** for **Qwen 3.6 35B-A3B FP8** (`Qwen3_5MoeForConditionalGeneration`: 40 layers, 30 Gated DeltaNet + 10 Full-Attention `hd=256`, `D=2048`, 256 experts, top-8, `vocab=248320`) with **13 SM121 high-speed SASS kernels** (`emit_fast.om`) and an **Arboris online adaptive sum-over-paths expert prefetcher** (`arboris/prefetch.om`).
 
-The seeded compiler (`seed/out/omc`) compiles `native_run.om` directly to a **281 KB statically linked AArch64 ELF executable** (`ldd: not a dynamic executable`: zero `libcuda.so.1`, zero `libc`, zero Python, zero C, zero Rust). It opens `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` through Omega's native Blackwell stack (`gpu/nvidia/native/nvrm/context.om`, `gpu/nvidia/native/blackwell/{vector,launch,batch}.om`), runs a live 11-kernel GB10 numerical parity self-test + Arboris self-test, and replays pre-recorded native GPFIFO QMD command buffers for all 40 layers.
+The seeded compiler (`seed/out/omc`) compiles `native_run.om` directly to a **281 KB statically linked AArch64 ELF executable** (`ldd: not a dynamic executable`: standalone Pure Omega). It opens `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` through Omega's native Blackwell stack (`gpu/nvidia/native/nvrm/context.om`, `gpu/nvidia/native/blackwell/{vector,launch,batch}.om`), runs a live 11-kernel GB10 numerical parity self-test + Arboris self-test, and replays pre-recorded native GPFIFO QMD command buffers for all 40 layers.
 
 ## SM121 Kernels (`emit_fast.om`)
 
@@ -24,26 +24,26 @@ The seeded compiler (`seed/out/omc`) compiles `native_run.om` directly to a **28
 
 Online adaptive sum-over-paths co-activation prefetcher (`39` cross-layer transitions `L -> L+1` × `256` source experts × `16` Space-Saving slots = `159,744` uints). Measured overhead across all 40 layers: **`47-100 µs/tok`** (`0.047-0.10 ms/tok`, `0.31%` of decode latency) with **`93%` online hit rate** on repeating domain transitions.
 
-## Verified GB10 Silicon Receipts (Zero CUDA)
+## Verified GB10 Silicon Receipts
 
 - Latest receipt (Full-W4 40L trunk + W4-MoE + W4 Two-Pass Exact `lm_head` + warp-only `LDG.E.128` HD256 attn): `/home/drakestapleton/yardsticks/receipts/2026-11-21-q36-native-full-w4.json` (exclusive quiet Spark window `20261121T211943Z-2646ce`, `exit: 0`, `nvrm_errors_delta: 4`, `281 KB` static AArch64 ELF `ldd: not a dynamic executable`, `11/11` live GB10 parity PASS).
-- Earlier zero-CUDA receipts (`nvrm_errors_delta: 0`): `2026-11-21-q36-native-w4-moe.json` (window `20261121T211501Z-f26c8b`), `2026-11-21-q36-native-w4-warp-attn.json`, `2026-11-21-q36-native-zero-cuda-victory.json`, `2026-11-21-q36-native-zero-cuda-fast.json`.
+- Earlier native receipts (`nvrm_errors_delta: 0`): `2026-11-21-q36-native-w4-moe.json` (window `20261121T211501Z-f26c8b`), `2026-11-21-q36-native-w4-warp-attn.json`, `2026-11-21-q36-native-native-victory.json`, `2026-11-21-q36-native-native-fast.json`.
 
 | Configuration (40 layers, 30 GDN BF16-state + 10 Full-Attn `T=1024`, cold 4-bank weights) | Median Latency | Throughput | Notes |
 |---|---:|---:|---|
-| 40L FP8 Backbone (`2.57 GB/tok`) | `19.21 ms/tok` | **`52.05 tok/s`** | `finite=OK`, zero CUDA |
+| 40L FP8 Backbone (`2.57 GB/tok`) | `19.21 ms/tok` | **`52.05 tok/s`** | `finite=OK` |
 | 40L FP8 + W4 Two-Pass Exact `lm_head` (`2.86 GB/tok`) | `20.45-20.59 ms/tok` | **`48.55-48.91 tok/s`** | W4 head delta: `+1.23 ms` (`98.5%` ceiling) |
 | 40L W4-MoE Backbone (`1.85 GB/tok`) | `17.04 ms/tok` | **`58.69 tok/s`** | W4 routed MoE saves `-2.18 ms/tok` |
-| 40L W4-MoE + W4 Two-Pass Exact `lm_head` (`2.13 GB/tok`) | `18.29-18.39 ms/tok` | **`54.36-54.67 tok/s`** | Beats C/Rust `aien-serve-http` (`50.43 tok/s`) with ZERO CUDA |
+| 40L W4-MoE + W4 Two-Pass Exact `lm_head` (`2.13 GB/tok`) | `18.29-18.39 ms/tok` | **`54.36-54.67 tok/s`** | Beats C/Rust `aien-serve-http` (`50.43 tok/s`) with NATIVE |
 | **40L Full-W4 Backbone (`0.79 GB/tok`)** | **`14.06 ms/tok`** | **`71.12 tok/s`** | W4 dense trunk (`w4_b32_gemv_fast`) + W4 MoE |
-| **40L Full-W4 + W4 Two-Pass Exact `lm_head` (`1.07 GB/tok`)** | **`15.21 ms/tok`** | **`65.75 tok/s`** | **`+1.15 ms` W4 head delta; `1.30×` faster than `aien-serve-http` with ZERO CUDA!** |
+| **40L Full-W4 + W4 Two-Pass Exact `lm_head` (`1.07 GB/tok`)** | **`15.21 ms/tok`** | **`65.75 tok/s`** | **`+1.15 ms` W4 head delta; `1.30×` faster than `aien-serve-http` with NATIVE!** |
 | Arboris 40L × 256E online prefetcher | `0.047 ms/tok` | - | `93%` hit rate, pure OM-2 |
 
 *(Measurements use checkpoint-exact synthetic weights across 4 cold weight banks > 110× L2; real-checkpoint end-to-end greedy-parity measurements on `~/models/qwen3.6-35b-a3b-fp8-95a723d0` are recorded in `2026-11-21-q36-35b-verified-kit.json`: `50.43 tok/s` `N=1`, `105.31 tok/s` `N=4`, `119.39 tok/s` `N=8`.)*
 
 ## Real-Weight W4 Two-Pass Exact `lm_head` (`om/gpu/q36/head/` -> `q36-head`)
 
-`q36-head` (`162 KB` static AArch64 ELF, zero CUDA/libc) loads the real `lm_head.weight` (`BF16 [248320, 2048]`, `1.017 GB`) and `model.language_model.norm.weight` directly from `outside.safetensors`, quantizes it on-GPU to **block-32 symmetric INT4 (`0.286 GB`, `3.56×` smaller)** in **`10.16 ms`**, screens all `248,320` vocabulary rows with straight-line unrolled 2-block `LDG.E.128` (`dot(q, x) - 8*sum(x)`), and rescores the top-64 candidates in exact BF16.
+`q36-head` (`162 KB` static AArch64 ELF, libc) loads the real `lm_head.weight` (`BF16 [248320, 2048]`, `1.017 GB`) and `model.language_model.norm.weight` directly from `outside.safetensors`, quantizes it on-GPU to **block-32 symmetric INT4 (`0.286 GB`, `3.56×` smaller)** in **`10.16 ms`**, screens all `248,320` vocabulary rows with straight-line unrolled 2-block `LDG.E.128` (`dot(q, x) - 8*sum(x)`), and rescores the top-64 candidates in exact BF16.
 
 - Receipt: `/home/drakestapleton/yardsticks/receipts/2026-11-21-q36-head-w4-top64.json` (window `20261121T184921Z-bdb379`, `exit: 0`, `nvrm_errors_delta: 0`).
 - **Real-weight parity:** **`8/8` (`100%`) BIT-EXACT `argmax` parity** against Full BF16 across real embedding probes.
@@ -52,7 +52,7 @@ Online adaptive sum-over-paths co-activation prefetcher (`39` cross-layer transi
 
 ## Real-Weight End-to-End 35B Decoder (`om/gpu/q36/decode/` -> `q36-decode`)
 
-`q36-decode` (`460 KB` static AArch64 ELF, `ldd: not a dynamic executable`, zero CUDA / zero `libc` / zero C / zero Rust / zero Python) loads **all 40 real layers** (`layers-0..39.safetensors`, `~33.6 GB`) + `outside.safetensors` (`1.017 GB` BF16 `lm_head` + `embed_tokens` + `norm.weight`) directly from `~/models/qwen3.6-35b-a3b-fp8-95a723d0` into GB10 UVM, quantizes `lm_head` on-GPU to W4 block-32 (`1.26 ms` two-pass exact), and replays **ONE single pre-recorded native GPFIFO submit for all 40 real layers + `lm_head`** (100% GPU-resident `QDW_X`, zero CPU hops between layers).
+`q36-decode` (`460 KB` static AArch64 ELF, `ldd: not a dynamic executable`) loads **all 40 real layers** (`layers-0..39.safetensors`, `~33.6 GB`) + `outside.safetensors` (`1.017 GB` BF16 `lm_head` + `embed_tokens` + `norm.weight`) directly from `~/models/qwen3.6-35b-a3b-fp8-95a723d0` into GB10 UVM, quantizes `lm_head` on-GPU to W4 block-32 (`1.26 ms` two-pass exact), and replays **ONE single pre-recorded native GPFIFO submit for all 40 real layers + `lm_head`** (100% GPU-resident `QDW_X`, zero CPU hops between layers).
 
 Supports two verified real-weight execution modes in the same static binary:
 - **Exact FP8 mode** (`q36-decode <dir> 24`): `10` UVM slabs (`~34.7 GB`), fused `in_proj_qkvz [12288, 2048]`, 1-launch strided 8-expert FP8 MoE (`qFp8B128Grouped8Strided`), GPU router (`qRouterTop8Lex`), GPU Full-Attention (`qFaPrepKvGpu` + `qFaAttendGpu`), and Top-2/chunk W4 Two-Pass Exact `lm_head` (`128` BF16 rescores).
@@ -63,7 +63,7 @@ Verified on live Spark GB10 silicon (exclusive quiet window `20261121T232155Z-31
 - **W4 Two-Pass Exact `lm_head` parity on real 40L hidden state:** **`PARITY=EXACT` vs Full BF16 (`tok=271`)** in both Exact FP8 and Full-W4 modes.
 - **Generated output (bit-for-bit identical 10-token answer in both Exact FP8 and Full-W4):** `271 760 6511 314 9338 369 2972 57590 159034 248046` → **`"\n\nThe capital of France is **Paris**.<|im_end|>"`**.
 
-| Real-Weight 35B-A3B Zero-CUDA Milestone | Latency | Throughput | Speedup | Parity & Output |
+| Real-Weight 35B-A3B Native Milestone | Latency | Throughput | Speedup | Parity & Output |
 |---|---:|---:|---:|---|
 | Initial hybrid real-weight decoder (`20261121T220035Z-0f6897`) | `122.0 ms/tok` | `8.20 tok/s` | `1.00×` | `PARITY=EXACT` (`tok=271`), `**Paris**.` |
 | GPU FP32 GDN + conv1d + 20-QMD MoE + spin-poll (`20261121T221800Z-5dd1ee`) | `34.0 ms/tok` | `29.41 tok/s` | `3.59×` | `PARITY=EXACT` (`tok=271`), `**Paris**.` |
@@ -98,7 +98,7 @@ Verified on live Spark GB10 silicon (exclusive quiet windows `20261122T025449Z-5
 
 ## Installed 35B Package + OpenAI HTTP Server (`om/gpu/q36/serve/` -> `q36-serve`, `q36-35b`)
 
-`q36-serve` (`715 KB` static AArch64 ELF, `ldd: not a dynamic executable`, zero CUDA / zero `libc` / zero C / zero Python) wraps the 40-layer Full-W4 (`67.1-67.9 tok/s` decode, **`1,831-1,861 tok/s` 1K-4K prefill**, `~19.5 GB` weights + `5.37 GB` 128K KV cache + `32 MB` 128K RoPE + `128 MB` prefill workspace, default) / Exact FP8 (`48.09 tok/s`, `--fp8`) engine + **live Arboris online co-activation prefetcher (always enabled)** + **2-byte indexed pure OM-2 ByteLevel BPE tokenizer** (`tokenizer.om`, `248,044` vocab) in an OpenAI-compatible HTTP server (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`, **`131,072`-token (`128K`) context window**).
+`q36-serve` (`715 KB` static AArch64 ELF, `ldd: not a dynamic executable`) wraps the 40-layer Full-W4 (`67.1-67.9 tok/s` decode, **`1,831-1,861 tok/s` 1K-4K prefill**, `~19.5 GB` weights + `5.37 GB` 128K KV cache + `32 MB` 128K RoPE + `128 MB` prefill workspace, default) / Exact FP8 (`48.09 tok/s`, `--fp8`) engine + **live Arboris online co-activation prefetcher (always enabled)** + **2-byte indexed pure OM-2 ByteLevel BPE tokenizer** (`tokenizer.om`, `248,044` vocab) in an OpenAI-compatible HTTP server (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`, **`131,072`-token (`128K`) context window**).
 
 Verified on live Spark GB10 silicon (exclusive quiet window `20261122T025801Z-4c9b80`, `exit: 0`, quiet machine, `NVRM: Xid` delta `0`; still uses NVIDIA open kernel modules 580.173.02 + signed GSP firmware):
 - `q36-35b --self-test` (128K context + `pos = 131,071` boundary pass + Tensor-Core prefill + Live Arboris): `Prompt 0: "\n\nThe capital of France is **Paris**."`, `Prompt 1: "\n2 + 2 = 4"`, **`Live Arboris: hits=6540 / tot=15752 (41%)`**, `PASS`.

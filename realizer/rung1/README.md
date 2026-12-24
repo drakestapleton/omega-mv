@@ -4,7 +4,7 @@
 
 **What this unlocks:** A neural strand only enters Sovereign Intelligence training or promotion after passing four mechanical gates in pure seeded Omega: exact base-checkpoint pinning, zero held-out data leakage, strict `ADMIT` filtering of candidate fixes into positive targets, and cryptographic 1-bit tamper plus monotonic promotion checks.
 
-Zero Python. Zero C. Zero `gcc`. CPU-only. Never touches the GPU, live `:18080`, or `BOARD.md`.
+Standalone Pure Omega. CPU-only. Never touches the GPU, live `:18080`, or `BOARD.md`.
 
 ## Build
 

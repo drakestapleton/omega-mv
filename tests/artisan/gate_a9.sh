@@ -15,7 +15,7 @@
 #      tampered winner .omar (rc=73), 1-bit tampered winner .omev (rc=74)
 #   8. Zero em/en dashes & SHA256SUMS.txt 100% verified from repo root
 #   9. Zero-regression re-run of tests/artisan/gate_a8.sh (which also checks A0/A1/A2/A6/A7)
-# Pure POSIX sh (zero Python, zero C, zero Node, zero Lean).
+# Pure POSIX sh (zero Lean).
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

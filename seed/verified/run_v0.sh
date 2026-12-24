@@ -99,7 +99,7 @@ printf 'compiler: %s (sha256=%s)\n' "$OMC" "$(sha_of "$OMC")"
 printf 'store:    %s\n' "$STORE"
 printf 'kernel:   %s\n' "$KERNEL"
 
-# 0. Policy check: pure seeded .om only under seed/verified/ (zero C/Python/Rust/Lean)
+# 0. Policy check: pure seeded .om only under seed/verified/ (standalone Pure Omega/Lean)
 BAD_LANG=$(find "$ROOT/seed/verified" -type f \( -name '*.c' -o -name '*.h' -o -name '*.py' -o -name '*.rs' -o -name '*.lean' \) 2>/dev/null || true)
 if [ -n "$BAD_LANG" ]; then
   printf 'FAIL: forbidden non-.om source files under seed/verified/:\n%s\n' "$BAD_LANG" >&2

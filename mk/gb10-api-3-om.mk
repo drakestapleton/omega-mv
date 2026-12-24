@@ -8,7 +8,7 @@
 #   src/omega_gpu_tgemm_api.c
 #   src/omega_gpu_gemm.c
 #   src/omega_gpu_pfgemm.c
-# Zero CUDA, zero libc, zero /dev/nvidia* access, static AArch64 ELF.
+# Native, standalone Pure Omega access, static AArch64 ELF.
 
 GB10_API_3_OMC ?= seed/out/omc
 

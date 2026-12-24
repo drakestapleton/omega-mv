@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# gpu/nvidia/blackwell/gate.sh: Offline gate for Pure-OM-2 NVIDIA Blackwell Ultra B300 (sm_103) Zero-CUDA bring-up.
+# gpu/nvidia/blackwell/gate.sh: Offline gate for Pure-OM-2 NVIDIA Blackwell Ultra B300 (sm_103) Native bring-up.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 OMC="${OMC:-$ROOT/seed/out/omc}"
@@ -15,7 +15,7 @@ for f in context.om qmd.om sm103_enc.om b300_bringup.om; do
   "$INSP" scan --strict "$ROOT/gpu/nvidia/blackwell/$f"
 done
 
-echo "[2/5] build static x86-64 ELF b300-bringup-x86 (zero libcuda.so)"
+echo "[2/5] build static x86-64 ELF b300-bringup-x86"
 {
   printf 'target x86linux\nom2\n'
   cat "$ROOT/gpu/nvidia/blackwell/context.om" \

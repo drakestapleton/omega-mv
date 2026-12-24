@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Meta Muse Glimmer 1.5 (30B NVFP4) Pure Seeded Omega SM121 Multimodal Stack
 
-This package runs Meta Muse Glimmer 1.5 (30B NVFP4 multimodal architecture: 50-layer ViT-G/14 vision encoder + 52-layer dense text decoder) directly on NVIDIA Blackwell GB10 silicon using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`) with zero C, zero CUDA toolkit, zero `libcuda.so.1`, and zero Python scaffolding. One build script (`om/gpu/glimmer/build.sh`) produces three static AArch64 ELF executables (`glimmer-native`, `glimmer-decode`, and `glimmer-vision`, all `ldd: not a dynamic executable`), audits all 30 emitted SM121 instruction streams statically (18 text + 12 vision), verifies 27/27 live GB10 CPU-vs-GPU parity checks (14 text + 13 vision), streams all 2,622 real tensors (`17,401,085,776 B` across Shards 1-5) into UVM, and executes end-to-end multimodal `--image <ppm/bmp>` inference with contrastive visual accuracy at `10.56-10.59 tok/s` decode and `XID_DELTA=0`.
+This package runs Meta Muse Glimmer 1.5 (30B NVFP4 multimodal architecture: 50-layer ViT-G/14 vision encoder + 52-layer dense text decoder) directly on NVIDIA Blackwell GB10 silicon using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`) in standalone Pure Omega. One build script (`om/gpu/glimmer/build.sh`) produces three static AArch64 ELF executables (`glimmer-native`, `glimmer-decode`, and `glimmer-vision`, all `ldd: not a dynamic executable`), audits all 30 emitted SM121 instruction streams statically (18 text + 12 vision), verifies 27/27 live GB10 CPU-vs-GPU parity checks (14 text + 13 vision), streams all 2,622 real tensors (`17,401,085,776 B` across Shards 1-5) into UVM, and executes end-to-end multimodal `--image <ppm/bmp>` inference with contrastive visual accuracy at `10.56-10.59 tok/s` decode and `XID_DELTA=0`.
 
 ## Architecture Implemented (Verified Against Pinned HF `10be8b0a`)
 
@@ -118,7 +118,7 @@ Metadata: `workload_kind=transformer`, `model=muse-glimmer-1.5-30b-nvfp4`, `payl
 - Checkpoint load: `21,408 ms` cold (`12,094-12,890 ms` warm page cache), `tensors=1463`, `payload_bytes=15670315656`.
 - Speed vs GB10 `236.9 GB/s` LPDDR5X roofline (`15.67 GB / 236.9 GB/s = 66.1 ms/tok = 15.12 tok/s`):
   - Prompt prefill (token-by-token 52L): `10.32-10.52 tok/s` (`95-97 ms/tok`).
-  - Decode (52L + 202K `lm_head` + softcap): **`9.82-10.24 tok/s`** (`98-102 ms/tok`, **67.7% of measured DRAM roofline** with `stall=6` ALU floor and zero CUDA).
+  - Decode (52L + 202K `lm_head` + softcap): **`9.82-10.24 tok/s`** (`98-102 ms/tok`, **67.7% of measured DRAM roofline** with `stall=6` ALU floor and native).
 - Verbatim real-weight generations (exact `chat_template.jinja` framing, `reasoning_effort=low` / `Reasoning strength: 8.`):
   1. `"What is the capital of France? Answer in one sentence."` -> `...<|eom|><|start|>assistant to=user<|message|>The capital of France is Paris.` (`34 tok`, `10.06 tok/s`, natural `EOS_EOT(200008)`).
   2. `"Compute 17 * 23 and explain briefly."` -> `...17*23 = 17*20 + 17*3 = 340 + 51 = 391...<|eom|><|start|>assistant to=user<|message|>$17 \times 23 = 391$ Break it down: $17 \times` (`96 tok`, `9.82 tok/s`).

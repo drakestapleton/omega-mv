@@ -2,7 +2,7 @@
 
 Defaults: `scope: CPU_ONLY`, `gpu_verdict: NOT_RUN`, `xid_delta: N/A`
 
-All Physis library units are **headerless Pure Seeded OM-2** (`no om2` header, `no fn main`, zero C/Python/Rust/Lean, zero HVAC/Kaggle/GB10 constants inside `core/physis/`) compiled cleanly by `seed/out/omc` (`a64linux`), `~/.local/bin/omc` (`target a64macos`), and `target x86linux`, and verified `CLEAN` under `omega-inspector scan --strict --json` (`spill_regs=0`, `eager_bounds=0`, `unbounded_while=0`, `call_cycles=0`).
+All Physis library units are **headerless Pure Seeded OM-2** (`no om2` header, `no fn main`, standalone Pure Omega/Lean, zero HVAC/Kaggle/GB10 constants inside `core/physis/`) compiled cleanly by `seed/out/omc` (`a64linux`), `~/.local/bin/omc` (`target a64macos`), and `target x86linux`, and verified `CLEAN` under `omega-inspector scan --strict --json` (`spill_regs=0`, `eager_bounds=0`, `unbounded_while=0`, `call_cycles=0`).
 
 ---
 

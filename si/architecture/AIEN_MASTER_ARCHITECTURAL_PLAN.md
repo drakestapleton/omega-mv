@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | Seed & Compiler | `seed/` | `seed/out/omc`, frozen Rung-5 core + Rung-6 Unified composer, Omega NG (`@ng`), standard OM-2 libraries |
 | Proofs & Formal Verification | `proofs/evidentia/` | Evidentia `OMEV02` (`evidentia_kernel_v2`), Cartesian cubical `OMRB01`, native `.evp`/`.omev2` proofs (zero new Lean) |
-| GPU & Zero-CUDA Runtime | `gpu/`, `om/gpu/` | `gpu/tile/` portable IR & SM121/SPV/WGSL/Xe/AMD emitters, `q36-serve`, `qwen4-35b-nvrm`, `om/gpu/engine/qwen38/` |
+| Native GPU Runtime | `gpu/`, `om/gpu/` | `gpu/tile/` portable IR & SM121/SPV/WGSL/Xe/AMD emitters, `q36-serve`, `qwen4-35b-nvrm`, `om/gpu/engine/qwen38/` |
 | Core Intelligence & Memory | `core/`, `omega-helix/`, `realizer/` | `core/immortal/`, `core/physis/`, `core/loom/`, `core/droids/`, `core/cortex/`, `omega-helix/` |
 | Operating Substrate | `aienux/` | Pure-OM-2 `SPARK.EFI`, `aienux/aienos/`, immune/debugger/supervisor |
 | Protocols & Mesh | `protocol/` | `protocol/interplane/`, `protocol/synapse/`, `protocol/omnet/`, `protocol/halo/`, `protocol/bazinga/`, `protocol/droid-net/`, `protocol/telepathy/`, `protocol/exit/` |

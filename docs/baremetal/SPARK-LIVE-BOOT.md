@@ -173,7 +173,7 @@ Watch the `0x16A00000` serial log for the six sequential stage markers:
 
 ## (g) Drive Inference from Raspberry Pi 5 (`pi_drive_omtk`)
 
-### 1. Build `pi_drive_omtk` on Raspberry Pi 5 (AArch64 Linux, zero C/Python/JSON)
+### 1. Build `pi_drive_omtk` on Raspberry Pi 5 (AArch64 Linux, standalone Pure Omega/JSON)
 
 ```sh
 { printf 'om2\n'; cat aienux/net/wire/omtk.om tools/pi-drive-27b/pi_drive_omtk.om; } | ./seed/out/omc > pi_drive_omtk

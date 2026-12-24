@@ -43,7 +43,7 @@ check_lt64k() {
   fi
 }
 
-# 1. Core Living Immune Labyrinth Server (< 64 KiB static ELF, zero fork/exec, zero libc)
+# 1. Core Living Immune Labyrinth Server (< 64 KiB static ELF, zero fork/exec)
 compile_om "$BIN/omega-immune" sh -c 'printf "om2\n"; cat "$1" "$2" "$3"' -- \
   "$ROOT/om/sha256.om" \
   "$ROOT/om/forensic_ledger.om" \

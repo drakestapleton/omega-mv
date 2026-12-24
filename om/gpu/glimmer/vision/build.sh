@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure Seeded-Omega build script for Meta Muse Glimmer 1.5 SM121 ViT-G/14 Vision Encoder.
-# Zero C, zero CUDA, zero Python scaffolding.
+# Pure Seeded Omega.
 set -eu
 out=${1:?usage: sh om/gpu/glimmer/vision/build.sh OUTPUT_DIR}
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)
@@ -14,7 +14,7 @@ mkdir -p "$out"
 "$OMC" < om/gpu/glimmer/vision/lookup_vis.om > "$out/lookup_vis"
 chmod 755 "$out/lookup_vis"
 
-# 2. Build static zero-CUDA AArch64 ELF glimmer-vision binary
+# 2. Build static native AArch64 ELF glimmer-vision binary
 cat \
   si/directives/om2.om \
   gpu/tile/sha256_dyn.om \

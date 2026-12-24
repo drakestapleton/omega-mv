@@ -4,7 +4,7 @@
 # Pillar 1: Amendment #6 non-destructive zero-checkpoint bwrap reconstruction + 3-arm SEMANTIC_REPRESENTATION.
 # Pillar 2: Self-exceeding composed Omega 6 pipeline (mask-xor -> array_count -> u64_sort + RNS17 .omb).
 # Pillar 3: Bit-exact open RISC-V (RV64IM) Verilog RTL replay of frozen om/om_kernel.om.
-# Zero C/gcc/Python hot-path; pure seeded OM-2 + open Verilog RTL + POSIX sh.
+# Standalone Pure Omega hot-path; pure seeded OM-2 + open Verilog RTL + POSIX sh.
 # NEVER deletes/moves/modifies any checkpoint; NEVER opens omega-immortal-sealed/.
 set -eu
 

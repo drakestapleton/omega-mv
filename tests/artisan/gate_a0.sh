@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A0 Qualification Gate: Omega Artisan Operation Inventory & Contracts (OMAR01)
-# Pure POSIX sh (zero Python, zero C, zero Node, zero Lean). Fail-closed across all A0 invariants.
+# Pure POSIX sh (zero Lean). Fail-closed across all A0 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

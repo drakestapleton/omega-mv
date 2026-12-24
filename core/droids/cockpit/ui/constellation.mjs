@@ -561,7 +561,7 @@ export class Constellation {
         label: "Spark GB10",
         shortTag: "GB10",
         sub: `192.168.1.108 · fleetd :18500 ${probes.fleet_18500 ? "LIVE" : "standby"} · droid :18098 ${probes.droid_18098 ? "LIVE" : "standby"}`,
-        wire: "48 SMs · NVFP4 · Zero-CUDA",
+        wire: "48 SMs · NVFP4",
         online: sparkOnline,
         statusText: sparkOnline ? "ONLINE" : "STANDBY",
         tasks: [],

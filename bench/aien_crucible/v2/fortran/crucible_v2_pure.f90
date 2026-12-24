@@ -1,4 +1,4 @@
-! AIEN Crucible v2.0 - Fortran 2018 + OpenMP competitor (zero external libraries / zero C shims).
+! AIEN Crucible v2.0 - Fortran 2018 + OpenMP competitor.
 ! Compile (macOS):
 !   SDK=$(xcrun --show-sdk-path)
 !   gfortran -O3 -fwrapv -fno-range-check -ffp-contract=off -fno-fast-math \

@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Proof-DNA Immune Evolution (`OMDNA1`)
 
-> **Qualification:** `HOST-VERIFIED` on DGX Spark AArch64 CPU (`hw_writes=0`; no GPU device writes, no kernel modules, zero C/GCC/Python/Rust).
+> **Qualification:** `HOST-VERIFIED` on DGX Spark AArch64 CPU (`hw_writes=0`; no GPU device writes, no kernel modules).
 
 ## Plain-English Overview
 

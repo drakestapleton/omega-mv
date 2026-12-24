@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Polite cooperative Hutter M3 compact neural predictor loop on DGX Spark GB10.
-# Trains a compact 8-layer looped-core OLLMCK03 Wikipedia subword LM via Zero-CUDA
+# Trains a compact 8-layer looped-core OLLMCK03 Wikipedia subword LM via Native
 # forge_gb10_train in short 5-minute spark-window bursts, quantizes Q4_0 weights in
 # pure OM-2, and gates promotions on exact combined MDL (weights + merges + stream).
 # Controls: touch $WORK/PAUSE to pause; touch $WORK/STOP to stop cleanly.

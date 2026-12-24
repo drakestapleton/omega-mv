@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded-Omega Qwen3.8-27B sm_121 differential SASS + MONK parity gate:
-#   - Compiles every pure-OM tool 2x deterministically (zero C/gcc invocation)
+# - Compiles every pure-OM tool 2x deterministically (standalone Pure Omega invocation)
 #   - Verifies cg_dec + bw_alloc + gpu/nvidia/om/encoder/bw_enc_sm121.om
 #     bit-identical across all 7 kernels against canonical om/encoder/bw_enc_sm121.om
 #   - Verifies all 7 kernels structurally via seed/helix/monk_check.om (HXP1 cert -> exit 0)

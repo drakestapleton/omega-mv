@@ -20,7 +20,7 @@
 #            policy/hygiene (zero-disk-secrets, evidence-immutable, zero forbidden files, zero
 #            committed .omev2 under seed/verified/, zero axioms)
 #
-# Pure POSIX sh (zero Python/C/Rust/Lean invoked directly; tests/gates/run.sh is invoked in Stage 5).
+# Pure POSIX sh (standalone Pure Omega/Lean invoked directly; tests/gates/run.sh is invoked in Stage 5).
 # Fails closed (set -eu) on any mismatch or unexpected exit code.
 
 set -eu

@@ -4,7 +4,7 @@
 
 Pure seeded-Omega implementation of the **4-Strand Architect–Builder RLVR Plan** for a single DGX Spark (NVIDIA GB10), unifying:
 
-- **Architect**: `q36-35b` (Zero-CUDA Qwen 3.6 35B-A3B, `~/.local/bin/q36-35b`), producing language-neutral algorithm plans and 3–5 concrete `ASSERT(in->out)` vectors (never raw OM-2 code) in a single cold-boot batch.
+- **Architect**: `q36-35b` (Native Qwen 3.6 35B-A3B, `~/.local/bin/q36-35b`), producing language-neutral algorithm plans and 3–5 concrete `ASSERT(in->out)` vectors (never raw OM-2 code) in a single cold-boot batch.
 - **Multi-Strand Builder**: Frozen `loop_r3` core + 4 chained `14.17 MB` `OLLMSP01` specialist strands clipped via live `ollm spclip (MODE=1, S=4)`:
   1. **Strand 1 (`arith` / `branch` / `bits` / `digits`)**: Core arithmetic & control.
   2. **Strand 2 (`loop` / `fold` / `select` / `count` / `scan`)**: Iteration, state & aggregation.

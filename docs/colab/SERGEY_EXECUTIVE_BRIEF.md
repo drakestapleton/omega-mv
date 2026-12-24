@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# Omega as a Proof-Carrying StableHLO & Zero-CUDA PJRT Prototype for Google's 2027 AI Stack
+# Omega as a Proof-Carrying StableHLO & Native PJRT Prototype for Google's 2027 AI Stack
 
 **For Sergey Brin and Google AI Infrastructure Leadership** | **Author:** Drake Stapleton | **Date:** 2026-12-18
 
@@ -11,7 +11,7 @@ Every model coming out of TensorFlow 2.22 (now in maintenance mode), Keras 3, JA
 1. **The Recursive Self-Improvement (RSI) verification wall:** When AI systems rewrite their own compiler passes or kernels, running each candidate twice and hoping floating-point outputs agree is slow and still misses silent data corruption (SDC).
 2. **Hardware lock-in and CUDA sprawl:** Supporting GPUs outside TPU requires shipping dozens of closed CUDA packages and an LLVM-scale compiler stack, while migrating legacy TensorFlow 2.22 models risks silent numerical drift.
 
-I built a pure-Omega prototype (zero C, zero GCC, zero LLVM, zero CUDA) that sits underneath StableHLO, lowers parsed StableHLO ops into real Tile IR nodes for chip-specific `OM3C01` SMEM/register checks, checks rewrite pairs in `shlo_rsi_gate`, and exports OpenXLA's PJRT C API (`GetPjrtApi()`, `struct_size=1144`, `138` slots, `api=0.116`) from a **16 KiB** statically linked `DT_NEEDED=none` ELF64 shared library (`libomega_pjrt.so`).
+I built a pure-Omega prototype that sits underneath StableHLO, lowers parsed StableHLO ops into real Tile IR nodes for chip-specific `OM3C01` SMEM/register checks, checks rewrite pairs in `shlo_rsi_gate`, and exports OpenXLA's PJRT C API (`GetPjrtApi()`, `struct_size=1144`, `138` slots, `api=0.116`) from a **16 KiB** statically linked `DT_NEEDED=none` ELF64 shared library (`libomega_pjrt.so`).
 
 ## Live Results Verified on Google Cloud Hardware (Scoped by Workload)
 
@@ -63,8 +63,8 @@ Every frontier lab is hitting the same wall: recursive self-improvement breaks d
 
 Put me directly in the room with the OpenXLA, TPU, and RSI leads in Mountain View and I will go straight at the full stack:
 
-1. **In-process production PJRT:** Move `shlo_rsi_gate` in-process inside `libomega_pjrt.so` and wire it directly beneath JAX, Keras 3, and TensorFlow 2.22 with zero LLVM and zero CUDA dependency sprawl.
+1. **In-process production PJRT:** Move `shlo_rsi_gate` in-process inside `libomega_pjrt.so` and wire it directly beneath JAX, Keras 3, and TensorFlow 2.22 in standalone Pure Omega and direct native execution.
 2. **Full-graph StableHLO to Tile IR on real fleet silicon:** Lower production frontier graphs across TPU `v5e`/`v6e`, Hopper `SM90`, and Blackwell `SM121`, cutting compile bloat and enforcing zero-spill hardware budgets from the ground up.
 3. **Proof-carrying RSI as the default gate:** Promote Evidentia `OMEV02` from policy-table and lowering-dispatch proofs to full operational-semantics verification so AI-authored rewrites earn admission mathematically in sub-millisecond time instead of gambling on heuristic reruns.
 
-If this holds up against your hardest compilers and silicon, Google owns a sovereign, auditable, zero-CUDA underside for the next decade. If any piece breaks, the negative controls flag the exact line in milliseconds. Put the real problem on the table.
+If this holds up against your hardest compilers and silicon, Google owns a sovereign, auditable underside for the next decade. If any piece breaks, the negative controls flag the exact line in milliseconds. Put the real problem on the table.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/build-ollm-jit.sh
-# Build dual-strand zero-CUDA Omega LLM CPU (`ollm`) and Proof-Carrying SM121 Evolutionary
+# Build dual-strand native Omega LLM CPU (`ollm`) and Proof-Carrying SM121 Evolutionary
 # Training JIT (`ollm-helix-gb10`) binaries WITHOUT modifying any file under `train/omega-llm/native/`.
 #
 # Usage:
@@ -96,7 +96,7 @@ if command -v ldd >/dev/null 2>&1; then
     out=$(ldd "$bin" 2>&1 || true)
     case "$out" in
       *"not a dynamic executable"*|*"statically linked"*) ;;
-      *) echo "FAIL: $bin is not a static zero-CUDA ELF: $out" >&2; exit 1 ;;
+      *) echo "FAIL: $bin is not a static native ELF: $out" >&2; exit 1 ;;
     esac
   done
 fi

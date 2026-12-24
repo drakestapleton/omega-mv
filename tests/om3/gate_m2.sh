@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M2 Qualification Gate: OM-2 Mathematical Independence (Native Authoring + Unforked Evidentia Replay)
-# Pure POSIX sh (zero C, zero Python). Fail-closed across all M2 invariants.
+# Pure POSIX sh. Fail-closed across all M2 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

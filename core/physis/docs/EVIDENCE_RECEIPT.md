@@ -4,7 +4,7 @@
 - Repository: `omega-mv` (`core/physis/`, `core/physis/self/`, `apps/omega-wattd/{watt_physis,gate_watt_physis}.om`)
 - Base integration commit: `5a9f5c0f40f960c06639390728fe8b8defb3ee0d`
 - Hardware scope: `CPU_ONLY` (`host_cpu_macos_a64=HOST_VERIFIED`, `host_cpu_spark_a64=HOST_VERIFIED`, `x86linux_cross_compile=HOST_VERIFIED`, `physical_gb10_gpu=NOT_RUN`, `physical_intel_gpu=NOT_RUN`, `physical_amd_gpu=NOT_RUN`, `hw_writes=0`, `xid_delta=N/A`)
-- Language purity: 100% Pure Seeded OM-2 (`.om`) + native Evidentia `OMEV02` (`.evp`/`.omev2`), zero C/Python/Rust/Lean files added, zero HVAC/Kaggle/GB10 constants inside `core/physis/`.
+- Language purity: 100% Pure Seeded OM-2 (`.om`) + native Evidentia `OMEV02` (`.evp`/`.omev2`), standalone Pure Omega/Lean files added, zero HVAC/Kaggle/GB10 constants inside `core/physis/`.
 
 ## 1. Merged Verified Branches & Retired Temporary Stub
 

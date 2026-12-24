@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Meta Muse Glimmer 1.5 Pure Seeded-Omega SM121 Vision Encoder (ViT-G/14)
 
-This module encodes RGB images (PPM P6/P3 or 24-bit BMP) into `[N_vis, 6656]` FP32 visual embeddings for **Meta Muse Glimmer 1.5 (30B NVFP4)** directly on NVIDIA GB10 (Blackwell SM121) using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`). There is zero C, zero CUDA toolkit, zero `libcuda.so.1`, and zero Python scaffolding in this pipeline. The compiled `glimmer-vision` binary is a single static AArch64 ELF executable (`ldd: not a dynamic executable`) that streams all 1,159 vision tensors from Shard 5 (`model-00005-of-00005.safetensors`), executes all 50 ViT-G/14 layers plus adapter, projection, and weightless RMSNorm natively through `/dev/nvidia*`, and writes `[N_vis, 6656]` FP32 embeddings ready to splice at `image_token_id=200092` in the text decoder.
+This module encodes RGB images (PPM P6/P3 or 24-bit BMP) into `[N_vis, 6656]` FP32 visual embeddings for **Meta Muse Glimmer 1.5 (30B NVFP4)** directly on NVIDIA GB10 (Blackwell SM121) using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`). The entire pipeline is standalone Pure Seeded Omega. The compiled `glimmer-vision` binary is a single static AArch64 ELF executable (`ldd: not a dynamic executable`) that streams all 1,159 vision tensors from Shard 5 (`model-00005-of-00005.safetensors`), executes all 50 ViT-G/14 layers plus adapter, projection, and weightless RMSNorm natively through `/dev/nvidia*`, and writes `[N_vis, 6656]` FP32 embeddings ready to splice at `image_token_id=200092` in the text decoder.
 
 ## Architecture & Exact Forward Math
 

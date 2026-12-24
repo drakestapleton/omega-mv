@@ -1,6 +1,6 @@
 # Omega GPU Stack
 
-What this unlocks for you: think of a normal GPU software stack like shipping an entire machine shop (5 to 8 GB of CUDA tools, vendor math libraries, and a JVM) just to turn on a single press. Omega GPU Stack packs the same 20 core GPU checks, a live incompressible fluid demo, and an interactive image-map explorer into standalone pure-Omega binaries built straight from the seeded `omc` compiler, with zero CUDA toolkit, zero JVM, zero Python, and zero C compiler required.
+What this unlocks for you: think of a normal GPU software stack like shipping an entire machine shop (5 to 8 GB of CUDA tools, vendor math libraries, and a JVM) just to turn on a single press. Omega GPU Stack packs the same 20 core GPU checks, a live incompressible fluid demo, and an interactive image-map explorer into standalone pure-Omega binaries built straight from the seeded `omc` compiler in standalone Pure Omega required.
 
 Open the local showcase in your browser at `http://127.0.0.1:8088` and you can click through all 20 stack boxes, inspect each cell's source and SM121 SASS notes, run intentional mutant checks that prove the gates catch corruption, stir the Ink Fluid canvas with your mouse, and click any Image Map point to see its exact nearest neighbors.
 
@@ -25,7 +25,7 @@ Run the offline web showcase server on Linux AArch64 (100% local HTML/CSS/JS, ze
 apps/omega-gpu-stack/build/omega-gpu-stack-web --port 8088 --host-only --web-dir apps/omega-gpu-stack/web
 ```
 
-Run the native Apple Silicon macOS (`arm64` Mach-O) showcase server directly on a Mac with zero Spark, zero JVM, and zero CUDA:
+Run the native Apple Silicon macOS (`arm64` Mach-O) showcase server directly on a Mac (no Spark or JVM required):
 
 ```sh
 chmod +x omega-gpu-stack-web-macos

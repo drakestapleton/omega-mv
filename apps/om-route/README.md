@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `om-route` — Sovereign Intelligence 1.0 Universal Pure-Omega Local Model Router
 
-> Dual OpenAI (`/v1/chat/completions`) + Anthropic (`/v1/messages`) local router with declarative `models.tsv`, non-blocking multi-client `pollfds` proxying, idle GPU auto-unload, fail-closed live thermal/Watt admission, and local-only `TY-4+` telemetry — written in 100% pure seeded Omega (`.om`) with zero C, zero Python, zero libc, and zero hardcoded user paths.
+> Dual OpenAI (`/v1/chat/completions`) + Anthropic (`/v1/messages`) local router with declarative `models.tsv`, non-blocking multi-client `pollfds` proxying, idle GPU auto-unload, fail-closed live thermal/Watt admission, and local-only `TY-4+` telemetry — written in 100% pure seeded Omega (`.om`) in standalone Pure Omega, and zero hardcoded user paths.
 
 ## 60-Second Omega Rosetta Card
 

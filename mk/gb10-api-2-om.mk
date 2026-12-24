@@ -10,7 +10,7 @@
 #   src/omega_gpu_prefill_attn256_api.c
 # Composes on already-landed om/gpu/*, src/omega_blackwell_codegen*.om,
 # src/omega_blackwell_qmd.om, src/omega_blackwell_matmul.om, and src/omega_gpu_hostmath.om.
-# CPU-only host verification (zero /dev/nvidia* access, zero CUDA, zero libc).
+# CPU-only host verification (standalone Pure Omega access).
 
 GB10_API_2_OMC ?= seed/out/omc
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# Install the pure seeded-Omega Zero-CUDA Qwen 3.6 35B-A3B + Arboris package on DGX Spark.
+# Install the pure seeded-Omega native Qwen 3.6 35B-A3B + Arboris package on DGX Spark.
 # Installs binaries into ~/.local/opt/q36/, launchers into ~/.local/bin/{q36-35b,q36-serve},
 # writes ~/.local/opt/q36/manifest.json, and wires ~/.config/systemd/user/motor-revival.service.
 set -eu
@@ -43,7 +43,7 @@ EOF
 
 cat > "$bin_dir/q36-35b" <<EOF
 #!/bin/sh
-# Pure seeded-Omega Zero-CUDA Qwen 3.6 35B-A3B + Live Arboris launcher (Full-W4 default, --fp8 optional).
+# Pure seeded-Omega Native Qwen 3.6 35B-A3B + Live Arboris launcher (Full-W4 default, --fp8 optional).
 exec "$opt_dir/q36-serve" --model-dir "\${Q36_MODEL_DIR:-$model_dir}" "\$@"
 EOF
 chmod +x "$bin_dir/q36-35b"
@@ -56,7 +56,7 @@ if [ -d "$svc_dir" ]; then
   fi
   cat > "$svc_file" <<EOF
 [Unit]
-Description=Qwen 3.6 35B-A3B Pure Seeded-Omega Zero-CUDA Server + Live Arboris (Full-W4 default)
+Description=Qwen 3.6 35B-A3B Pure Seeded-Omega Native Server + Live Arboris (Full-W4 default)
 After=network.target
 
 [Service]

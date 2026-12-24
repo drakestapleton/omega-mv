@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # scripts/gate_wave3.sh -- Unified Wave 1 + Wave 2 + Wave 3 + Dormant-Substrate verification gate.
 # Runs all 11 Pure-OM-2 test suites + Lean 4.36.0 proofs + OSC1IR binary IR collider cleanly under bounded 120s timeouts.
-# Zero Python, zero C, zero gcc; strictly read-only on Astra pins, Qwen3.6 weights, merged_rh_ns_orth.sp, and sealed vault.
+# Pure Seeded Omega; strictly read-only on Astra pins, Qwen3.6 weights, merged_rh_ns_orth.sp, and sealed vault.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"

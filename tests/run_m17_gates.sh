@@ -74,8 +74,8 @@ DIGEST_TOOL=$(sha256sum "$TOOL" | cut -d' ' -f1)
 QUALIFIED_COMMIT="$(git -C "$OMEGA_ROOT" rev-parse HEAD)"
 M16_COMMIT="b64753d95bacb1114ba48decde48239f0c542e12"
 
-# Step 6: Verify Zero Libcuda Linkage and Symbols
-echo "[*] Step 6: Verifying zero libcuda linkage and undefined symbols..."
+# Step 6: Verify standalone Pure Omega Linkage and Symbols
+echo "[*] Step 6: Verifying standalone Pure Omega linkage and undefined symbols..."
 if ldd "$TOOL" | grep -qE "libcuda\.so|libcudart\.so"; then
     echo "ERROR: libcuda found in ldd output!"
     exit 1
@@ -84,7 +84,7 @@ if nm -u "$TOOL" | grep -qE "^\s*U\s+(cu|cuda)"; then
     echo "ERROR: cuda symbols found in nm -u output!"
     exit 1
 fi
-echo "    Verified: zero libcuda linkage, zero undefined CUDA symbols."
+echo " Verified: standalone Pure Omega linkage, zero undefined CUDA symbols."
 echo ""
 
 # Step 7: Write formal qualification receipt

@@ -1,7 +1,7 @@
 # Core Beliefs (Single Source of Truth)
 Updated: 2026-12-23 | Space: cortex:core-beliefs | Everything comes from this core.
 
-1. Pure Seeded OM-2 (`omc`, `omega-inspector --strict CLEAN`) for prototyping and production; zero C/gcc/Python/Node/shell scaffolding; CUDA++ retired.
+1. Pure Seeded OM-2 (`omc`, `omega-inspector --strict CLEAN`) for prototyping and production; CUDA++ retired.
 2. Verify new claims with **OM-3** (`om3c` / `OM3C01`), **OM-4** (`cap_check` / `cap_exec` / `.om4cap` / `OM4C01` + fail-closed SHA-256 binder), and **Evidentia OMEV02** (`evidentia_kernel_v2 --no-axioms`). Require the exact theorem, dependency closure, declared axioms and failing controls. Use native Omega for math. Do not generate Lean kernels, Lean files or Lean attachments. Preserve historical evidence and required replay gates. Leave unsupported claims open. FNV-64 checks integrity only.
 3. Start GPU kernels in `omega-mv/gpu/tile/`. Use the target emitter and oracle. Host emission cannot qualify hardware.
 4. Use Omega Immortal (`omega-immortal`) for capability contracts and lineage. Keep parents immutable and preserve refusals. Promote only after protected cases pass and rollback is verified.

@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-wattd`: Pure Seeded OM-2 Whole-Unit Power, Thermal CBF & Fan Planner (DGX Spark GB10)
 
-Pure seeded OM-2 whole-unit power, thermal Control Barrier Function (CBF), and anticipatory pre-cooling controller for DGX Spark GB10 (Blackwell SM121 / GB20B + 20-core Grace ARMv9). Zero C, zero Python on the production path, zero `nvidia.ko` dependency for live silicon sensing, and zero telemetry.
+Pure seeded OM-2 whole-unit power, thermal Control Barrier Function (CBF), and anticipatory pre-cooling controller for DGX Spark GB10 (Blackwell SM121 / GB20B + 20-core Grace ARMv9). Standalone Pure Omega on the production path, standalone Lean 4 core for live silicon sensing, and zero telemetry.
 
 ## Safety & Actuator Policy (Stage 1)
 
@@ -26,7 +26,7 @@ Pure seeded OM-2 whole-unit power, thermal Control Barrier Function (CBF), and a
 
 ## Formal Safety Proof
 
-[`seed/helix/proofs/WattCBF.lean`](../../seed/helix/proofs/WattCBF.lean) proves 32 theorems in standalone Lean 4 (`0 sorry`, standard axioms only, zero Mathlib dependency) covering the exact same constants, `ceilDiv`, `barrierH`, `rawHeatBudget`, `mustFailClosed`, 2-node thermal update, and `cbfFilter` implemented in `watt_cbf.om`, including unconditional admitted-command barrier safety (`cbf_admitted_barrier_safe`), multi-step inductive safety (`cbf_multistep_temp_safe`), unconditional budget monotonicity (`cbf_mono_pBudget_rails`), anticipatory pre-cooling (`precool_fan_mono_sink`), full command idempotence (`cbf_idempotent`), and 5 axiom-free non-vacuity negative controls (including an unclamped 90 W Trap-14 spike and reverse-conduction / overheated-heatsink fail-closed witnesses).
+[`seed/helix/proofs/WattCBF.lean`](../../seed/helix/proofs/WattCBF.lean) proves 32 theorems in standalone Lean 4 (`0 sorry`, standard axioms only, standalone Lean 4 core) covering the exact same constants, `ceilDiv`, `barrierH`, `rawHeatBudget`, `mustFailClosed`, 2-node thermal update, and `cbfFilter` implemented in `watt_cbf.om`, including unconditional admitted-command barrier safety (`cbf_admitted_barrier_safe`), multi-step inductive safety (`cbf_multistep_temp_safe`), unconditional budget monotonicity (`cbf_mono_pBudget_rails`), anticipatory pre-cooling (`precool_fan_mono_sink`), full command idempotence (`cbf_idempotent`), and 5 axiom-free non-vacuity negative controls (including an unclamped 90 W Trap-14 spike and reverse-conduction / overheated-heatsink fail-closed witnesses).
 
 ## Build & Verify (Linux AArch64, DGX Spark)
 

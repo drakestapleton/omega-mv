@@ -65,7 +65,7 @@ Raw `min..max` wall ms ranges across the 7 measured rounds (from `P` rows):
 
 ## 4. Compile Time (ms) & Binary / Code Size (bytes)
 
-Compile times are medians of 3 `monons`-timed builds per kernel and arm (`ng` sums all 3 pipeline stages: `@ng front-ir` + `@ng opt` + `@ng a64`). Omega binaries are complete zero-libc static AArch64 ELFs; `gcc` reports both total static ELF bytes and `.text` bytes from `gcc -c` (libc excluded).
+Compile times are medians of 3 `monons`-timed builds per kernel and arm (`ng` sums all 3 pipeline stages: `@ng front-ir` + `@ng opt` + `@ng a64`). Omega binaries are complete static AArch64 ELFs; `gcc` reports both total static ELF bytes and `.text` bytes from `gcc -c` (libc excluded).
 
 | Kernel | `omc` comp (ms) | `ng` comp (ms) | `gcc -O2` comp (ms) | `gcc -O3` comp (ms) | `omc` ELF (B) | `ng` ELF (B) | `gcc -O2` ELF (B) | `gcc -O2` `.text` (B) | `gcc -O3` `.text` (B) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -94,7 +94,7 @@ Compile times are medians of 3 `monons`-timed builds per kernel and arm (`ng` su
 3. **Gap to `gcc -O2` / `gcc -O3`:**
    - Full 11-kernel geomean: `ng / gcc -O2 = 3.0558×` (`omc / gcc -O2 = 3.0037×`), `ng / gcc -O3 = 2.3349×` (`gcc -O3 / gcc -O2 = 1.3088×` due to `gcc -O3` regressions on `bcopy`, `branch`, and `isort`, reproducing `seed/ng/bench/BASELINE.md`).
    - `bcopy` (`24.02×` vs `gcc -O2`) is by far the single largest gap: scalar byte loop with runtime checks vs 128-bit NEON `ldp/stp` vector copy.
-   - Compile time and standalone footprint are overwhelming Omega strengths: `omc` compiles **83.55× faster** and 3-stage `ng` compiles **24.97× faster** than `gcc -O2 -static`, emitting **0.6 KB-21.7 KB** zero-libc static ELFs vs **~640 KB** static glibc ELFs.
+   - Compile time and standalone footprint are overwhelming Omega strengths: `omc` compiles **83.55× faster** and 3-stage `ng` compiles **24.97× faster** than `gcc -O2 -static`, emitting **0.6 KB-21.7 KB** static ELFs vs **~640 KB** static glibc ELFs.
 
 ## 6. Reproducible Replay (DGX Spark)
 

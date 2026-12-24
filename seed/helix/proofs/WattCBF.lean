@@ -5,7 +5,7 @@
   Machine-checked Lean 4 safety proof for the `omega-wattd` whole-unit thermal & power
   Control Barrier Function (CBF) controller on DGX Spark GB10 (GB20B + 20-core Grace).
 
-  Proved properties (0 sorry, standard Lean 4 axioms only, zero Mathlib dependency):
+  Proved properties (0 sorry, standard Lean 4 axioms only, standalone Lean 4 core):
     1. Trap-14 Hardware Power Ceiling (`cbf_gpu_hard_cap`, `cbf_gpu_budget_cap`):
        For EVERY thermal state, policy, and arbitrary (even adversarial) power proposal,
        `pGpu <= 80,000 mW` (margin below Trap 14's 85-92 W hard power-off cliff) and

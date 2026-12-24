@@ -43,7 +43,7 @@ This reconciliation gives Wave 2 Milestone M2B a complete, zero-ambiguity invent
 ## Transitive Import Tier Definitions
 
 External import roots observed across all `1,344` `.lean` files are strictly:
-- `Std` (`3` direct imports: `SU3ChannelGrid`, `SU3ScoreSearch`, `SU3VolumeInteger`) -> Lean 4 standard library bundled with `leanprover/lean4:v4.32.0`, zero Mathlib, zero `ym_core`.
+- `Std` (`3` direct imports: `SU3ChannelGrid`, `SU3ScoreSearch`, `SU3VolumeInteger`) -> Lean 4 standard library bundled with `leanprover/lean4:v4.32.0`.
 - `Mathlib` (`139` direct imports) -> pinned Mathlib `81a5d257c8e410db227a6665ed08f64fea08e997`.
 - `ChallengeSpec` (`1` direct import: `OpenAiYmBridge`) and `PublicWilson` (`2` direct imports: `FundamentalSU2`, `FundamentalSU3`) -> supplied by `ym_core` @ `3456e5e75cf8d4cd558955a5c7638fba2d68f464`.
 
@@ -81,7 +81,7 @@ All `10` `PURE_CORE` modules have zero imports (`direct_imports = NONE`) and are
 
 ## Complete List of `LOCAL_PURE` Modules (`22` Total: `19` Proofs + `3` Replay Scripts)
 
-The `19` `LOCAL_PURE` proof modules plus the `10` `PURE_CORE` proof modules form the exact `29`-module standalone zero-Mathlib proof set verified in `verify.sh` lines 71-81. The `3` `LOCAL_PURE` replay scripts form the exact `3`-script replay suite executed in `verify.sh` lines 97-101.
+The `19` `LOCAL_PURE` proof modules plus the `10` `PURE_CORE` proof modules form the exact `29`-module standalone proof set verified in `verify.sh` lines 71-81. The `3` `LOCAL_PURE` replay scripts form the exact `3`-script replay suite executed in `verify.sh` lines 97-101.
 
 ### `LOCAL_PURE` Proofs (`19`)
 

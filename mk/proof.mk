@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Proof layer, hardening lane LG: World lifecycle model and differential harness
-# against rx_world.om, pure seeded OM-2 (zero C). Host only (no graphics chip,
+# against rx_world.om, pure seeded OM-2. Host only (no graphics chip,
 # no physics headers). Owned files: tests/model/, this file.
 #
 #   make test-model       exhaustive model check + mutants (tests/model/model_check.om)

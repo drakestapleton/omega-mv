@@ -18,7 +18,7 @@
 #   6. om_seal check-goals  -> pins all 7 canonical Cert.* theorem type SHA-256 digests (rc=18)
 #   7. evidentia_kernel_v2  -> dual-ISA zero-axiom CIC check (axiom_mask=0, rc=76 on reject)
 # ONLY upon PASS of all 7 checks does it chmod 0500 and atomically mv staging -> <out.elf>.
-# Pure POSIX sh (zero Python/C/Rust/Lean). NEVER invokes omc_v0 to verify its own outputs.
+# Pure POSIX sh (standalone Pure Omega/Lean). NEVER invokes omc_v0 to verify its own outputs.
 set -eu
 umask 077
 

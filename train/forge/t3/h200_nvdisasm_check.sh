@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/t3/h200_nvdisasm_check.sh: Pure-POSIX SM90 nvdisasm verifier for
 # all 20 Track 3 kernels dumped by `h200_t3_runner --dump-sass <dir>`.
-# Zero Python/C.
+# Pure Seeded Omega.
 # Usage:
 #   sh train/forge/t3/h200_nvdisasm_check.sh <sass_dir> [--allow-missing]
 set -eu

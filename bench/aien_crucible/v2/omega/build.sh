@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build AIEN Crucible v2.0 Pure Seeded Omega reference binary.
-# Zero C, zero gcc, zero Python.
+# Pure Seeded Omega.
 # Usage: sh build.sh [--out <bin>] [--target a64macos|a64linux|x86linux] [--mutant M01..M14] [--emit-single <path.om>]
 set -eu
 

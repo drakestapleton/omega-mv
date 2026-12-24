@@ -6,7 +6,7 @@
   `alien-chrono` — Time-Travelling Speculative Counterfactual Compiler
   (`apps/omega-chrono/chrono_forge.om` and `apps/omega-chrono/gate_chrono.om`).
 
-  Zero `sorry`, zero warnings (`-DwarningAsError=true`), zero Mathlib dependency,
+  Standalone Lean 4 core, zero warnings (`-DwarningAsError=true`),
   standard Lean 4 core axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
   Proved safety & correctness invariants (1:1 mirror of `chrono_forge.om`):

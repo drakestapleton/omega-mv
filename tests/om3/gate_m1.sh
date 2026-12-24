@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M1 Qualification Gate: Unified Native Witness Arithmetic (OMWN01/OMWD01, RNS17+256-bit limbs)
-# Pure POSIX sh (zero C, zero Python). Fail-closed across all M1 invariants.
+# Pure POSIX sh. Fail-closed across all M1 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

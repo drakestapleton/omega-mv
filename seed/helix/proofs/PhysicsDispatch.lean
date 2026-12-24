@@ -6,7 +6,7 @@
   (Pillar 3: Physics-Typed Computing — `seed/ng/physics/phys_solver.om` <-> `watt_cbf.om`
   <-> `fabHotSwap`).
 
-  Zero `sorry`, zero warnings, zero Mathlib dependency, standard Lean 4 axioms only.
+  Standalone Lean 4 core, zero warnings, standard Lean 4 axioms only.
 
   Proved properties (exact 1:1 fixed-point mirror of `phys_solver.om` and `watt_cbf.om`):
     1. Inviolable Hardware `WattCBF` Power & Thermal Safety (`admitted_respects_wattcbf`):

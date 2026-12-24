@@ -112,7 +112,7 @@ cargo test --release --offline --manifest-path "$RT/crate/Cargo.toml"
 
 echo "=== [7/7] Build-time fail-closed tamper negative controls (5 controls via cargo build) ==="
 flip_bit_file() {
-    # Flip bit 0 of byte at 0-based offset $2 in file $1 (pure POSIX dd/od/printf, zero python/node).
+    # Flip bit 0 of byte at 0-based offset $2 in file $1 (pure POSIX dd/od/printf).
     f="$1"
     off="$2"
     byte_dec=$(od -An -tu1 -j "$off" -N 1 "$f" | tr -d ' \n\t')

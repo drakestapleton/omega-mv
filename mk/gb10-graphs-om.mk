@@ -4,7 +4,7 @@
 # Pure seeded OM-2 twins of:
 #   src/omega_gpu_q36_graph.c
 #   src/omega_gpu_q38_graph.c
-# Zero CUDA, zero libc, zero /dev/nvidia* access, static AArch64 ELF.
+# Native, standalone Pure Omega access, static AArch64 ELF.
 
 GB10_GRAPHS_OMC ?= seed/out/omc
 

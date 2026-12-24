@@ -1,6 +1,6 @@
 #!/bin/sh
 # Verify Omega Helix on your own laptop in ~30 seconds (macOS arm64 or Linux, CPU-only, zero GPU).
-# Builds the native static binary, proves zero CUDA / dynamic libs, cross-checks against Python f64
+# Builds the native static binary, proves pure static ELF, cross-checks against Python f64
 # oracle.py, and trips two live negative controls (tampered OLLMSP01 rc=61 + oracle mutant).
 set -eu
 
@@ -24,7 +24,7 @@ fi
 echo "=== 1. Build pure-Omega CPU engine ($TARGET) ==="
 OUT="$OUT" TARGET="$TARGET" sh "$here/scripts/build.sh"
 
-echo "=== 2. Binary & linkage proof (zero CUDA, zero external deps) ==="
+echo "=== 2. Binary & linkage proof (native, zero external deps) ==="
 file "$BIN"
 if [ "$OS" = Darwin ]; then
   otool -L "$BIN"

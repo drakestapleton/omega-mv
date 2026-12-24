@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M4 Qualification Gate: Discrete Exterior Witness Calculus (Case 270 & General 6D Identities)
-# Pure POSIX sh (zero C, zero Python). Fail-closed across all M4 invariants.
+# Pure POSIX sh. Fail-closed across all M4 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

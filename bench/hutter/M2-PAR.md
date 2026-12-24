@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Milestone 2-PAR: 6-Core Parallel Hutter Turing RSI & Co-Evolving Dictionary Accelerator
 
-This milestone upgrades [m2_codec.om](m2_codec.om), [hutter_rsi_eval.om](rsi/hutter_rsi_eval.om), and [hutter_rsi_run.sh](rsi/hutter_rsi_run.sh) in 100% Pure Seeded OM-2 (zero GCC, C, Rust, or Python in production code) after the overnight `omega-hutter-rsi` run landed **16 verified promotions across 518 rounds and 250 cooperative GB10 SM121 bursts (`xid_delta=0`)**.
+This milestone upgrades [m2_codec.om](m2_codec.om), [hutter_rsi_eval.om](rsi/hutter_rsi_eval.om), and [hutter_rsi_run.sh](rsi/hutter_rsi_run.sh) in 100% Pure Seeded OM-2 (C, Rust, or Python in production code) after the overnight `omega-hutter-rsi` run landed **16 verified promotions across 518 rounds and 250 cooperative GB10 SM121 bursts (`xid_delta=0`)**.
 
 ## What this unlocks
 

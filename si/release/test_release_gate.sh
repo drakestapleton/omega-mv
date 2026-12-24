@@ -140,11 +140,26 @@ m_banned() {
   printf '\nLanguage Index comparison\n' >> "$1/docs/releases/v1.7.1.md"
   resign_sums "$1"
 }
+m_zero_cuda() {
+  printf '\nZero-CUDA runtime\n' >> "$1/README.md"
+  resign_sums "$1"
+}
+m_zero_python() {
+  printf '\nZero Python helpers\n' >> "$1/docs/PROMPT-KIT.md"
+  resign_sums "$1"
+}
+m_zero_c() {
+  printf '\nBuilt with zero C.\n' >> "$1/docs/releases/v1.7.1.md"
+  resign_sums "$1"
+}
 
 run_mutant mut_stale_prompt_kit "FAIL prompt_kit missing_required_text" m_stale_pk
 run_mutant mut_stale_handbook_hash "FAIL handbook_readme sha256_mismatch" m_stale_hb
 run_mutant mut_stale_seed_readme "FAIL seed_readme sha256_mismatch" m_stale_seed
 run_mutant mut_oversized_image "FAIL image file_too_large" m_big_img
 run_mutant mut_banned_word "FAIL release_notes banned_phrase" m_banned
+run_mutant mut_zero_cuda "FAIL readme banned_phrase" m_zero_cuda
+run_mutant mut_zero_python "FAIL prompt_kit banned_phrase" m_zero_python
+run_mutant mut_zero_c "FAIL release_notes banned_phrase" m_zero_c
 
-echo "RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=5/5"
+echo "RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=8/8"

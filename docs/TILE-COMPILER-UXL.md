@@ -4,7 +4,7 @@
 
 **What this unlocks:** Describe an LLM inference kernel once using composable tile primitives, load any GPU or CPU row from `seed/ng/target/chips.tsv` (or 1-read `OMCH01` binary cache) without recompiling, remove arbitrary fixed compiler caps, prove zero register spills and physical contracts statically before emitting code, synthesize optimal branchless schedules against Shannon bit-entropy and live-calibrated Roofline physics floors, and emit verified machine binaries across five native backends: Intel SPIR-V 1.2, native Intel Xe2/Xe3/Xe3P 128-bit EU ISA, native NVIDIA SM121 SASS, native NVIDIA Hopper SM90 SASS (live-verified on NVIDIA H200 SXM at `105.458 tok/s`, beating same-box `vLLM` and `SGLang`), and native 128-bit AArch64 NEON SIMD (`a64linux` & `a64macos`).
 
-Every compiler pass, physics synthesizer, verifier, oracle, and gate in `gpu/tile/` is authored in pure seeded OM-2 compiled by pinned `seed/out/omc` (live Rung-6 M6 pin `7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`; originally built at `6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`), with zero C, zero LLVM, zero IGC, zero CUDA, and zero Python runtime scaffolding.
+Every compiler pass, physics synthesizer, verifier, oracle, and gate in `gpu/tile/` is authored in pure seeded OM-2 compiled directly by pinned `seed/out/omc` (live Rung-6 M6 pin `7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`; originally built at `6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`).
 
 ## Core Innovations Beyond Fixed-Cap Compilers
 

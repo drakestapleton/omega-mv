@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# Chapter 6: Zero-CUDA GPU Architecture & Native LLM Inference
+# Chapter 6: Native GPU Architecture & LLM Inference
 
 ## 6.1 How Omega Drives GPUs Without CUDA, HIP, Vulkan, or `libc`
 
@@ -13,7 +13,7 @@ Omega eliminates the entire user-space GPU stack. An Omega GPU program is a sing
 
 ```mermaid
 flowchart TD
-    APP["Pure-Omega Binary (e.g. q36-serve, 715 KB static ELF)<br/>Zero CUDA · Zero PyTorch · Zero Python · Zero libc"]
+    APP["Pure-Omega Binary (e.g. q36-serve, 715 KB static ELF)<br/>Direct-to-Silicon Static Native Execution"]
     ENC["Pure-OM ISA Encoder & Scheduler<br/>SM121 SASS / AMD gfx942 / Intel Xe / SPIR-V"]
     QMD["Hardware Command Packer<br/>GPFIFO Ring · QMD · Batch Buffers"]
     DEV["Omega Host Device Words<br/>devctl · uvmctl · vfioctl · kfdctl · mapnew"]

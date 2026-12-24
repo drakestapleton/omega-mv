@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand5_aegis/strand5_verify.sh
 # End-to-end pure seeded OM-2 verification gate for Strand 5 (The Aegis) & OM-3:
-#   - Compiles om3_aegis with pinned seed/out/omc (zero C)
+# - Compiles om3_aegis with pinned seed/out/omc
 #   - Verifies OM-3 positive lifecycles (pure omc AND @ng ΩIR v2 @pure/@exact/@deadline/@power)
 #   - Verifies OMEGA-MEMO COLD_PROVED -> MEMO_HIT bit-exact equivalence + 1-byte tamper refusal (120)
 #   - Kills all 13 adversarial negative-control classes (101..111, 120, 130)

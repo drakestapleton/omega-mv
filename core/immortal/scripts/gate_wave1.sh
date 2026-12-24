@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # scripts/gate_wave1.sh -- Unified Wave 1 verification gate (Pure Seeded OM-2 + Lean 4.36.0 + OSC1IR).
 # Runs all 5 Wave 1 test suites (222/222 checks) plus scripts/lift_0b.sh cleanly under bounded timeouts.
-# Zero Python, zero C, zero gcc; strictly read-only on Astra pins and sealed vault.
+# Pure Seeded Omega; strictly read-only on Astra pins and sealed vault.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"

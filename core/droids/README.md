@@ -1,6 +1,6 @@
 # Omega Droids
 
-> **Public Lighthouse & Zero-Ask Pledge:** Nothing is for sale here. There is no login, no email wall, no waitlist, no tracker, and no telemetry. Every tool in the droid stack is pure seeded Omega (`.om`) with zero C, zero Python, and zero Docker on the runtime path.
+> **Public Lighthouse & Zero-Ask Pledge:** Nothing is for sale here. There is no login, no email wall, no waitlist, no tracker, and no telemetry. Every tool in the droid stack is pure seeded Omega (`.om`) in standalone Pure Omega on the runtime path.
 
 **What this unlocks:** Cloud "bots" and "agents" burn API tokens passing English JSON to themselves behind prompt guardrails that break on edge cases. **Omega Droids** are tiny, hardware-isolated, science-driven workers that think in compact non-English math and AST crystals (`< 30 KB` `.sp2`), prove their safety boundaries in **Lean 4** before a byte moves, and translate to English only at the outer human boundary.
 

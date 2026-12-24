@@ -4,14 +4,14 @@
 
 > **Policy & Pin Note:** Historical receipts below reference older `seed/out/omc` pins (`708fdc0f...`, `85b84c6d...`) and historical Lean 4.36.0 replay proofs under `seed/helix/proofs/`. Current Rung-6 M6 `seed/out/omc` is `7b9a7240...` (`2,463,124 B`) at `HEAD 97891cb36` (see [`seed/README.md`](../README.md)). New formal proofs use **Evidentia `OMEV02`** (`.evp` / `.omev2`); existing Lean 4 files are preserved for historical replay only.
 
-`seed/helix/` implements the **Proof-Carrying Evolutionary Helix**, a four-organ self-verifying compiler, GPU kernel optimizer, associative nervous system, and adversarial immune architecture grown from **804 bytes of independent hand-written machine-code seeds** (`408 B` Strand A `seed0.hex` + `396 B` Strand B `seedB0.b0`), with **zero C, zero GCC, zero Rust, zero LLVM, zero Python, and zero CUDA** on the cold-regrowth path.
+`seed/helix/` implements the **Proof-Carrying Evolutionary Helix**, a four-organ self-verifying compiler, GPU kernel optimizer, associative nervous system, and adversarial immune architecture grown from **804 bytes of independent hand-written machine-code seeds** (`408 B` Strand A `seed0.hex` + `396 B` Strand B `seedB0.b0`), with **standalone Pure Omega** on the cold-regrowth path.
 
 ## Four Organs
 
 | Organ | Components | Role |
 |---|---|---|
 | **Skeleton (The Monk)** | Strand A (`seed0.hex`, 408 B), `monk_check.om`, `dual_checker.om`, `sign_ddc.om`, `proofs/HelixSoundness.lean` | Brutally simple reference compiler + millisecond SM121 proof-rung verifier + standalone Strand A e-graph & launch-gate dual-checker trust anchor + pure-Omega RFC 8032 Ed25519 receipt signer/verifier |
-| **Muscles (The Predator)** | Strand B (`seedB0.b0`, 396 B W^X → `hexB1` → `omB2` pure stack-machine compiler → `ng` → `A_fast`), `egraph_opt.om`, `arboris_predator.om`, `extract_q36_kernels.om`, `proofs/HelixKernelIR.lean` | Independent second tiny seed ladder + optimizing SSA compiler + verified equality-saturation GB10 e-graph optimizer + SM121 schedule mutator wired live to local 35B zero-CUDA `q36-serve` over native Omega TCP sockets |
+| **Muscles (The Predator)** | Strand B (`seedB0.b0`, 396 B W^X → `hexB1` → `omB2` pure stack-machine compiler → `ng` → `A_fast`), `egraph_opt.om`, `arboris_predator.om`, `extract_q36_kernels.om`, `proofs/HelixKernelIR.lean` | Independent second tiny seed ladder + optimizing SSA compiler + verified equality-saturation GB10 e-graph optimizer + SM121 schedule mutator wired live to local 35B native `q36-serve` over native Omega TCP sockets |
 | **Nervous System (Arboris)** | `arboris_nervous_bench.om`, spreading-activation engine in `arboris_predator.om`, live `om/gpu/q36/arboris/prefetch.om` | Three-track system nervous system: Track 3A compiler/proof-search intuition (**96% fewer probes**, **6.65× faster**), Track 3B pure-Omega associative agent memory (**100% vs 40% Recall@1** in **~1 µs**), Track 3C anticipatory Aienux scheduling (**p95 & p99 `400 µs → 12 µs`**, **99% hit rate**, **234 ns overhead**) |
 | **Immune System (11 Antibodies)** | `immune.om`, `dual_checker.om`, `proofs/HelixAntibodies.lean` | Automated adversarial red-teamer launching all 11 attack classes (7 SM121 proof-rung attacks + 4 `uor-gpu` launch-gate attacks: smuggled P0 signatures, trailing bytes, misaligned QMDs, zero-generation caps); every attack class is formally proved unpassable in Lean 4 (`0 sorry`, standard axioms only) |
 
@@ -40,13 +40,13 @@ Negative control (poisoned NOP in `matconst` via `omB2`): `14e9fac0... != 708fdc
 
 ## Phase 4: Single-Command Clean-Room Cold Regrowth
 
-From the repository root on AArch64 Linux (zero C, zero Python, zero CUDA, zero network):
+From the repository root on AArch64 Linux (zero network):
 
 ```sh
 sh seed/helix/cold-regrowth.sh --lean
 ```
 
-Regrows both strands from 804 B of seeds, verifies DDC + Ed25519 signature, runs `egraph_opt` + `dual_checker`, extracts and verifies all 3 production `q36` kernels through Predator → Monk → Immune, runs all 3 Arboris nervous-system receipts, compiles `aienux/units-gate.om`, `protocol/units-gate.om`, and `uor-gpu-gate` identically across both strands (and runs `uor-gpu-gate` -> `UOR_GPU_GATE_PASS`), performs 2-generation helical self-recompilation of the zero-CUDA 35B AI server (`Gen0 == Gen1 == Gen2` for `q36-serve` & `q36-native`), and checks all 3 Lean 4 proof files.
+Regrows both strands from 804 B of seeds, verifies DDC + Ed25519 signature, runs `egraph_opt` + `dual_checker`, extracts and verifies all 3 production `q36` kernels through Predator → Monk → Immune, runs all 3 Arboris nervous-system receipts, compiles `aienux/units-gate.om`, `protocol/units-gate.om`, and `uor-gpu-gate` identically across both strands (and runs `uor-gpu-gate` -> `UOR_GPU_GATE_PASS`), performs 2-generation helical self-recompilation of the native 35B AI server (`Gen0 == Gen1 == Gen2` for `q36-serve` & `q36-native`), and checks all 3 Lean 4 proof files.
 
 Immutable evidence receipts:
 - Dual-seed DDC + Live GB10 silicon run (`71.51 tok/s` backbone, `65.89 tok/s` full-token, `11/11` parity, `nvrm_errors_delta: 0`): [`evidence/HELIX-DDC-20261121/`](../../evidence/HELIX-DDC-20261121/)

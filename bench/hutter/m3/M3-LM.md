@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Milestone 2 (Hutter M3): Compact Neural Wikipedia Subword Predictor Loop
 
-This milestone adds a live, cooperative Pure Seeded OM-2 neural language-model training loop ([m3_lm_run.sh](m3_lm_run.sh)) backed by Zero-CUDA Blackwell SM121 BF16 training (`train/forge/gb10_runner.om`), an independent Pure-OM `OLLMCK03` FNV-1a verifier and block-32 `Q4_0` quantizer ([m3_lm_eval.om](m3_lm_eval.om)), and a zero-axiom Evidentia `OMEV02` combined-MDL proof ([m3_mdl_cost.evp](m3_mdl_cost.evp)).
+This milestone adds a live, cooperative Pure Seeded OM-2 neural language-model training loop ([m3_lm_run.sh](m3_lm_run.sh)) backed by Native Blackwell SM121 BF16 training (`train/forge/gb10_runner.om`), an independent Pure-OM `OLLMCK03` FNV-1a verifier and block-32 `Q4_0` quantizer ([m3_lm_eval.om](m3_lm_eval.om)), and a zero-axiom Evidentia `OMEV02` combined-MDL proof ([m3_mdl_cost.evp](m3_mdl_cost.evp)).
 
 ## What this unlocks
 

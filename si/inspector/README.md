@@ -4,7 +4,7 @@
 
 ## Machine-Native Epistemic Gatekeeper
 
-In a closed-loop compounding system where autonomous agents write code, run silicon experiments, and emit formal receipts without human babysitting, every artifact must clear a deterministic, fail-closed gatekeeper before it can compound. `omega-inspector` replaces log guesswork and manual review with seven exact mathematical engines compiled into one zero-dependency native binary (`198,928` bytes on Apple Silicon macOS; `170,380` bytes static ELF on Linux AArch64—zero C, zero `gcc`, zero `libc` runtime on Linux, zero Python, zero `node_modules`).
+In a closed-loop compounding system where autonomous agents write code, run silicon experiments, and emit formal receipts without human babysitting, every artifact must clear a deterministic, fail-closed gatekeeper before it can compound. `omega-inspector` replaces log guesswork and manual review with seven exact mathematical engines compiled into one zero-dependency native binary (`198,928` bytes on Apple Silicon macOS; `170,380` bytes static ELF on Linux AArch64—standalone Pure Omega on Linux).
 
 Point `omega-inspector` at any `.om` source file, native Omega wire telemetry (`OMTR01`, `.omch6`, `OMINSP01`), or plain-text trace (`JSONL`, HTTP logs, `TSV`, `DIMACS CNF`): it statically rejects `.om` register-pressure, Zeon retry-trap, and grammar hazards before compilation, separates true causal coupling from shared load spikes without synchronized clocks, computes optimal minimax poset bisect plans without falling into the greedy Shannon-entropy trap, and seals every verdict in a 672-byte `OMSC01` proof capsule (where flipping even 1 bit fails closed with exit code `61`).
 

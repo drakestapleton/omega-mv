@@ -6,7 +6,7 @@
 # Realization 2: Pure Seeded OM-2 bitwise (seed/ng/om4/cap_bool_dist.om)
 # Realization 3: Directly engineered zero-gradient ReLU/threshold circuit (seed/ng/om4/cap_bool_dist.om)
 # Realization 4: Open Verilog RTL (rtl/bool_dist_cap.v via iverilog/vvp, verilator, yosys)
-# Pure POSIX sh (zero C, zero Python). Fail-closed across all M6 invariants.
+# Pure POSIX sh. Fail-closed across all M6 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

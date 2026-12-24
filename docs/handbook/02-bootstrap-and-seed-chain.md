@@ -103,7 +103,7 @@ sh seed/omega-from-seed.sh
 
 ### Option C: Full Clean-Room Cold Regrowth + Historical Lean Replay
 
-Regrows both strands from 804 B of seeds, verifies DDC + Ed25519 signatures, runs the e-graph dual-checker, verifies production SM121 kernels, and optionally replays historical Lean 4 proofs (`--lean`), with zero C, zero Python, zero CUDA, and zero network:
+Regrows both strands from 804 B of seeds, verifies DDC + Ed25519 signatures, runs the e-graph dual-checker, verifies production SM121 kernels, and optionally replays historical Lean 4 proofs (`--lean`), completely self-hosted offline:
 
 ```sh
 sh seed/helix/cold-regrowth.sh --lean

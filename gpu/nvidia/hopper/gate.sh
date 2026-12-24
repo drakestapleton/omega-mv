@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# gpu/nvidia/hopper/gate.sh: Offline gate for Pure-OM-2 NVIDIA H100 (sm_90) Zero-CUDA bring-up.
+# gpu/nvidia/hopper/gate.sh: Offline gate for Pure-OM-2 NVIDIA H100 (sm_90) Native bring-up.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 OMC="${OMC:-$ROOT/seed/out/omc}"
@@ -15,7 +15,7 @@ for f in context.om qmd.om sm90_enc.om h100_bringup.om; do
   "$INSP" scan --strict "$ROOT/gpu/nvidia/hopper/$f"
 done
 
-echo "[2/5] build static x86-64 ELF h100-bringup-x86 (zero libcuda.so)"
+echo "[2/5] build static x86-64 ELF h100-bringup-x86"
 {
   printf 'target x86linux\nom2\n'
   cat "$ROOT/gpu/nvidia/hopper/context.om" \

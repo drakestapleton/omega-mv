@@ -1,12 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# seed/helix/helix-build-jit.sh -- Build dual-strand zero-CUDA Proof-Carrying SM121 JIT binaries
+# seed/helix/helix-build-jit.sh -- Build dual-strand native Proof-Carrying SM121 JIT binaries
 # (`q36-helix-native` and `q36-helix-decode`) without modifying any file in `om/gpu/q36/`.
 #
 # Composes `seed/helix/helix_jit.om` directly into `q36Done` (and `qhDone` for decode),
 # verifies bit-for-bit equality between Strand A (`omc_A`) and Strand B (`omc_B_fast`),
-# and confirms static zero-CUDA ELFs (`ldd: not a dynamic executable`).
+# and confirms static native ELFs (`ldd: not a dynamic executable`).
 #
 # Usage:
 #   sh seed/helix/helix-build-jit.sh OMC_A OMC_B OUT_DIR

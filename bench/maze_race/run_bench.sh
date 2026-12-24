@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# Pure POSIX sh benchmark harness for bench/maze_race/ (zero Python, zero C).
+# Pure POSIX sh benchmark harness for bench/maze_race/.
 # Compares:
 #   Track A (exact upstream race.rt): rust_race (LLVM), forge_race (Forge v0.2.3), rattle_race (x86_64 AVX2 only), omega_maze (OM-2)
 #   Track B (zero-heap stack-array control): rust_flat (LLVM), forge_flat (Forge v0.2.3)
@@ -495,11 +495,11 @@ run_bench_phase() {
     for c in rust_race forge_race rattle_race omega_maze rust_flat forge_flat; do
       case "$c" in
         rust_race) track="A_race_rt"; bounds="100%"; note="rustc $($RUSTC_CMD --version | awk '{print $2}') -C opt-level=3" ;;
-        forge_race) track="A_race_rt"; bounds="100%"; note="Forge v0.2.3 zero-LLVM release" ;;
+        forge_race) track="A_race_rt"; bounds="100%"; note="Forge v0.2.3 self-hosted release" ;;
         rattle_race) track="A_race_rt"; bounds="0%"; note="$RATTLE_NOTE" ;;
         omega_maze) track="A_race_rt"; bounds="100%"; note="Pure Seeded OM-2 (omc $TGT, trap 3 active)" ;;
         rust_flat) track="B_flat_ctrl"; bounds="100%"; note="rustc $($RUSTC_CMD --version | awk '{print $2}') -C opt-level=3 zero-heap" ;;
-        forge_flat) track="B_flat_ctrl"; bounds="100%"; note="Forge v0.2.3 zero-LLVM release zero-heap" ;;
+        forge_flat) track="B_flat_ctrl"; bounds="100%"; note="Forge v0.2.3 self-hosted release zero-heap" ;;
       esac
       if [ -f "$WORK/logs/samples_${c}.txt" ] && [ -s "$WORK/logs/samples_${c}.txt" ]; then
         stats="$(calc_stats "$WORK/logs/samples_${c}.txt")"

@@ -4,7 +4,7 @@
 
 Pure seeded OM-2 conformance suite verifying the **`OM-1.0` 1.x compatibility promise** required by [`docs/ROADMAP-1.0.md`](../../docs/ROADMAP-1.0.md) §RM11 (*"a conformance suite that every 1.x compiler must pass"*).
 
-Zero C, Python, Node, or shell runs on the verification path. The runner compiles cleanly with the pinned seeded compiler (`seed/out/omc`) and computes all FIPS 180-4 SHA-256 digests in pure Omega via [`seed/ng/sha256.om`](../ng/sha256.om).
+Standalone Pure Omega, Python, Node, or shell runs on the verification path. The runner compiles cleanly with the pinned seeded compiler (`seed/out/omc`) and computes all FIPS 180-4 SHA-256 digests in pure Omega via [`seed/ng/sha256.om`](../ng/sha256.om).
 
 ## 1. Compatibility Contract Checked
 

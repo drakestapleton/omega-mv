@@ -6,7 +6,7 @@
   Lean-4-Proven Strictly Bit-Reversible Lossless Cellular Automaton (`OMCA01`)
   (`apps/omega-ca/ca_engine.om`, `apps/omega-ca/emit_ca_ir.om`, `apps/omega-ca/gate_ca.om`).
 
-  Zero `sorry`, zero warnings (`-DwarningAsError=true`), zero Mathlib dependency,
+  Standalone Lean 4 core, zero warnings (`-DwarningAsError=true`),
   standard Lean 4 core axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
   Model-to-System Link:

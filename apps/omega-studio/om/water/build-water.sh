@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Build Pure Seeded OM-2 Hydraulic OM3D v2 compiler & Pure-OM loopback server (Zero WASM, Zero C)
+# Build Pure Seeded OM-2 Hydraulic OM3D v2 compiler & Pure-OM loopback server (Zero WASM)
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# Pure seeded OM-2 Omega GPU Engine (zero C, zero gcc, zero physics C dependency).
+# Pure seeded OM-2 Omega GPU Engine (zero physics C dependency).
 .PHONY: test-gpu-engine-compile test-gpu-engine test-gpu-engine-mutants test-gpu-engine-backend-compile test-gpu-engine-prod-build test-gpu-engine-sim test-gpu-engine-backend-mutants test-gpu-engine-gb10-compile gpu-engine-freestanding test-gpu-engine-freestanding test-gpu-serving-alloc test-codegen-freestanding test-gpu-fs-allowlist-control test-sha256-freestanding-parity test-gpu-session-platform test-gpu-session-mutants
 
 test-gpu-engine-compile: $(OUT_DIR)/test_omega_gpu_engine_compile_om

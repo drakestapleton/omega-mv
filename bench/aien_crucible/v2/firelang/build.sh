@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build script for AIEN Crucible v2.0 - Firelang (--system AOT) competitor.
-# Pure POSIX shell + firec --system + cc -O3 (zero C shims, zero Python).
+# Pure POSIX shell + firec --system + cc -O3.
 # Usage:
 #   sh bench/aien_crucible/v2/firelang/build.sh [--out <bin>] [--mutant M01..M14]
 set -eu

@@ -92,7 +92,7 @@ The two natural-number identities cover additivity of the common power offset ov
 
 ## V2 Benchmark Suite (Multi-Arm Energy Savings)
 
-**What this unlocks for you:** One pure-Omega, zero-Python benchmark that replaces the disqualified M2 prose-briefing workload with unambiguous, natural-stop prompts (`short` decode and `~5k`-token `long` needle-in-a-haystack), compares `R >= 3` repeated trials per arm directly from `energy_reduce` outputs, and refuses to crown a fake winner whenever UPS `10 W` quantization bands or empirical trial ranges overlap.
+**What this unlocks for you:** One pure-Omega, pure-Omega benchmark that replaces the disqualified M2 prose-briefing workload with unambiguous, natural-stop prompts (`short` decode and `~5k`-token `long` needle-in-a-haystack), compares `R >= 3` repeated trials per arm directly from `energy_reduce` outputs, and refuses to crown a fake winner whenever UPS `10 W` quantization bands or empirical trial ranges overlap.
 
 Physical GPU serving verdict remains `NOT_RUN` (the box was running `aien-manager` during setup and M3 remains held on `L1340`).
 
@@ -121,7 +121,7 @@ sh bench/energy_h2h/run_arm.sh --arm vllm   --mode long --trials 3 --port 18950 
 sh bench/energy_h2h/run_arm.sh --arm omega  --mode long --trials 3 --port 18950 --out ~/yardsticks/energy-v2/omega-long --server-cmd "<q36-serve launch>"
 sh bench/energy_h2h/run_arm.sh --arm sglang --mode long --trials 3 --port 18950 --out ~/yardsticks/energy-v2/sglang-long --server-cmd "<sglang launch with --disable-radix-cache>"
 
-# 4. Compare arms (zero Python/jq glue)
+# 4. Compare arms (standalone Pure Omega/jq glue)
 /tmp/eh2h-dry/bin/energy_compare ~/yardsticks/energy-v2/vllm-long/vllm.man ~/yardsticks/energy-v2/omega-long/omega.man
 ```
 

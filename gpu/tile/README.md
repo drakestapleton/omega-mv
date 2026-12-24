@@ -4,7 +4,7 @@
 
 **What this unlocks:** Instead of artificial node/register caps or multi-second black-box GPU JITs, `gpu/tile/` synthesizes schedules against information-theoretic Shannon bit-entropy (`385,024 B` packed for `4,096` 2-expert `K=16` MXFP4 MoE tiles) and live-calibrated hardware Roofline cycle floors, proves zero spills statically in `O(nodes)` with tamper-evident 96-byte `OM3C01` certificates, emits 4,368-state `0-ULP` exhaustively proved kernels across five native backends (SPIR-V 1.2, Intel Xe2/Xe3/Xe3P 128-bit EU ISA, NVIDIA Blackwell SM121 SASS, NVIDIA Hopper SM90 SASS with an in-process H200 SXM measurement of `105.458 tok/s`, and 128-bit AArch64 NEON SIMD at `28.4x` speedup on DGX Spark Grace / `10.69x` on Apple Silicon), and fails closed (`exit 74`) on any speed, byte, or spill regression.
 
-Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, zero CUDA, zero Python scaffolding).
+Built in pure seeded OM-2 compiled by pinned `seed/out/omc`.
 
 ## Q36 on Blackwell
 
@@ -36,7 +36,7 @@ The [T3 device comparison](../../docs/evidence/q36-tile-t3-replay-20261217/READM
 | `gpu/tile/q36_manifest.om`, `gpu/tile/q36_router_ab.om` | Host-only `q36` registry manifest sink (`qdEmitAll` / `qdPreEmitKernels`) and standalone `kid 13` router wait-mask A/B check (`--gb10` required to open device). |
 | `gpu/tile/check_gb10.om`, `gpu/tile/check_hole_gb10.om`, `gpu/tile/check_refine.om` | GB10 kernel check, typed-hole GB10 check, and refinement check utilities. |
 | `gpu/tile/omc_unified_main.om`, `gpu/tile/build_omc_unified.sh` | Earlier Track 1A standalone unified `omc` + Tile wrapper; superseded for normal use by Rung-6 unified `seed/out/omc` (M5/M6). |
-| `gpu/tile/run_gb10.om` | Static Zero-CUDA AArch64 ELF executor for 48-SM GB10 dispatch (`--host-only` offline check + physical `run`). |
+| `gpu/tile/run_gb10.om` | Static Native AArch64 ELF executor for 48-SM GB10 dispatch (`--host-only` offline check + physical `run`). |
 | `gpu/tile/oracle.om` | Standalone `0-ULP` CPU reference oracle (`be721c85...`) + `1-ULP` negative control. |
 | `gpu/tile/tilec.om` | Unified CLI (`check`, `emit-spv`, `emit-xe`, `emit-sm121`, `emit-sm90`, `emit-a64`, `bake-chips`, `verify-cert`, `matrix`, `selftest`) supporting `--chips <.tsv|.omch>`, `--out <file|->`, and `--memo <dir>`. |
 | `gpu/tile/gate.om` | 3-lock verification gate including `256`-node no-caps DAG, `sm90=7/7` + `3/3` mutant kills, `EGP3` tamper kill, `4,368`-state proof, 8-attack OM-4 breaker, and strict Pareto `OMGN01 v2` speed+bytes+spill ratchet (`ratchet_fnv64=0xd5fec434e472e676`). |

@@ -4,7 +4,7 @@
 
 Pure Firelang (`--system`) ahead-of-time implementation of all 14 mandatory CPU modules (**M01..M14**) of AIEN Crucible v2.0 (`SPEC_V2.md` @ `1028bbfa7`).
 
-- **Zero C shims, zero external libraries, zero Python in build or runtime.**
+- **standalone Pure Omega in build or runtime.**
 - Built via `firec --system main < crucible_v2.fire > crucible_v2.o && cc -O3 crucible_v2.o -o crucible_v2`.
 - Links **only** `/usr/lib/libSystem.B.dylib` (`shared_lib_count=1`).
 - Source size: `245,662 B` (under `firec --system`'s 512 KiB source limit).

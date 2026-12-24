@@ -7,7 +7,7 @@
 #   - Strand A (The Monk):     seed/rung0/seed0.hex       (408 B) -> hex1 -> asm2 -> om4 -> omc
 #   - Strand B (The Predator): seed/helix/rung0/seedB0.b0 (396 B, W^X) -> hexB1 -> omB2 -> ng -> A_fast
 #
-# Zero C, zero GCC, zero Rust, zero LLVM, zero Python write a single byte of either seed chain.
+# Standalone Pure Omega write a single byte of either seed chain.
 # Verifies:
 #   1. Independent birth & self-rebuild fixpoint of Strand A (seed0) and Strand B (seedB0).
 #   2. Strict Wheeler Diverse Double Compilation (DDC):

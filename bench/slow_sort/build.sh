@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Compile Pure Seeded OM-2 omega_sort.om using the verified Rung-6 M6 compiler.
-# Zero C, zero gcc, zero Python.
+# Pure Seeded Omega.
 # Usage: sh build.sh [--out <bin>] [--target a64macos|a64linux|x86linux] [--src <path.om>] [--omc <path>]
 set -eu
 

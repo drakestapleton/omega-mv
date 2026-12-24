@@ -17,7 +17,7 @@
     - Blackwell Ultra B300 ABI: gpu/nvidia/blackwell/{context.om,qmd.om} + docs/evidence/do-m10-b300-spot-sm103/SUMMARY.md
     - Sparse-MoE 35B/122B: gpu/moe/emit_plan_moe.om, gpu/nvidia/hopper/moe/launch_nv_moe.om, docs/evidence/do-m11-moe-35b-122b/SUMMARY.md
 
-  Hygiene: 0 sorry, 0 native_decide, zero Mathlib, standard core axioms only.
+  Hygiene: 0 sorry, 0 native_decide, standard core axioms only.
 -/
 
 namespace DatacenterGpuM6M12

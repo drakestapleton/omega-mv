@@ -7,7 +7,7 @@
 # Realization 3: Open Verilog RTL + Yosys SAT Formal Equivalence (rtl/artisan_weave_ab*.v)
 # Realization 4: Live Apple Silicon ARM64 Mach-O Cross-Target (macbook SSH)
 # Realization 5: Native Zero-Lean OMEV01 Proof (seed/ng/om2/artisan_cast_proof.om + unforked Evidentia)
-# Pure POSIX sh (zero Python, zero C, zero Node, zero Lean). Fail-closed across all A7 invariants.
+# Pure POSIX sh (zero Lean). Fail-closed across all A7 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

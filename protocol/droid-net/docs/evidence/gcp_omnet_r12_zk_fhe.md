@@ -1,11 +1,11 @@
 # Rung 12 Pillars 2 & 3: Live 7-Region, 5-Continent Zero-Trust `OMZK-GENE` & Split-Continent Blind `OMFHE-GENE` Federation Receipt (`GCP_OMNET_R12_ZK_FHE`)
 
-- **Cryptographic Parameter Floors (2026-11-28 Audit Compliant, Zero Wolfram):**
+- **Cryptographic Parameter Floors (2026-11-28 Audit Compliant):**
   - **RLWE/BFV (`OMFHE-GENE`):** `scheme=RLWE_BFV`, `ring_degree=4096`, `ring_dimension=4096`, `log2_q=108` (`<= 109` HES v1.1 128-bit ceiling), `sigma=3.2`, `secret=ternary`, `plaintext_modulus=257`, `depth=2`, `claims_crypto_security=true`.
   - **ZK-STARK (`OMZK-GENE` / `OMZG01`, `279,360 B`):** `scheme=ZK_STARK_FRI`, Goldilocks `p=2^64-2^32+1`, `field_bits=64`, `extension_degree=2`, `challenge_bits=128`, `trace_n=256`, `lde_n=8192`, `blowup_factor=16`, `fri_rounds=9`, `fri_queries=44`, `pow_grinding_bits=16`, `conjectured_soundness_bits=128`, `proven_johnson_bits=104`, `claims_crypto_security=true`, bound to `exec_digest=0xdb8e60de94fbb2de` and `dag_exec_digest=0xe4036fac4f25eb7c`.
 - **Planetary Proof-Aggregation & Digest-Fold Verifier:**
   - Source: `/Users/drakestapleton/workspace/omega-million/om/wormhole_zk_mesh_r12.om` (`omega-inspector scan --strict --json` -> `rc=0 CLEAN`, `functions=16`, `max_regs=11`, `reg_warn=0`, `reg_over=0`, `eager_bounds=0`, `unbounded_while=0`)
-  - Core Engine Binary (`x86linux` static ELF): `wormhole_zk_fhe_r12_x86` (`882,879 B`, sha256 `3ef93b5e388470bd6767fa70576a89be532da500596f68e680b4c234368bb15d`, pure seeded `OM-2`, zero C, zero `libc`)
+  - Core Engine Binary (`x86linux` static ELF): `wormhole_zk_fhe_r12_x86` (`882,879 B`, sha256 `3ef93b5e388470bd6767fa70576a89be532da500596f68e680b4c234368bb15d`, pure seeded `OM-2`)
 - **Orchestrator:** `/Users/drakestapleton/workspace/omega-million/scripts/run_gcp_wormhole_r12.sh`
 - **Existing `omega-droid-net/bin/SHA256SUMS.txt`:** `8/8` binaries 100% untouched & verified `OK`.
 

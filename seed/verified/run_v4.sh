@@ -14,7 +14,7 @@
 #   Stage E: test_v4.om parity (seed/out/omc == omc_v4_s2), traps 1..7, front-end refusals,
 #            W^X check, and 5/5 deliberate mutation controls.
 #
-# Pure POSIX sh (zero C/Python/Rust/Lean). Fails closed (set -eu).
+# Pure POSIX sh (standalone Pure Omega/Lean). Fails closed (set -eu).
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -47,7 +47,7 @@ bytes_of() { wc -c < "$1" | tr -d ' \n'; }
 
 printf '=== seed/verified/run_v4.sh (native Linux/aarch64) ===\n'
 
-# 0. Policy check: zero C/Python/Rust/Lean/.omev2 under seed/verified/
+# 0. Policy check: standalone Pure Omega/Lean/.omev2 under seed/verified/
 BAD_LANG=$(find "$ROOT/seed/verified" -type f \( -name '*.c' -o -name '*.h' -o -name '*.py' -o -name '*.rs' -o -name '*.lean' -o -name '*.omev2' \) 2>/dev/null || true)
 [ -z "$BAD_LANG" ] || { printf 'FAIL: forbidden files under seed/verified/:\n%s\n' "$BAD_LANG" >&2; exit 1; }
 printf '[PASS] policy check: 0 C/Python/Rust/Lean/.omev2 files under seed/verified/\n'

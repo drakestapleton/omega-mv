@@ -1,7 +1,7 @@
 # Rung 2 Planetary Verification Receipt — Zero-Trust `OMBN01` v2 Sandboxed Collider + `OMZG01` FRI STARK Fold
 
 - **Date (UTC):** `2026-12-10`
-- **Repository:** `omega-droid-net` (`100%` Pure Seeded `OM-2`, zero C/gcc, zero libc, zero Python in core engines)
+- **Repository:** `omega-droid-net` (`100%` Pure Seeded `OM-2`, standalone Pure Omega in core engines)
 - **Zero-Trust `OMBN01` v2 Engine:** `src/bounty_market_ombn01.om` (`omega-inspector scan --strict`: `rc=0 CLEAN`, `reg_over=0`, `unbounded_while=0`)
   - Removes caller-supplied integer `score_q32` trust completely (`settle` accepts 9 domain args, zero caller score arg).
   - Enforces pinned `verifier_binary_sha256` (`rc=62`) and pinned `input_shard_sha256` (`rc=62`), runs the pinned pure-OM-2 verifier inside an OS zero-write sandbox (`pipefds`, `fork`, `umask 0777`, kernel `prlimit64` `RLIMIT_FSIZE=0` & `RLIMIT_CORE=0`, `/dev/null` stdin/stderr, bounded timeout), rejects non-zero verifier exits or missing `SCORE_Q32=` stdout (`rc=63`, `forged_credit=0`), and mints RFC 8032 Ed25519 `OMDN01` credit receipts.

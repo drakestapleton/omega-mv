@@ -30,7 +30,7 @@ The output and mutant counts in `gpu/spirv/intel-llm.tsv` refer to the Omega sof
 
 `--preflight` consumes a complete, successful `clinfo --raw` inventory. Supply a profile (`intel-gpu`, `intel-cpu`, `intel-xmx` or `pocl`) and a quoted selector exactly as shown in that inventory, for example `./run-intel-uxl-kit.sh --preflight intel-xmx '[INTEL/1]' devices.raw`. Keep the original inventory and selector with the result. The preflight prints the selected device, driver and OpenCL version on a match. Vendor fields recognize the exact tokens `Intel` and `Intel(R)`. Exit 0 means a capability match only. Exit 1 means an error and exit 2 indicates absent or unsupported hardware. Failed enumeration invalidates a capture. Never reuse an old inventory to infer current availability.
 
-The old release-only Python adapter is excluded and replaced by a pure seeded OM-2 OpenCL 2.2 ICD binding (`gpu/spirv/icd_slot.om`, `gpu/spirv/icd_link.om`, `gpu/spirv/opencl.om`, `gpu/spirv/opencl_main.om`) that links the 21 fixed `libOpenCL.so.1` symbols directly on Linux AArch64 and x86-64 with zero Python or C wrappers:
+The old release-only Python adapter is excluded and replaced by a pure seeded OM-2 OpenCL 2.2 ICD binding (`gpu/spirv/icd_slot.om`, `gpu/spirv/icd_link.om`, `gpu/spirv/opencl.om`, `gpu/spirv/opencl_main.om`) that links the 21 fixed `libOpenCL.so.1` symbols directly on Linux AArch64 and x86-64 in standalone Pure Omega or C wrappers:
 
 ```sh
 ./run-intel-uxl-kit.sh --opencl intel-xmx 0 0 [--sweep]

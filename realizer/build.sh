@@ -9,7 +9,7 @@
 #   5. omega-evidentia/src/evidentia_kernel_v2.om (in-process verify_gRaw_full)
 #   + Unified dynamic-pool Cortex (Spark CXLOG001 ops 1..7 + Realizer/Astra ops 8..14)
 #   + rz_blobs, rz_boards (op 13 GPU_LEASE), rz_rollback, rz_embed (Tier 1 lexical_fuzzy)
-# Zero Python, zero C, zero gcc, zero JSON-RPC between internal organs.
+# Standalone Pure Omega, zero JSON-RPC between internal organs.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

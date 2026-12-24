@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pure POSIX sh test gate for om/live_pulse.om (zero Python, zero Node).
+# Pure POSIX sh test gate for om/live_pulse.om.
 set -eu
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"

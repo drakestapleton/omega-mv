@@ -12,7 +12,7 @@
 
 ### Client (Raspberry Pi 5 `hub`, `aarch64 GNU/Linux`)
 - **Source:** `seed/net/http.om` + `seed/net/notls.om` + `tools/pi-drive-27b/pi_drive.om`
-- **Build command (native on Pi AArch64, zero C / Python / curl / libc):**
+- **Build command (native on Pi AArch64, standalone Pure Omega / curl / libc):**
   ```bash
   { printf 'om2\n'; cat seed/net/http.om seed/net/notls.om tools/pi-drive-27b/pi_drive.om; } | ./seed/out/omc > pi_drive
   chmod +x pi_drive

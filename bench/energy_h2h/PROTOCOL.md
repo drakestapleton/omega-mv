@@ -58,8 +58,8 @@ Model checkpoint (identical across all 4 arms):
 
 | Arm | Engine / Stack | Driver / Runtime | Pinned Artifact / Digest | Milestone & Status |
 | --- | --- | --- | --- | --- |
-| **Arm 1** | Pure Seeded Omega FP8 VFIO (`q36-serve-fp8-vfio`) | Userspace `vfio-pci` + ARM SMMUv3 (zero `nvidia.ko`, zero CUDA) | `omega-mv` `main` (`9883af43a`) | **M3: HELD on L1340** |
-| **Arm 2** | Pure Seeded Omega FP8 (`q36-serve`) | `nvidia.ko` (`/dev/nvidiactl`, `nvidia-uvm`), zero CUDA | `omega-mv` `main` (`efc56079b`), built via `om/gpu/q36/build.sh` | **M2: Conditional** |
+| **Arm 1** | Pure Seeded Omega FP8 VFIO (`q36-serve-fp8-vfio`) | Userspace `vfio-pci` + ARM SMMUv3 (zero `nvidia.ko`) | `omega-mv` `main` (`9883af43a`) | **M3: HELD on L1340** |
+| **Arm 2** | Pure Seeded Omega FP8 (`q36-serve`) | `nvidia.ko` (`/dev/nvidiactl`, `nvidia-uvm`) | `omega-mv` `main` (`efc56079b`), built via `om/gpu/q36/build.sh` | **M2: Conditional** |
 | **Arm 3** | vLLM FP8 (`vllm serve`) | `nvidia.ko` + CUDA 13 (`VLLM_USE_DEEP_GEMM=0`, `--no-enable-prefix-caching`) | `vllm/vllm-openai@sha256:4a2f33a884222f7049b983263ad9976f89452bb81affecf5b67d89ad35c1bc31` | **M2: Conditional** |
 | **Arm 4** | SGLang FP8 (`sglang.launch_server`) | `nvidia.ko` + CUDA (`--disable-radix-cache`, `--disable-prefill-cuda-graph`) | `lmsysorg/sglang@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f` | **M2: Conditional** |
 

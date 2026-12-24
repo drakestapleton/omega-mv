@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/build-synth-gb10.sh
-# Build zero-CUDA pure seeded OM-2 SM121 Observational-Equivalence Synthesizer (`om_synth_gb10`)
+# Build native pure seeded OM-2 SM121 Observational-Equivalence Synthesizer (`om_synth_gb10`)
 # by composing train/omega-llm/native/gpu/{context,vector,launch}.om + om_synth_gb10.om.
 # Usage:
 #   sh seed/helix/ollm_factory/build-synth-gb10.sh OMC_A [OMC_B] OUT_BIN
@@ -40,7 +40,7 @@ if command -v ldd >/dev/null 2>&1; then
   out=$(ldd "$OUT_BIN" 2>&1 || true)
   case "$out" in
     *"not a dynamic executable"*|*"statically linked"*) ;;
-    *) echo "FAIL: $OUT_BIN is not a static zero-CUDA ELF: $out" >&2; exit 1 ;;
+    *) echo "FAIL: $OUT_BIN is not a static native ELF: $out" >&2; exit 1 ;;
   esac
 fi
 

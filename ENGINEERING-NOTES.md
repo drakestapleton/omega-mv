@@ -7,11 +7,11 @@ short. They are detailed notes for people working on the code. Some of them desc
 project: links to GitHub and to pull requests are history (the project now lives on
 [Interplane](https://interplane.io/drakestapleton/omega-mv)), and the historical GPU ownership note below is superseded by the retirement of `CUDApp` and consolidation into pure seeded Omega under `gpu/` and `om/gpu/` (see [gpu/README.md](gpu/README.md)).
 
-> **Historical note (superseded 2026-12):** CUDA++ (`CUDApp`) is retired as a historical archive. All active GPU execution, Tile IR compilation, and zero-CUDA drivers live directly in pure seeded Omega under `gpu/` and `om/gpu/` in this repository.
+> **Historical note (superseded 2026-12):** CUDA++ (`CUDApp`) is retired as a historical archive. All active GPU execution, Tile IR compilation, and direct GPU drivers live in pure seeded Omega under `gpu/` and `om/gpu/` in this repository.
 
 **Omega is a production pure seeded `.om` systems language and compute platform.** Its path from the 408-byte seed through compiler, runtime, GPU kernels, and applications to machine execution is inspectable end to end. Pure computation and authorized effects have distinct contracts; semantic identities identify declared computations, while validation and receipts record what was actually checked.
 
-**Zero-C / zero-legacy-Rust migration is complete in `omega-mv` (2026-12-17).** All superseded first-party C modules (`src/`, `tests/`, `tools/`), legacy GPU C tests (`55/55` in `tests/gpu_om/STAGE2-GPU-AUDIT.tsv`), and archived Rust prototypes (`research/atemporal/`, removed from tree) have been retired to pure seeded `.om` with `docs/migration/PARITY.tsv` verified. The only remaining `.c`/`.h`/`.rs` files outside immutable `evidence/` are explicitly scoped external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), `omega-bridge`-generated `om-units` C-caller shims and `omega_blake3`/header shims (`src/`), pinned external qualification oracles (`research/om-bench/controls/`), and fixtures (`tests/one_layer/generalization/`, `tests/r16_inventory/fixture/`, `tests/universal/arithmetic.rs`, `tools/gen/abstract/recheck.c`). New machine-checked proofs use Evidentia `OMEV02` (`.evp` replayed as `.omev2` with `evidentia_kernel_v2`); existing Lean 4 proofs are preserved strictly for mandatory historical replay.
+**Pure-Omega / zero-legacy-Rust migration is complete in `omega-mv` (2026-12-17).** All superseded first-party C modules (`src/`, `tests/`, `tools/`), legacy GPU C tests (`55/55` in `tests/gpu_om/STAGE2-GPU-AUDIT.tsv`), and archived Rust prototypes (`research/atemporal/`, removed from tree) have been retired to pure seeded `.om` with `docs/migration/PARITY.tsv` verified. The only remaining `.c`/`.h`/`.rs` files outside immutable `evidence/` are explicitly scoped external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), `omega-bridge`-generated `om-units` C-caller shims and `omega_blake3`/header shims (`src/`), pinned external qualification oracles (`research/om-bench/controls/`), and fixtures (`tests/one_layer/generalization/`, `tests/r16_inventory/fixture/`, `tests/universal/arithmetic.rs`, `tools/gen/abstract/recheck.c`). New machine-checked proofs use Evidentia `OMEV02` (`.evp` replayed as `.omev2` with `evidentia_kernel_v2`); existing Lean 4 proofs are preserved strictly for mandatory historical replay.
 
 - [The Omega programme: seed to model](https://interplane.io/drakestapleton/omega-mv) (historical issue #599)
 - [Omega 1.0 roadmap: readiness audit, milestones and acceptance gates](docs/ROADMAP-1.0.md)
@@ -62,7 +62,7 @@ The live status is owned by [aien-architecture-mv](https://interplane.io/drakest
 
 ## How this fits with the other repositories (historical 2026-10-30 note; superseded 2026-12)
 
-> **Superseded 2026-12:** `CUDApp` (CUDA++) is now retired as a historical archive. All active GPU execution, Tile IR compilation, and zero-CUDA drivers live directly in pure seeded Omega under `gpu/` and `om/gpu/` in this repository. The paragraph below records the earlier 2026-10-30 ownership rule (`ARCH-0042`) for historical provenance.
+> **Superseded 2026-12:** `CUDApp` (CUDA++) is now retired as a historical archive. All active GPU execution, Tile IR compilation, and direct GPU drivers live in pure seeded Omega under `gpu/` and `om/gpu/` in this repository. The paragraph below records the earlier 2026-10-30 ownership rule (`ARCH-0042`) for historical provenance.
 
 - **This repository** owns the language, its semantics and IR, the seeded compiler (`seed/out/omc`, `seed/out/omc-macos`, `seed/out/omc-x86_64`), the compiler pin other repositories consume, and all active Omega GPU execution (`gpu/`, `om/gpu/`).
 - **[CUDApp (archived)](https://interplane.io/drakestapleton/CUDApp)** is the retired historical GPU archive.
@@ -82,7 +82,7 @@ Preserve the native GPU work and its explicitly recorded OS/driver dependencies;
 
 ## Build and verify the current implementation
 
-The seeded compiler is rebuilt and qualified with `sh seed/omega-from-seed.sh`, `sh seed/omc/verify-compiler.sh` (11 stages), and `tests/gates/run.sh seed` (see `seed/README.md`). Host suites need no GPU and no physics checkout, and run pure seeded `.om` via `seed/out/omc` (zero gcc):
+The seeded compiler is rebuilt and qualified with `sh seed/omega-from-seed.sh`, `sh seed/omc/verify-compiler.sh` (11 stages), and `tests/gates/run.sh seed` (see `seed/README.md`). Host suites need no GPU and no physics checkout, and run pure seeded `.om` via `seed/out/omc`:
 
 ```bash
 make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-compiler-quick   # compiler, quick suite (mk/compiler.mk)

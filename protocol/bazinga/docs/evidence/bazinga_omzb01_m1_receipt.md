@@ -2,7 +2,7 @@
 
 ## Summary
 
-This milestone adds a pure seeded OM-2 signed breadcrumb capsule (`OMZB01`, 144-byte Ed25519-signed header plus up to 944 bytes of compact UTF-8 payload, fitting in one UDP datagram up to 1,088 bytes) into `bazinga` (`zinga`). It unlocks cryptographically authenticated, single-packet breadcrumb sync and offline hook resilience across Linux AArch64, Linux x86_64, and Apple Silicon arm64 Mach-O with zero C, zero Python, and zero formal proofs in the breadcrumb lane.
+This milestone adds a pure seeded OM-2 signed breadcrumb capsule (`OMZB01`, 144-byte Ed25519-signed header plus up to 944 bytes of compact UTF-8 payload, fitting in one UDP datagram up to 1,088 bytes) into `bazinga` (`zinga`). It unlocks cryptographically authenticated, single-packet breadcrumb sync and offline hook resilience across Linux AArch64, Linux x86_64, and Apple Silicon arm64 Mach-O in standalone Pure Omega, and zero formal proofs in the breadcrumb lane.
 
 - Date: 2026-12-13
 - Repository: `bazinga` (base HEAD `495a3e5`)

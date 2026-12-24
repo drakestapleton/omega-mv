@@ -6,7 +6,7 @@
 Document:   docs/VERIFIED-COMPILER-SPEC.md
 Status:     Phase 0 + Phase 1 Seam Closure + Phase 2 Premise Elimination + Phase 3 Full Pipeline (v1..v4, Slabs 01..18)
             (Raw ASCII .core Bytes -> CoreOM-0 -> omc_v1..omc_v4 -> 18 Zero-Axiom OMEV02 Slabs -> 4-Strand DDC Closure)
-Language:   Pure Seeded OM-2 (zero C, zero Python, zero Rust, zero Lean under seed/verified/)
+Language: Pure Seeded OM-2 (zero Lean under seed/verified/)
 Prover:     Dual-ISA Evidentia OMEV02 (evidentia_kernel_v2_dual: unmodified a64linux + x86linux in lockstep; --no-axioms, zero axioms)
 Sealer:     Independent pure seeded OM-2 om_seal.om (ZERO shared code with omc_v0..v4.om) + seal_v0.sh
 Targets:    RV64IM (W^X ELF64 EM_RISCV=243, p_flags=5, 120 B), a64linux (EM_AARCH64=183, 176 B),
@@ -21,7 +21,7 @@ MasterGate: sh seed/verified/verify_all.sh (cold seed0 -> omc_uni -> dual-ISA pr
 You can compile real programs (not just toy calculators) from plain source bytes to native machine code without trusting the compiler that built them, and without trusting a single CPU or emulator to check the math. Think of it like a shipping dock where every crate carries its own sealed manifest, two independent inspectors on different hardware designs verify the seal with zero shortcuts, and even the compiler itself is cross-built from four independent minimal starter seeds so a single hidden backdoor cannot survive unnoticed.
 
 Concrete outcomes on this branch:
-- **Five pure-Omega compilers (`omc_v0` .. `omc_v4`) plus one completely independent sealer (`om_seal.om`)**: `36,184` total lines under `seed/verified/` (zero C, Python, Rust, or Lean), covering full scalar arithmetic and calls (`omc_v1`), memory safety and SSA `ΩIR` (`omc_v2`), 5 optimizer passes and 4-target code emission (`omc_v3`), and self-hosting 4-strand compilation of the real 12,475-line `evidentia_kernel_v2.om` proof checker (`omc_v4`).
+- **Five pure-Omega compilers (`omc_v0` .. `omc_v4`) plus one completely independent sealer (`om_seal.om`)**: `36,184` total lines under `seed/verified/` (Python, Rust, or Lean), covering full scalar arithmetic and calls (`omc_v1`), memory safety and SSA `ΩIR` (`omc_v2`), 5 optimizer passes and 4-target code emission (`omc_v3`), and self-hosting 4-strand compilation of the real 12,475-line `evidentia_kernel_v2.om` proof checker (`omc_v4`).
 - **18 chained zero-axiom Evidentia `OMEV02` slabs (`01..18`)**: `3,008` kernel declarations, `227/227` required headline theorems (`1,213` total proved theorems in the `verify_proofs.sh` goals catalog; `1,247` `.evp` `theorem` lines), `axiom_mask=0` (`declared_axioms=NONE`), `18/18` broken-proof controls rejected with `rc=76`, and 1-byte certificate tamper rejected with `rc=74` (`final_root=3e63d3b3cd7d100f694f1962694e20ba92ffda7430080b495034d361f18f1c77`).
 - **Repository-wide zero-axiom proof audit (`audit_repo_proofs.sh`)**: `54/54` tracked repo `.evp` files outside `evidence/` and `seed/verified/` verified live (`35/35` positive `axiom_mask=0`, `19/19` negative `rc=76`, `27/27` committed `.omev2` byte-exact, `1/1` tamper `rc=74`), plus `0` forbidden keywords across `90` `.evp` files (`54` repo + `36` `seed/verified/proofs/` + `2` upstream native bases) and `49` historical `.lean` files (Lean 4 replay is `NOT_RUN`).
 - **Honest limits up front**: `Strand 3` and Spark `x86` checks run under `QEMU_USER_EMULATION`; macOS binary execution, physical RISC-V, physical GB10 GPU, and Lean 4 replay are `NOT_RUN`; `Strand 4 (ng)` compiles `omc_v4.om` directly but cannot yet compile `evidentia_kernel_v2.om` directly due to unsupported IR opcode `110` (`host` words); `Strand 2 (omB2)` cannot parse current `ng.src` directly; `evidentia_store.om` is beyond `omc_v4`'s minimal subset; and Gödel's Second Incompleteness Theorem plus SHA-256 `CollisionResistant` (kept as an explicit `forall` hypothesis, never an `axiom`) remain the irreducible floor.
@@ -633,7 +633,7 @@ Beyond the 18-module compiler proof chain, `seed/verified/audit_repo_proofs.sh` 
 
 ## 6. Executable Prototype & Master Verification Gate (`seed/verified/`)
 
-Implemented in **100% pure seeded OM-2** (zero C, zero Python, zero Rust, zero Lean) compiled via the freshly cold-bootstrapped `omc_uni` (`seed/out/omc-x86_64` on `x86_64`, `seed/out/omc` on `aarch64`):
+Implemented in **100% pure seeded OM-2** (zero Lean) compiled via the freshly cold-bootstrapped `omc_uni` (`seed/out/omc-x86_64` on `x86_64`, `seed/out/omc` on `aarch64`):
 
 1. **`seed/verified/om_seal.om`** (`1,822` lines):
    - Completely independent pure seeded OM-2 admission binary sharing **zero source code** with `omc_v0.om`: streaming FIPS 180-4 SHA-256 (`sha256`, `check-base` `rc=20`), define-before-use FNV-1a `.evp` byte-list parser rejecting duplicates/cycles/NULs (`verify-src` `rc=15`, `verify-elf` `rc=16`), zero-axiom policy guard (`check-policy` `rc=73`), canonical 7-goal digest verifier (`check-goals` `rc=18`), and built-in `19/19` `selftest`.

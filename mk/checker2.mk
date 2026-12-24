@@ -4,7 +4,7 @@
 # Files: src/checker2/*.om, tests/checker2/*, spec/one-layer-receipts.md. Picked up by
 # `-include mk/*.mk`; not part of `all` or `test`. checker2 is pure seeded OM-2 compiled by
 # $(C2_OMC) (seed/out/omc), reusing seed/ng/sha256.om and protocol/omnet/om/{sha512,ed25519}/ +
-# protocol/uor-gpu/ed_sign.om with zero C code.
+# protocol/uor-gpu/ed_sign.om in standalone Pure Omega.
 # The untrusted solver c2sat is pure seeded OM-2 (src/checker2/untrusted/c2sat.om, built with C2_OMC).
 # Legacy OSC-1 producer harnesses (osc_emit_ir.c, test_c2_blast_native.c) that required the removed
 # src/compiler/ (oscc, removed in bb7f2dd68) are retired; those targets fail closed MISSING_IMPLEMENTATION.

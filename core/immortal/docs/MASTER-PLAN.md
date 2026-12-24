@@ -6,7 +6,7 @@ Most modern AI models are fragile binary blobs: if you lose the checkpoint weigh
 
 Think of it like the difference between a handwritten recipe scribbled on one fragile piece of paper versus an audited engineering blueprint, a parts library, a failure log, and a tiny pocket-sized verifier that can check every calculation from first principles. Even if the original factory is locked away in a vault and never touched again, the system can reconstruct every verified capability from its compact formal contracts, prove it lost zero prior skills, build a stronger successor, and replay its own mathematical trust base bit-for-bit on open-source RISC-V hardware.
 
-Everything in this repository is built in **Pure Seeded Omega (`OM-2`)** compiled by the pinned `omc` binary (`6ac2b1e7...`) with zero C, zero `gcc`, and zero Python or shell hot-path logic.
+Everything in this repository is built in **Pure Seeded Omega (`OM-2`)** compiled by the pinned `omc` binary (`6ac2b1e7...`) in standalone Pure Omega or shell hot-path logic.
 
 ---
 

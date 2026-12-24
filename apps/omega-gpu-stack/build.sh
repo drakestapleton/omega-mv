@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Deterministic 2x Pure Seeded OM-2 build for apps/omega-gpu-stack.
-# Zero C, zero gcc, zero Python, zero CUDA toolkit, zero JVM.
+# Pure Seeded Omega.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -17,7 +17,7 @@ if [ ! -x "$OMC" ]; then
   exit 1
 fi
 
-# Verify zero C/Python/Java/CUDA source files live inside apps/omega-gpu-stack
+# Verify standalone Pure Omega source files live inside apps/omega-gpu-stack
 BAD=$(find "$APP" -maxdepth 3 \( -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cu' -o -name '*.py' -o -name '*.java' -o -name '*.class' -o -name '*.jar' \) 2>/dev/null || true)
 if [ -n "$BAD" ]; then
   echo "ERROR: forbidden non-Omega source/runtime files found:" >&2
@@ -182,4 +182,4 @@ echo "OK   omega-gpu-stack-web-macos  bytes=$mbytes  sha256=$mh1  format=Mach-O-
 
 rm -rf "$B1" "$B2"
 
-echo "DONE: zero C/Python/CUDA/JVM dependencies verified."
+echo "DONE: standalone Pure Omega verified."

@@ -434,7 +434,7 @@
       .catch(function () {});
   });
   el("btnInkOmega").addEventListener("click", function () { sendInkText("OMEGA", true); });
-  el("btnInkZero").addEventListener("click", function () { sendInkText("ZERO CUDA", true); });
+  el("btnInkZero").addEventListener("click", function () { sendInkText("NATIVE", true); });
   el("btnInkStep").addEventListener("click", function () { fetchInkFrame(true); });
   el("btnInkMutant").addEventListener("click", function () {
     state.inkMutant = !state.inkMutant;

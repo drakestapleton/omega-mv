@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Build all pure seeded-Omega Zero-CUDA GB10 binaries (q38-decode, q38-serve, apu-fullchip)
+# Build all pure seeded-Omega native GB10 binaries (q38-decode, q38-serve, apu-fullchip)
 # from the omega-mv commit pinned in omega-mv.lock.
 set -eu
 
@@ -53,7 +53,7 @@ echo "==> Building Full-Chip GB10 APU binary (apu-fullchip)"
 )
 chmod 755 "$OUT_DIR/apu-fullchip"
 
-echo "==> Verifying zero-CUDA static AArch64 ELFs"
+echo "==> Verifying native static AArch64 ELFs"
 for bin in q38-serve q38-decode apu-fullchip; do
   path="$OUT_DIR/$bin"
   if [ ! -x "$path" ]; then
@@ -72,7 +72,7 @@ for bin in q38-serve q38-decode apu-fullchip; do
   fi
 done
 
-echo "==> Built static zero-CUDA binaries in $OUT_DIR (omega-mv @ $ACTUAL_COMMIT):"
+echo "==> Built static native binaries in $OUT_DIR (omega-mv @ $ACTUAL_COMMIT):"
 ls -lh "$OUT_DIR"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum "$OUT_DIR"/*

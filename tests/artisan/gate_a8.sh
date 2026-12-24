@@ -15,7 +15,7 @@
 #   8. Native OMEV01 broken-model negative control (neg_agg_admit.espec -> rc=76) + 1-bit tamper (rc=74)
 #   9. Zero em/en dashes & SHA256SUMS.txt 100% verified from repo root
 #  10. Zero-regression re-run of gate_a0.sh, gate_a1.sh, gate_a2.sh, gate_a6.sh, and gate_a7.sh
-# Pure POSIX sh (zero Python, zero C, zero Node, zero Lean). Fail-closed across all A8 invariants.
+# Pure POSIX sh (zero Lean). Fail-closed across all A8 invariants.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

@@ -1,6 +1,6 @@
 # `gpu/driver/aien-gpu/`: Pure-Omega GB20B GPU Driver Decision Units
 
-This directory gives `omega-mv` one self-contained home for the Blackwell GB20B driver decision logic imported from `https://github.com/drakestapleton/aien-gpu` (`e2dce03ad44c9`), with zero C, zero Python, and zero kernel-module glue inside `omega-mv`.
+This directory gives `omega-mv` one self-contained home for the Blackwell GB20B driver decision logic imported from `https://github.com/drakestapleton/aien-gpu` (`e2dce03ad44c9`) in standalone Pure Omega, and zero kernel-module glue inside `omega-mv`.
 
 Every check that decides chip identity, ioctl ABI bounds, GSP boot sequencing, GPU page tables, RPC framing, and kernel-safety instruction allowlisting runs as pure seeded OM-2 compiled with `seed/out/omc` and verified by seven standalone `@run` host suites.
 

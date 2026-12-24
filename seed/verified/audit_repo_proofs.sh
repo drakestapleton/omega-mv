@@ -14,7 +14,7 @@
 # zero-axiom / zero-sorry / zero-admit / zero-opaque / zero-quot static scan
 # across ALL tracked .evp and .lean files in the entire repository.
 #
-# Pure POSIX sh (zero Python/C/Rust/Lean). Fails closed (set -eu) on any
+# Pure POSIX sh (standalone Pure Omega/Lean). Fails closed (set -eu) on any
 # missing/unclassified file, unexpected verdict, digest mismatch, or violation.
 #
 # Environment overrides (supported by seed/verified/verify_all.sh):

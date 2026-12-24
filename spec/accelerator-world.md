@@ -9,7 +9,7 @@ Milestone 19 transitions OMEGA from per-operation channel initialization to a pe
 - Substrate: M16 native libcuda-free channel via direct NVRM and UVM kernel ioctls.
 - Primary Runtime Abstraction: OmegaAcceleratorWorld.
 - Runtime Invariant: Resident != Immortal. The RM client, device context, VAS, and GPU channel persist across sustained heterogeneous workloads, while individual allocations, code objects, and channel generations remain bounded, explicit, mutable, and revokable.
-- Foreign Dependency Invariant: Zero libcuda.so, zero libcudart.so, zero CUDA symbols, zero foreign userspace runtime mappings.
+- Foreign Dependency Invariant: standalone Pure Omega.so symbols, zero foreign userspace runtime mappings.
 
 ## 2. World Epoch and Two-Level Generation Model
 To prevent ABA hazards without globally invalidating unrelated resident objects, the architecture enforces a two-level epoch and generation model.

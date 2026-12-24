@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v2.0 - Metal-lang Competitor
 
-Pure Metal-lang (`ParkerrDev/metal-lang`) implementation of AIEN Crucible v2.0 (`bench/aien_crucible/SPEC_V2.md` @ `1028bbfa7`), targeting native **AArch64 Linux** (`aarch64`) with zero C shims and zero external libraries.
+Pure Metal-lang (`ParkerrDev/metal-lang`) implementation of AIEN Crucible v2.0 (`bench/aien_crucible/SPEC_V2.md` @ `1028bbfa7`), targeting native **AArch64 Linux** (`aarch64`) in standalone Pure Omega.
 
 ## Summary
 

@@ -134,7 +134,7 @@ check-physics-lock:
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
-# Legacy C pattern rule retired (zero-C closure): $(OUT_DIR)/%.o
+# Legacy C pattern rule retired (pure-Omega closure): $(OUT_DIR)/%.o
 
 # Objects that read the physics tree: the two compiled from it, and the sources that include
 # m16_native.h or nvrm.h from it (directly or through src/*.h; `gcc -MM` lists a $(PHYSICS_DIR)
@@ -1563,7 +1563,7 @@ test-ldst-nvdisasm:
 	tools/ldst_nvdisasm_check.sh
 
 # VC1 / Library / Exec-Cache / VCStore / Resolve / Genesis / Program-IR / VC-Bridge:
-# All cut over to pure seeded OM-2 (physics-free, CPU-only, zero C).
+# All cut over to pure seeded OM-2 (physics-free, CPU-only).
 .PHONY: test-library test-exec-native-cache test-vcstore test-resolve oscv \
 	test-genesis test-program-ir test-resolve-genesis test-vcstore-genesis \
 	test-genesis-real test-vc-bridge
@@ -1626,7 +1626,7 @@ test-gpu-matmul-api: $(GPU_API_TEST) $(GPU_R4_RECEIPT)
 	./$(GPU_R4_RECEIPT) --host-only
 
 # omega #473 R4: the sealed CTA-budget receipt host-only checks (reference + comparator negative controls),
-# cut over to pure seeded OM-2 (tests/gpu_om/gate_gpu_stage2_host.om --host-only). Zero gcc.
+# cut over to pure seeded OM-2 (tests/gpu_om/gate_gpu_stage2_host.om --host-only).
 .PHONY: test-gpu-r4-host
 $(GPU_R4_RECEIPT): tests/gpu_om/gate_gpu_stage2_host.om seed/out/omc | $(OUT_DIR)
 	seed/out/omc < tests/gpu_om/gate_gpu_stage2_host.om > $@.tmp.$$$$ && chmod +x $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
@@ -2114,7 +2114,7 @@ test-gpu-gemm: $(GPU_GEMM_TEST)
 	./$(GPU_GEMM_TEST) --sim
 
 # Expert Ribbon P1 (aienix#4 / omega#533, 2026-10-18): versioned replaceable FP8 expert slots (omega_gpu_fp8_slots.om).
-# test-gpu-fp8-slots is cut over to pure seeded OM-2 (test-gb10-gpu-2-host + gate_gpu_stage2_host.om --fp8-slots + --fp8-slots-mutant). Zero gcc.
+# test-gpu-fp8-slots is cut over to pure seeded OM-2 (test-gb10-gpu-2-host + gate_gpu_stage2_host.om --fp8-slots + --fp8-slots-mutant).
 # $(GPU_FP8_SLOTS_TEST) stays ONLY for the NVRM chip gate tools/run_gpu_fp8_slots_chip.sh under the GB10 lock.
 .PHONY: test-gpu-fp8-slots
 GPU_FP8_SLOTS_TEST = $(OUT_DIR)/gpu_fp8_slots_test

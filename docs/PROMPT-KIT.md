@@ -150,14 +150,14 @@ Before writing any code, read `docs/one_layer/OM2-TUTORIAL.md`, `si/harness/exam
 Build a Pure Seeded Omega (`.om`) program at /tmp/task.om that solves: <DESCRIBE YOUR TASK HERE>.
 
 Requirements:
-- Use zero Python, C, or shell helpers for the logic itself.
+- Write the complete implementation directly in Pure Seeded Omega (`.om`).
 - Add executable contract checks (`requires`, `ensures`, or explicit range checks) for invalid inputs.
 - Compile with the matching `seed/out/omc*` binary (prepend `target a64macos` on macOS and `codesign -s - -f`, or `target x86linux` on x86-64 Linux).
 - Run one valid test case (must succeed with expected output) and at least one deliberate invalid input or mutant that proves your contract catches bugs with a nonzero exit code.
 - Report the exact source, commands, outputs, exit codes, and any limitation.
 ```
 
-**What your agent should show back:** Working `.om` code, clean compilation, passing valid run, failing negative-control run proving the contract fires, and zero C/Python wrappers.
+**What your agent should show back:** Working `.om` code, clean compilation, passing valid run, and a failing negative-control run proving the contract fires in standalone Pure Omega.
 
 ---
 
@@ -223,7 +223,7 @@ Pick the benchmark I want to run (default: `bench/maze_race/README.md`; alternat
 
 ## 9. Check multi-chip model serving
 
-**What this unlocks:** See exactly how Omega targets all 7 Tile backends and serves models across NVIDIA, AMD, Apple Silicon, and Linux CPUs with zero CUDA and zero ROCm, and verify what this machine supports.
+**What this unlocks:** See exactly how Omega targets all 7 Tile backends and serves models natively across NVIDIA, AMD, Apple Silicon, and Linux CPUs, and verify what this machine supports.
 
 **Platforms:** All hosts (inspection), matching GPU/CPU hosts (execution).
 

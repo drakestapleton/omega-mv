@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One command for the UXL checks across AArch64 Linux, x86-64 Linux, and Apple Silicon macOS.
 # On AArch64 Linux with runnable seed/out/omc and default (zero-argument) invocation,
-# runs pure seeded-Omega seed/build/release.om uxl directly (zero Python on the delivery path).
+# runs pure seeded-Omega seed/build/release.om uxl directly (standalone Pure Omega on the delivery path).
 # On Apple Silicon macOS (seed/out/omc-macos) and x86-64 Linux (seed/out/omc-x86_64), or when
 # CLI flags are passed (--install-deps, --evidence, --level1, --help), runs tools/uxl/run_all.py
 # with native host omc execution (zero QEMU).

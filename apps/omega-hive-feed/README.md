@@ -4,7 +4,7 @@
 
 Pure seeded-OM-2 (`om2`) **Interplane Live Hive Feed & Historical Model-Usage SVG Graph Engine** designed for `https://interplane.io/hive/` (linked from `/how-it-works/` and `/mission/`).
 
-- **Zero C / Python / Node / JavaScript** on the production path.
+- **standalone Pure Omega / JavaScript** on the production path.
 - **Zero-JS CSP:** `Content-Security-Policy: default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'`
 - **Zero trackers & fail-closed privacy:** Only repositories explicitly marked `public` in the 5-column `catalog.tsv` allowlist may appear in the live pulse feed. Non-public repositories, `SKIP` log lines, and secret-shaped tokens (`sk-`, `ghp_`, `Bearer`, `token=`, `/Users/`, `/home/`) are dropped or refused fail-closed.
 - **Live host telemetry (read-only):** Reads `/sys/class/thermal/thermal_zone5/temp` (`TGPU`) and `/sys/class/thermal/thermal_zone0/temp` (`TSOC`) when present, and falls back honestly to `thermal: host-only` when absent.

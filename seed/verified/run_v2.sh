@@ -83,7 +83,7 @@ compile_test_v2() {
 printf '=== seed/verified/run_v2.sh (%s) ===\n' "$HOST_DESC"
 printf 'compiler: %s (sha256=%s)\n' "$OMC" "$(sha_of "$OMC")"
 
-# 1. Policy check: zero C/Python/Rust/Lean files under seed/verified/
+# 1. Policy check: standalone Pure Omega/Lean files under seed/verified/
 BAD_FILES=$(find "$ROOT/seed/verified" -type f \( -name '*.c' -o -name '*.h' -o -name '*.py' -o -name '*.rs' -o -name '*.lean' \) | wc -l)
 if [ "$BAD_FILES" -ne 0 ]; then
   printf 'FAIL: forbidden source files found under seed/verified/\n' >&2

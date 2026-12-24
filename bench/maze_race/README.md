@@ -4,7 +4,7 @@
 
 `bench/maze_race/` recreates the exact 11x9 (99-cell, 30-move) BFS maze benchmark from https://github.com/bebuu-998/rust-vs-rattle-bfs (`race.sh`), featured in `@zeroxtlt`'s Forge comparison thread, adding **Pure Seeded OM-2** (`omega_maze.om`) and a **zero-heap stack-array Rust/Forge control** (`flat_control.rs`) with full 100% bounds checking active on every language except Rattle (which runs with proofs off).
 
-**What this unlocks:** A single 6.7 KB to 50 KB dependency-free Pure Seeded OM-2 binary (`omega_maze`, zero C, zero LLVM, zero Python) keeps full runtime bounds checks active (`trap 3 BOUNDS`, exit `103`) while running **1.3x to 1.6x faster than Rust LLVM `1.100.1`** on unmodified `race.rt` across all three tested architectures (`x86_64` AMD EPYC 7B12, `a64linux` DGX Spark Grace ARMv9, and `a64macos` Apple Silicon M2), and renders the 60fps side-by-side animated BFS replay videos directly via a Pure Seeded OM-2 SVG generator (`render_video.om`).
+**What this unlocks:** A single 6.7 KB to 50 KB dependency-free Pure Seeded OM-2 binary (`omega_maze`) keeps full runtime bounds checks active (`trap 3 BOUNDS`, exit `103`) while running **1.3x to 1.6x faster than Rust LLVM `1.100.1`** on unmodified `race.rt` across all three tested architectures (`x86_64` AMD EPYC 7B12, `a64linux` DGX Spark Grace ARMv9, and `a64macos` Apple Silicon M2), and renders the 60fps side-by-side animated BFS replay videos directly via a Pure Seeded OM-2 SVG generator (`render_video.om`).
 
 ## Key Results (250,000 Solves / Batch, Median of 12 Interleaved Runs After 2 Warm-Ups)
 
@@ -12,7 +12,7 @@ Every run on every host verified **byte-for-byte identical 98-cell BFS trace**, 
 
 ### Track A: Exact Upstream `race.rt` vs. Pure Seeded OM-2 `omega_maze.om`
 
-| Host & Scope | Rust `1.100.1` (`-O3`, 100% bounds) | Forge `v0.2.3` (zero-LLVM, 100% bounds) | Rattle `3237c14-1` (`-O3`, 0% bounds, proofs off) | Omega `omega_maze` (OM-2, 100% bounds) |
+| Host & Scope | Rust `1.100.1` (`-O3`, 100% bounds) | Forge `v0.2.3` (100% bounds) | Rattle `3237c14-1` (`-O3`, 0% bounds, proofs off) | Omega `omega_maze` (OM-2, 100% bounds) |
 | --- | --- | --- | --- | --- |
 | **DGX Spark `Cortex-X925` 3.9 GHz** (CPU 5, bare-metal `a64linux`) | 104.76 ms (4.4 MB) | 112.51 ms (487 KB) | `BLOCKED_HARDWARE` (ARM64) | **80.97 ms** (**6.7 KB**) |
 | **Apple Silicon M2** (bare-metal `a64macos`) | 134.75 ms (482 KB) | 158.75 ms (416 KB) | `BLOCKED_HARDWARE` (ARM64) | **89.98 ms** (**50 KB**) |

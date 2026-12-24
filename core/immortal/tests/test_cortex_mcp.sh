@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # tests/test_cortex_mcp.sh -- End-to-end live + negative-control test suite for Pure Seeded OM-2 astra-cortex-mcp.
-# Strictly read-only on Astra's wsp-bind-64 and C5 frozen/A. Zero C, zero gcc, zero Python.
+# Strictly read-only on Astra's wsp-bind-64 and C5 frozen/A.
 set -eu
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"

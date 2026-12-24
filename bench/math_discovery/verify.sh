@@ -5,7 +5,7 @@
 #
 # bench/math_discovery/verify.sh
 # CPU-only verification gate for M0/M1/M2 Pure-OM-2 math discovery harness.
-# Zero GPU access, zero :18090/:18091 calls, zero Python/C/JS scaffolding.
+# Zero GPU access, zero :18090/:18091 calls, standalone Pure Omega/JS scaffolding.
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)

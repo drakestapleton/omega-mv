@@ -6,7 +6,7 @@
   Pure Seeded-OM-2 CDCL SAT Solver & Independent RUP/DRAT Proof Verifier
   (`apps/omega-sat/sat_cdcl.om`, `apps/omega-sat/sat_check.om`, `apps/omega-sat/gate_sat.om`).
 
-  Zero `sorry`, zero warnings (`-DwarningAsError=true`), zero Mathlib dependency,
+  Standalone Lean 4 core, zero warnings (`-DwarningAsError=true`),
   standard Lean 4 core axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
   Model-to-system link:

@@ -50,7 +50,7 @@ Where `code_digest` is computed over the dynamically generated machine code.
 12. Physical GB10 tensor execution.
 13. FP32-accumulation numerical parity verification.
 14. Hardware evidence proof of tensor-core utilization (9-point evidence bundle).
-15. Clean-clone isolated reproduction, zero-libcuda proof, and durable qualification receipt.
+15. Clean-clone isolated reproduction, standalone Pure Omega proof, and durable qualification receipt.
 
 ## 6. Milestone 18 Qualification Gates
 - Gate 1: `OMEGA_BW_MATMUL_SEMANTIC_CONTRACT_PASS`

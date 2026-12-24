@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `protocol/uor-gpu`: Pure Seeded-Omega UOR / Prism GPU Extension
 
-Extends the **UOR Foundation / Prism SDK** (`uor.foundation`) to verifiable, content-addressed GPU bundles implemented **100% in pure seeded Omega (`.om`)** compiled by `seed/out/omc`, with **pinned historical Lean 4 proof replay** (`P2` legacy default policy; new proofs use Evidentia `OMEV02`), **local trust anchors**, **authority-signed capability grants**, **single-source kernel compilation**, **full Blackwell QMD v5**, **real kernel VM replay**, and **zero CUDApp**.
+Extends the **UOR Foundation / Prism SDK** (`uor.foundation`) to verifiable, content-addressed GPU bundles implemented **100% in pure seeded Omega (`.om`)** compiled by `seed/out/omc`, with **pinned historical Lean 4 proof replay** (`P2` legacy default policy; new proofs use Evidentia `OMEV02`), **local trust anchors**, **authority-signed capability grants**, **single-source kernel compilation**, **full Blackwell QMD v5**, and **real kernel VM replay**.
 
 ## Founding Doctrine Alignment & Honest Scope
 

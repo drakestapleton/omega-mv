@@ -2,10 +2,10 @@
 
 - **Native W^X `x86_64` Gene Compiler:**
   - Source: `/Users/drakestapleton/workspace/omega-million/om/wormhole_wx_x86_r11.om` (`omega-inspector scan --strict --json` -> `rc=0 CLEAN`, `functions=48`, `max_regs=13`, `reg_over=0`, `eager_bounds=0`, `unbounded_while=0`)
-  - Static ELF (`target x86linux`, `154,344 B`, 100% pure seeded `OM-2`, zero C, zero `libc`, zero Wolfram)
+  - Static ELF (`target x86linux`, `154,344 B`, 100% pure seeded `OM-2`)
 - **Native W^X `x86_64` Planetary `OMSK01` Skill DAG Mesh Daemon:**
   - Source: `/Users/drakestapleton/workspace/omega-million/om/wormhole_dag_mesh_r11.om` (`omega-inspector scan --strict --json` -> `rc=0 CLEAN`, `functions=85`, `max_regs=13`, `reg_over=0`, `eager_bounds=0`, `unbounded_while=0`)
-  - Static ELF (`target x86linux`, `292,929 B`, 100% pure seeded `OM-2`, zero C, zero `libc`, zero Wolfram)
+  - Static ELF (`target x86linux`, `292,929 B`, 100% pure seeded `OM-2`)
 - **Orchestrator:** `/Users/drakestapleton/workspace/omega-million/scripts/run_gcp_wormhole_r11.sh`
 - **Existing `omega-droid-net/bin/SHA256SUMS.txt`:** `8/8` binaries 100% untouched & verified `OK`.
 

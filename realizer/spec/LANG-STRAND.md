@@ -24,7 +24,7 @@ This specification targets the live compiler and IR architecture in `omega-mv` (
 | Reusable Compiler Modules | `om/compiler/osc_*.om` | 13 reusable compiler units: `osc_scalar.om`, `osc_flow.om`, `osc_statement.om`, `osc_ownership.om`, `osc_literal.om`, `osc_a64_fields.om`, `osc_lifetimes.om`, `osc_scope.om`, `osc_type.om`, `osc_trace.om`, `osc_artifact.om`, `osc_pool.om`, and `osc_expr.om`. |
 | Physical Unit Engine | `core/physis/{types,units,intervals,witness,barrier}.om` | 7-base SI dimensional algebra (`L, M, T, I, Theta, N_mol, Info_bits`) with affine temperature (`PHU_AFFINE_OFFSET`) and external valuation barriers (`PHU_AFFINE_VALUATION`, `PHU_VAL_USD`/`PHU_VAL_CO2`), outward-rounded intervals, CBF safety barriers, and `(W4_passive, W4_active)` witnesses. |
 | Safety Inspector | `omega-inspector/src/core/{defs,codec,capsule,eng_pnp_zeon}.om` | Static `.om` hazard scanner (`pz_scan_om`, strict mode) checking unbounded `while` loops (`pz_scan_st[12]`), eager bounds in non-short-circuit `and`/`or` (`pz_scan_st[11]`), register pressure (`pz_scan_st[10,23]`), call cycles (`pz_scan_st[14]`), and retry cycles (`pz_scan_st[15]`), plus 672-byte Goldilocks `F_p` `OMSC01` capsule builder/verifier (`cap_build_for_audit`, `cap_verify`). |
-| Native Codegen | `seed/out/omc` (`a64linux`), `seed/out/omc-macos` (`a64macos`) | Pinned seeded compiler emitting static native binaries with zero C compiler and zero internal FFI. |
+| Native Codegen | `seed/out/omc` (`a64linux`), `seed/out/omc-macos` (`a64macos`) | Pinned seeded compiler emitting static native binaries in standalone Pure Omega and zero internal FFI. |
 
 ## 2. Language-Strand Contract
 

@@ -14,7 +14,7 @@ flowchart LR
     SRC[".om Source"] --> OMC["seed/out/omc<br/>(Direct Compiler)"]
     SRC --> NGF["ng front-ir<br/>(seed/ng/src/front.om)"]
 
-    OMC -->|"Default"| ELF["AArch64 Linux ELF64<br/>(Zero libc / Zero ld)"]
+    OMC -->|"Default"| ELF["AArch64 Linux ELF64<br/>"]
     OMC -->|"target a64macos"| MACHO["macOS ARM64 Mach-O"]
     OMC -->|"target a64efi / x86efi"| EFI["UEFI PE32+ (.EFI)"]
     OMC -->|"target x86linux"| X86["x86-64 Linux ELF64"]
@@ -114,10 +114,10 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 
 | Target | Invocation / Path | Output Format | Honest Status |
 | --- | --- | --- | --- |
-| **AArch64 Linux** | Default (`seed/out/omc`) & `ng a64` | Static ELF64 (zero libc) | **Production / Qualified** on DGX Spark, Raspberry Pi 5 & ARM64 Linux. |
+| **AArch64 Linux** | Default (`seed/out/omc`) & `ng a64` | Static ELF64 | **Production / Qualified** on DGX Spark, Raspberry Pi 5 & ARM64 Linux. |
 | **AArch64 macOS** | `target a64macos` (`seed/out/omc-macos`) | Native Apple Silicon Mach-O (embedded ad-hoc signature) | **Production / Qualified** on Apple Silicon macOS (3-stage bit-exact fixpoint + `./uxl-run.sh` PASS + Spark parity, [`multiplatform-native-qual-20261217`](../evidence/multiplatform-native-qual-20261217/RECEIPT.md)). |
 | **AArch64 UEFI** | `target a64efi` | Bare-metal PE32+ (`SPARK.EFI`) | **Implemented & Exercised** on physical DGX Spark and QEMU/EDK2 ([`docs/A64-EFI.md`](../A64-EFI.md)). |
-| **x86-64 Linux** | `target x86linux` (`seed/out/omc-x86_64`) | Static ELF64 (zero libc) | **Production / Qualified** on native x86-64 Linux hardware (H100/H200/MI325X droplets [`do-m12-final-qualification`](../evidence/do-m12-final-qualification/SUMMARY.md), bare-metal Intel iMac `omega-imac-qual@cbaf9de`). |
+| **x86-64 Linux** | `target x86linux` (`seed/out/omc-x86_64`) | Static ELF64 | **Production / Qualified** on native x86-64 Linux hardware (H100/H200/MI325X droplets [`do-m12-final-qualification`](../evidence/do-m12-final-qualification/SUMMARY.md), bare-metal Intel iMac `omega-imac-qual@cbaf9de`). |
 | **x86-64 UEFI** | `target x86efi` | Bare-metal PE32+ | **Exercised** on physical Intel x86-64 iMac ([`docs/X86-EFI.md`](../X86-EFI.md)). |
 | **WebAssembly MVP** | `ir` → `seed/wasm/irwasm.om` (or unified `omc --target wasm`) | `.wasm` binary module | **Implemented & Host-Verified** against Node.js differential oracle (`seed/wasm/gate-irwasm.sh`, `gate-uni-m4.sh`). |
 | **RISC-V RV64IM** | `seed/rv64/rv64_lib.om` (unified `omc --target rv64`) | Static ELF64 | **Implemented & Emulated** (`qemu-riscv64` in `gate-uni-m4.sh`, `docs/evidence/omc-uni-m4-20261218/`). |

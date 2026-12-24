@@ -4,7 +4,7 @@
 
 ## What This Unlocks for You
 
-DGX Spark now continuously evolves and verifies genuine 128-bit Blackwell SM121 SASS micro-kernels (`E2M1_NORM`, `FP8_E4M3_NORM`, `WARP_REDUCE_XOR`) in pure seeded OM-2 (zero C, zero Python, zero CUDA, zero PTX), gated by exhaustive 0-ULP oracles, Monk Antibody #17 (`stall >= 4`), independent raw-word semantic replay (`word_replay.om`), and short 2-second cooperative GB10 silicon checks (`XID_DELTA=0`).
+DGX Spark now continuously evolves and verifies genuine 128-bit Blackwell SM121 SASS micro-kernels (`E2M1_NORM`, `FP8_E4M3_NORM`, `WARP_REDUCE_XOR`) in pure seeded OM-2 (zero PTX), gated by exhaustive 0-ULP oracles, Monk Antibody #17 (`stall >= 4`), independent raw-word semantic replay (`word_replay.om`), and short 2-second cooperative GB10 silicon checks (`XID_DELTA=0`).
 
 - **Zero modification to evidence-pinned files:** [build.sh](build.sh) composes `gpu/tile/{hole_synth,word_replay,run_gb10,check_hole_gb10}.om` byte-for-byte untouched, extracting `wrDecodeSm121`'s 5-way prologue opcode check into `tr_wr_is_prol` during composition so current `seed/out/omc` regalloc compiles cleanly.
 - **Fail-closed evolutionary search (`tile_rsi_search.om`):** Explores 16-bit token mutations (NOP collapse, adjacent swap, arg mutation, register renaming, ALU equivalence) and admits candidates only when `hsValidateTokens`, exhaustive `hs_score_spec` (`12/12`, `238/238`, or `128/128`), `hsLowerSm121` (`stall >= 4`), and independent `wrReplaySm121` (incl. `SHFL.BFLY` scoreboard `wb < 6` + `wt`) all pass.

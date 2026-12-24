@@ -43,14 +43,14 @@ Every `train/forge/` build composes after the following repository units (in ord
 | `train/forge/core/hooks_neuro.om` | Layer activation hooks, TP-gather-aware `qk_norm` refusal, `ActivationStore`, `OLLMFH01` frozen-core cache, KT MDL scorer | `model_dense.om`, `npy_npz.om` |
 | `train/forge/tests/test_m2.om` | M2 verification suite (`TEST_M2 PASS checks=247`) | M1 + M2 library units |
 
-### Milestone 3: MoE, 128-Wide MR-MoE, OM4 Reversible Feistel & Zero-CUDA Dispatch
+### Milestone 3: MoE, 128-Wide MR-MoE, OM4 Reversible Feistel & Native Dispatch
 
 | Module | Role | Direct Dependencies |
 |---|---|---|
 | `train/forge/moe/router.om` | Softmax top-k, DeepSeek-V3 sigmoid routing + adaptive bias, shared/fine-grained experts, z-loss, aux loss, hierarchical routing | `model_dense.om` |
 | `train/forge/moe/compact_mrmoe.om` | 128-wide causal prefix-sum compaction, async causal-lag scheduler (`FG_COMPACT_ERR_ACAUSAL=2`), static-shape PP+MoE packer | `router.om` |
 | `train/forge/moe/rev_feistel.om` | Exact integer OM4 reversible Feistel residual layers (0-ULP drift across 1,024 steps) and 4/3 iso-FLOP accounting | `model_dense.om` |
-| `train/forge/core/gpu_dispatch.om` | Zero-CUDA NVRM ioctl / VFIO-PCI primary dispatch on Spark GB10 + optional x86_64 `libcuda.so.1` fallback | Shared base (`gpu/tile/ir.om`) |
+| `train/forge/core/gpu_dispatch.om` | Native NVRM ioctl / VFIO-PCI primary dispatch on Spark GB10 + optional x86_64 `libcuda.so.1` fallback | Shared base (`gpu/tile/ir.om`) |
 | `train/forge/tests/test_m3.om` | M3 verification suite (`TEST_M3 PASS checks=53`); `gate_m3.sh` also runs `gpu/tile/gate.om` | M1..M3 library units |
 
 ### Milestone 4: 5D DeviceMesh/`omnet`, FSDP2/TP/PP/EP, Ring Attention & Compression

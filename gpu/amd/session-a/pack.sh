@@ -97,7 +97,7 @@ build_om "$BUNDLE/bin/targets" "$work/targets_x86.om"
 { printf 'target x86linux\nom2\n'; cat "$ROOT/gpu/amd/gfx942/exec/fma.om" "$ROOT/gpu/amd/gfx942/fp8gemv/check.om"; } > "$work/fp8gemv_check_x86.om"
 build_om "$BUNDLE/bin/fp8gemv_check" "$work/fp8gemv_check_x86.om"
 
-# 7. emit-plan-x86 (DRA-601 pure-Omega OMPLAN01 plan generator; zero Python/PyTorch/safetensors)
+# 7. emit-plan-x86 (DRA-601 pure-Omega OMPLAN01 plan generator; standalone Pure Omega/safetensors)
 { printf 'target x86linux\n'; cat "$ROOT/gpu/amd/plan-gen/emit_plan.om"; } > "$work/emit_plan_x86.om"
 build_om "$BUNDLE/bin/emit-plan-x86" "$work/emit_plan_x86.om"
 

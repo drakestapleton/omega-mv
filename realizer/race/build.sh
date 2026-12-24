@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # realizer/race/build.sh
-# Builds pure seeded OM-2 Rung 2 split-class racing harness (zero Python/C/gcc).
+# Builds pure seeded OM-2 Rung 2 split-class racing harness.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

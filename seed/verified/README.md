@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/verified/`: Formally Verified Proof-Carrying Omega Compiler (`omc_v0 .. omc_v4` + Independent `om_seal`)
 
-This directory contains Omega's pure seeded OM-2 formally verified compiler chain (`omc_v0`, `omc_v1`, `omc_v2`, `omc_v3`, `omc_v4`), the completely independent admission sealer (`om_seal.om`), and the **18-slab zero-axiom Evidentia `OMEV02` proof chain** (`01..18`, `decls=3008`, `227/227` required headline theorems, `1,213` total proved theorems verified by `verify_proofs.sh` `a76d9b1c...`, `axiom_mask=0`, `pinned_root_18=3e63d3b3cd7d100f694f1962694e20ba92ffda7430080b495034d361f18f1c77`). Zero C, zero Python, zero Rust, zero Lean, and zero binary `.omev2` files live under `seed/verified/`.
+This directory contains Omega's pure seeded OM-2 formally verified compiler chain (`omc_v0`, `omc_v1`, `omc_v2`, `omc_v3`, `omc_v4`), the completely independent admission sealer (`om_seal.om`), and the **18-slab zero-axiom Evidentia `OMEV02` proof chain** (`01..18`, `decls=3008`, `227/227` required headline theorems, `1,213` total proved theorems verified by `verify_proofs.sh` `a76d9b1c...`, `axiom_mask=0`, `pinned_root_18=3e63d3b3cd7d100f694f1962694e20ba92ffda7430080b495034d361f18f1c77`). Standalone Pure Omega, zero Lean, and zero binary `.omev2` files live under `seed/verified/`.
 
 Normative specification: [`docs/VERIFIED-COMPILER-SPEC.md`](../../docs/VERIFIED-COMPILER-SPEC.md).
 

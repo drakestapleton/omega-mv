@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ALLEN v0 (ARCH-0035 PROPOSED, OS-0018 PROPOSED): the durable subject inside
-# the AIEN organism, pure seeded OM-2 (zero C, zero external Aienux C build).
+# the AIEN organism, pure seeded OM-2 (zero external Aienux C build).
 # Picked up by `-include mk/*.mk`.
 #
 # Implements the exact Aienux continuity_subject v0 wire format (AIENSUBJ /

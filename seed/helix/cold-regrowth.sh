@@ -6,8 +6,7 @@
 # Starts strictly from ~804 bytes of independent hand-written machine-code seeds:
 #   - Seed A: seed/rung0/seed0.hex       (408 B)
 #   - Seed B: seed/helix/rung0/seedB0.b0 (396 B, W^X)
-# Zero network access. Zero Python. Zero CUDA.
-#
+# Zero network access. Standalone Pure Omega. #
 # Usage (from repository root on AArch64 Linux):
 #   sh seed/helix/cold-regrowth.sh [--lean]
 set -eu
@@ -28,7 +27,7 @@ mkdir -p "$B/gen0" "$B/gen1" "$B/gen2" "$B/q36_kernels"
 bad() { printf 'COLD_REGROWTH FAIL: %s\n' "$*" >&2; exit 1; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 
-printf '=== [1/7] REGROW BOTH STRANDS FROM 804 BYTES OF INDEPENDENT SEEDS (ZERO C / PYTHON / CUDA) ===\n'
+printf '=== [1/7] REGROW BOTH STRANDS FROM 804 BYTES OF INDEPENDENT SEEDS ===\n'
 sh seed/helix/helix-from-seeds.sh
 cp build/helix/A_stage2 "$B/omc_A"
 cp build/helix/A_fast "$B/omc_B_fast"
@@ -89,7 +88,7 @@ if [ -f protocol/uor-gpu/uor-gpu-gate.om ]; then
   printf 'PASS uor-gpu-gate bit-for-bit identical across Strand A & Strand B AND executed PASS (%s)\n' "$(sha "$B/uor_gpu_gate_A")"
 fi
 
-printf '\n=== [6/7] PHASE 4: TWO-GENERATION HELICAL SELF-RECOMPILATION OF ZERO-CUDA 35B AI SERVER ===\n'
+printf '\n=== [6/7] PHASE 4: TWO-GENERATION HELICAL SELF-RECOMPILATION OF NATIVE 35B AI SERVER ===\n'
 build_q36() {
   comp=$1; outdir=$2
   mkdir -p "$outdir"
@@ -120,8 +119,8 @@ build_q36 "$B/omc_B_fast_gen2" "$B/gen2"
 cmp -s "$B/gen0/q36-serve" "$B/gen1/q36-serve" || bad "Gen0 vs Gen1 q36-serve mismatch"
 cmp -s "$B/gen1/q36-serve" "$B/gen2/q36-serve" || bad "Gen1 vs Gen2 q36-serve mismatch"
 cmp -s "$B/gen0/q36-native" "$B/gen2/q36-native" || bad "Gen0 vs Gen2 q36-native mismatch"
-printf 'PASS Gen0==Gen1==Gen2 q36-serve=%s (static ELF, zero CUDA)\n' "$(sha "$B/gen2/q36-serve")"
-printf 'PASS Gen0==Gen1==Gen2 q36-native=%s (static ELF, zero CUDA)\n' "$(sha "$B/gen2/q36-native")"
+printf 'PASS Gen0==Gen1==Gen2 q36-serve=%s (static ELF)\n' "$(sha "$B/gen2/q36-serve")"
+printf 'PASS Gen0==Gen1==Gen2 q36-native=%s (static ELF)\n' "$(sha "$B/gen2/q36-native")"
 
 printf '\n=== [7/7] LEAN 4 FORMAL PROOF CHECKS ===\n'
 if [ "$RUN_LEAN" = "1" ]; then

@@ -4,7 +4,7 @@
 
 **What this unlocks:** Instead of gluing a model, a compiler, an inspector, a proof checker, a physics solver, a memory server, and a separate read-only Astra store together with Markdown skills and JSON-RPC MCP pipes, **Omega Realizer** fuses them into **one pure seeded OM-2 binary, one content-addressed strand medium (`OMRZ01`), one unified Cortex store, and one 5-beat loop (`RECALL -> PROPOSE -> RACE -> ADMIT -> SEAL`).**
 
-Zero Python. Zero C. Zero `gcc`. Zero JSON-RPC or subprocess `execve` between internal organs.
+Standalone Pure Omega. Zero JSON-RPC or subprocess `execve` between internal organs.
 
 ## Architecture: The 5-Beat Loop
 
