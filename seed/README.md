@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/: a compiler chain born from nothing
 
-## Omega 1.6.0
+## Omega 1.7.0
 
 One [Rung-6 manifest](omc/uni/omc-uni.units) builds [both commands](../gpu/tile/OMGC.md) for each host. The `omgc` names link to the matching `omc` binaries in [out/](out/). Each accepts native program strands, Discovery pairs and memory compiler commands. For Tile input, `omgc` defaults to raw SM121 code and `omc` defaults to HXP. [Try the example](../README.md#compile-a-gpu-kernel-with-omgc).
 
@@ -10,10 +10,10 @@ The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Lin
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `seed/out/omc` (AArch64 Linux) | 3,168,864 | `7d9c97cb498b24b85a16c4a3bf5e335a39d9e123d4e0f2d6353b5b1ec047b19e` |
-| `seed/out/omc-macos` (Apple Silicon) | 3,319,072 | `0d4691d277f6883a0b16d588a8408d153e53b1f763df1d852dfc5d5c9ae016c4` |
-| `seed/out/omc-x86_64` (x86-64 Linux) | 4,583,078 | `a3af1fb6656b6653a81adce457d509b43318770600c21bb42accc6d5e12e67a4` |
-| `seed/omc/omc.om` (Rung-5 source) | 820,619 | `8f133e605328d4dd72bf4768cd07c338f2d96b21251874c151b29f46085dd9f5` |
+| `seed/out/omc` (AArch64 Linux) | 3,175,856 | `f9b82ca2b6782b8dd27f61e8036af432b19a690c0f55c31a17f51d417a3b158a` |
+| `seed/out/omc-macos` (Apple Silicon) | 3,319,072 | `adbfa91c03d1f5045570cd0e02f54473bd0de2f91b2610f6031990cddd7b4933` |
+| `seed/out/omc-x86_64` (x86-64 Linux) | 4,367,149 | `26dcbcaceb0cd264e7c71d6e63c7e152eb978ed59b5b596ec5b058b829980781` |
+| `seed/omc/omc.om` (Rung-5 source) | 825,437 | `d4742bf325fc82927d0c98bb0886c08bb3e49917ca705602b3360b04e26b4ffc` |
 | `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
 
 Compiler verification runs all **11 stages** of `seed/omc/verify-compiler.sh` (`[1/11]` corpus, `[2/11]` differential, `[3/11]` encoding, `[4/11]` compiler suites, `[5/11]` AIEN Crucible, `[6/11]..[11/11]` `gate-uni-m1.sh`..`gate-uni-m6.sh`).

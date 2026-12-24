@@ -1082,5 +1082,241 @@ if [ -f "$ROOT/si/harness/examples/err03_unknown_name.om" ]; then
   fi
 fi
 
+# Omega 1.7 regression tests (for-clamp, zero-frame leaves, x86 s_tco, text zero-BSS, argview bound)
+run_bin v17_for_clamp_ok 0 "target x86linux
+om2
+fn sum_n k ulong to ulong
+s = ulong 0
+for i ulong k bound 100
+s = add s i
+end
+ret s
+end
+fn main to int
+if ne sum_n 10 45
+ret 1
+end
+ret 0
+end"
+
+if [ -f "$W/v17_for_clamp_ok.bin" ]; then
+  if python3 - "$W/v17_for_clamp_ok.bin" << 'PYCLAMP'
+import sys
+b = open(sys.argv[1], "rb").read()
+# Must NOT contain sub qword [rbp-slot], 1 (48 83 6d) AND must use cmova (48 0f 47 c1)
+ok = (bytes.fromhex("48836d") not in b) and (bytes.fromhex("480f47c1") in b)
+sys.exit(0 if ok else 1)
+PYCLAMP
+  then
+    pass=$((pass + 1)); echo "PASS v17_for_clamp_no_rmw disasm_ok"
+  else
+    fail=$((fail + 1)); echo "FAIL v17_for_clamp_no_rmw"
+  fi
+fi
+
+run_bin v17_for_clamp_trap104 104 "target x86linux
+om2
+fn run_k k ulong to ulong
+s = ulong 0
+for i ulong k bound 5
+s = add s i
+end
+ret s
+end
+fn main to int
+ret int run_k 10
+end"
+
+run_bin v17_for_clamp_break_no_trap 0 "target x86linux
+om2
+fn run_b k ulong to ulong
+s = ulong 0
+for i ulong k bound 5
+if eq i 3
+break
+end
+s = add s i
+end
+ret s
+end
+fn main to int
+if ne run_b 100 3
+ret 1
+end
+ret 0
+end"
+
+run_bin v17_for_clamp_inner_trap101 101 "target x86linux
+om2
+fn run_o k long to long
+s = long 9223372036854775807
+for i long k bound 5
+if eq i 1
+s = add s i
+end
+end
+ret s
+end
+fn main to int
+ret int run_o 100
+end"
+
+run_bin v17_for_clamp_signed_neg 0 "target x86linux
+om2
+fn run_n k long to long
+s = long 0
+for i long k bound 5
+s = add s 1
+end
+ret s
+end
+fn main to int
+if ne run_n -7 0
+ret 1
+end
+ret 0
+end"
+
+run_bin v17_for_mut_i_trap104 104 "target x86linux
+om2
+fn run_mi k ulong to ulong
+s = ulong 0
+for i ulong k bound 5
+i = ulong 0
+s = add s 1
+end
+ret s
+end
+fn main to int
+ret int run_mi 10
+end"
+
+run_bin v17_for_mut_k_no_clamp 7 "target x86linux
+om2
+fn run_mk k ulong to ulong
+s = ulong 0
+for i ulong k bound 5
+if eq i 0
+k = ulong 100
+end
+if eq i 3
+exit int 7
+end
+s = add s 1
+end
+ret s
+end
+fn main to int
+ret int run_mk 3
+end"
+
+run_bin v17_leaf_nofrm 0 "target x86linux
+om2
+fn add2 a ulong b ulong to ulong
+ret add a b
+end
+fn main to int
+if ne add2 19 23 42
+ret 1
+end
+ret 0
+end"
+
+if [ -f "$W/v17_leaf_nofrm.bin" ]; then
+  if python3 - "$W/v17_leaf_nofrm.bin" << 'PYLEAF'
+import sys
+b = open(sys.argv[1], "rb").read()
+# Zero-frame leaf add2 at offset 128 must NOT start with push rbp; mov rbp, rsp (55 48 89 e5)
+sys.exit(0 if b[128:132] != bytes.fromhex("554889e5") else 1)
+PYLEAF
+  then
+    pass=$((pass + 1)); echo "PASS v17_leaf_nofrm_disasm no_prologue"
+  else
+    fail=$((fail + 1)); echo "FAIL v17_leaf_nofrm_disasm"
+  fi
+fi
+
+run_bin v17_x86_s_tco_deep 0 "target x86linux
+om2
+fn tco2 n ulong acc ulong to ulong
+if eq n 0
+ret acc
+end
+ret tco2 sub n 1 add acc 1
+end
+fn tco4 n ulong a ulong b ulong acc ulong to ulong
+if eq n 0
+ret acc
+end
+ret tco4 sub n 1 b a add acc a
+end
+fn main to int
+if ne tco2 200000 0 200000
+ret 1
+end
+if ne tco4 200000 1 2 0 300000
+ret 2
+end
+ret 0
+end"
+
+run_bin v17_xzbss_text 0 "target x86linux
+om2
+text msg \"ok\n\"
+fn main to int
+z = write 1 msg 0 3
+if ne z 3
+ret 1
+end
+ret 0
+end"
+
+if [ -f "$W/v17_xzbss_text.bin" ]; then
+  if python3 - "$W/v17_xzbss_text.bin" << 'PYZBSS'
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+e_phnum = struct.unpack_from("<H", b, 56)[0]
+sys.exit(0 if e_phnum == 1 else 1)
+PYZBSS
+  then
+    pass=$((pass + 1)); echo "PASS v17_xzbss_text_single_pt_load e_phnum=1"
+  else
+    fail=$((fail + 1)); echo "FAIL v17_xzbss_text_single_pt_load"
+  fi
+fi
+
+cat <<'EOF' > "$W/v17_argview_bound.om"
+target x86linux
+om2
+fn sum_bytes s view uchar * to ulong
+tot = ulong 0
+n = len s
+for i ulong n
+tot = add tot ulong get s i
+end
+ret tot
+end
+fn main to int
+if ne sum_bytes argview 1 394
+ret 1
+end
+ret 0
+end
+EOF
+if $RUN_OMC < "$W/v17_argview_bound.om" > "$W/v17_argview_bound.bin" 2>"$W/v17_argview_bound.err"; then
+  chmod 755 "$W/v17_argview_bound.bin"
+  set +e
+  $QEMU "$W/v17_argview_bound.bin" "abcd"
+  avbrc=$?
+  set -e
+  if [ "$avbrc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17_argview_bound exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17_argview_bound got=$avbrc want=0"
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17_argview_bound compile: $(cat "$W/v17_argview_bound.err")"
+fi
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-![Omega 1.6: Compact 3-target native compilation (x86-64 and ARM64) with OMEV02 proofs and dual cold seeds.](docs/img/launch/omega.png)
+![Omega 1.7: Compact 3-target native compilation (x86-64 and ARM64) with OMEV02 proofs and dual cold seeds.](docs/img/launch/omega.png)
 
-**Omega 1.6.0** is an open, self-hosted computing stack where one small compiler builds everything from compact CLI tools and TLS 1.3 servers to operating system kernels and AI inference directly from a 408-byte AArch64 seed (328 bytes on x86-64) to both CPU and GPU. Omega 1.6 adds compact `short` syntax across Linux x86-64, Linux ARM64, and Apple Silicon macOS, single-`PT_LOAD` zero-`.bss` static executables, a 26% smaller unified x86-64 compiler (`4.58 MB`), a machine-checked Evidentia `OMEV02` interval proof (`rg_ubnd_sound.omev2`), and dual-arch native CI verification (`DUAL_ARCH_PASS`) with safety traps always on.
+**Omega 1.7.0** is an open, self-hosted computing stack where one small compiler builds everything from compact CLI tools and TLS 1.3 servers to operating system kernels and AI inference directly from a 408-byte AArch64 seed (328 bytes on x86-64) to both CPU and GPU. Omega 1.7 adds zero-RMW `xforval` loop-bound clamping, zero-frame leaf functions and exact-sized stack frames, generalized scalar self-TCO on `x86linux`, backward `rel8` trap branches, single-`PT_LOAD` zero-`.bss` support for read-only `text` literals, a 4.7% smaller unified x86-64 compiler (`4.37 MB`), and a zero-axiom Evidentia `OMEV02` loop-clamp proof (`for_clamp_sound.omev2`) with safety traps always on.
 
-[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.6.0)](docs/releases/v1.6.0.md) · [What improved in 1.6](#what-improved-in-omega-16) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md) · [System Prompt](si/harness/prompts/OMEGA-SYSTEM-PROMPT.md) · [Release Metadata](si/release/CURRENT.tsv)
+[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.7.0)](docs/releases/v1.7.0.md) · [What improved in 1.6](#what-improved-in-omega-16) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md) · [System Prompt](si/harness/prompts/OMEGA-SYSTEM-PROMPT.md) · [Release Metadata](si/release/CURRENT.tsv)
 
 ---
 
@@ -153,8 +153,8 @@ Historical v1.5.0 baseline: with runtime bounds checks active on every run, the 
 Every binary digest, proof, and benchmark above is reproducible from this repository:
 
 ```sh
-# 1. Verify shipped compiler binaries and Omega 1.6 release manifest
-sha256sum -c seed/out/omc.sha256 si/release-1.6/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
+# 1. Verify shipped compiler binaries and Omega 1.7 release manifest
+sha256sum -c seed/out/omc.sha256 si/release-1.7/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
 
 # 2. Cold-bootstrap the compiler from the 408-byte seed (Linux ARM64)
 sh seed/omega-from-seed.sh
@@ -173,7 +173,7 @@ sh seed/qualification/om2/every.sh  # 31/31 OM-2 suites (1,642 cases, 77 mutants
 - **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU + pure-OM `mk_qemu_disk.om` gate is `HOST_AND_QEMU_VERIFIED`; physical Spark silicon USB boot remains `NOT_RUN` (zero UEFI NVRAM/SPI writes).
 - **Calibrated inline wattmeter & idle-host 18-trial energy sweep:** Spark GB10 wall energy uses 10 W-quantized host UPS telemetry (`calibration=UNKNOWN`); an idle-host multi-trial v1.5.0 sweep without parallel compiles remains `NOT_RUN`.
 - **Absent external cloud GPUs & native Windows `.exe`:** `H200`, `B200`, `MI325X`, `H100`, `Intel Xe`, and Pascal (`sm_61`) v1.5.0 reruns and a native Windows `.exe` compiler host remain `NOT_RUN` (Windows runs `omc-x86_64` inside WSL 2).
-- **Release history & citations:** Release notes live in [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md), [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); citation metadata lives in [CITATION.cff](CITATION.cff).
+- **Release history & citations:** Release notes live in [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md), [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md), [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); citation metadata lives in [CITATION.cff](CITATION.cff).
 
 ---
 

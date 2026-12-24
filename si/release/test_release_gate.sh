@@ -55,11 +55,13 @@ run_gate "$ROOT"
 make_shadow() {
   dst="$1"
   rm -rf "$dst"
-  mkdir -p "$dst/seed/out" "$dst/seed/omc/proofs" "$dst/si/release" "$dst/si/release-1.6" \
+  mkdir -p "$dst/seed/out" "$dst/seed/omc/proofs" "$dst/si/release" "$dst/si/release-1.7" \
            "$dst/si/harness/prompts" "$dst/docs/releases" "$dst/docs/handbook" "$dst/docs/img/launch"
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/AGENTS.md" "$ROOT/CITATION.cff" "$dst/"
   cp "$ROOT/seed/README.md" "$dst/seed/README.md"
   ln -s "$ROOT/seed/omc/omc.om" "$dst/seed/omc/omc.om"
+  ln -s "$ROOT/seed/omc/proofs/for_clamp_sound.evp" "$dst/seed/omc/proofs/for_clamp_sound.evp"
+  ln -s "$ROOT/seed/omc/proofs/for_clamp_sound.omev2" "$dst/seed/omc/proofs/for_clamp_sound.omev2"
   ln -s "$ROOT/seed/omc/proofs/rg_ubnd_sound.evp" "$dst/seed/omc/proofs/rg_ubnd_sound.evp"
   ln -s "$ROOT/seed/omc/proofs/rg_ubnd_sound.omev2" "$dst/seed/omc/proofs/rg_ubnd_sound.omev2"
   ln -s "$ROOT/seed/out/omc" "$dst/seed/out/omc"
@@ -67,8 +69,8 @@ make_shadow() {
   ln -s "$ROOT/seed/out/omc-x86_64" "$dst/seed/out/omc-x86_64"
   cp "$ROOT/seed/out/omc.sha256" "$ROOT/seed/out/omc-macos.sha256" "$ROOT/seed/out/omc-x86_64.sha256" "$dst/seed/out/"
   cp "$ROOT/si/release/CURRENT.tsv" "$dst/si/release/CURRENT.tsv"
-  cp "$ROOT/si/release-1.6/SHA256SUMS.txt" "$dst/si/release-1.6/SHA256SUMS.txt"
-  cp "$ROOT/docs/releases/v1.6.0.md" "$dst/docs/releases/v1.6.0.md"
+  cp "$ROOT/si/release-1.7/SHA256SUMS.txt" "$dst/si/release-1.7/SHA256SUMS.txt"
+  cp "$ROOT/docs/releases/v1.7.0.md" "$dst/docs/releases/v1.7.0.md"
   cp "$ROOT/docs/PROMPT-KIT.md" "$dst/docs/PROMPT-KIT.md"
   cp "$ROOT/si/harness/prompts/OMEGA-SYSTEM-PROMPT.md" "$dst/si/harness/prompts/OMEGA-SYSTEM-PROMPT.md"
   cp "$ROOT/docs/handbook/README.md" "$ROOT/docs/handbook/03-language-specification.md" \
@@ -82,13 +84,13 @@ make_shadow() {
 resign_sums() {
   dst="$1"
   (cd "$dst" && sha256sum \
-    LICENSE README.md docs/releases/v1.6.0.md \
+    LICENSE README.md docs/releases/v1.7.0.md \
     docs/img/launch/omega.png docs/img/launch/24-Omega-1-6-Improvements.jpg \
     docs/img/launch/25-Omega-1-6-Three-ISA.jpg docs/img/omega-social-preview.jpg \
     seed/out/omc seed/out/omc-macos seed/out/omc-x86_64 \
-    seed/omc/omc.om seed/omc/proofs/rg_ubnd_sound.evp seed/omc/proofs/rg_ubnd_sound.omev2 \
+    seed/omc/omc.om seed/omc/proofs/for_clamp_sound.evp seed/omc/proofs/for_clamp_sound.omev2 \
     si/release/CURRENT.tsv docs/PROMPT-KIT.md si/harness/prompts/OMEGA-SYSTEM-PROMPT.md AGENTS.md \
-    > si/release-1.6/SHA256SUMS.txt)
+    > si/release-1.7/SHA256SUMS.txt)
 }
 
 run_mutant() {
@@ -115,16 +117,16 @@ run_mutant() {
 }
 
 m_stale_pk() {
-  sed -i.bak 's/# Omega 1.6 Agent Prompt Kit/# Omega 1.3 Agent Prompt Kit/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak 's/# Omega 1.7 Agent Prompt Kit/# Omega 1.3 Agent Prompt Kit/' "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
   resign_sums "$1"
 }
 m_stale_hb() {
-  sed -i.bak 's/a3af1fb6656b6653a81adce457d509b43318770600c21bb42accc6d5e12e67a4/0000000000000000000000000000000000000000000000000000000000000000/' "$1/docs/handbook/README.md"
+  sed -i.bak 's/26dcbcaceb0cd264e7c71d6e63c7e152eb978ed59b5b596ec5b058b829980781/0000000000000000000000000000000000000000000000000000000000000000/' "$1/docs/handbook/README.md"
   rm -f "$1/docs/handbook/README.md.bak"
 }
 m_stale_seed() {
-  sed -i.bak 's/8f133e605328d4dd72bf4768cd07c338f2d96b21251874c151b29f46085dd9f5/1111111111111111111111111111111111111111111111111111111111111111/' "$1/seed/README.md"
+  sed -i.bak 's/d4742bf325fc82927d0c98bb0886c08bb3e49917ca705602b3360b04e26b4ffc/1111111111111111111111111111111111111111111111111111111111111111/' "$1/seed/README.md"
   rm -f "$1/seed/README.md.bak"
 }
 m_big_img() {
@@ -135,7 +137,7 @@ m_big_img() {
   resign_sums "$1"
 }
 m_banned() {
-  printf '\nLanguage Index comparison\n' >> "$1/docs/releases/v1.6.0.md"
+  printf '\nLanguage Index comparison\n' >> "$1/docs/releases/v1.7.0.md"
   resign_sums "$1"
 }
 

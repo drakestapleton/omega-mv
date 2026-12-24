@@ -133,3 +133,10 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 - **Compact lowering:** Dense `match` compiles to 2-byte offset jump tables, sibling 2-arg `(scalar, view)` tail calls (`x_tco_sv`) apply strict literal-range guards (`pt == 9 && tbig == 0 && a0v < 2^63`), `r15` holds the stack limit on `x86linux`, `xbackcc` emits `rel8` backward branches, and `xlpslot` keeps loop fuel in `[rbp - (c+1)*8]` even when `bound N > 2147483647`.
 - **Compiler size:** Unified `seed/out/omc-x86_64` shrank from `6,185,006 B` (`v1.5.0`) to `4,583,078 B` (`-25.9%`).
 - **Formal interval proof:** `seed/omc/proofs/rg_ubnd_sound.omev2` replays zero-axiom (`decls=20`, `axiom_mask=0`), with weakened negative control `seed/omc/proofs/rg_ubnd_bad.evp` rejected (`rc=76`). Scope: Peano interval lemmas; compiler-to-ASM lowering correspondence is not yet formalized.
+
+## Omega 1.7 x86-64 Codegen & Loop-Clamp Proof (`for_clamp_sound.omev2`)
+
+- **Zero-RMW `xforval` loop-bound clamping:** Runtime-bounded `for` loops with unmodified `i` and `k` clamp `lim = min(k, N)` once (`cmova`/`cmovg`), rotate the exit branch to the latch (`jb`/`jl rel8`), and enforce trap `104` via a post-loop `cmp i, k` check bypassed by `break` and inner traps.
+- **Zero-frame leaves, exact frames, and self-TCO:** Pure leaves (`<= 7` physical slots `0..6`) emit zero prologue/epilogue (`x_nofrm`, fail-closed `fail 12`); `xpro` patches `sub rsp, align16(x_maxrbp)` at `xfinish`; `save`/`xrestore` emit exact 16-byte-aligned frames with `imm8` adjusts; `s_tco` handles 1..6-arg scalar self-tail calls on `x86linux`; backward trap jumps use 2-byte `rel8`; read-only `text` literals stay in single-`PT_LOAD` (`e_phnum=1`).
+- **Compiler size:** Unified `seed/out/omc-x86_64` shrank from `4,583,078 B` (`v1.6.0`) to `4,367,149 B` (`-4.71%`).
+- **Formal loop-clamp proof:** `seed/omc/proofs/for_clamp_sound.omev2` replays zero-axiom (`decls=31`, `axiom_mask=0`), with negative control `seed/omc/proofs/for_clamp_bad.evp` rejected (`rc=76`). Scope: constructive Peano arithmetic implications; compiler-to-ASM lowering correspondence is not yet formalized.
