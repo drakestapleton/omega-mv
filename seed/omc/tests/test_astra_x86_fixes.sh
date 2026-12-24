@@ -1984,5 +1984,332 @@ else
   fail=$((fail + 1)); echo "FAIL v17e_dead_param_r15_short compile: $(cat "$W/v17e_dead_param_r15_short.err")"
 fi
 
+# --- v17f merged cloud x86-64 codegen & bounds-checked loop-idiom tests ---
+run_bin v17f_xshift_imm 0 "target x86linux
+om2
+fn f_shl a ulong to ulong
+  ret shl a 13
+end
+fn f_shr a ulong to ulong
+  ret shr a 1
+end
+fn f_sar a long to long
+  ret shr a 3
+end
+fn f_u32_shl a uint to uint
+  ret shl a 24
+end
+fn f_u64_var a ulong k ulong to ulong
+  ret shr a k
+end
+fn main to int
+  if ne f_shl 5 40960
+    ret 1
+  end
+  if ne f_shr 9223372036854775808 4611686018427387904
+    ret 2
+  end
+  if ne f_sar -16 -2
+    ret 3
+  end
+  if ne f_u32_shl uint 257 uint 16777216
+    ret 4
+  end
+  if ne f_u64_var 9223372036854775808 1 4611686018427387904
+    ret 5
+  end
+  ret 0
+end"
+
+run_bin v17f_xshift_long_ovf_trap101 101 "target x86linux
+om2
+fn f_lshl a long to long
+  ret shl a 1
+end
+fn main to int
+  ret int f_lshl 4611686018427387904
+end"
+
+run_bin v17f_xmemg_xlea3_xinc 0 "target x86linux
+om2
+global g_arr ulong 32
+global g_bytes uchar 16
+text g_txt \"Omega17\"
+fn test_ops a ulong b ulong c ulong d ulong e ulong f ulong g ulong h ulong to ulong
+  s1 = add a b
+  s2 = add c d
+  s3 = add e f
+  s4 = add g h
+  s5 = add h 1000
+  put g_arr 3 add s1 s2
+  put g_arr h add get g_arr h 1
+  put g_arr h add get g_arr h 1
+  put g_bytes 5 uchar 77
+  put g_bytes h uchar 99
+  r = add get g_arr 3 get g_arr h
+  r = add r ulong get g_bytes 5
+  r = add r ulong get g_bytes h
+  r = add r ulong get g_txt 0
+  r = add r ulong get g_txt 6
+  ret add r add s3 add s4 s5
+end
+fn main to int
+  got = test_ops 1 2 3 4 5 6 7 8
+  want = ulong 1356
+  if ne got want
+    ret 1
+  end
+  ret 0
+end"
+
+run_bin v17f_tco_inside_if_xrel8 0 "target x86linux
+om2
+fn walk a ulong b ulong c ulong d ulong e ulong f ulong to ulong
+  s1 = add a b
+  s2 = add c d
+  s3 = add e f
+  s4 = add s1 s2
+  s5 = add s4 s3
+  if lt a 5
+    ret walk add a 1 b c d e f
+  end
+  ret s5
+end
+fn main to int
+  if ne walk 0 1 2 3 4 5 20
+    ret 1
+  end
+  ret 0
+end"
+
+run_bin v17f_xinc_oob_trap103 103 "target x86linux
+om2
+global g_inc ulong 8
+fn bump k ulong to void
+  put g_inc k add get g_inc k 1
+end
+fn main to int
+  bump 8
+  ret 0
+end"
+
+run_bin v17f_radix_idioms_exact 0 "target x86linux
+om2
+global r_src ulong 4120
+global r_dst ulong 4120
+global r_pos ulong 300
+global r_p67 ulong 67
+fn test_k67 base ulong to ulong
+  for i ulong 67
+    put r_p67 i 0
+  end
+  for j ulong 67
+    v = get r_src add base j
+    k = shr v 4
+    k = and k 63
+    put r_p67 k add get r_p67 k 1
+  end
+  off = ulong 0
+  for i ulong 67
+    sz = get r_p67 i
+    put r_p67 i off
+    off = add off sz
+  end
+  if ne off 67
+    ret 1
+  end
+  for j ulong 67
+    px = get r_src add base j
+    k = shr px 4
+    k = and k 63
+    p = get r_p67 k
+    put r_dst p px
+    put r_p67 k add p 1
+  end
+  ret 0
+end
+fn test_k259 to ulong
+  for i ulong 259
+    put r_pos i 0
+  end
+  for j ulong 259
+    v = get r_src j
+    k = shr v 4
+    k = and k 255
+    put r_pos k add get r_pos k 1
+  end
+  off = ulong 0
+  for i ulong 259
+    sz = get r_pos i
+    put r_pos i off
+    off = add off sz
+  end
+  if ne off 259
+    ret 2
+  end
+  for j ulong 259
+    px = get r_src j
+    k = shr px 4
+    k = and k 255
+    p = get r_pos k
+    put r_dst p px
+    put r_pos k add p 1
+  end
+  ret 0
+end
+fn test_k4099 to ulong
+  for i ulong 256
+    put r_pos i 0
+  end
+  for j ulong 4099
+    v = get r_src j
+    k = shr v 4
+    k = and k 255
+    put r_pos k add get r_pos k 1
+  end
+  off = ulong 0
+  for i ulong 256
+    sz = get r_pos i
+    put r_pos i off
+    off = add off sz
+  end
+  if ne off 4099
+    ret 3
+  end
+  for j ulong 4099
+    px = get r_src j
+    k = shr px 4
+    k = and k 255
+    p = get r_pos k
+    put r_dst p px
+    put r_pos k add p 1
+  end
+  prev = ulong 0
+  for i ulong 4099
+    cur = and shr get r_dst i 4 255
+    if lt cur prev
+      ret 4
+    end
+    prev = cur
+  end
+  ret 0
+end
+fn test_pref_wrap to ulong
+  for i ulong 67
+    put r_p67 i 0
+  end
+  put r_p67 0 18446744073709551610
+  put r_p67 1 10
+  put r_p67 2 5
+  off = ulong 0
+  for i ulong 67
+    sz = get r_p67 i
+    put r_p67 i off
+    off = add off sz
+  end
+  if ne get r_p67 1 18446744073709551610
+    ret 5
+  end
+  if ne get r_p67 2 4
+    ret 6
+  end
+  if ne off 9
+    ret 7
+  end
+  ret 0
+end
+fn main to int
+  for i ulong 4120
+    key = and mul add i 17 131 255
+    put r_src i or shl key 4 and i 15
+  end
+  rc = test_k67 11
+  if ne rc 0
+    ret int rc
+  end
+  rc = test_k259
+  if ne rc 0
+    ret int rc
+  end
+  rc = test_k4099
+  if ne rc 0
+    ret int rc
+  end
+  rc = test_pref_wrap
+  if ne rc 0
+    ret int rc
+  end
+  ret 0
+end"
+
+run_bin v17f_xcount_oob_trap103 103 "target x86linux
+om2
+global c_src ulong 70
+global c_pos ulong 16
+fn main to int
+  put c_src 65 256
+  for j ulong 67
+    v = get c_src j
+    k = shr v 4
+    put c_pos k add get c_pos k 1
+  end
+  ret 0
+end"
+
+run_bin v17f_xscat_lookahead_oob_trap103 103 "target x86linux
+om2
+global s_src ulong 4100
+global s_dst ulong 4100
+global s_pos ulong 16
+fn main to int
+  put s_src 140 256
+  for j ulong 4099
+    px = get s_src j
+    k = shr px 4
+    p = get s_pos k
+    put s_dst p px
+    put s_pos k add p 1
+  end
+  ret 0
+end"
+
+run_bin v17f_xscat_dst_oob_trap103 103 "target x86linux
+om2
+global d_src ulong 300
+global d_dst ulong 100
+global d_pos ulong 16
+fn main to int
+  put d_pos 0 99
+  for j ulong 259
+    px = get d_src j
+    k = shr px 4
+    k = and k 15
+    p = get d_pos k
+    put d_dst p px
+    put d_pos k add p 1
+  end
+  ret 0
+end"
+
+run_bin v17f_xscat_base_oob_trap103 103 "target x86linux
+om2
+global b_src ulong 100
+global b_dst ulong 100
+global b_pos ulong 16
+fn run_b base ulong to void
+  for j ulong 67
+    px = get b_src add base j
+    k = shr px 4
+    k = and k 15
+    p = get b_pos k
+    put b_dst p px
+    put b_pos k add p 1
+  end
+end
+fn main to int
+  run_b 34
+  ret 0
+end"
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

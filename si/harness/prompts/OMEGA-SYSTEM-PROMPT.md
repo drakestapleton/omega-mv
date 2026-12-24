@@ -8,10 +8,10 @@ Drop this prompt into any coding agent session working on Pure Seeded Omega (`.o
 
 - Source of truth: `si/release/CURRENT.tsv` (release notes: `docs/releases/v1.7.0.md`, manifest: `si/release-1.7/SHA256SUMS.txt`).
 - Verify hashes before building:
-  - `seed/out/omc` (Linux ARM64, `3,269,232 B`): `2644306ca0f7d2b61abcbd8d392137d94a5af8f7dce7f46c20073f1d4215e05f`
-  - `seed/out/omc-macos` (Apple Silicon macOS, `3,418,144 B`): `cf923392ef14a9241f62189447e94be8f8975300a902b5f742e0470fb8bbdff0`
-  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `4,478,921 B`): `eaa83a35c9db5e9aed64ffb53e7c6507a3822aec85c24364718ba4c6309b5551`
-  - `seed/omc/omc.om` (Rung-5 compiler source, `842,437 B`): `56a2ec23511842f55aab3634514d027bac252cd573d9725013c3a3a9ae33b48f`
+  - `seed/out/omc` (Linux ARM64, `3,314,348 B`): `9998ecf70ac276ac8ea47c0e69561e03daa2c7014ea5e6164184c80bfd181895`
+  - `seed/out/omc-macos` (Apple Silicon macOS, `3,467,680 B`): `9ae185dd45f27069136547e88d94c927b17bfdb71657b1403482b879433372d4`
+  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `4,460,399 B`): `27f0dced8d8a5ced9ecbe660d3712f4406eec3a692dfb3ebb396ffd40db3338f`
+  - `seed/omc/omc.om` (Rung-5 compiler source, `857,812 B`): `d072085941ae2bda380ba8ecb6c67ed15c1b332da63ab1441868e04f3e6ce9e4`
 - Cold-seed roots: 408-byte AArch64 (`sh seed/omega-from-seed.sh --verify`) and 328-byte x86-64 (`seed/substrate/m2_multi_isa/seed0_x86_64.hex`). Zero C, zero LLVM, zero Rust, zero Python scaffolding.
 
 ## Three Native Targets
