@@ -2,9 +2,13 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # apps: Interplane Forge, sites, Hop and publishing tools of Sovereign Intelligence (SI)
 
-![1536x1024 Ultra-HD dragon perched on a coastal ocean cliff ledge beside a lush evergreen forest, rendered natively on NVIDIA Blackwell GB10 by apps/omega-diffusion (365 KB Pure-Omega static ELF64).](omega-diffusion/img/dragon-1536x1024-s42.jpg)
+![1536x1024 Ultra-HD alpenglow sunrise over Torres del Paine mirrored in a glacial lake, rendered natively on NVIDIA Blackwell GB10 by apps/omega-diffusion (365 KB Pure-Omega static ELF64).](omega-diffusion/img/awe-patagonia-1536x1024.jpg)
 
-> Featured flagship app: [**`apps/omega-diffusion/`**](omega-diffusion/README.md): 100% Pure-Omega SDXL image diffusion engine (`337 KB` Grace/x86-64 CPU worker + `365 KB` native NVIDIA Blackwell GB10 SM121 worker: `1.62 s` `512x512` SDXL Turbo, `4.17 s` `768x768` `omega_hires`, seamless untiled `1536x1024` 1.57 MP `omega_ultra`, `oMGa --verify` cryptographic PNG receipts; see [`apps/omega-diffusion/README.md`](omega-diffusion/README.md) for full `XID_DELTA=0` silicon receipts).
+| Himalayan Snow Leopard (`1536x1024`) | Icelandic Sea Captain (`1024x1536`) | Hummingbird Macro (`1536x1024`) |
+| :---: | :---: | :---: |
+| ![1536x1024 backlit Himalayan snow leopard rendered natively on GB10.](omega-diffusion/img/awe-snow-leopard-1536x1024.jpg) | ![1024x1536 editorial portrait of an Icelandic sea captain rendered natively on GB10.](omega-diffusion/img/awe-captain-1024x1536.jpg) | ![1536x1024 high-speed macro hummingbird beside a dew-covered orchid rendered natively on GB10.](omega-diffusion/img/awe-hummingbird-1536x1024.jpg) |
+
+> Featured flagship app: [**`apps/omega-diffusion/`**](omega-diffusion/README.md): 100% Pure-Omega SDXL image diffusion engine (`337 KB` Grace/x86-64 CPU worker + `365 KB` native NVIDIA Blackwell GB10 SM121 worker: `1.62 s` `512x512` SDXL Turbo, `4.17 s` `768x768` `omega_hires`, seamless untiled `1536x1024` / `1024x1536` 1.57 MP `omega_ultra` at `87.81%` mean GPU utilization, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `oMGa --verify PASS`, `XID_DELTA=0`; see [`apps/omega-diffusion/README.md`](omega-diffusion/README.md) for full silicon receipts).
 
 Mirrors [gpu/README.md](../gpu/README.md) for the user-facing applications, sites and publishing layer (`interplane-forge`, `aienos.com`, `interplane.io`, `hop`, `omtex`, plus pure-Omega conversions of `omega-projects`, `aien-edge`, `readings-window`, and `aien-translate`, and native Pure-Omega flagship apps including `apps/omega-diffusion/`).
 

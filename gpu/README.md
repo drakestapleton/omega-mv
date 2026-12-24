@@ -2,9 +2,13 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu: the GPU layer of Sovereign Intelligence (SI)
 
-![1536x1024 backlit sunset dragon on coastal ocean cliffs above evergreen forest, rendered natively on physical NVIDIA Blackwell GB10 using Pure-Omega SM121 HMMA.16816.F32.BF16 SASS and direct NVRM ioctls.](../apps/omega-diffusion/img/dragon-1536x1024-s2026.jpg)
+![1536x1024 emerald and violet aurora borealis over Lofoten peaks and glassy Arctic fjord, rendered natively on physical NVIDIA Blackwell GB10 using Pure-Omega SM121 HMMA.16816.F32.BF16 SASS and direct NVRM ioctls.](../apps/omega-diffusion/img/awe-lofoten-aurora-1536x1024.jpg)
 
-> Live silicon showcase: [**`apps/omega-diffusion/gpu/`**](../apps/omega-diffusion/README.md) composes `gpu/nvidia/native/{nvrm,blackwell}/`, `gpu/tile/sm121_addresses.om`, and `om/encoder/bw_enc_sm121.om` into a **`365 KB` Pure-Omega Blackwell GB10 binary** executing all `2,406` SDXL tensors (`512x512` in `1.62 s`, seamless untiled `1536x1024` 1.57 MP Ultra-HD, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`; NVIDIA open kernel modules `580.173.02` + signed GSP firmware).
+| Kyoto Gion Twilight Rain (`1536x1024`) | Patagonia Alpenglow (`1536x1024`) | Himalayan Snow Leopard (`1536x1024`) |
+| :---: | :---: | :---: |
+| ![1536x1024 Kyoto Gion after autumn rain rendered natively on GB10.](../apps/omega-diffusion/img/awe-kyoto-rain-1536x1024.jpg) | ![1536x1024 Torres del Paine granite spires at sunrise rendered natively on GB10.](../apps/omega-diffusion/img/awe-patagonia-1536x1024.jpg) | ![1536x1024 backlit Himalayan snow leopard rendered natively on GB10.](../apps/omega-diffusion/img/awe-snow-leopard-1536x1024.jpg) |
+
+> Live silicon showcase: [**`apps/omega-diffusion/gpu/`**](../apps/omega-diffusion/README.md) composes `gpu/nvidia/native/{nvrm,blackwell}/`, `gpu/tile/sm121_addresses.om`, and `om/encoder/bw_enc_sm121.om` into a **`365 KB` Pure-Omega Blackwell GB10 binary** executing all `2,406` SDXL tensors (`512x512` in `1.62 s`, seamless untiled `1536x1024` / `1024x1536` 1.57 MP Ultra-HD at `87.81%` mean GPU utilization, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`; NVIDIA open kernel modules `580.173.02` + signed GSP firmware).
 
 Drake named the combined stack Sovereign Intelligence (SI); Omega is its language and compiler. This
 directory, "Omega GPU", holds SI's GPU back ends: code generators and object writers, driver-interface

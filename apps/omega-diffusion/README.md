@@ -1,16 +1,30 @@
 # apps/omega-diffusion
 
-![1536x1024 Ultra-HD dragon perched on a coastal ocean cliff ledge beside a lush evergreen forest, rendered natively on NVIDIA Blackwell GB10 by our 365 KB Pure-Omega omega-sd-worker-gb10 binary.](img/dragon-1536x1024-s42.jpg)
+![1536x1024 Ultra-HD alpenglow sunrise over Torres del Paine granite spires mirrored in a turquoise glacial lake in Patagonia, rendered natively on NVIDIA Blackwell GB10 by our 365 KB Pure-Omega omega-sd-worker-gb10 binary.](img/awe-patagonia-1536x1024.jpg)
 
-**A 100% Pure-Omega SDXL diffusion engine that beats `stable-diffusion.cpp` in image quality, speed, RAM, and binary size on CPU, and renders `512x512` 4-step DSLR images in `1.62 s` (`768x768` in `4.17 s`, seamless untiled `1536x1024` 1.57-Megapixel Cinema Ultra-HD via `omega_ultra`) directly on NVIDIA Blackwell GB10 from a single `365 KB` static binary.**
+**A 100% Pure-Omega SDXL diffusion engine that beats `stable-diffusion.cpp` in image quality, speed, RAM, and binary size on CPU, and renders `512x512` 4-step DSLR images in `1.62 s` (`768x768` in `4.17 s`, seamless untiled `1536x1024` / `1024x1536` 1.57-Megapixel Cinema Ultra-HD via `omega_ultra`) directly on NVIDIA Blackwell GB10 from a single `365 KB` static binary.**
 
-## Live Blackwell GB10 Gallery (`365 KB` Pure-Omega Static Binary, `oMGa --verify PASS`)
+## Live Blackwell GB10 Ultra-HD Photography Gallery (`365 KB` Pure-Omega Static Binary, `oMGa --verify PASS`)
 
-Every image below was generated directly on DGX Spark NVIDIA Blackwell GB10 (`SM121`, all `2,406` tensors on GPU via hand-emitted `HMMA.16816.F32.BF16` SASS, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`) with embedded cryptographic `oMGa` receipts:
+Every photograph below was generated directly on DGX Spark NVIDIA Blackwell GB10 (`SM121`, all `2,406` tensors on GPU via hand-emitted `HMMA.16816.F32.BF16` SASS, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `gpu_util_mean=87.81%`, `gpu_W_mean=49.24 W`, `XID_DELTA=0`, receipt `/home/drakestapleton/yardsticks/receipts/2026-12-24-omdiff-gb10-awe-gallery.json`) with embedded cryptographic `oMGa` receipts (`6/6 VERIFY PASS`):
 
-| `1536x1024` Cinema 3:2 (`omega_ultra`, seed `2026`, RealVisXL V5.0 Lightning) | `1344x768` 16:9 Cinema Widescreen (`omega_ultra`, seed `2026`, RealVisXL V5.0 Lightning) |
+| Patagonia Alpenglow Sunrise (`1536x1024`, seed `2026`, `omega_ultra`) | Himalayan Snow Leopard (`1536x1024`, seed `4242`, `omega_ultra`) |
 | :---: | :---: |
-| ![1536x1024 backlit sunset dragon on rocky coastal cliffs above evergreen forest and sea stacks.](img/dragon-1536x1024-s2026.jpg) | ![1344x768 wide landscape of an emerald dragon roaring from a rocky forest cliff over Pacific surf.](img/dragon-1344x768-s2026.jpg) |
+| ![1536x1024 Torres del Paine granite spires glowing rose-gold over turquoise glacial lake.](img/awe-patagonia-1536x1024.jpg) | ![1536x1024 sunlit Himalayan snow leopard striding along a snowy cliff ridge at golden hour.](img/awe-snow-leopard-1536x1024.jpg) |
+
+| Kyoto Gion Twilight Rain (`1536x1024`, seed `808`, `omega_ultra`) | Lofoten Aurora Borealis (`1536x1024`, seed `1984`, `omega_ultra`) |
+| :---: | :---: |
+| ![1536x1024 wet cobblestones reflecting warm lanterns and crimson autumn maples in Kyoto Gion.](img/awe-kyoto-rain-1536x1024.jpg) | ![1536x1024 emerald and violet aurora borealis over snow-covered Lofoten peaks and glowing red cabins.](img/awe-lofoten-aurora-1536x1024.jpg) |
+
+| Icelandic Sea Captain (`1024x1536`, seed `777`, Editorial Portrait) | Iridescent Hummingbird Macro (`1536x1024`, seed `3141`, `omega_ultra`) |
+| :---: | :---: |
+| ![1024x1536 intimate natural-light editorial portrait of a weathered Icelandic sea captain.](img/awe-captain-1024x1536.jpg) | ![1536x1024 high-speed macro of an iridescent emerald hummingbird beside a dew-covered crimson orchid.](img/awe-hummingbird-1536x1024.jpg) |
+
+### Fantasy Cinema & SDXL Turbo Speed Gallery (`oMGa --verify PASS`)
+
+| `1536x1024` Cinema 3:2 (`omega_ultra`, seed `42`, RealVisXL V5.0 Lightning) | `1536x1024` Backlit Sunset (`omega_ultra`, seed `2026`, RealVisXL V5.0 Lightning) |
+| :---: | :---: |
+| ![1536x1024 emerald-and-bronze dragon perched on coastal ocean cliffs beside evergreen forest.](img/dragon-1536x1024-s42.jpg) | ![1536x1024 backlit sunset dragon on rocky coastal cliffs above evergreen forest and sea stacks.](img/dragon-1536x1024-s2026.jpg) |
 
 | `768x768` Hi-Res Wildlife (`omega_hires`, `4.17 s`, SDXL Turbo) | `512x512` Warm Multi-Prompt (`omega`, `1.62 s`, SDXL Turbo) |
 | :---: | :---: |
