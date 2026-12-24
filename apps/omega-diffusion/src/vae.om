@@ -1,0 +1,2959 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/vae.om: 100% Pure-Omega SDXL VAE Decoder (140 F16 tensors).
+note Persistent 20-core Grace (10x X925 + 10x A725) shared-memory worker pool (mapnew MAP_SHARED)
+note + Winograd F(2x2, 3x3) with NEON v4f32 dot4x8 microkernel (2.25x fewer FLOPs, zero pipes,
+note zero per-layer fork). Parallel 1-pass f64 GroupNorm+SiLU with deterministic row reduction.
+note Layout: NHWC [H, W, C] throughout.
+
+const VAE_MAX_F16 ulong 4718592
+const VAE_MAX_WORKERS ulong 20
+const VAE_GROUPS ulong 32
+
+const VAE_SHM_A_B ulong 1073741824
+const VAE_SHM_B_B ulong 1073741824
+const VAE_SHM_C_B ulong 1073741824
+const VAE_SHM_QKV_B ulong 100663296
+const VAE_SHM_W_B ulong 8388608
+const VAE_SHM_U_B ulong 16777216
+const VAE_SHM_CTL_B ulong 1048576
+
+const VAE_W_F16_OFF ulong 0
+const VAE_W_BIAS_OFF ulong 5242880
+const VAE_W_GNW_OFF ulong 5244928
+const VAE_W_GNB_OFF ulong 5246976
+const VAE_W_PACK_OFF ulong 5251072
+
+const VAE_CTL_GEN ulong 0
+const VAE_CTL_OP ulong 8
+const VAE_CTL_H ulong 16
+const VAE_CTL_W ulong 24
+const VAE_CTL_CIN ulong 32
+const VAE_CTL_COUT ulong 40
+const VAE_CTL_SRC ulong 48
+const VAE_CTL_DST ulong 56
+const VAE_CTL_SILU ulong 64
+const VAE_CTL_NW ulong 72
+const VAE_CTL_NTASKS ulong 80
+const VAE_CTL_STEP ulong 88
+const VAE_CTL_DONE ulong 512
+const VAE_CTL_MEAN ulong 1024
+const VAE_CTL_ISTD ulong 1280
+const VAE_CTL_RSUM ulong 4096
+const VAE_CTL_RSQ ulong 266240
+
+const VAE_OP_PACK_WINO ulong 1
+const VAE_OP_WINO3X3 ulong 2
+const VAE_OP_DIR3X3 ulong 3
+const VAE_OP_CONV1X1 ulong 4
+const VAE_OP_GN_STATS ulong 5
+const VAE_OP_GN_APPLY ulong 7
+const VAE_OP_UPSAMPLE2X ulong 8
+const VAE_OP_RESADD ulong 9
+const VAE_OP_MID_ATTN ulong 10
+const VAE_OP_QUIT ulong 99
+
+const VAE_IO_BYTES ulong 1048576
+const VAE_IO_FLOATS ulong 262144
+const VAE_WIN_CAP ulong 1048576
+const VAE_TILE_BUDGET ulong 65536
+
+note Caller-facing dynamic pools (sized only to latent input and RGB output)
+global vae_buf_a f32 *
+global vae_buf_b f32 *
+
+note Shared memory handles (zero-copy IPC across persistent workers)
+global vae_shm_a long 1
+global vae_shm_b long 1
+global vae_shm_c long 1
+global vae_shm_qkv long 1
+global vae_shm_w long 1
+global vae_shm_u long 1
+global vae_shm_ctl long 1
+
+note Worker-private static scratch (un_x=w_v, un_w=w_u, un_f16_lut, un_io=w_io, un_y=w_m live in hot_bufs.om X18..X22)
+global w_in f32 1114112
+global w_f16 uchar 4718592
+global w_bias f32 512
+global w_gn_w f32 512
+global w_gn_b f32 512
+global w_gn_mean f32 32
+global w_gn_istd f32 32
+global w_rsum f64 32
+global w_rsq f64 32
+global w_gsum f64 32768
+global w_gsq f64 32768
+global w_tmp f32 64
+
+note Coordinator & worker state
+global vae_fd int 1
+global vae_nworkers ulong 1
+global vae_gen ulong 1
+global vae_pool_on ulong 1
+global vae_wpids long 20
+global vae_go_wr int 20
+global vae_dn_rd int 20
+global vae_q_rd int 1
+global vae_q_wr int 1
+global vae_qbuf uchar 4096
+global vae_qitem uchar 2
+global vae_pfd uchar 8
+global vae_ping uchar 1
+global vae_cpumask uchar 8
+global vae_wst uchar 4
+global vae_wy0 ulong 20
+global vae_wy1 ulong 20
+
+global vae_namebuf uchar 256
+global vae_namelen ulong 1
+global w_m0 ulong 1
+global w_cout ulong 1
+global w_cin ulong 1
+global w_w ulong 1
+global w_h ulong 1
+global w_src_shm long 1
+global w_dst_shm long 1
+global w_src_base ulong 1
+global w_dst_base ulong 1
+global w_silu ulong 1
+global w_nt ulong 1
+global w_v_base ulong 1
+global w_m_base ulong 1
+global w_u_base ulong 1
+
+global vae_ms_mid ulong 1
+global vae_ms_up3 ulong 1
+global vae_ms_up2 ulong 1
+global vae_ms_up1 ulong 1
+global vae_ms_up0 ulong 1
+global vae_ms_out ulong 1
+global vae_ms_total ulong 1
+
+text vt_pqc_w "first_stage_model.post_quant_conv.weight"
+text vt_pqc_b "first_stage_model.post_quant_conv.bias"
+text vt_cin_w "first_stage_model.decoder.conv_in.weight"
+text vt_cin_b "first_stage_model.decoder.conv_in.bias"
+text vt_nout_w "first_stage_model.decoder.norm_out.weight"
+text vt_nout_b "first_stage_model.decoder.norm_out.bias"
+text vt_cout_w "first_stage_model.decoder.conv_out.weight"
+text vt_cout_b "first_stage_model.decoder.conv_out.bias"
+
+text vt_pfx_mid1 "first_stage_model.decoder.mid.block_1."
+text vt_pfx_mid2 "first_stage_model.decoder.mid.block_2."
+text vt_pfx_attn "first_stage_model.decoder.mid.attn_1."
+text vt_pfx_up3 "first_stage_model.decoder.up.3.block."
+text vt_pfx_up2 "first_stage_model.decoder.up.2.block."
+text vt_pfx_up1 "first_stage_model.decoder.up.1.block."
+text vt_pfx_up0 "first_stage_model.decoder.up.0.block."
+text vt_up3_cw "first_stage_model.decoder.up.3.upsample.conv.weight"
+text vt_up3_cb "first_stage_model.decoder.up.3.upsample.conv.bias"
+text vt_up2_cw "first_stage_model.decoder.up.2.upsample.conv.weight"
+text vt_up2_cb "first_stage_model.decoder.up.2.upsample.conv.bias"
+text vt_up1_cw "first_stage_model.decoder.up.1.upsample.conv.weight"
+text vt_up1_cb "first_stage_model.decoder.up.1.upsample.conv.bias"
+
+text vt_s_n1w "norm1.weight"
+text vt_s_n1b "norm1.bias"
+text vt_s_c1w "conv1.weight"
+text vt_s_c1b "conv1.bias"
+text vt_s_n2w "norm2.weight"
+text vt_s_n2b "norm2.bias"
+text vt_s_c2w "conv2.weight"
+text vt_s_c2b "conv2.bias"
+text vt_s_scw "nin_shortcut.weight"
+text vt_s_scb "nin_shortcut.bias"
+
+text vt_s_nw "norm.weight"
+text vt_s_nb "norm.bias"
+text vt_s_qw "q.weight"
+text vt_s_qb "q.bias"
+text vt_s_kw "k.weight"
+text vt_s_kb "k.bias"
+text vt_s_vw "v.weight"
+text vt_s_vb "v.bias"
+text vt_s_pw "proj_out.weight"
+text vt_s_pb "proj_out.bias"
+
+note ---- Shared-memory buffer lookup ----
+
+fn vae_buf_shm id ulong to long
+if eq id 0
+ret get vae_shm_a 0
+end
+if eq id 1
+ret get vae_shm_b 0
+end
+if eq id 2
+ret get vae_shm_c 0
+end
+ret get vae_shm_qkv 0
+end
+
+fn vae_buf_base id ulong to ulong
+if eq id 4
+ret 33554432
+end
+if eq id 5
+ret 67108864
+end
+ret 0
+end
+
+note ---- Bulk F32 <-> Shared-Memory transfer helpers (1 MB chunked via un_io) ----
+note kind: 0 = w_in, 1 = un_x(w_v), 2 = un_y(w_m), 3 = un_w(w_u), 4 = w_bias, 5 = w_gn_w, 6 = w_gn_b
+
+fn vae_init_f16_lut to void
+if eq get hb_lut_ready 0 1
+ret
+end
+i = ulong 0
+while lt i 65536 bound 65537
+put un_f16_lut i vm_f16_to_f32 uint i
+i = add i 1
+end
+put hb_lut_ready 0 1
+end
+
+fn vae_unpack_to_kind kind ulong dst_off ulong cnt ulong to void
+i = ulong 0
+if eq kind 0
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put w_in add dst_off i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+ret
+end
+if eq kind 1
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put un_x add dst_off i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+ret
+end
+if eq kind 2
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put un_y add dst_off i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+ret
+end
+if eq kind 3
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put un_w add dst_off i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+ret
+end
+if eq kind 4
+while lt i cnt bound 1024
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put w_bias add dst_off i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+ret
+end
+if eq kind 5
+while lt i cnt bound 1024
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put w_gn_w add dst_off i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+ret
+end
+while lt i cnt bound 1024
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put w_gn_b add dst_off i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+end
+
+fn vae_pack_from_kind kind ulong src_off ulong cnt ulong to void
+i = ulong 0
+if eq kind 0
+while lt i cnt bound 262145
+u = bitcast uint get w_in add src_off i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+ret
+end
+if eq kind 1
+while lt i cnt bound 262145
+u = bitcast uint get un_x add src_off i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+ret
+end
+if eq kind 2
+while lt i cnt bound 262145
+u = bitcast uint get un_y add src_off i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+ret
+end
+if eq kind 3
+while lt i cnt bound 262145
+u = bitcast uint get un_w add src_off i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+ret
+end
+if eq kind 4
+while lt i cnt bound 1024
+u = bitcast uint get w_bias add src_off i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+ret
+end
+if eq kind 5
+while lt i cnt bound 1024
+u = bitcast uint get w_gn_w add src_off i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+ret
+end
+while lt i cnt bound 1024
+u = bitcast uint get w_gn_b add src_off i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+end
+
+fn vae_shm_read_f32 shm long boff ulong kind ulong doff ulong n ulong to void
+done = ulong 0
+while lt done n bound 67108864
+cnt = sub n done
+if gt cnt VAE_IO_FLOATS
+cnt = VAE_IO_FLOATS
+end
+nb = mul cnt 4
+r = mapread shm add boff mul done 4 un_io 0 nb
+if ne r long nb
+trap 3
+end
+vae_unpack_to_kind kind add doff done cnt
+done = add done cnt
+end
+end
+
+fn vae_shm_write_f32 shm long boff ulong kind ulong soff ulong n ulong to void
+done = ulong 0
+while lt done n bound 67108864
+cnt = sub n done
+if gt cnt VAE_IO_FLOATS
+cnt = VAE_IO_FLOATS
+end
+vae_pack_from_kind kind add soff done cnt
+nb = mul cnt 4
+r = mapwrite shm add boff mul done 4 un_io 0 nb
+if ne r long nb
+trap 3
+end
+done = add done cnt
+end
+end
+
+fn vae_unpack_4rows_packed dst_base ulong cin ulong to void
+row_b = mul cin 4
+r = ulong 0
+while lt r 4 bound 8
+so = mul r row_b
+do = add dst_base r
+ic = ulong 0
+while lt ic cin bound 1024
+b0 = uint get un_io so
+b1 = shl uint get un_io add so 1 8
+b2 = shl uint get un_io add so 2 16
+b3 = shl uint get un_io add so 3 24
+put un_x do bitcast f32 or or b0 b1 or b2 b3
+so = add so 4
+do = add do 4
+ic = add ic 1
+end
+r = add r 1
+end
+end
+
+fn vae_shm_read_packed4 shm long boff ulong n_rows ulong cin ulong to void
+blk_b = mul mul 4 cin 4
+t = ulong 0
+while le add t 4 n_rows bound 4096
+r = mapread shm add boff mul mul t cin 4 un_io 0 blk_b
+if ne r long blk_b
+trap 3
+end
+vae_unpack_4rows_packed mul t cin cin
+t = add t 4
+end
+if lt t n_rows
+rem_n = mul sub n_rows t cin
+vae_shm_read_f32 shm add boff mul mul t cin 4 1 mul t cin rem_n
+end
+end
+
+fn vae_shm_zero_w_in off ulong n ulong to void
+nv = shr n 2
+vz = vsplat v4f32 f32 0.0
+i = ulong 0
+while lt i nv bound 262145
+vstore w_in add off mul i 4 vz
+i = add i 1
+end
+end
+
+note ---- Tensor name assembly & direct pread F16 loaders ----
+
+fn vae_name_set pfx view uchar * suf view uchar * to void
+p = ulong 0
+i = ulong 0
+while lt i len pfx bound 256
+put vae_namebuf p get pfx i
+p = add p 1
+i = add i 1
+end
+i = ulong 0
+while lt i len suf bound 256
+put vae_namebuf p get suf i
+p = add p 1
+i = add i 1
+end
+put vae_namelen 0 p
+end
+
+fn vae_name_set_blk pfx view uchar * blk ulong suf view uchar * to void
+p = ulong 0
+i = ulong 0
+while lt i len pfx bound 256
+put vae_namebuf p get pfx i
+p = add p 1
+i = add i 1
+end
+put vae_namebuf p uchar add 48 uchar blk
+p = add p 1
+put vae_namebuf p 46
+p = add p 1
+i = ulong 0
+while lt i len suf bound 256
+put vae_namebuf p get suf i
+p = add p 1
+i = add i 1
+end
+put vae_namelen 0 p
+end
+
+fn vae_find_namebuf to long
+nb = new uchar 256 0
+nl = get vae_namelen 0
+i = ulong 0
+while lt i nl bound 256
+put nb i get vae_namebuf i
+i = add i 1
+end
+ret st_find nb nl
+end
+
+fn vae_find_text t view uchar * to long
+ret st_find t len t
+end
+
+fn vae_pread_f16 idx ulong nbytes ulong to int
+if gt nbytes VAE_MAX_F16
+ret 1
+end
+dstart = get st_doff_start idx
+dend = get st_doff_end idx
+if lt dend dstart
+ret 2
+end
+if ne sub dend dstart nbytes
+ret 3
+end
+fd = get vae_fd 0
+base_pos = add get st_data_base 0 dstart
+done = ulong 0
+while lt done nbytes bound 67108864
+pos = long add base_pos done
+k = pread fd w_f16 done sub nbytes done pos
+if eq k -4
+continue
+end
+if le k 0
+ret 4
+end
+done = add done ulong k
+end
+ret 0
+end
+
+fn vae_get_f16 elem ulong to f32
+o = mul elem 2
+lo = uint get w_f16 o
+hi = shl uint get w_f16 add o 1 8
+ret get un_f16_lut or lo hi
+end
+
+fn vae_upload_f16_to_shm nbytes ulong to void
+r = mapwrite get vae_shm_w 0 VAE_W_F16_OFF w_f16 0 nbytes
+if ne r long nbytes
+trap 3
+end
+end
+
+fn vae_load_vec_idx idx ulong n ulong kind ulong to int
+if ne vae_pread_f16 idx mul n 2 0
+ret 1
+end
+i = ulong 0
+while lt i n bound 1024
+v = vae_get_f16 i
+if eq kind 0
+put w_bias i v
+end
+if eq kind 1
+put w_gn_w i v
+end
+if eq kind 2
+put w_gn_b i v
+end
+i = add i 1
+end
+shm = get vae_shm_w 0
+if eq kind 0
+vae_shm_write_f32 shm VAE_W_BIAS_OFF 4 0 n
+end
+if eq kind 1
+vae_shm_write_f32 shm VAE_W_GNW_OFF 5 0 n
+end
+if eq kind 2
+vae_shm_write_f32 shm VAE_W_GNB_OFF 6 0 n
+end
+ret 0
+end
+
+fn vae_load_vec_text t view uchar * n ulong kind ulong to int
+idx = vae_find_text t
+if lt idx 0
+ret 1
+end
+ret vae_load_vec_idx ulong idx n kind
+end
+
+fn vae_load_vec_nb n ulong kind ulong to int
+idx = vae_find_namebuf
+if lt idx 0
+ret 1
+end
+ret vae_load_vec_idx ulong idx n kind
+end
+
+note Pack 1x1 OIHW [cout, cin, 1, 1] F16 -> w_u ([cout/8, cin, 8] when cout>=8, else [cout/4, cin, 4])
+fn vae_pack_c1x1_idx idx ulong cout ulong cin ulong to int
+nbytes = mul mul cout cin 2
+if ne vae_pread_f16 idx nbytes 0
+ret 1
+end
+grp = ulong 4
+if ge cout 8
+grp = 8
+end
+ocg_cnt = div add cout sub grp 1 grp
+tot = mul mul ocg_cnt cin grp
+if gt tot 1048576
+ret 2
+end
+ocg = ulong 0
+while lt ocg ocg_cnt bound 256
+oc0 = mul ocg grp
+ic = ulong 0
+while lt ic cin bound 1024
+wbase = mul add mul ocg cin ic grp
+k = ulong 0
+while lt k grp bound 16
+oc = add oc0 k
+if lt oc cout
+put un_w add wbase k vae_get_f16 add mul oc cin ic
+else
+put un_w add wbase k f32 0.0
+end
+k = add k 1
+end
+ic = add ic 1
+end
+ocg = add ocg 1
+end
+vae_shm_write_f32 get vae_shm_w 0 VAE_W_PACK_OFF 3 0 tot
+ret 0
+end
+
+note Pack direct 3x3 OIHW [cout, cin, 3, 3] F16 -> w_u [cout_pad4/4, 9, cin, 4] F32 & upload
+fn vae_pack_c3x3_dir_idx idx ulong cout ulong cin ulong to int
+nbytes = mul mul mul cout cin 9 2
+if ne vae_pread_f16 idx nbytes 0
+ret 1
+end
+ocg_cnt = shr add cout 3 2
+cin9 = mul cin 9
+tot = mul mul ocg_cnt cin9 4
+if gt tot 262144
+ret 2
+end
+ocg = ulong 0
+while lt ocg ocg_cnt bound 256
+oc0 = mul ocg 4
+os = mul ocg cin9
+t = ulong 0
+while lt t 9 bound 16
+ic = ulong 0
+while lt ic cin bound 1024
+wbase = mul add os add mul t cin ic 4
+k = ulong 0
+while lt k 4 bound 8
+oc = add oc0 k
+if lt oc cout
+put un_w add wbase k vae_get_f16 add mul add mul oc cin ic 9 t
+else
+put un_w add wbase k f32 0.0
+end
+k = add k 1
+end
+ic = add ic 1
+end
+t = add t 1
+end
+ocg = add ocg 1
+end
+vae_shm_write_f32 get vae_shm_w 0 VAE_W_PACK_OFF 3 0 tot
+ret 0
+end
+
+fn vae_load_c1x1_text t view uchar * cout ulong cin ulong to int
+idx = vae_find_text t
+if lt idx 0
+ret 1
+end
+ret vae_pack_c1x1_idx ulong idx cout cin
+end
+
+fn vae_load_c1x1_nb cout ulong cin ulong to int
+idx = vae_find_namebuf
+if lt idx 0
+ret 1
+end
+ret vae_pack_c1x1_idx ulong idx cout cin
+end
+
+fn vae_stage_c3x3_f16_nb cout ulong cin ulong to int
+idx = vae_find_namebuf
+if lt idx 0
+ret 1
+end
+nbytes = mul mul mul cout cin 9 2
+if ne vae_pread_f16 ulong idx nbytes 0
+ret 2
+end
+vae_upload_f16_to_shm nbytes
+ret 0
+end
+
+fn vae_stage_c3x3_f16_text t view uchar * cout ulong cin ulong to int
+idx = vae_find_text t
+if lt idx 0
+ret 1
+end
+nbytes = mul mul mul cout cin 9 2
+if ne vae_pread_f16 ulong idx nbytes 0
+ret 2
+end
+vae_upload_f16_to_shm nbytes
+ret 0
+end
+
+note ---- Grace 20-Core CPU Map & Partitioning ----
+
+fn vae_grace_cpu w ulong to ulong
+if lt w 5
+ret add w 5
+end
+if lt w 10
+ret add w 10
+end
+if lt w 15
+ret sub w 10
+end
+ret sub w 5
+end
+
+fn vae_pin_worker w ulong to void
+cpu = vae_grace_cpu w
+i = ulong 0
+while lt i 8 bound 16
+put vae_cpumask i 0
+i = add i 1
+end
+put vae_cpumask div cpu 8 uchar shl ulong 1 rem cpu 8
+ign = cpuset 0 vae_cpumask 0 8
+end
+
+fn vae_fd_le off ulong to int
+a = int get vae_pfd off
+b = shl int get vae_pfd add off 1 8
+c = shl int get vae_pfd add off 2 16
+d = shl int get vae_pfd add off 3 24
+ret or or a b or c d
+end
+
+fn vae_range_start n ulong wi ulong nw ulong to ulong
+if le nw 1
+ret 0
+end
+ret div mul n wi nw
+end
+
+fn vae_range_end n ulong wi ulong nw ulong to ulong
+if or le nw 1 eq add wi 1 nw
+ret n
+end
+ret div mul n add wi 1 nw
+end
+
+note ---- Op 1: Parallel Winograd F(2x2, 3x3) Weight Transform U = G g G^T ----
+note Stores U[p=0..15, oc8=0..cout/8-1, ic=0..cin-1, lane=0..7] into vae_shm_u
+
+fn vae_wino_u_one to void
+g00 = get w_tmp 16
+g01 = get w_tmp 17
+g02 = get w_tmp 18
+g10 = get w_tmp 19
+g11 = get w_tmp 20
+g12 = get w_tmp 21
+g20 = get w_tmp 22
+g21 = get w_tmp 23
+g22 = get w_tmp 24
+h = f32 0.5
+t00 = g00
+t01 = g01
+t02 = g02
+t10 = mul add add g00 g10 g20 h
+t11 = mul add add g01 g11 g21 h
+t12 = mul add add g02 g12 g22 h
+t20 = mul add sub g00 g10 g20 h
+t21 = mul add sub g01 g11 g21 h
+t22 = mul add sub g02 g12 g22 h
+t30 = g20
+t31 = g21
+t32 = g22
+
+put w_tmp 0 t00
+put w_tmp 1 mul add add t00 t01 t02 h
+put w_tmp 2 mul add sub t00 t01 t02 h
+put w_tmp 3 t02
+put w_tmp 4 t10
+put w_tmp 5 mul add add t10 t11 t12 h
+put w_tmp 6 mul add sub t10 t11 t12 h
+put w_tmp 7 t12
+put w_tmp 8 t20
+put w_tmp 9 mul add add t20 t21 t22 h
+put w_tmp 10 mul add sub t20 t21 t22 h
+put w_tmp 11 t22
+put w_tmp 12 t30
+put w_tmp 13 mul add add t30 t31 t32 h
+put w_tmp 14 mul add sub t30 t31 t32 h
+put w_tmp 15 t32
+end
+
+fn vae_wino_u_load_ic oc ulong cin ulong ic ulong to void
+b = mul add mul oc cin ic 9
+put w_tmp 16 vae_get_f16 b
+put w_tmp 17 vae_get_f16 add b 1
+put w_tmp 18 vae_get_f16 add b 2
+put w_tmp 19 vae_get_f16 add b 3
+put w_tmp 20 vae_get_f16 add b 4
+put w_tmp 21 vae_get_f16 add b 5
+put w_tmp 22 vae_get_f16 add b 6
+put w_tmp 23 vae_get_f16 add b 7
+put w_tmp 24 vae_get_f16 add b 8
+end
+
+fn vae_wino_u_transform_one_filter oc ulong cin ulong ic ulong to void
+vae_wino_u_load_ic oc cin ic
+vae_wino_u_one
+end
+
+fn vae_q_push n_tasks ulong nw ulong to void
+p = ulong 0
+i = ulong 0
+while lt i n_tasks bound 2000
+put vae_qbuf p uchar and i 255
+put vae_qbuf add p 1 uchar and shr i 8 255
+p = add p 2
+i = add i 1
+end
+i = ulong 0
+while lt i nw bound 32
+put vae_qbuf p 255
+put vae_qbuf add p 1 255
+p = add p 2
+i = add i 1
+end
+fd = get vae_q_wr 0
+done = ulong 0
+while lt done p bound 4096
+w = write fd vae_qbuf done sub p done
+if eq w -4
+continue
+end
+if le w 0
+trap 3
+end
+done = add done ulong w
+end
+end
+
+fn vae_q_pop to ulong
+fd = get vae_q_rd 0
+got = ulong 0
+while lt got 2 bound 1000
+r = read fd vae_qitem got sub 2 got
+if eq r -4
+continue
+end
+if le r 0
+trap 3
+end
+got = add got ulong r
+end
+ret or ulong get vae_qitem 0 shl ulong get vae_qitem 1 8
+end
+
+fn vae_op_pack_wino wi ulong nw ulong to void
+cin = get w_cin 0
+cout = get w_cout 0
+oc8_cnt = shr cout 3
+w_shm = get vae_shm_w 0
+u_shm = get vae_shm_u 0
+oc_bytes = mul mul cin 9 16
+p_stride = mul cout cin
+slice_f = mul cin 8
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 256 bound 257
+oc8 = ulong 0
+if eq get vae_pool_on 0 1
+oc8 = vae_q_pop
+if eq oc8 65535
+ret
+end
+else
+if ge serial_tid oc8_cnt
+ret
+end
+oc8 = serial_tid
+serial_tid = add serial_tid 1
+end
+r = mapread w_shm add VAE_W_F16_OFF mul oc8 oc_bytes w_f16 0 oc_bytes
+if ne r long oc_bytes
+trap 3
+end
+oc_off = mul mul oc8 cin 8
+ic = ulong 0
+while lt ic cin bound 1024
+lane = ulong 0
+while lt lane 8 bound 16
+vae_wino_u_transform_one_filter lane cin ic
+p = ulong 0
+while lt p 16 bound 20
+put un_y add mul p slice_f add mul ic 8 lane get w_tmp p
+p = add p 1
+end
+lane = add lane 1
+end
+ic = add ic 1
+end
+p = ulong 0
+while lt p 16 bound 20
+boff = mul add mul p p_stride oc_off 4
+vae_shm_write_f32 u_shm boff 2 mul p slice_f slice_f
+p = add p 1
+end
+outer = add outer 1
+end
+end
+
+note ---- Verified 2x-Unrolled Pinned vload+vext NEON v4f32 dot4x8 & dot1x8 Microkernels ----
+note Operates on X18-pinned un_x (packed-4 [blk, k, 4]), X19-pinned un_w, X22-pinned un_y.
+
+fn vae_win_dot4x8 s0 ulong b0 ulong k ulong to void
+a00 = vsplat v4f32 f32 0.0
+a01 = a00
+a10 = a00
+a11 = a00
+a20 = a00
+a21 = a00
+a30 = a00
+a31 = a00
+k = add s0 mul k 4
+while le add s0 8 k bound 1024
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+end
+while lt s0 k bound 4
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+end
+c0 = get w_m0 0
+n = get w_cout 0
+vstore un_y c0 a00
+vstore un_y add c0 4 a01
+c0 = add c0 n
+vstore un_y c0 a10
+vstore un_y add c0 4 a11
+c0 = add c0 n
+vstore un_y c0 a20
+vstore un_y add c0 4 a21
+c0 = add c0 n
+vstore un_y c0 a30
+vstore un_y add c0 4 a31
+end
+
+fn vae_win_dot1x8 s0 ulong b0 ulong k ulong to void
+a0 = vsplat v4f32 f32 0.0
+a1 = a0
+p = ulong 0
+while lt p k bound 1024
+bo = add b0 mul p 8
+w0 = vload v4f32 un_w bo
+w1 = vload v4f32 un_w add bo 4
+x = vsplat v4f32 get un_x add s0 p
+a0 = vfma x w0 a0
+a1 = vfma x w1 a1
+p = add p 1
+end
+c0 = get w_m0 0
+vstore un_y c0 a0
+vstore un_y add c0 4 a1
+end
+
+note ---- Winograd F(2x2, 3x3) Input Transform: V = B^T d B ----
+note Reads 4 input rows from w_in [4, W, Cin] (with 0-padding on x=-1 and x=W),
+note writes 16 transformed planes for tile row r into w_v [16, nt, Cin].
+
+fn vae_wino_v_col_bt src0 ulong src1 ulong src2 ulong src3 ulong dst_off ulong cv ulong to void
+g = ulong 0
+while lt g cv bound 256
+go = mul g 4
+d0 = vload v4f32 w_in add src0 go
+d2 = vload v4f32 w_in add src2 go
+tv = vsub d0 d2
+vstore w_in add dst_off go tv
+d1 = vload v4f32 w_in add src1 go
+tv = vadd d1 d2
+vstore w_in add add dst_off 512 go tv
+tv = vsub d2 d1
+vstore w_in add add dst_off 1024 go tv
+d3 = vload v4f32 w_in add src3 go
+tv = vsub d1 d3
+vstore w_in add add dst_off 1536 go tv
+g = add g 1
+end
+end
+
+fn vae_wino_v_zero_col dst_off ulong cv ulong to void
+vz = vsplat v4f32 f32 0.0
+g = ulong 0
+while lt g cv bound 256
+go = mul g 4
+vstore w_in add dst_off go vz
+vstore w_in add add dst_off 512 go vz
+vstore w_in add add dst_off 1024 go vz
+vstore w_in add add dst_off 1536 go vz
+g = add g 1
+end
+end
+
+fn vae_wino_v_row_b p_row ulong ti ulong cin ulong cv ulong to void
+nt = get w_nt 0
+s_nt = mul nt cin
+nt4 = mul shr nt 2 4
+q0 = add ulong 1048576 mul p_row 512
+if lt ti nt4
+blk = shr ti 2
+lane = and ti 3
+base_v = add mul mul p_row 4 s_nt add mul mul blk 4 cin lane
+g = ulong 0
+while lt g cv bound 256
+go = mul g 4
+p0 = add base_v mul go 4
+a0 = vload v4f32 w_in add q0 go
+a2 = vload v4f32 w_in add add q0 4096 go
+tv = vsub a0 a2
+put un_x p0 vext tv 0
+put un_x add p0 4 vext tv 1
+put un_x add p0 8 vext tv 2
+put un_x add p0 12 vext tv 3
+a1 = vload v4f32 w_in add add q0 2048 go
+tv = vadd a1 a2
+p1 = add p0 s_nt
+put un_x p1 vext tv 0
+put un_x add p1 4 vext tv 1
+put un_x add p1 8 vext tv 2
+put un_x add p1 12 vext tv 3
+tv = vsub a2 a1
+p2 = add p1 s_nt
+put un_x p2 vext tv 0
+put un_x add p2 4 vext tv 1
+put un_x add p2 8 vext tv 2
+put un_x add p2 12 vext tv 3
+a3 = vload v4f32 w_in add add q0 6144 go
+tv = vsub a1 a3
+p3 = add p2 s_nt
+put un_x p3 vext tv 0
+put un_x add p3 4 vext tv 1
+put un_x add p3 8 vext tv 2
+put un_x add p3 12 vext tv 3
+g = add g 1
+end
+ret
+end
+base_v = add mul mul p_row 4 s_nt mul ti cin
+g = ulong 0
+while lt g cv bound 256
+go = mul g 4
+a0 = vload v4f32 w_in add q0 go
+a2 = vload v4f32 w_in add add q0 4096 go
+tv = vsub a0 a2
+vstore un_x add base_v go tv
+a1 = vload v4f32 w_in add add q0 2048 go
+tv = vadd a1 a2
+vstore un_x add add base_v s_nt go tv
+tv = vsub a2 a1
+vstore un_x add add base_v mul s_nt 2 go tv
+a3 = vload v4f32 w_in add add q0 6144 go
+tv = vsub a1 a3
+vstore un_x add add base_v mul s_nt 3 go tv
+g = add g 1
+end
+end
+
+fn vae_wino_input_trow r ulong wt ulong w ulong cin ulong to void
+row_s = mul w cin
+cv = shr cin 2
+tx = ulong 0
+while lt tx wt bound 512
+ti = add mul r wt tx
+note Load 4 columns into scratch at 1048576 + {0,2048,4096,6144} with B^T applied vertically
+j = ulong 0
+while lt j 4 bound 8
+ix_p = add mul tx 2 j
+dst_c = add ulong 1048576 mul j 2048
+if or eq ix_p 0 gt ix_p w
+vae_wino_v_zero_col dst_c cv
+else
+co = mul sub ix_p 1 cin
+vae_wino_v_col_bt co add co row_s add co mul row_s 2 add co mul row_s 3 dst_c cv
+end
+j = add j 1
+end
+note Apply B^T horizontally across the 4 rows -> w_v
+vae_wino_v_row_b 0 ti cin cv
+vae_wino_v_row_b 1 ti cin cv
+vae_wino_v_row_b 2 ti cin cv
+vae_wino_v_row_b 3 ti cin cv
+tx = add tx 1
+end
+end
+
+note ---- Winograd F(2x2, 3x3) Output Transform: Y = A^T M A + bias ----
+note Reads w_m[0..15, ti, 0..cout-1], writes 2 output rows into w_in[0..2*W*Cout].
+
+fn vae_wino_m_col_at ti ulong cout ulong cv ulong to void
+s_nt = mul get w_nt 0 cout
+m0 = mul ti cout
+col = ulong 0
+while lt col 4 bound 8
+mo = add m0 mul col s_nt
+do = add ulong 1048576 mul col 1024
+g = ulong 0
+while lt g cv bound 256
+go = mul g 4
+x1 = vload v4f32 un_y add add mo mul s_nt 4 go
+x2 = vload v4f32 un_y add add mo mul s_nt 8 go
+x0 = vload v4f32 un_y add mo go
+tv = vadd vadd x0 x1 x2
+vstore w_in add do go tv
+x3 = vload v4f32 un_y add add mo mul s_nt 12 go
+tv = vsub vsub x1 x2 x3
+vstore w_in add add do 512 go tv
+g = add g 1
+end
+col = add col 1
+end
+end
+
+fn vae_wino_m_row_a py ulong doff ulong cout ulong cv ulong to void
+q0 = add ulong 1048576 mul py 512
+g = ulong 0
+while lt g cv bound 256
+go = mul g 4
+a1 = vload v4f32 w_in add add q0 1024 go
+a2 = vload v4f32 w_in add add q0 2048 go
+bv = vload v4f32 w_bias go
+a0 = vload v4f32 w_in add q0 go
+tv = vadd vadd vadd a0 a1 a2 bv
+vstore w_in add doff go tv
+a3 = vload v4f32 w_in add add q0 3072 go
+tv = vadd vsub vsub a1 a2 a3 bv
+vstore w_in add add doff cout go tv
+g = add g 1
+end
+end
+
+fn vae_wino_output_trow r ulong wt ulong w ulong cout ulong to void
+row_o = mul w cout
+cv = shr cout 2
+tx = ulong 0
+while lt tx wt bound 512
+ti = add mul r wt tx
+vae_wino_m_col_at ti cout cv
+do0 = mul mul tx 2 cout
+vae_wino_m_row_a 0 do0 cout cv
+vae_wino_m_row_a 1 add row_o do0 cout cv
+tx = add tx 1
+end
+end
+
+note ---- Op 2: Winograd F(2x2, 3x3) Worker ----
+
+fn vae_wino_gemm_plane p ulong nt ulong cin ulong cout ulong all_u ulong to void
+p_stride = mul cout cin
+u_base = ulong 0
+if eq all_u 1
+u_base = mul p p_stride
+else
+vae_shm_read_f32 get vae_shm_u 0 mul mul p p_stride 4 3 0 p_stride
+end
+v_p = mul p mul nt cin
+m_p = mul p mul nt cout
+oc8_cnt = shr cout 3
+oc8 = ulong 0
+while lt oc8 oc8_cnt bound 128
+b0 = add u_base mul mul oc8 cin 8
+oc0 = mul oc8 8
+ti = ulong 0
+while le add ti 4 nt bound 65536
+put w_m0 0 add add m_p mul ti cout oc0
+vae_win_dot4x8 add v_p mul ti cin b0 cin
+ti = add ti 4
+end
+while lt ti nt bound 65536
+put w_m0 0 add add m_p mul ti cout oc0
+vae_win_dot1x8 add v_p mul ti cin b0 cin
+ti = add ti 1
+end
+oc8 = add oc8 1
+end
+end
+
+fn vae_wino_shift_2rows row_s ulong to void
+n2 = mul row_s 2
+nv = shr n2 2
+i = ulong 0
+while lt i nv bound 262145
+io = mul i 4
+tv = vload v4f32 w_in add n2 io
+vstore w_in io tv
+i = add i 1
+end
+end
+
+fn vae_wino_load_2rows ty ulong h ulong w ulong cin ulong to void
+row_s = mul w cin
+src = get w_src_shm 0
+sbase = get w_src_base 0
+j = ulong 2
+while lt j 4 bound 8
+y_p = add mul ty 2 j
+dst_off = mul j row_s
+if or eq y_p 0 gt y_p h
+vae_shm_zero_w_in dst_off row_s
+else
+ry = sub y_p 1
+vae_shm_read_f32 src add sbase mul mul ry row_s 4 0 dst_off row_s
+end
+j = add j 1
+end
+end
+
+fn vae_wino_load_4rows ty ulong h ulong w ulong cin ulong to void
+row_s = mul w cin
+src = get w_src_shm 0
+sbase = get w_src_base 0
+j = ulong 0
+while lt j 4 bound 8
+y_p = add mul ty 2 j
+dst_off = mul j row_s
+if or eq y_p 0 gt y_p h
+vae_shm_zero_w_in dst_off row_s
+else
+ry = sub y_p 1
+vae_shm_read_f32 src add sbase mul mul ry row_s 4 0 dst_off row_s
+end
+j = add j 1
+end
+end
+
+fn vae_op_wino3x3 wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+cin = get w_cin 0
+cout = get w_cout 0
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+rpb_step = mapget ctl VAE_CTL_STEP 8
+ht = shr h 1
+wt = shr w 1
+p_stride = mul cout cin
+all_u = ulong 0
+if le mul 16 p_stride 1048576
+all_u = 1
+vae_shm_read_f32 get vae_shm_u 0 0 3 0 mul 16 p_stride
+end
+dst = get w_dst_shm 0
+dbase = get w_dst_base 0
+row_s = mul w cin
+row_o = mul w cout
+out_2r = mul row_o 2
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+ty_cur = mul tid rpb_step
+rpb = sub ht ty_cur
+if gt rpb rpb_step
+rpb = rpb_step
+end
+nt = mul rpb wt
+put w_nt 0 nt
+r = ulong 0
+while lt r rpb bound 128
+if eq r 0
+vae_wino_load_4rows ty_cur h w cin
+else
+vae_wino_shift_2rows row_s
+vae_wino_load_2rows add ty_cur r h w cin
+end
+vae_wino_input_trow r wt w cin
+r = add r 1
+end
+p = ulong 0
+while lt p 16 bound 20
+vae_wino_gemm_plane p nt cin cout all_u
+p = add p 1
+end
+r = ulong 0
+while lt r rpb bound 128
+vae_wino_output_trow r wt w cout
+oy = mul add ty_cur r 2
+vae_shm_write_f32 dst add dbase mul mul oy row_o 4 0 0 out_2r
+r = add r 1
+end
+outer = add outer 1
+end
+end
+
+note ---- Op 3: Direct 3x3 Worker (for conv_out 128 -> 3) ----
+
+fn vae_dir_dot1 s0 ulong w0 ulong cin ulong to void
+acc = vload v4f32 w_tmp 32
+ic = ulong 0
+while lt ic cin bound 1024
+sx = vsplat v4f32 get w_in add s0 ic
+vw = vload v4f32 un_w add w0 mul ic 4
+acc = vfma sx vw acc
+ic = add ic 1
+end
+vstore w_tmp 32 acc
+end
+
+fn vae_dir3x3_pix xx ulong w ulong cin ulong cout ulong oc0 ulong w_off ulong to void
+bv = vload v4f32 w_bias oc0
+vstore w_tmp 32 bv
+row_s = mul w cin
+ky = ulong 0
+while lt ky 3 bound 4
+kx = ulong 0
+while lt kx 3 bound 4
+xp = add xx kx
+if and ge xp 1 lt xp add w 1
+ix = sub xp 1
+t = add mul ky 3 kx
+tw = add w_off mul mul t cin 4
+so = add mul ky row_s mul ix cin
+vae_dir_dot1 so tw cin
+end
+kx = add kx 1
+end
+ky = add ky 1
+end
+doff = add add ulong 524288 mul xx cout oc0
+if lt oc0 cout
+put w_in doff get w_tmp 32
+end
+if lt add oc0 1 cout
+put w_in add doff 1 get w_tmp 33
+end
+if lt add oc0 2 cout
+put w_in add doff 2 get w_tmp 34
+end
+if lt add oc0 3 cout
+put w_in add doff 3 get w_tmp 35
+end
+end
+
+fn vae_op_dir3x3 wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+cin = get w_cin 0
+cout = get w_cout 0
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+ocg_cnt = shr add cout 3 2
+cin9 = mul cin 9
+vae_shm_read_f32 get vae_shm_w 0 VAE_W_PACK_OFF 3 0 mul mul ocg_cnt cin9 4
+row_s = mul w cin
+row_o = mul w cout
+src = get w_src_shm 0
+sbase = get w_src_base 0
+dst = get w_dst_shm 0
+dbase = get w_dst_base 0
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+y0 = mul tid 8
+y1 = add y0 8
+if gt y1 h
+y1 = h
+end
+y = y0
+while lt y y1 bound 16
+ky = ulong 0
+while lt ky 3 bound 4
+yp = add y ky
+do = mul ky row_s
+if or eq yp 0 gt yp h
+vae_shm_zero_w_in do row_s
+else
+ry = sub yp 1
+vae_shm_read_f32 src add sbase mul mul ry row_s 4 0 do row_s
+end
+ky = add ky 1
+end
+ocg = ulong 0
+while lt ocg ocg_cnt bound 64
+oc0 = mul ocg 4
+w_off = mul mul ocg cin9 4
+xx = ulong 0
+while lt xx w bound 2048
+vae_dir3x3_pix xx w cin cout oc0 w_off
+xx = add xx 1
+end
+ocg = add ocg 1
+end
+vae_shm_write_f32 dst add dbase mul mul y row_o 4 0 524288 row_o
+y = add y 1
+end
+outer = add outer 1
+end
+end
+
+note ---- Op 4: Parallel Conv1x1 Worker (2x-unrolled pinned dot4x8 when cout >= 8) ----
+
+fn vae_c1x1_dot4x8 s0 ulong b0 ulong k ulong to void
+oc0 = get w_u_base 0
+a00 = vload v4f32 w_bias oc0
+a01 = vload v4f32 w_bias add oc0 4
+a10 = a00
+a11 = a01
+a20 = a00
+a21 = a01
+a30 = a00
+a31 = a01
+k = add s0 mul k 4
+while le add s0 8 k bound 1024
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+end
+while lt s0 k bound 4
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+end
+c0 = get w_m0 0
+n = get w_cout 0
+vstore w_in c0 a00
+vstore w_in add c0 4 a01
+c0 = add c0 n
+vstore w_in c0 a10
+vstore w_in add c0 4 a11
+c0 = add c0 n
+vstore w_in c0 a20
+vstore w_in add c0 4 a21
+c0 = add c0 n
+vstore w_in c0 a30
+vstore w_in add c0 4 a31
+end
+
+fn vae_c1x1_dot1x8 s0 ulong b0 ulong k ulong to void
+oc0 = get w_u_base 0
+a0 = vload v4f32 w_bias oc0
+a1 = vload v4f32 w_bias add oc0 4
+p = ulong 0
+while lt p k bound 1024
+bo = add b0 mul p 8
+w0 = vload v4f32 un_w bo
+w1 = vload v4f32 un_w add bo 4
+x = vsplat v4f32 get un_x add s0 p
+a0 = vfma x w0 a0
+a1 = vfma x w1 a1
+p = add p 1
+end
+c0 = get w_m0 0
+vstore w_in c0 a0
+vstore w_in add c0 4 a1
+end
+
+fn vae_c1x1_pix xx ulong cin ulong cout ulong oc0 ulong w_off ulong to void
+acc = vload v4f32 w_bias oc0
+so = mul xx cin
+ic = ulong 0
+while lt ic cin bound 1024
+sx = vsplat v4f32 get w_in add so ic
+vw = vload v4f32 un_w add w_off mul ic 4
+acc = vfma sx vw acc
+ic = add ic 1
+end
+doff = add add ulong 524288 mul xx cout oc0
+put w_in doff vext acc 0
+put w_in add doff 1 vext acc 1
+put w_in add doff 2 vext acc 2
+put w_in add doff 3 vext acc 3
+end
+
+fn vae_c1x1_row_w8 w ulong cin ulong cout ulong to void
+oc8_cnt = shr cout 3
+oc8 = ulong 0
+while lt oc8 oc8_cnt bound 128
+b0 = mul mul oc8 cin 8
+oc0 = mul oc8 8
+put w_u_base 0 oc0
+xx = ulong 0
+while le add xx 4 w bound 2048
+put w_m0 0 add add ulong 524288 mul xx cout oc0
+vae_c1x1_dot4x8 mul xx cin b0 cin
+xx = add xx 4
+end
+while lt xx w bound 2048
+put w_m0 0 add add ulong 524288 mul xx cout oc0
+vae_c1x1_dot1x8 mul xx cin b0 cin
+xx = add xx 1
+end
+oc8 = add oc8 1
+end
+end
+
+fn vae_op_conv1x1 wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+cin = get w_cin 0
+cout = get w_cout 0
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+grp = ulong 4
+if ge cout 8
+grp = 8
+end
+ocg_cnt = div add cout sub grp 1 grp
+vae_shm_read_f32 get vae_shm_w 0 VAE_W_PACK_OFF 3 0 mul mul ocg_cnt cin grp
+row_s = mul w cin
+row_o = mul w cout
+src = get w_src_shm 0
+sbase = get w_src_base 0
+dst = get w_dst_shm 0
+dbase = get w_dst_base 0
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+y0 = mul tid 4
+y1 = add y0 4
+if gt y1 h
+y1 = h
+end
+y = y0
+while lt y y1 bound 8
+if eq grp 8
+vae_shm_read_packed4 src add sbase mul mul y row_s 4 w cin
+vae_c1x1_row_w8 w cin cout
+else
+vae_shm_read_f32 src add sbase mul mul y row_s 4 0 0 row_s
+ocg = ulong 0
+while lt ocg ocg_cnt bound 256
+oc0 = mul ocg 4
+w_off = mul mul ocg cin 4
+xx = ulong 0
+while lt xx w bound 2048
+vae_c1x1_pix xx cin cout oc0 w_off
+xx = add xx 1
+end
+ocg = add ocg 1
+end
+end
+vae_shm_write_f32 dst add dbase mul mul y row_o 4 0 524288 row_o
+y = add y 1
+end
+outer = add outer 1
+end
+end
+
+note ---- Op 5 & 7: Parallel 1-pass f64 GroupNorm + optional SiLU (0-ULP deterministic) ----
+
+fn vae_pack_f64_kind kind ulong cnt ulong to void
+i = ulong 0
+while lt i cnt bound 32769
+fv = f64 0.0
+if eq kind 0
+fv = get w_gsum i
+else
+fv = get w_gsq i
+end
+u = bitcast ulong fv
+o = mul i 8
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+put un_io add o 4 uchar and shr u 32 255
+put un_io add o 5 uchar and shr u 40 255
+put un_io add o 6 uchar and shr u 48 255
+put un_io add o 7 uchar and shr u 56 255
+i = add i 1
+end
+end
+
+fn vae_unpack_f64_kind kind ulong cnt ulong to void
+i = ulong 0
+while lt i cnt bound 32769
+o = mul i 8
+lo = or or ulong get un_io o shl ulong get un_io add o 1 8 or shl ulong get un_io add o 2 16 shl ulong get un_io add o 3 24
+hi = or or shl ulong get un_io add o 4 32 shl ulong get un_io add o 5 40 or shl ulong get un_io add o 6 48 shl ulong get un_io add o 7 56
+fv = bitcast f64 or lo hi
+if eq kind 0
+put w_gsum i fv
+else
+put w_gsq i fv
+end
+i = add i 1
+end
+end
+
+fn vae_op_gn_stats wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+c = get w_cin 0
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+cpg = div c VAE_GROUPS
+row_s = mul w c
+src = get w_src_shm 0
+sbase = get w_src_base 0
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+y0 = mul tid 4
+y1 = add y0 4
+if gt y1 h
+y1 = h
+end
+y = y0
+while lt y y1 bound 8
+vae_shm_read_f32 src add sbase mul mul y row_s 4 0 0 row_s
+g = ulong 0
+while lt g VAE_GROUPS bound 64
+put w_rsum g f64 0.0
+put w_rsq g f64 0.0
+g = add g 1
+end
+xx = ulong 0
+while lt xx w bound 2048
+px = mul xx c
+g = ulong 0
+while lt g VAE_GROUPS bound 64
+cs = add px mul g cpg
+sm = get w_rsum g
+sq = get w_rsq g
+ci = ulong 0
+while lt ci cpg bound 64
+fv = f64 get w_in add cs ci
+sm = add sm fv
+sq = add sq mul fv fv
+ci = add ci 1
+end
+put w_rsum g sm
+put w_rsq g sq
+g = add g 1
+end
+xx = add xx 1
+end
+ry_base = mul sub y y0 VAE_GROUPS
+g = ulong 0
+while lt g VAE_GROUPS bound 64
+put w_gsum add ry_base g get w_rsum g
+put w_gsq add ry_base g get w_rsq g
+g = add g 1
+end
+y = add y 1
+end
+cnt = mul sub y1 y0 VAE_GROUPS
+nb = mul cnt 8
+boff = mul mul y0 VAE_GROUPS 8
+vae_pack_f64_kind 0 cnt
+r = mapwrite ctl add VAE_CTL_RSUM boff un_io 0 nb
+if ne r long nb
+trap 3
+end
+vae_pack_f64_kind 1 cnt
+r2 = mapwrite ctl add VAE_CTL_RSQ boff un_io 0 nb
+if ne r2 long nb
+trap 3
+end
+outer = add outer 1
+end
+end
+
+fn vae_op_gn_apply wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+c = get w_cin 0
+do_silu = get w_silu 0
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+g = ulong 0
+while lt g VAE_GROUPS bound 64
+put w_gn_mean g f32 bitcast f64 mapget ctl add VAE_CTL_MEAN mul g 8 8
+put w_gn_istd g bitcast f32 uint mapget ctl add VAE_CTL_ISTD mul g 4 4
+g = add g 1
+end
+cpg = div c VAE_GROUPS
+row_s = mul w c
+src = get w_src_shm 0
+sbase = get w_src_base 0
+dst = get w_dst_shm 0
+dbase = get w_dst_base 0
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+y0 = mul tid 4
+y1 = add y0 4
+if gt y1 h
+y1 = h
+end
+y = y0
+while lt y y1 bound 8
+vae_shm_read_f32 src add sbase mul mul y row_s 4 0 0 row_s
+xx = ulong 0
+while lt xx w bound 2048
+px = mul xx c
+g = ulong 0
+while lt g VAE_GROUPS bound 64
+m32 = get w_gn_mean g
+is32 = get w_gn_istd g
+cs = mul g cpg
+ci = ulong 0
+while lt ci cpg bound 64
+ch = add cs ci
+idx = add px ch
+xv = mul sub get w_in idx m32 is32
+yv = add mul xv get w_gn_w ch get w_gn_b ch
+if eq do_silu 1
+yv = vm_silu yv
+end
+put w_in idx yv
+ci = add ci 1
+end
+g = add g 1
+end
+xx = add xx 1
+end
+vae_shm_write_f32 dst add dbase mul mul y row_s 4 0 0 row_s
+y = add y 1
+end
+outer = add outer 1
+end
+end
+
+note ---- Op 8: Parallel Nearest 2x Upsample Worker ----
+
+fn vae_up2x_pix so ulong do0 ulong c ulong cv ulong to void
+do1 = add do0 c
+k = ulong 0
+while lt k cv bound 256
+ko = mul k 4
+tv = vload v4f32 w_in add so ko
+vstore w_in add do0 ko tv
+vstore w_in add do1 ko tv
+k = add k 1
+end
+end
+
+fn vae_op_upsample2x wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+c = get w_cin 0
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+row_s = mul w c
+row_o = mul row_s 2
+cv = shr c 2
+sa = get vae_shm_a 0
+sb = get vae_shm_b 0
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+y0 = mul tid 4
+y1 = add y0 4
+if gt y1 h
+y1 = h
+end
+sy = y0
+while lt sy y1 bound 8
+vae_shm_read_f32 sa mul mul sy row_s 4 0 0 row_s
+xx = ulong 0
+while lt xx w bound 1025
+vae_up2x_pix mul xx c add ulong 524288 mul mul xx 2 c c cv
+xx = add xx 1
+end
+oy = mul sy 2
+vae_shm_write_f32 sb mul mul oy row_o 4 0 524288 row_o
+vae_shm_write_f32 sb mul mul add oy 1 row_o 4 0 524288 row_o
+sy = add sy 1
+end
+outer = add outer 1
+end
+end
+
+note ---- Op 9: Parallel Residual Add Worker (src + shm_c -> shm_a) ----
+
+fn vae_resadd_vec nv ulong to void
+i = ulong 0
+while lt i nv bound 262145
+io = mul i 4
+va = vload v4f32 w_in io
+vc = vload v4f32 un_y io
+vs = vadd va vc
+vstore w_in io vs
+i = add i 1
+end
+end
+
+fn vae_op_resadd wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+c = get w_cin 0
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+row_s = mul w c
+nv = shr row_s 2
+src = get w_src_shm 0
+sbase = get w_src_base 0
+sc = get vae_shm_c 0
+sa = get vae_shm_a 0
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+y0 = mul tid 4
+y1 = add y0 4
+if gt y1 h
+y1 = h
+end
+y = y0
+while lt y y1 bound 8
+off = mul mul y row_s 4
+vae_shm_read_f32 src add sbase off 0 0 row_s
+vae_shm_read_f32 sc off 2 0 row_s
+vae_resadd_vec nv
+vae_shm_write_f32 sa off 0 0 row_s
+y = add y 1
+end
+outer = add outer 1
+end
+end
+
+note ---- Op 10: Parallel Batched Self-Attention Worker (mid.attn_1, C=512, 4-key + reg-accum V) ----
+
+fn vae_attn_dot512_in_v qo ulong vo ulong to f32
+acc = vsplat v4f32 f32 0.0
+g = ulong 0
+while lt g 128 bound 256
+d = mul g 4
+vq = vload v4f32 un_x add qo d
+vk = vload v4f32 un_x add vo d
+acc = vfma vq vk acc
+g = add g 1
+end
+ret add add vext acc 0 vext acc 1 add vext acc 2 vext acc 3
+end
+
+fn vae_attn_dot512_4k qo ulong k0 ulong mo_dst ulong to void
+a0 = vsplat v4f32 f32 0.0
+a1 = a0
+a2 = a0
+a3 = a0
+g = ulong 0
+while lt g 128 bound 256
+d = mul g 4
+vq = vload v4f32 un_x add qo d
+vk = vload v4f32 un_x add k0 d
+a0 = vfma vq vk a0
+vk = vload v4f32 un_x add add k0 512 d
+a1 = vfma vq vk a1
+vk = vload v4f32 un_x add add k0 1024 d
+a2 = vfma vq vk a2
+vk = vload v4f32 un_x add add k0 1536 d
+a3 = vfma vq vk a3
+g = add g 1
+end
+sc = f32 0.04419417382415922
+put un_y mo_dst mul add add vext a0 0 vext a0 1 add vext a0 2 vext a0 3 sc
+put un_y add mo_dst 1 mul add add vext a1 0 vext a1 1 add vext a1 2 vext a1 3 sc
+put un_y add mo_dst 2 mul add add vext a2 0 vext a2 1 add vext a2 2 vext a2 3 sc
+put un_y add mo_dst 3 mul add add vext a3 0 vext a3 1 add vext a3 2 vext a3 3 sc
+end
+
+fn vae_attn_accum_v32 doff ulong mo_off ulong tl ulong d_off ulong to void
+base = add doff d_off
+o0 = vload v4f32 w_in base
+o1 = vload v4f32 w_in add base 4
+o2 = vload v4f32 w_in add base 8
+o3 = vload v4f32 w_in add base 12
+o4 = vload v4f32 w_in add base 16
+o5 = vload v4f32 w_in add base 20
+o6 = vload v4f32 w_in add base 24
+o7 = vload v4f32 w_in add base 28
+vo = add ulong 16384 d_off
+kj = ulong 0
+while lt kj tl bound 512
+wt_s = get un_y add mo_off kj
+if gt wt_s f32 0.0
+wt = vsplat v4f32 wt_s
+vv = vload v4f32 un_x vo
+o0 = vfma wt vv o0
+vv = vload v4f32 un_x add vo 4
+o1 = vfma wt vv o1
+vv = vload v4f32 un_x add vo 8
+o2 = vfma wt vv o2
+vv = vload v4f32 un_x add vo 12
+o3 = vfma wt vv o3
+vv = vload v4f32 un_x add vo 16
+o4 = vfma wt vv o4
+vv = vload v4f32 un_x add vo 20
+o5 = vfma wt vv o5
+vv = vload v4f32 un_x add vo 24
+o6 = vfma wt vv o6
+vv = vload v4f32 un_x add vo 28
+o7 = vfma wt vv o7
+end
+vo = add vo 512
+kj = add kj 1
+end
+vstore w_in base o0
+vstore w_in add base 4 o1
+vstore w_in add base 8 o2
+vstore w_in add base 12 o3
+vstore w_in add base 16 o4
+vstore w_in add base 20 o5
+vstore w_in add base 24 o6
+vstore w_in add base 28 o7
+end
+
+fn vae_op_mid_attn wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+h = get w_h 0
+w = get w_w 0
+ntok = mul h w
+n_tasks = mapget ctl VAE_CTL_NTASKS 8
+scale = f32 0.04419417382415922
+qkv = get vae_shm_qkv 0
+sb = get vae_shm_b 0
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 2048 bound 2049
+tid = ulong 0
+if eq get vae_pool_on 0 1
+tid = vae_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+qi_cur = mul tid 32
+bq = sub ntok qi_cur
+if gt bq 32
+bq = 32
+end
+note Read Q[qi_cur..qi_cur+bq] into un_x[0..bq*512]
+vae_shm_read_f32 qkv mul mul qi_cur 512 4 1 0 mul bq 512
+note Compute QK^T into un_y[bi*ntok + kj] reading K in 256-token tiles into un_x[16384..]
+tb = ulong 0
+while lt tb ntok bound 16385
+tl = sub ntok tb
+if gt tl 256
+tl = 256
+end
+vae_shm_read_f32 qkv add 33554432 mul mul tb 512 4 1 16384 mul tl 512
+bi = ulong 0
+while lt bi bq bound 64
+qo = mul bi 512
+mo = add mul bi ntok tb
+kj = ulong 0
+while le add kj 4 tl bound 512
+vae_attn_dot512_4k qo add ulong 16384 mul kj 512 add mo kj
+kj = add kj 4
+end
+while lt kj tl bound 512
+sc = mul vae_attn_dot512_in_v qo add ulong 16384 mul kj 512 scale
+put un_y add mo kj sc
+kj = add kj 1
+end
+bi = add bi 1
+end
+tb = add tb tl
+end
+note Softmax each row in un_y[bi*ntok..] and zero output accum w_in[32768 + bi*512..]
+bi = ulong 0
+while lt bi bq bound 64
+mo = mul bi ntok
+mx = f32 -1.0e30
+kj = ulong 0
+while lt kj ntok bound 16385
+sc = get un_y add mo kj
+if gt sc mx
+mx = sc
+end
+kj = add kj 1
+end
+sm = f32 0.0
+kj = ulong 0
+while lt kj ntok bound 16385
+ev = vm_exp_f32 sub get un_y add mo kj mx
+put un_y add mo kj ev
+sm = add sm ev
+kj = add kj 1
+end
+invS = div f32 1.0 sm
+kj = ulong 0
+while lt kj ntok bound 16385
+put un_y add mo kj mul get un_y add mo kj invS
+kj = add kj 1
+end
+vae_shm_zero_w_in add ulong 32768 mul bi 512 512
+bi = add bi 1
+end
+note Accumulate attn * V into w_in[32768..32768+bq*512] reading V in 256-token tiles into un_x[16384..]
+tb = ulong 0
+while lt tb ntok bound 16385
+tl = sub ntok tb
+if gt tl 256
+tl = 256
+end
+vae_shm_read_f32 qkv add 67108864 mul mul tb 512 4 1 16384 mul tl 512
+bi = ulong 0
+while lt bi bq bound 64
+doff = add ulong 32768 mul bi 512
+mo = add mul bi ntok tb
+d_off = ulong 0
+while lt d_off 512 bound 32
+vae_attn_accum_v32 doff mo tl d_off
+d_off = add d_off 32
+end
+bi = add bi 1
+end
+tb = add tb tl
+end
+note Write output batch to shm_b
+vae_shm_write_f32 sb mul mul qi_cur 512 4 0 32768 mul bq 512
+outer = add outer 1
+end
+end
+
+note ---- Worker Entry & Dispatcher ----
+
+fn vae_worker_exec op ulong wi ulong nw ulong to void
+ctl = get vae_shm_ctl 0
+put w_h 0 mapget ctl VAE_CTL_H 8
+put w_w 0 mapget ctl VAE_CTL_W 8
+put w_cin 0 mapget ctl VAE_CTL_CIN 8
+put w_cout 0 mapget ctl VAE_CTL_COUT 8
+src_id = mapget ctl VAE_CTL_SRC 8
+dst_id = mapget ctl VAE_CTL_DST 8
+put w_src_shm 0 vae_buf_shm src_id
+put w_src_base 0 vae_buf_base src_id
+put w_dst_shm 0 vae_buf_shm dst_id
+put w_dst_base 0 vae_buf_base dst_id
+put w_silu 0 mapget ctl VAE_CTL_SILU 8
+wshm = get vae_shm_w 0
+if eq op VAE_OP_PACK_WINO
+vae_op_pack_wino wi nw
+ret
+end
+if eq op VAE_OP_WINO3X3
+vae_shm_read_f32 wshm VAE_W_BIAS_OFF 4 0 get w_cout 0
+vae_op_wino3x3 wi nw
+ret
+end
+if eq op VAE_OP_DIR3X3
+vae_shm_read_f32 wshm VAE_W_BIAS_OFF 4 0 get w_cout 0
+vae_op_dir3x3 wi nw
+ret
+end
+if eq op VAE_OP_CONV1X1
+vae_shm_read_f32 wshm VAE_W_BIAS_OFF 4 0 get w_cout 0
+vae_op_conv1x1 wi nw
+ret
+end
+if eq op VAE_OP_GN_STATS
+vae_op_gn_stats wi nw
+ret
+end
+if eq op VAE_OP_GN_APPLY
+vae_shm_read_f32 wshm VAE_W_GNW_OFF 5 0 get w_cin 0
+vae_shm_read_f32 wshm VAE_W_GNB_OFF 6 0 get w_cin 0
+vae_op_gn_apply wi nw
+ret
+end
+if eq op VAE_OP_UPSAMPLE2X
+vae_op_upsample2x wi nw
+ret
+end
+if eq op VAE_OP_RESADD
+vae_op_resadd wi nw
+ret
+end
+if eq op VAE_OP_MID_ATTN
+vae_op_mid_attn wi nw
+end
+end
+
+fn vae_worker_loop wi ulong g_rd int d_wr int to void
+ctl = get vae_shm_ctl 0
+outer = ulong 0
+while lt outer 1000000 bound 1000001
+n = read g_rd vae_ping 0 1
+while eq n -4 bound 1000
+n = read g_rd vae_ping 0 1
+end
+if le n 0
+ret
+end
+op = mapget ctl VAE_CTL_OP 8
+if eq op VAE_OP_QUIT
+ign = write d_wr vae_ping 0 1
+ret
+end
+nw = mapget ctl VAE_CTL_NW 8
+vae_worker_exec op wi nw
+cpufence
+wrc = write d_wr vae_ping 0 1
+while eq wrc -4 bound 1000
+wrc = write d_wr vae_ping 0 1
+end
+outer = add outer 1
+end
+end
+
+fn vae_dispatch op ulong h ulong w ulong cin ulong cout ulong src_id ulong dst_id ulong silu ulong to void
+ctl = get vae_shm_ctl 0
+nw = get vae_nworkers 0
+if gt nw VAE_MAX_WORKERS
+nw = VAE_MAX_WORKERS
+end
+if eq nw 0
+nw = 1
+end
+r = mapset ctl VAE_CTL_OP 8 op
+r = mapset ctl VAE_CTL_H 8 h
+r = mapset ctl VAE_CTL_W 8 w
+r = mapset ctl VAE_CTL_CIN 8 cin
+r = mapset ctl VAE_CTL_COUT 8 cout
+r = mapset ctl VAE_CTL_SRC 8 src_id
+r = mapset ctl VAE_CTL_DST 8 dst_id
+r = mapset ctl VAE_CTL_SILU 8 silu
+r = mapset ctl VAE_CTL_NW 8 nw
+n_tasks = div add h 3 4
+if eq op VAE_OP_PACK_WINO
+n_tasks = shr cout 3
+end
+if eq op VAE_OP_WINO3X3
+ht = shr h 1
+wt = shr w 1
+max_c = cin
+if gt cout max_c
+max_c = cout
+end
+max_rpb = div VAE_TILE_BUDGET mul wt max_c
+if eq max_rpb 0
+max_rpb = 1
+end
+rpb_step = max_rpb
+if lt ht 32
+rpb_step = 1
+else
+if gt rpb_step 2
+rpb_step = 2
+end
+end
+r = mapset ctl VAE_CTL_STEP 8 rpb_step
+n_tasks = div sub add ht rpb_step 1 rpb_step
+end
+if eq op VAE_OP_DIR3X3
+n_tasks = div add h 7 8
+end
+if eq op VAE_OP_MID_ATTN
+n_tasks = div add mul h w 31 32
+end
+r = mapset ctl VAE_CTL_NTASKS 8 n_tasks
+if eq get vae_pool_on 0 0
+vae_worker_exec op 0 1
+ret
+end
+vae_q_push n_tasks nw
+cpufence
+put vae_ping 0 1
+wi = ulong 0
+while lt wi nw bound 32
+wrc = write get vae_go_wr wi vae_ping 0 1
+while eq wrc -4 bound 1000
+wrc = write get vae_go_wr wi vae_ping 0 1
+end
+wi = add wi 1
+end
+wi = ulong 0
+while lt wi nw bound 32
+rd = get vae_dn_rd wi
+rrc = read rd vae_ping 0 1
+while eq rrc -4 bound 1000
+rrc = read rd vae_ping 0 1
+end
+if le rrc 0
+trap 3
+end
+wi = add wi 1
+end
+end
+
+note ---- Shared-memory & worker pool lifecycle ----
+
+fn vae_shm_open to int
+s = mapnew -1 0 VAE_SHM_A_B 3 33
+if le s 0
+ret 1
+end
+put vae_shm_a 0 s
+s = mapnew -1 0 VAE_SHM_B_B 3 33
+if le s 0
+ret 2
+end
+put vae_shm_b 0 s
+s = mapnew -1 0 VAE_SHM_C_B 3 33
+if le s 0
+ret 3
+end
+put vae_shm_c 0 s
+s = mapnew -1 0 VAE_SHM_QKV_B 3 33
+if le s 0
+ret 4
+end
+put vae_shm_qkv 0 s
+s = mapnew -1 0 VAE_SHM_W_B 3 33
+if le s 0
+ret 5
+end
+put vae_shm_w 0 s
+s = mapnew -1 0 VAE_SHM_U_B 3 33
+if le s 0
+ret 6
+end
+put vae_shm_u 0 s
+s = mapnew -1 0 VAE_SHM_CTL_B 3 33
+if le s 0
+ret 7
+end
+put vae_shm_ctl 0 s
+ret 0
+end
+
+fn vae_shm_close to void
+if gt get vae_shm_a 0 0
+ign = mapdrop get vae_shm_a 0
+put vae_shm_a 0 0
+end
+if gt get vae_shm_b 0 0
+ign = mapdrop get vae_shm_b 0
+put vae_shm_b 0 0
+end
+if gt get vae_shm_c 0 0
+ign = mapdrop get vae_shm_c 0
+put vae_shm_c 0 0
+end
+if gt get vae_shm_qkv 0 0
+ign = mapdrop get vae_shm_qkv 0
+put vae_shm_qkv 0 0
+end
+if gt get vae_shm_w 0 0
+ign = mapdrop get vae_shm_w 0
+put vae_shm_w 0 0
+end
+if gt get vae_shm_u 0 0
+ign = mapdrop get vae_shm_u 0
+put vae_shm_u 0 0
+end
+if gt get vae_shm_ctl 0 0
+ign = mapdrop get vae_shm_ctl 0
+put vae_shm_ctl 0 0
+end
+end
+
+fn vae_reap pid long to void
+wr = waitpid int pid vae_wst 0 4 0
+while eq wr -4 bound 1000
+wr = waitpid int pid vae_wst 0 4 0
+end
+end
+
+fn vae_pool_start to void
+nw = get vae_nworkers 0
+if gt nw VAE_MAX_WORKERS
+nw = VAE_MAX_WORKERS
+end
+if le nw 1
+put vae_pool_on 0 0
+ret
+end
+if lt pipefds vae_pfd 0 8 0 0
+trap 3
+end
+put vae_q_rd 0 vae_fd_le 0
+put vae_q_wr 0 vae_fd_le 4
+put vae_pool_on 0 1
+wi = ulong 0
+while lt wi nw bound 32
+if lt pipefds vae_pfd 0 8 0 0
+trap 3
+end
+g_rd = vae_fd_le 0
+g_wr = vae_fd_le 4
+if lt pipefds vae_pfd 0 8 0 0
+trap 3
+end
+d_rd = vae_fd_le 0
+d_wr = vae_fd_le 4
+pid = fork
+if lt pid 0
+trap 3
+end
+if eq pid 0
+ign = fclose g_wr
+ign2 = fclose d_rd
+ign_q = fclose get vae_q_wr 0
+vae_worker_loop wi g_rd d_wr
+ign3 = fclose g_rd
+ign4 = fclose d_wr
+ign_q2 = fclose get vae_q_rd 0
+exit 0
+end
+ign5 = fclose g_rd
+ign6 = fclose d_wr
+put vae_go_wr wi g_wr
+put vae_dn_rd wi d_rd
+put vae_wpids wi pid
+wi = add wi 1
+end
+end
+
+fn vae_pool_stop to void
+if eq get vae_pool_on 0 0
+ret
+end
+ctl = get vae_shm_ctl 0
+nw = get vae_nworkers 0
+if gt nw VAE_MAX_WORKERS
+nw = VAE_MAX_WORKERS
+end
+r = mapset ctl VAE_CTL_OP 8 VAE_OP_QUIT
+cpufence
+put vae_ping 0 1
+wi = ulong 0
+while lt wi nw bound 32
+ign = write get vae_go_wr wi vae_ping 0 1
+wi = add wi 1
+end
+wi = ulong 0
+while lt wi nw bound 32
+ign = read get vae_dn_rd wi vae_ping 0 1
+ign2 = fclose get vae_go_wr wi
+ign3 = fclose get vae_dn_rd wi
+vae_reap get vae_wpids wi
+wi = add wi 1
+end
+put vae_pool_on 0 0
+ign_q = fclose get vae_q_rd 0
+ign_q2 = fclose get vae_q_wr 0
+end
+
+note ---- High-level SDXL Layer Drivers ----
+
+fn vae_run_gn h ulong w ulong c ulong src_id ulong dst_id ulong silu ulong to void
+vae_dispatch VAE_OP_GN_STATS h w c c src_id dst_id silu
+ctl = get vae_shm_ctl 0
+cnt = mul h VAE_GROUPS
+nb = mul cnt 8
+r = mapread ctl VAE_CTL_RSUM un_io 0 nb
+if ne r long nb
+trap 3
+end
+vae_unpack_f64_kind 0 cnt
+r2 = mapread ctl VAE_CTL_RSQ un_io 0 nb
+if ne r2 long nb
+trap 3
+end
+vae_unpack_f64_kind 1 cnt
+gsz = mul mul h w div c VAE_GROUPS
+g = ulong 0
+while lt g VAE_GROUPS bound 64
+sum = f64 0.0
+sq = f64 0.0
+y = ulong 0
+while lt y h bound 2048
+idx = add mul y VAE_GROUPS g
+sum = add sum get w_gsum idx
+sq = add sq get w_gsq idx
+y = add y 1
+end
+mean = div sum f64 gsz
+vr = sub div sq f64 gsz mul mean mean
+if lt vr f64 0.0
+vr = f64 0.0
+end
+istd = f32 div f64 1.0 fsqrt add vr f64 0.000001
+r = mapset ctl add VAE_CTL_MEAN mul g 8 8 bitcast ulong mean
+r2 = mapset ctl add VAE_CTL_ISTD mul g 4 4 ulong bitcast uint istd
+g = add g 1
+end
+vae_dispatch VAE_OP_GN_APPLY h w c c src_id dst_id silu
+end
+
+fn vae_run_c3x3_wino h ulong w ulong cin ulong cout ulong src_id ulong dst_id ulong to void
+vae_dispatch VAE_OP_PACK_WINO h w cin cout src_id dst_id 0
+vae_dispatch VAE_OP_WINO3X3 h w cin cout src_id dst_id 0
+end
+
+fn vae_run_mid_attn h ulong w ulong to void
+c = ulong 512
+vae_name_set vt_pfx_attn vt_s_nw
+if ne vae_load_vec_nb c 1 0
+trap 3
+end
+vae_name_set vt_pfx_attn vt_s_nb
+if ne vae_load_vec_nb c 2 0
+trap 3
+end
+vae_run_gn h w c 0 1 0
+
+vae_name_set vt_pfx_attn vt_s_qw
+if ne vae_load_c1x1_nb c c 0
+trap 3
+end
+vae_name_set vt_pfx_attn vt_s_qb
+if ne vae_load_vec_nb c 0 0
+trap 3
+end
+vae_dispatch VAE_OP_CONV1X1 h w c c 1 3 0
+
+vae_name_set vt_pfx_attn vt_s_kw
+if ne vae_load_c1x1_nb c c 0
+trap 3
+end
+vae_name_set vt_pfx_attn vt_s_kb
+if ne vae_load_vec_nb c 0 0
+trap 3
+end
+vae_dispatch VAE_OP_CONV1X1 h w c c 1 4 0
+
+vae_name_set vt_pfx_attn vt_s_vw
+if ne vae_load_c1x1_nb c c 0
+trap 3
+end
+vae_name_set vt_pfx_attn vt_s_vb
+if ne vae_load_vec_nb c 0 0
+trap 3
+end
+vae_dispatch VAE_OP_CONV1X1 h w c c 1 5 0
+
+vae_dispatch VAE_OP_MID_ATTN h w c c 3 1 0
+
+vae_name_set vt_pfx_attn vt_s_pw
+if ne vae_load_c1x1_nb c c 0
+trap 3
+end
+vae_name_set vt_pfx_attn vt_s_pb
+if ne vae_load_vec_nb c 0 0
+trap 3
+end
+vae_dispatch VAE_OP_CONV1X1 h w c c 1 2 0
+vae_dispatch VAE_OP_RESADD h w c c 0 0 0
+end
+
+fn vae_run_resblock pfx view uchar * is_blk ulong blk ulong h ulong w ulong cin ulong cout ulong to void
+note norm1 + SiLU: a -> b
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_n1w
+else
+vae_name_set pfx vt_s_n1w
+end
+if ne vae_load_vec_nb cin 1 0
+trap 3
+end
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_n1b
+else
+vae_name_set pfx vt_s_n1b
+end
+if ne vae_load_vec_nb cin 2 0
+trap 3
+end
+vae_run_gn h w cin 0 1 1
+
+note conv1 (Winograd 3x3 cin -> cout): b -> c
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_c1w
+else
+vae_name_set pfx vt_s_c1w
+end
+if ne vae_stage_c3x3_f16_nb cout cin 0
+trap 3
+end
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_c1b
+else
+vae_name_set pfx vt_s_c1b
+end
+if ne vae_load_vec_nb cout 0 0
+trap 3
+end
+vae_run_c3x3_wino h w cin cout 1 2
+
+note norm2 + SiLU: c -> b
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_n2w
+else
+vae_name_set pfx vt_s_n2w
+end
+if ne vae_load_vec_nb cout 1 0
+trap 3
+end
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_n2b
+else
+vae_name_set pfx vt_s_n2b
+end
+if ne vae_load_vec_nb cout 2 0
+trap 3
+end
+vae_run_gn h w cout 2 1 1
+
+note conv2 (Winograd 3x3 cout -> cout): b -> c
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_c2w
+else
+vae_name_set pfx vt_s_c2w
+end
+if ne vae_stage_c3x3_f16_nb cout cout 0
+trap 3
+end
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_c2b
+else
+vae_name_set pfx vt_s_c2b
+end
+if ne vae_load_vec_nb cout 0 0
+trap 3
+end
+vae_run_c3x3_wino h w cout cout 1 2
+
+note Skip branch + residual add -> a
+if ne cin cout
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_scw
+else
+vae_name_set pfx vt_s_scw
+end
+if ne vae_load_c1x1_nb cout cin 0
+trap 3
+end
+if eq is_blk 1
+vae_name_set_blk pfx blk vt_s_scb
+else
+vae_name_set pfx vt_s_scb
+end
+if ne vae_load_vec_nb cout 0 0
+trap 3
+end
+vae_dispatch VAE_OP_CONV1X1 h w cin cout 0 1 0
+vae_dispatch VAE_OP_RESADD h w cout cout 1 0 0
+else
+vae_dispatch VAE_OP_RESADD h w cout cout 0 0 0
+end
+end
+
+fn vae_run_upsample cw view uchar * cb view uchar * h ulong w ulong c ulong to ulong
+vae_dispatch VAE_OP_UPSAMPLE2X h w c c 0 1 0
+nh = mul h 2
+nw = mul w 2
+if ne vae_stage_c3x3_f16_text cw c c 0
+trap 3
+end
+if ne vae_load_vec_text cb c 0 0
+trap 3
+end
+vae_run_c3x3_wino nh nw c c 1 0
+ret nh
+end
+
+fn vae_elapsed_ms t0 long to ulong
+t1 = monons
+if gt t1 t0
+ret ulong div sub t1 t0 1000000
+end
+ret 0
+end
+
+note ---- Full SDXL VAE Decoder (latent in vae_buf_a [h_lat, w_lat, 4], output RGB F32 in vae_buf_b [8h, 8w, 3]) ----
+
+fn vae_pull_rgb h ulong w ulong to void
+row_f = mul w 3
+row_stride = add row_f 1
+sa = get vae_shm_a 0
+y = ulong 0
+while lt y h bound 4096
+vae_shm_read_f32 sa mul mul y row_f 4 0 0 row_f
+ro = mul y row_stride
+put png_raw ro 0
+xx = ulong 0
+while lt xx w bound 4096
+li = mul xx 3
+pi = add mul y row_f li
+r0 = get w_in li
+g0 = get w_in add li 1
+b0 = get w_in add li 2
+put vae_buf_b pi r0
+put vae_buf_b add pi 1 g0
+put vae_buf_b add pi 2 b0
+rf = mul mul add r0 f32 1.0 f32 0.5 f32 255.0
+gf = mul mul add g0 f32 1.0 f32 0.5 f32 255.0
+bf = mul mul add b0 f32 1.0 f32 0.5 f32 255.0
+if lt rf f32 0.0
+rf = f32 0.0
+end
+if gt rf f32 255.0
+rf = f32 255.0
+end
+if lt gf f32 0.0
+gf = f32 0.0
+end
+if gt gf f32 255.0
+gf = f32 255.0
+end
+if lt bf f32 0.0
+bf = f32 0.0
+end
+if gt bf f32 255.0
+bf = f32 255.0
+end
+di = add add ro 1 li
+put png_raw di uchar int add rf f32 0.5
+put png_raw add di 1 uchar int add gf f32 0.5
+put png_raw add di 2 uchar int add bf f32 0.5
+xx = add xx 1
+end
+y = add y 1
+end
+end
+
+fn vae_decode h_lat ulong w_lat ulong to int
+t_all = monons
+vae_init_f16_lut
+if ne vae_shm_open 0
+ret 9
+end
+vae_pool_start
+
+note Unscale latent z / 0.13025 into w_in and upload to vae_shm_a
+nlat = mul mul h_lat w_lat 4
+inv_sf = f32 div f32 1.0 f32 0.13025
+i = ulong 0
+while lt i nlat bound 1048576
+put w_in i mul get vae_buf_a i inv_sf
+i = add i 1
+end
+vae_shm_write_f32 get vae_shm_a 0 0 0 0 nlat
+
+note 1. post_quant_conv (1x1, 4 -> 4): a -> b
+if ne vae_load_c1x1_text vt_pqc_w 4 4 0
+ret 1
+end
+if ne vae_load_vec_text vt_pqc_b 4 0 0
+ret 2
+end
+vae_dispatch VAE_OP_CONV1X1 h_lat w_lat 4 4 0 1 0
+
+note 2. conv_in (Winograd 3x3, 4 -> 512): b -> a
+if ne vae_stage_c3x3_f16_text vt_cin_w 512 4 0
+ret 3
+end
+if ne vae_load_vec_text vt_cin_b 512 0 0
+ret 4
+end
+vae_run_c3x3_wino h_lat w_lat 4 512 1 0
+
+h = h_lat
+w = w_lat
+
+note 3. mid.block_1, mid.attn_1, mid.block_2 (512)
+t0 = monons
+vae_run_resblock vt_pfx_mid1 0 0 h w 512 512
+vae_run_mid_attn h w
+vae_run_resblock vt_pfx_mid2 0 0 h w 512 512
+put vae_ms_mid 0 vae_elapsed_ms t0
+
+note 4. up.3 (512 -> 512, upsample 2x)
+t0 = monons
+vae_run_resblock vt_pfx_up3 1 0 h w 512 512
+vae_run_resblock vt_pfx_up3 1 1 h w 512 512
+vae_run_resblock vt_pfx_up3 1 2 h w 512 512
+h = vae_run_upsample vt_up3_cw vt_up3_cb h w 512
+w = mul w 2
+put vae_ms_up3 0 vae_elapsed_ms t0
+
+note 5. up.2 (512 -> 512, upsample 2x)
+t0 = monons
+vae_run_resblock vt_pfx_up2 1 0 h w 512 512
+vae_run_resblock vt_pfx_up2 1 1 h w 512 512
+vae_run_resblock vt_pfx_up2 1 2 h w 512 512
+h = vae_run_upsample vt_up2_cw vt_up2_cb h w 512
+w = mul w 2
+put vae_ms_up2 0 vae_elapsed_ms t0
+
+note 6. up.1 (512 -> 256, upsample 2x)
+t0 = monons
+vae_run_resblock vt_pfx_up1 1 0 h w 512 256
+vae_run_resblock vt_pfx_up1 1 1 h w 256 256
+vae_run_resblock vt_pfx_up1 1 2 h w 256 256
+h = vae_run_upsample vt_up1_cw vt_up1_cb h w 256
+w = mul w 2
+put vae_ms_up1 0 vae_elapsed_ms t0
+
+note 7. up.0 (256 -> 128, no upsample)
+t0 = monons
+vae_run_resblock vt_pfx_up0 1 0 h w 256 128
+vae_run_resblock vt_pfx_up0 1 1 h w 128 128
+vae_run_resblock vt_pfx_up0 1 2 h w 128 128
+put vae_ms_up0 0 vae_elapsed_ms t0
+
+note 8. norm_out (128, SiLU) -> conv_out (direct 3x3, 128 -> 3) into shm_a
+t0 = monons
+if ne vae_load_vec_text vt_nout_w 128 1 0
+ret 5
+end
+if ne vae_load_vec_text vt_nout_b 128 2 0
+ret 6
+end
+vae_run_gn h w 128 0 1 1
+
+idx_co = vae_find_text vt_cout_w
+if lt idx_co 0
+ret 7
+end
+if ne vae_pack_c3x3_dir_idx ulong idx_co 3 128 0
+ret 7
+end
+if ne vae_load_vec_text vt_cout_b 3 0 0
+ret 8
+end
+vae_dispatch VAE_OP_DIR3X3 h w 128 3 1 0 0
+put vae_ms_out 0 vae_elapsed_ms t0
+put vae_ms_total 0 vae_elapsed_ms t_all
+
+note Pull decoded RGB [H, W, 3] row-by-row from shm_a -> vae_buf_b & png_raw (supports up to 2048x2048)
+nout = mul mul h w 3
+rc_b = enlarge vae_buf_b nout
+if ne rc_b 0
+vae_pool_stop
+vae_shm_close
+ret 10
+end
+vae_pull_rgb h w
+vae_pool_stop
+vae_shm_close
+ret 0
+end

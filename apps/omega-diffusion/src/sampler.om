@@ -1,0 +1,1100 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/sampler.om: 100% Pure Seeded OM-2 SDXL Turbo / SDXL Diffusion
+note Engine: Discrete, SDXL-Turbo Trailing (SGMUniform), and NVIDIA Align-Your-Steps (AYS)
+note schedules; Euler, Euler-A (configurable eta), 2nd-Order DPM++ 2M, and DPM++ 2M SDE;
+note Classifier-Free Guidance (CFG), Exact 2D-DFT FreeU, Omega Decoder-Only PAG, High-Res
+note Micro-Conditioning, and embedded oMGa cryptographic PNG provenance receipts.
+note Zero C, zero libc, zero Python, zero GPU touch. All symbols prefixed sm_.
+
+const SM_TIMESTEPS ulong 1000
+const SM_MAX_STEPS ulong 64
+
+const SM_SCHED_DISCRETE ulong 0
+const SM_SCHED_TRAILING ulong 1
+const SM_SCHED_AYS ulong 2
+
+const SM_METH_EULER_A ulong 0
+const SM_METH_EULER ulong 1
+const SM_METH_DPMPP_2M ulong 2
+const SM_METH_DPMPP_2M_SDE ulong 3
+
+global sm_sig_tab f64 1000
+global sm_ays_sdxl f64 11
+global sm_sigmas f32 65
+global sm_t ulong 64
+global sm_t_f32 f32 64
+global sm_x f32 65536
+global sm_old_d f32 65536
+global sm_eps_c f32 65536
+global sm_pos_ctx f32 157696
+global sm_pos_adm f32 2816
+global sm_rng_s ulong 1
+global sm_nw ulong 1
+global sm_vae_nw ulong 1
+
+note Quality & sampling controls (zero-initialized defaults = legacy discrete euler_a for exact unit parity)
+global sm_sched ulong 1
+global sm_method ulong 1
+global sm_eta f32 1
+global sm_eta_set ulong 1
+global sm_cfg f32 1
+global sm_freeu ulong 1
+global sm_fu_b1 f32 1
+global sm_fu_b2 f32 1
+global sm_fu_s1 f32 1
+global sm_fu_s2 f32 1
+global sm_pag f32 1
+global sm_pag_steps ulong 1
+global sm_orig_res ulong 1
+global sm_emit_omga ulong 1
+global sm_scout_k ulong 1
+global sm_hires ulong 1
+global sm_win_seed ulong 1
+global sm_prompt_fnv ulong 1
+global sm_has_prev ulong 1
+global sm_h_last f64 1
+
+global sm_ms_clip ulong 1
+global sm_ms_unet ulong 1
+global sm_ms_vae ulong 1
+global sm_ms_total ulong 1
+global sm_last_lat_fnv ulong 1
+global sm_last_rgb_fnv ulong 1
+global sm_mtmp uchar 32
+
+text smt_pfx "omega-diffusion/1.6.0 seed="
+text smt_st " steps="
+text smt_sc " sched="
+text smt_mt " meth="
+text smt_fu " freeu="
+text smt_pg " pag_x100="
+text smt_or " orig="
+text smt_sc_k " scout="
+text smt_hr " hires="
+text smt_pr " prompt_fnv="
+text smt_lf " lat_fnv="
+text smt_rf " rgb_fnv="
+
+note Natural log in f64 for x > 0 (IEEE-754 exponent extraction + odd-power series on (m-1)/(m+1))
+fn sm_ln_f64 x f64 to f64
+u = bitcast ulong x
+ebits = and shr u 52 2047
+e = sub long ebits 1023
+mbits = or and u 4503599627370495 4607182418800017408
+m = bitcast f64 mbits
+if gt m f64 1.4142135623730951
+m = mul m f64 0.5
+e = add e 1
+end
+y = div sub m f64 1.0 add m f64 1.0
+y2 = mul y y
+p = div f64 1.0 f64 13.0
+p = add div f64 1.0 f64 11.0 mul y2 p
+p = add div f64 1.0 f64 9.0 mul y2 p
+p = add div f64 1.0 f64 7.0 mul y2 p
+p = add div f64 1.0 f64 5.0 mul y2 p
+p = add div f64 1.0 f64 3.0 mul y2 p
+p = add f64 1.0 mul y2 p
+s = mul mul f64 2.0 y p
+ret add s mul f64 e f64 0.6931471805599453
+end
+
+fn sm_rng_init seed ulong to void
+put sm_rng_s 0 seed
+end
+
+fn sm_rng_u64 to ulong
+s = add get sm_rng_s 0 11400714819323198485
+put sm_rng_s 0 s
+z = mul xor s shr s 30 13787848793156543929
+z = mul xor z shr z 27 10723151780598845931
+ret xor z shr z 31
+end
+
+fn sm_randn_f32 to f32
+r1 = sm_rng_u64
+r2 = sm_rng_u64
+u1 = div f64 add shr r1 11 1 f64 9007199254740992.0
+u2 = div f64 shr r2 11 f64 9007199254740992.0
+mag = fsqrt mul f64 -2.0 sm_ln_f64 u1
+ang = mul f64 6.283185307179586 u2
+ret f32 mul mag cl_cos_f64 ang
+end
+
+fn sm_init_beta_tab to void
+s0 = fsqrt f64 0.00085
+s1 = fsqrt f64 0.0120
+ds = sub s1 s0
+acp = f64 1.0
+i = ulong 0
+while lt i SM_TIMESTEPS bound 1024
+sb = add s0 mul div f64 i f64 999.0 ds
+beta = mul sb sb
+acp = mul acp sub f64 1.0 beta
+sig = fsqrt div sub f64 1.0 acp acp
+put sm_sig_tab i sig
+i = add i 1
+end
+put sm_ays_sdxl 0 f64 14.6146412293
+put sm_ays_sdxl 1 f64 6.3184485287
+put sm_ays_sdxl 2 f64 3.7681790315
+put sm_ays_sdxl 3 f64 2.1811480769
+put sm_ays_sdxl 4 f64 1.3405244945
+put sm_ays_sdxl 5 f64 0.8620721141
+put sm_ays_sdxl 6 f64 0.5550693289
+put sm_ays_sdxl 7 f64 0.3798540708
+put sm_ays_sdxl 8 f64 0.2332364134
+put sm_ays_sdxl 9 f64 0.1114188177
+put sm_ays_sdxl 10 f64 0.0291671582
+end
+
+note Invert CompVis sigma -> continuous timestep t in [0, 999] via log-sigma interpolation
+fn sm_sigma_to_t sig f64 to f32
+if le sig get sm_sig_tab 0
+ret f32 0.0
+end
+if ge sig get sm_sig_tab 999
+ret f32 999.0
+end
+lo = ulong 0
+hi = ulong 999
+while gt sub hi lo 1 bound 16
+mid = shr add lo hi 1
+if le get sm_sig_tab mid sig
+lo = mid
+else
+hi = mid
+end
+end
+ls0 = sm_ln_f64 get sm_sig_tab lo
+ls1 = sm_ln_f64 get sm_sig_tab hi
+ls = sm_ln_f64 sig
+w = div sub ls ls0 sub ls1 ls0
+ret f32 add f64 lo w
+end
+
+note Initialize timestep & sigma schedule according to sm_sched:
+note   0 = Discrete (t=[999,666,333,0] for 4 steps)
+note   1 = SDXL-Turbo Trailing / SGMUniform (t=[999,749,499,249] for 4 steps)
+note   2 = NVIDIA Align-Your-Steps (AYS) SDXL optimal noise schedule
+fn sm_init_schedule_mode steps ulong mode ulong to void
+sm_init_beta_tab
+st = steps
+if eq st 0
+st = 1
+end
+if gt st SM_MAX_STEPS
+st = SM_MAX_STEPS
+end
+if eq st 1
+put sm_t 0 999
+put sm_t_f32 0 f32 999.0
+put sm_sigmas 0 f32 get sm_sig_tab 999
+put sm_sigmas 1 f32 0.0
+ret
+end
+if eq mode SM_SCHED_TRAILING
+k = ulong 0
+while lt k st bound 128
+tk = sub div mul sub st k 1000 st 1
+if gt tk 999
+tk = 999
+end
+put sm_t k tk
+put sm_t_f32 k f32 tk
+put sm_sigmas k f32 get sm_sig_tab tk
+k = add k 1
+end
+put sm_sigmas st f32 0.0
+ret
+end
+if eq mode SM_SCHED_AYS
+k = ulong 0
+while lt k st bound 128
+pos = div mul f64 k f64 10.0 f64 st
+idxi = int pos
+idx = ulong idxi
+if ge idx 10
+idx = 9
+end
+frac = sub pos f64 idx
+l0 = sm_ln_f64 get sm_ays_sdxl idx
+l1 = sm_ln_f64 get sm_ays_sdxl add idx 1
+sig = cl_exp_f64 add mul sub f64 1.0 frac l0 mul frac l1
+tf = sm_sigma_to_t sig
+ti = int add tf f32 0.5
+put sm_t k ulong ti
+put sm_t_f32 k tf
+put sm_sigmas k f32 sig
+k = add k 1
+end
+put sm_sigmas st f32 0.0
+ret
+end
+k = ulong 0
+while lt k st bound 128
+tk = div mul sub sub st 1 k 999 sub st 1
+put sm_t k tk
+put sm_t_f32 k f32 tk
+put sm_sigmas k f32 get sm_sig_tab tk
+k = add k 1
+end
+put sm_sigmas st f32 0.0
+end
+
+fn sm_init_schedule steps ulong to void
+sm_init_schedule_mode steps SM_SCHED_DISCRETE
+end
+
+note CompVis eps-prediction input scaling: c_in = 1 / sqrt(sigma^2 + 1)
+fn sm_scale_input n ulong s f32 to void
+s64 = f64 s
+cin = f32 div f64 1.0 fsqrt add mul s64 s64 f64 1.0
+i = ulong 0
+while lt i n bound 65536
+put un_lat_in i mul get sm_x i cin
+i = add i 1
+end
+end
+
+fn sm_ancestral_su s64 f64 sn64 f64 eta f32 to f64
+if le eta f32 0.0
+ret f64 0.0
+end
+s2 = mul s64 s64
+sn2 = mul sn64 sn64
+num = mul sn2 sub s2 sn2
+if lt num f64 0.0
+num = f64 0.0
+end
+su = mul f64 eta fsqrt div num s2
+if gt su sn64
+su = sn64
+end
+ret su
+end
+
+fn sm_ancestral_sd sn64 f64 su64 f64 to f64
+sd2 = sub mul sn64 sn64 mul su64 su64
+if lt sd2 f64 0.0
+ret f64 0.0
+end
+ret fsqrt sd2
+end
+
+note Euler / Euler Ancestral step (eta=0 -> deterministic Euler, eta=1 -> full Euler-A)
+fn sm_euler_a_step n ulong s f32 s_next f32 eta f32 to void
+if le s_next f32 0.0
+i = ulong 0
+while lt i n bound 65536
+put sm_x i sub get sm_x i mul s get un_lat_out i
+i = add i 1
+end
+ret
+end
+if le eta f32 0.0
+dt = sub s_next s
+i = ulong 0
+while lt i n bound 65536
+put sm_x i add get sm_x i mul get un_lat_out i dt
+i = add i 1
+end
+ret
+end
+su = sm_ancestral_su f64 s f64 s_next eta
+sd = sm_ancestral_sd f64 s_next su
+dt = f32 sub sd f64 s
+sup = f32 su
+i = ulong 0
+while lt i n bound 65536
+x0 = get sm_x i
+eps = get un_lat_out i
+put sm_x i add add x0 mul eps dt mul sm_randn_f32 sup
+i = add i 1
+end
+end
+
+fn sm_dpmpp_first n ulong s f32 ratio f32 w_d f32 sup f32 to void
+i = ulong 0
+while lt i n bound 65536
+xv = get sm_x i
+den = sub xv mul s get un_lat_out i
+put sm_old_d i den
+xn = add mul ratio xv mul w_d den
+if gt sup f32 0.0
+xn = add xn mul sm_randn_f32 sup
+end
+put sm_x i xn
+i = add i 1
+end
+end
+
+fn sm_dpmpp_second n ulong s f32 ratio f32 w_d f32 c1 f32 c2 f32 sup f32 to void
+i = ulong 0
+while lt i n bound 65536
+xv = get sm_x i
+den = sub xv mul s get un_lat_out i
+old = get sm_old_d i
+put sm_old_d i den
+dd = sub mul c1 den mul c2 old
+xn = add mul ratio xv mul w_d dd
+if gt sup f32 0.0
+xn = add xn mul sm_randn_f32 sup
+end
+put sm_x i xn
+i = add i 1
+end
+end
+
+note 2nd-Order Multistep DPM-Solver++ 2M (eta=0) or DPM++ 2M SDE (eta>0)
+fn sm_dpmpp_2m_step n ulong s f32 s_next f32 eta f32 to void
+if le s_next f32 0.0
+i = ulong 0
+while lt i n bound 65536
+put sm_x i sub get sm_x i mul s get un_lat_out i
+i = add i 1
+end
+put sm_has_prev 0 0
+ret
+end
+su64 = sm_ancestral_su f64 s f64 s_next eta
+sd64 = sm_ancestral_sd f64 s_next su64
+h = sub sm_ln_f64 f64 s sm_ln_f64 sd64
+ratio = f32 div sd64 f64 s
+w_d = sub f32 1.0 ratio
+sup = f32 su64
+if eq get sm_has_prev 0 0
+sm_dpmpp_first n s ratio w_d sup
+put sm_has_prev 0 1
+put sm_h_last 0 h
+ret
+end
+r_h = div get sm_h_last 0 h
+c1 = f32 add f64 1.0 div f64 0.5 r_h
+c2 = f32 div f64 0.5 r_h
+sm_dpmpp_second n s ratio w_d c1 c2 sup
+put sm_h_last 0 h
+end
+
+fn sm_meta_app s view uchar * to void
+p = get png_meta_len 0
+i = ulong 0
+while lt i len s bound 256
+if lt p 1020
+put png_meta p get s i
+p = add p 1
+end
+i = add i 1
+end
+put png_meta_len 0 p
+end
+
+fn sm_meta_app_u v ulong to void
+p = get png_meta_len 0
+if eq v 0
+if lt p 1020
+put png_meta p 48
+p = add p 1
+end
+put png_meta_len 0 p
+ret
+end
+k = ulong 0
+x = v
+while gt x 0 bound 32
+put sm_mtmp k uchar add 48 uchar rem x 10
+x = div x 10
+k = add k 1
+end
+while gt k 0 bound 32
+k = sub k 1
+if lt p 1020
+put png_meta p get sm_mtmp k
+p = add p 1
+end
+end
+put png_meta_len 0 p
+end
+
+fn sm_build_omga_meta seed ulong steps ulong sched ulong meth ulong fu ulong pag_x100 ulong orig ulong to void
+put png_meta_len 0 0
+sm_meta_app smt_pfx
+sm_meta_app_u seed
+sm_meta_app smt_st
+sm_meta_app_u steps
+sm_meta_app smt_sc
+sm_meta_app_u sched
+sm_meta_app smt_mt
+sm_meta_app_u meth
+sm_meta_app smt_fu
+sm_meta_app_u fu
+sm_meta_app smt_pg
+sm_meta_app_u pag_x100
+sm_meta_app smt_or
+sm_meta_app_u orig
+sm_meta_app smt_sc_k
+sm_meta_app_u get sm_scout_k 0
+sm_meta_app smt_hr
+sm_meta_app_u get sm_hires 0
+sm_meta_app smt_pr
+sm_meta_app_u get sm_prompt_fnv 0
+sm_meta_app smt_lf
+sm_meta_app_u get sm_last_lat_fnv 0
+sm_meta_app smt_rf
+sm_meta_app_u get sm_last_rgb_fnv 0
+end
+
+note Preset selector:
+note   0 = legacy (discrete [999,666,333,0] + euler_a eta=1.0, orig=0, exact Pass 4 parity)
+note   1 = omega (DEFAULT: SDXL-Turbo trailing [999,749,499,249] + euler_a eta=1.0 + orig=1024 + oMGa)
+note   2 = omega_pro (omega + Middle-Block Decoder-Only Re-entry PAG pag=1.0 Step 0)
+note   3 = omega_scout (omega + Step-0 K/V-Cached 3-Seed Coherence Scout)
+note   4 = omega_hires (omega + Step-0 PAG + Cross-Resolution K/V-Cached 2-Stage Catmull-Rom Refiner)
+note   5 = omega_freeu (omega + Exact 9-mode 2D-DFT FreeU b1=1.06,b2=1.08,s1=0.95,s2=0.85)
+fn sm_set_omega_preset kind ulong to void
+put sm_scout_k 0 0
+put sm_hires 0 0
+put sm_pag 0 f32 0.0
+put sm_pag_steps 0 0
+put sm_freeu 0 0
+if eq kind 0
+put sm_sched 0 SM_SCHED_DISCRETE
+put sm_method 0 SM_METH_EULER_A
+put sm_eta 0 f32 1.0
+put sm_eta_set 0 1
+put sm_orig_res 0 0
+ret
+end
+put sm_sched 0 SM_SCHED_TRAILING
+put sm_method 0 SM_METH_EULER_A
+put sm_eta 0 f32 1.0
+put sm_eta_set 0 1
+put sm_orig_res 0 1024
+put sm_emit_omga 0 1
+if eq kind 2
+put sm_orig_res 0 0
+put sm_pag 0 f32 1.0
+put sm_pag_steps 0 1
+ret
+end
+if eq kind 3
+put sm_scout_k 0 3
+ret
+end
+if eq kind 4
+put sm_pag 0 f32 0.8
+put sm_pag_steps 0 1
+put sm_hires 0 1
+ret
+end
+if eq kind 5
+put sm_freeu 0 1
+put sm_fu_b1 0 f32 1.06
+put sm_fu_b2 0 f32 1.08
+put sm_fu_s1 0 f32 0.95
+put sm_fu_s2 0 f32 0.85
+end
+end
+
+note ---- Omega-Exclusive Step-0 x0 Latent Structural Coherence Scorer ----
+note Computes x0 = sm_x - s0 * un_lat_out into un_lat_in, then scores central salience,
+note healthy dynamic range, and zero-burnout stability without running VAE or Steps 1..3.
+fn sm_lat_abs f f32 to f32
+if lt f f32 0.0
+ret sub f32 0.0 f
+end
+ret f
+end
+
+fn sm_build_x0_scratch nlat ulong s0 f32 to void
+i = ulong 0
+while lt i nlat bound 65536
+put un_lat_in i sub get sm_x i mul s0 get un_lat_out i
+i = add i 1
+end
+end
+
+fn sm_x0_grad_at y ulong x ulong w_lat ulong to f64
+l = mul add mul y w_lat sub x 1 4
+r = mul add mul y w_lat add x 1 4
+u = mul add mul sub y 1 w_lat x 4
+d = mul add mul add y 1 w_lat x 4
+g = f64 0.0
+c = ulong 0
+while lt c 4 bound 8
+dx = sm_lat_abs sub get un_lat_in add r c get un_lat_in add l c
+dy = sm_lat_abs sub get un_lat_in add d c get un_lat_in add u c
+g = add g f64 add dx dy
+c = add c 1
+end
+ret g
+end
+
+fn sm_score_x0_stats nlat ulong to f64
+sum = f64 0.0
+sq = f64 0.0
+burn = f64 0.0
+i = ulong 0
+while lt i nlat bound 65536
+v = f64 get un_lat_in i
+sum = add sum v
+sq = add sq mul v v
+av = v
+if lt av f64 0.0
+av = sub f64 0.0 av
+end
+if gt av f64 3.2
+ex = sub av f64 3.2
+burn = add burn mul ex ex
+end
+i = add i 1
+end
+nf = f64 nlat
+mn = div sum nf
+vr = sub div sq nf mul mn mn
+if lt vr f64 0.0
+vr = f64 0.0
+end
+ret sub mul f64 0.8 fsqrt vr mul f64 3.0 div burn nf
+end
+
+fn sm_latent_coherence_score h_lat ulong w_lat ulong s0 f32 to f64
+nlat = mul mul h_lat w_lat 4
+sm_build_x0_scratch nlat s0
+y0 = div h_lat 6
+y1 = sub h_lat y0
+x0 = div w_lat 6
+x1 = sub w_lat x0
+cg = f64 0.0
+bg = f64 0.0
+cn = ulong 0
+bn = ulong 0
+y = ulong 1
+while lt y sub h_lat 1 bound 256
+x = ulong 1
+while lt x sub w_lat 1 bound 256
+g = sm_x0_grad_at y x w_lat
+if and ge y y0 and lt y y1 and ge x x0 lt x x1
+cg = add cg g
+cn = add cn 1
+else
+bg = add bg g
+bn = add bn 1
+end
+x = add x 1
+end
+y = add y 1
+end
+cm = f64 0.0
+bm = f64 0.0
+if gt cn 0
+cm = div cg f64 cn
+end
+if gt bn 0
+bm = div bg f64 bn
+end
+sal = mul f64 2.0 div cm add add cm bm f64 0.15
+ret add sal sm_score_x0_stats nlat
+end
+
+fn sm_copy_best_cand nlat ulong to void
+i = ulong 0
+while lt i nlat bound 65536
+put sm_old_d i get sm_x i
+put sm_eps_c i get un_lat_out i
+i = add i 1
+end
+end
+
+fn sm_restore_best_cand nlat ulong to void
+i = ulong 0
+while lt i nlat bound 65536
+put sm_x i get sm_old_d i
+put un_lat_out i get sm_eps_c i
+i = add i 1
+end
+end
+
+fn sm_init_noise nlat ulong seed ulong s_init f32 to void
+sm_rng_init seed
+i = ulong 0
+while lt i nlat bound 65536
+put sm_x i mul sm_randn_f32 s_init
+i = add i 1
+end
+end
+
+fn sm_run_scout nlat ulong h_lat ulong w_lat ulong seed ulong k_cand ulong to ulong
+s0 = get sm_sigmas 0
+sn = get sm_sigmas 1
+t0 = get sm_t_f32 0
+best_sc = f64 -1.0e30
+best_seed = seed
+c = ulong 0
+while lt c k_cand bound 16
+cseed = add seed mul c 1009
+sm_init_noise nlat cseed s0
+put un_pag_scale 0 f32 0.0
+sm_scale_input nlat s0
+un_forward h_lat w_lat t0
+sc = sm_latent_coherence_score h_lat w_lat s0
+if gt sc best_sc
+best_sc = sc
+best_seed = cseed
+sm_copy_best_cand nlat
+end
+c = add c 1
+end
+sm_restore_best_cand nlat
+sm_rng_init add best_seed 7919
+eta = get sm_eta 0
+if eq get sm_eta_set 0 0
+eta = f32 1.0
+end
+if eq get sm_method 0 SM_METH_DPMPP_2M
+sm_dpmpp_2m_step nlat s0 sn f32 0.0
+else
+if eq get sm_method 0 SM_METH_DPMPP_2M_SDE
+sm_dpmpp_2m_step nlat s0 sn eta
+else
+if eq get sm_method 0 SM_METH_EULER
+sm_euler_a_step nlat s0 sn f32 0.0
+else
+sm_euler_a_step nlat s0 sn eta
+end
+end
+end
+ret best_seed
+end
+
+note ---- Omega-Exclusive Separable Catmull-Rom Bicubic Latent Upscaler ----
+fn sm_clamp_idx v long hi ulong to ulong
+if lt v 0
+ret 0
+end
+uv = ulong v
+if ge uv hi
+ret sub hi 1
+end
+ret uv
+end
+
+fn sm_catmull_row y ulong h0 ulong w0 ulong w1 ulong to void
+x = ulong 0
+while lt x w1 bound 256
+u = sub div mul add f64 x f64 0.5 f64 w0 f64 w1 f64 0.5
+fl = int u
+if gt f64 fl u
+fl = sub fl 1
+end
+t = f32 sub u f64 fl
+t2 = mul t t
+t3 = mul t2 t
+w_0 = add add mul f32 -0.5 t t2 mul f32 -0.5 t3
+w_1 = add sub f32 1.0 mul f32 2.5 t2 mul f32 1.5 t3
+w_2 = add add mul f32 0.5 t mul f32 2.0 t2 mul f32 -1.5 t3
+w_3 = add mul f32 -0.5 t2 mul f32 0.5 t3
+i0 = mul add mul y w0 sm_clamp_idx sub long fl 1 w0 4
+i1 = mul add mul y w0 sm_clamp_idx long fl w0 4
+i2 = mul add mul y w0 sm_clamp_idx add long fl 1 w0 4
+i3 = mul add mul y w0 sm_clamp_idx add long fl 2 w0 4
+do = mul add mul y w1 x 4
+c = ulong 0
+while lt c 4 bound 8
+v = add add mul w_0 get sm_x add i0 c mul w_1 get sm_x add i1 c add mul w_2 get sm_x add i2 c mul w_3 get sm_x add i3 c
+put sm_old_d add do c v
+c = add c 1
+end
+x = add x 1
+end
+end
+
+fn sm_catmull_col y ulong h0 ulong h1 ulong w1 ulong to void
+u = sub div mul add f64 y f64 0.5 f64 h0 f64 h1 f64 0.5
+fl = int u
+if gt f64 fl u
+fl = sub fl 1
+end
+t = f32 sub u f64 fl
+t2 = mul t t
+t3 = mul t2 t
+w_0 = add add mul f32 -0.5 t t2 mul f32 -0.5 t3
+w_1 = add sub f32 1.0 mul f32 2.5 t2 mul f32 1.5 t3
+w_2 = add add mul f32 0.5 t mul f32 2.0 t2 mul f32 -1.5 t3
+w_3 = add mul f32 -0.5 t2 mul f32 0.5 t3
+r0 = mul sm_clamp_idx sub long fl 1 h0 w1
+r1 = mul sm_clamp_idx long fl h0 w1
+r2 = mul sm_clamp_idx add long fl 1 h0 w1
+r3 = mul sm_clamp_idx add long fl 2 h0 w1
+ro = mul y w1
+x = ulong 0
+while lt x w1 bound 256
+o0 = mul add r0 x 4
+o1 = mul add r1 x 4
+o2 = mul add r2 x 4
+o3 = mul add r3 x 4
+do = mul add ro x 4
+c = ulong 0
+while lt c 4 bound 8
+v = add add mul w_0 get sm_old_d add o0 c mul w_1 get sm_old_d add o1 c add mul w_2 get sm_old_d add o2 c mul w_3 get sm_old_d add o3 c
+put sm_x add do c v
+c = add c 1
+end
+x = add x 1
+end
+end
+
+fn sm_bicubic_upscale_lat h0 ulong w0 ulong h1 ulong w1 ulong to void
+y = ulong 0
+while lt y h0 bound 256
+sm_catmull_row y h0 w0 w1
+y = add y 1
+end
+y = ulong 0
+while lt y h1 bound 256
+sm_catmull_col y h0 h1 w1
+y = add y 1
+end
+end
+
+fn sm_hires_refine_2step h_lat ulong w_lat ulong seed ulong use_cfg ulong to void
+nlat = mul mul h_lat w_lat 4
+s0 = f32 get sm_sig_tab 499
+s1 = f32 get sm_sig_tab 249
+sm_rng_init xor seed 2654435761
+i = ulong 0
+while lt i nlat bound 65536
+put sm_x i add get sm_x i mul sm_randn_f32 s0
+i = add i 1
+end
+put sm_has_prev 0 0
+put sm_t 0 499
+put sm_t 1 249
+put sm_t_f32 0 f32 499.0
+put sm_t_f32 1 f32 249.0
+put sm_sigmas 0 s0
+put sm_sigmas 1 s1
+put sm_sigmas 2 f32 0.0
+put sm_pag_steps 0 0
+sm_run_step nlat h_lat w_lat 0 use_cfg
+sm_run_step nlat h_lat w_lat 1 use_cfg
+end
+
+fn sm_elapsed_ms t0 long to ulong
+t1 = monons
+if gt t1 t0
+ret ulong div sub t1 t0 1000000
+end
+ret 0
+end
+
+fn sm_run_clip mshm long model_fd int eos_pos ulong h_img ulong w_img ulong vnw ulong to int
+t0 = monons
+put cl_model_fd 0 model_fd
+put cl_model_fd_ok 0 1
+put cl_nworkers 0 vnw
+or_sz = get sm_orig_res 0
+if gt or_sz 0
+oh = h_img
+ow = w_img
+if lt oh or_sz
+oh = or_sz
+end
+if lt ow or_sz
+ow = or_sz
+end
+put cl_orig_h 0 oh
+put cl_orig_w 0 ow
+else
+put cl_orig_h 0 0
+put cl_orig_w 0 0
+end
+if ne cl_encode_tokens mshm eos_pos h_img w_img 0
+ret 1
+end
+put sm_ms_clip 0 sm_elapsed_ms t0
+ret 0
+end
+
+fn sm_cfg_save_pos to void
+i = ulong 0
+while lt i 157696 bound 160000
+put sm_pos_ctx i get cl_context i
+i = add i 1
+end
+i = ulong 0
+while lt i 2816 bound 4096
+put sm_pos_adm i get cl_adm i
+i = add i 1
+end
+end
+
+fn sm_cfg_restore_pos to void
+i = ulong 0
+while lt i 157696 bound 160000
+put cl_context i get sm_pos_ctx i
+i = add i 1
+end
+i = ulong 0
+while lt i 2816 bound 4096
+put cl_adm i get sm_pos_adm i
+i = add i 1
+end
+end
+
+fn sm_cfg_zero_uncond to void
+i = ulong 0
+while lt i 157696 bound 160000
+put cl_context i f32 0.0
+i = add i 1
+end
+i = ulong 0
+while lt i 1280 bound 2048
+put cl_adm i f32 0.0
+i = add i 1
+end
+end
+
+fn sm_setup_freeu to void
+fu_on = get sm_freeu 0
+put un_freeu_on 0 fu_on
+if eq fu_on 1
+b1 = get sm_fu_b1 0
+b2 = get sm_fu_b2 0
+s1 = get sm_fu_s1 0
+s2 = get sm_fu_s2 0
+if le b1 f32 0.0
+b1 = f32 1.12
+end
+if le b2 f32 0.0
+b2 = f32 1.16
+end
+if le s1 f32 0.0
+s1 = f32 0.90
+end
+if le s2 f32 0.0
+s2 = f32 0.60
+end
+put un_freeu_b1 0 b1
+put un_freeu_b2 0 b2
+put un_freeu_s1 0 s1
+put un_freeu_s2 0 s2
+end
+end
+
+fn sm_run_step nlat ulong h_lat ulong w_lat ulong k ulong use_cfg ulong to void
+s = get sm_sigmas k
+sn = get sm_sigmas add k 1
+tk = get sm_t_f32 k
+pag_s = get sm_pag 0
+if and gt pag_s f32 0.0 lt k get sm_pag_steps 0
+put un_pag_scale 0 pag_s
+else
+put un_pag_scale 0 f32 0.0
+end
+sm_scale_input nlat s
+if eq use_cfg 1
+sm_cfg_restore_pos
+un_forward h_lat w_lat tk
+i = ulong 0
+while lt i nlat bound 65536
+put sm_eps_c i get un_lat_out i
+i = add i 1
+end
+put un_pag_scale 0 f32 0.0
+sm_cfg_zero_uncond
+sm_scale_input nlat s
+un_forward h_lat w_lat tk
+cfg = get sm_cfg 0
+i = ulong 0
+while lt i nlat bound 65536
+eu = get un_lat_out i
+ec = get sm_eps_c i
+put un_lat_out i add eu mul cfg sub ec eu
+i = add i 1
+end
+else
+un_forward h_lat w_lat tk
+end
+meth = get sm_method 0
+eta = get sm_eta 0
+if eq get sm_eta_set 0 0
+eta = f32 1.0
+end
+if eq meth SM_METH_DPMPP_2M
+sm_dpmpp_2m_step nlat s sn f32 0.0
+else
+if eq meth SM_METH_DPMPP_2M_SDE
+sm_dpmpp_2m_step nlat s sn eta
+else
+if eq meth SM_METH_EULER
+sm_euler_a_step nlat s sn f32 0.0
+else
+sm_euler_a_step nlat s sn eta
+end
+end
+end
+end
+
+fn sm_hash_lat nlat ulong to ulong
+lh = ulong 14695981039346656037
+i = ulong 0
+while lt i nlat bound 65536
+lh = xor lh ulong bitcast uint get sm_x i
+lh = mul lh 1099511628211
+i = add i 1
+end
+ret lh
+end
+
+fn sm_hash_rgb h_img ulong w_img ulong to ulong
+nrgb = mul h_img add mul w_img 3 1
+rh = ulong 14695981039346656037
+i = ulong 0
+while lt i nrgb bound 16777216
+rh = xor rh ulong get png_raw i
+rh = mul rh 1099511628211
+i = add i 1
+end
+ret rh
+end
+
+fn sm_run_vae model_fd int h_lat ulong w_lat ulong nlat ulong vnw ulong to int
+t0 = monons
+rc_a = enlarge vae_buf_a nlat
+if ne rc_a 0
+ret 3
+end
+rc_b = enlarge vae_buf_b nlat
+if ne rc_b 0
+ret 4
+end
+i = ulong 0
+while lt i nlat bound 65536
+put vae_buf_a i get sm_x i
+i = add i 1
+end
+put vae_fd 0 model_fd
+put vae_nworkers 0 vnw
+if ne vae_decode h_lat w_lat 0
+ret 5
+end
+put sm_ms_vae 0 sm_elapsed_ms t0
+ret 0
+end
+
+fn sm_base_dim d ulong mx ulong to ulong
+s = div mul d 512 mx
+s = mul div add s 32 64 64
+if lt s 256
+s = 256
+end
+if gt s 512
+s = 512
+end
+ret s
+end
+
+note Full end-to-end SDXL Turbo / SDXL generation:
+note CLIP -> UNet (Coherence Scout + Decoder-Only PAG + FreeU + CFG + 2-Stage Hi-Res) -> VAE -> oMGa
+fn sm_generate mshm long model_fd int eos_pos ulong h_img ulong w_img ulong steps ulong seed ulong to int
+t_all = monons
+nw = get sm_nw 0
+if eq nw 0
+nw = 19
+end
+vnw = get sm_vae_nw 0
+if eq vnw 0
+vnw = 19
+end
+
+if ne sm_run_clip mshm model_fd eos_pos h_img w_img vnw 0
+ret 1
+end
+
+use_cfg = ulong 0
+if gt get sm_cfg 0 f32 1.001
+use_cfg = 1
+sm_cfg_save_pos
+end
+
+sm_init_schedule_mode steps get sm_sched 0
+put sm_has_prev 0 0
+h_lat = shr h_img 3
+w_lat = shr w_img 3
+do_hires = ulong 0
+s1_h = h_lat
+s1_w = w_lat
+if and eq get sm_hires 0 1 or gt h_img 512 gt w_img 512
+do_hires = 1
+mx_d = h_img
+if gt w_img mx_d
+mx_d = w_img
+end
+s1_h = shr sm_base_dim h_img mx_d 3
+s1_w = shr sm_base_dim w_img mx_d 3
+end
+nlat1 = mul mul s1_h s1_w 4
+nlat = mul mul h_lat w_lat 4
+
+t0 = monons
+put un_model_fd 0 model_fd
+put un_model_fd_ok 0 1
+sm_setup_freeu
+if ne un_open mshm nw 0
+ret 2
+end
+st = steps
+if eq st 0
+st = 1
+end
+if gt st SM_MAX_STEPS
+st = SM_MAX_STEPS
+end
+
+win_seed = seed
+k_start = ulong 0
+if and gt get sm_scout_k 0 1 and eq use_cfg 0 gt st 1
+win_seed = sm_run_scout nlat1 s1_h s1_w seed get sm_scout_k 0
+k_start = 1
+else
+sm_init_noise nlat1 seed get sm_sigmas 0
+end
+put sm_win_seed 0 win_seed
+
+k = k_start
+while lt k st bound 128
+sm_run_step nlat1 s1_h s1_w k use_cfg
+k = add k 1
+end
+
+if eq do_hires 1
+sm_bicubic_upscale_lat s1_h s1_w h_lat w_lat
+sm_hires_refine_2step h_lat w_lat win_seed use_cfg
+end
+
+put un_pag_scale 0 f32 0.0
+put un_freeu_on 0 0
+un_close
+put sm_ms_unet 0 sm_elapsed_ms t0
+
+put sm_last_lat_fnv 0 sm_hash_lat nlat
+
+vrc = sm_run_vae model_fd h_lat w_lat nlat vnw
+if ne vrc 0
+ret vrc
+end
+
+if eq get sm_emit_omga 0 1
+put sm_last_rgb_fnv 0 sm_hash_rgb h_img w_img
+pagi = int mul get sm_pag 0 f32 100.0
+sm_build_omga_meta win_seed st get sm_sched 0 get sm_method 0 get sm_freeu 0 ulong pagi get sm_orig_res 0
+else
+put png_meta_len 0 0
+end
+
+put sm_ms_total 0 sm_elapsed_ms t_all
+ret 0
+end

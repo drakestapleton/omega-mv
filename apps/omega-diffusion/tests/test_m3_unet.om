@@ -1,0 +1,412 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/tests/test_m3_unet.om: 1,680-tensor SDXL UNet determinism, parity dump, and 64x64 bench.
+
+text mu_sdxl "/home/drakestapleton/models/sdxl-turbo/sd_xl_turbo_1.0_fp16.safetensors"
+text mu_bpe "/home/drakestapleton/models/sdxl-turbo/clip_bpe.bin"
+text mu_prompt "a cinematic photograph of a golden retriever sitting in a sunlit meadow"
+text mu_out16 "build/omega-diffusion/unet_16.f32"
+text mu_bench "bench"
+text mu_det_ok "PASS: unet determinism W=1 vs W=16 bit-exact (0-ULP, 1024 floats)\n"
+text mu_det_fail "FAIL: unet determinism mismatch between W=1 and W=16!\n"
+text mu_kvc_ok "PASS: unet K/V cache hit 0-ULP bit-exact + invalidation on context change\n"
+text mu_kvc_fail "FAIL: unet K/V cache mismatch or stale hit on context change!\n"
+text mu_fu_ok "PASS: unet Exact 2D-DFT FreeU W=1 vs W=16 bit-exact (0-ULP) + active delta\n"
+text mu_fu_fail "FAIL: unet FreeU determinism or delta check failed!\n"
+text mu_pag_ok "PASS: unet Middle-Block Decoder-Only PAG W=1 vs W=16 bit-exact (0-ULP) + active delta\n"
+text mu_pag_fail "FAIL: unet Decoder-Only PAG determinism or delta check failed!\n"
+text mu_hash_ok "PASS: golden FNV-64 parity digest exact (1024 floats)\n"
+text mu_hash_fail "FAIL: golden FNV-64 parity digest mismatch!\n"
+text mu_t_pfx "UNET_STEP "
+text mu_t_dn " down_ms="
+text mu_t_md " mid_ms="
+text mu_t_up " up_ms="
+text mu_t_tot " total_ms="
+text mu_t_wino " wino_ms="
+text mu_t_lin " lin_ms="
+text mu_t_attn " attn_ms="
+text mu_t_norm " norm_ms="
+text mu_nl "\n"
+
+global mu_ref f32 1024
+global mu_aux f32 1024
+global mu_fbuf uchar 4096
+global mu_dbuf uchar 32
+global mu_arg uchar 64
+
+fn mu_wstr t view uchar * to void
+ign = write 1 t 0 len t
+end
+
+fn mu_wnum v ulong to void
+if eq v 0
+put mu_dbuf 0 48
+ign = write 1 mu_dbuf 0 1
+ret
+end
+k = ulong 0
+n = v
+while gt n 0 bound 32
+put mu_dbuf k uchar add 48 uchar rem n 10
+n = div n 10
+k = add k 1
+end
+i = ulong 0
+j = sub k 1
+while lt i j bound 16
+tmp = get mu_dbuf i
+put mu_dbuf i get mu_dbuf j
+put mu_dbuf j tmp
+i = add i 1
+j = sub j 1
+end
+ign = write 1 mu_dbuf 0 k
+end
+
+fn mu_fill_lat h ulong w ulong seed ulong to void
+n = mul mul h w 4
+s = seed
+i = ulong 0
+while lt i n bound 32768
+s = mul s 6364136223846793005
+s = add s 1442695040888963407
+r = rem shr s 33 2001
+v = f32 r
+v = sub v f32 1000.0
+v = div v f32 1000.0
+put un_lat_in i v
+i = add i 1
+end
+end
+
+fn mu_dump_f32 n ulong to int
+i = ulong 0
+while lt i n bound 2048
+u = bitcast uint get un_lat_out i
+o = mul i 4
+put mu_fbuf o uchar and u 255
+put mu_fbuf add o 1 uchar and shr u 8 255
+put mu_fbuf add o 2 uchar and shr u 16 255
+put mu_fbuf add o 3 uchar and shr u 24 255
+i = add i 1
+end
+fdl = fopen mu_out16 0 len mu_out16 577 420
+if lt fdl 0
+ret 1
+end
+fd = int fdl
+wr = write fd mu_fbuf 0 mul n 4
+ign = fclose fd
+if ne wr long mul n 4
+ret 2
+end
+ret 0
+end
+
+fn mu_is_bench to int
+if lt argcnt 2
+ret 0
+end
+n = argread 1 mu_arg 0 64
+if ne ulong n len mu_bench
+ret 0
+end
+i = ulong 0
+while lt i len mu_bench bound 16
+if ne get mu_arg i get mu_bench i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn mu_print_times label view uchar * to void
+mu_wstr mu_t_pfx
+mu_wstr label
+mu_wstr mu_t_dn
+mu_wnum get un_ms_down 0
+mu_wstr mu_t_md
+mu_wnum get un_ms_mid 0
+mu_wstr mu_t_up
+mu_wnum get un_ms_up 0
+mu_wstr mu_t_tot
+mu_wnum get un_ms_total 0
+mu_wstr mu_t_wino
+mu_wnum get un_ms_wino 0
+mu_wstr mu_t_lin
+mu_wnum get un_ms_lin 0
+mu_wstr mu_t_attn
+mu_wnum get un_ms_attn 0
+mu_wstr mu_t_norm
+mu_wnum get un_ms_norm 0
+mu_wstr mu_nl
+end
+
+fn mu_bench_nw to ulong
+if lt argcnt 3
+ret 16
+end
+n = argread 2 mu_arg 0 64
+v = ulong 0
+i = ulong 0
+while lt i ulong n bound 8
+b = get mu_arg i
+if and ge b 48 le b 57
+v = add mul v 10 ulong sub b 48
+end
+i = add i 1
+end
+if eq v 0
+ret 16
+end
+ret v
+end
+
+fn mu_test_freeu_pag mshm long to int
+note Verify Exact 2D-DFT FreeU W=1 vs W=16 0-ULP bit-exact and distinct from baseline mu_ref
+put un_freeu_on 0 1
+put un_freeu_b1 0 f32 1.10
+put un_freeu_b2 0 f32 1.12
+put un_freeu_s1 0 f32 0.90
+put un_freeu_s2 0 f32 0.75
+put un_pag_scale 0 f32 0.0
+if ne un_open mshm 1 0
+ret 16
+end
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+i = ulong 0
+while lt i 1024 bound 2048
+put mu_aux i get un_lat_out i
+i = add i 1
+end
+un_close
+if ne un_open mshm 16 0
+ret 17
+end
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+un_close
+put un_freeu_on 0 0
+d_det = ulong 0
+d_base = ulong 0
+i = ulong 0
+while lt i 1024 bound 2048
+v = get un_lat_out i
+if or gt v f32 1000.0 lt v f32 -1000.0
+mu_wstr mu_fu_fail
+ret 18
+end
+if ne bitcast uint v bitcast uint get mu_aux i
+d_det = add d_det 1
+end
+if ne bitcast uint v bitcast uint get mu_ref i
+d_base = add d_base 1
+end
+i = add i 1
+end
+if or ne d_det 0 eq d_base 0
+mu_wstr mu_fu_fail
+ret 19
+end
+mu_wstr mu_fu_ok
+
+note Verify Middle-Block Decoder-Only Re-entry PAG W=1 vs W=16 0-ULP bit-exact and distinct from baseline
+put un_pag_scale 0 f32 1.0
+if ne un_open mshm 1 0
+ret 20
+end
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+i = ulong 0
+while lt i 1024 bound 2048
+put mu_aux i get un_lat_out i
+i = add i 1
+end
+un_close
+if ne un_open mshm 16 0
+ret 21
+end
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+un_close
+put un_pag_scale 0 f32 0.0
+d_det = ulong 0
+d_base = ulong 0
+i = ulong 0
+while lt i 1024 bound 2048
+v = get un_lat_out i
+if or gt v f32 1000.0 lt v f32 -1000.0
+mu_wstr mu_pag_fail
+ret 22
+end
+if ne bitcast uint v bitcast uint get mu_aux i
+d_det = add d_det 1
+end
+if ne bitcast uint v bitcast uint get mu_ref i
+d_base = add d_base 1
+end
+i = add i 1
+end
+if or ne d_det 0 eq d_base 0
+mu_wstr mu_pag_fail
+ret 23
+end
+mu_wstr mu_pag_ok
+ret 0
+end
+
+fn main to int
+if ne st_open mu_sdxl len mu_sdxl 0
+ret 1
+end
+if ne bpe_load mu_bpe len mu_bpe 0
+ret 2
+end
+eos_pos = bpe_encode mu_prompt len mu_prompt
+fdl = fopen mu_sdxl 0 len mu_sdxl 0 0
+if lt fdl 0
+ret 3
+end
+fd = int fdl
+mshm = mapnew fd 0 6938081905 1 1
+if le mshm 0
+ret 4
+end
+put un_model_fd 0 fd
+put un_model_fd_ok 0 1
+put cl_model_fd 0 fd
+put cl_model_fd_ok 0 1
+
+put cl_nworkers 0 16
+if ne cl_encode_tokens mshm eos_pos 512 512 0
+ret 5
+end
+
+if eq mu_is_bench 1
+if ne un_open mshm mu_bench_nw 0
+ret 10
+end
+mu_fill_lat 64 64 42
+un_forward 64 64 f32 999.0
+mu_print_times mu_bench
+un_close
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 0
+end
+
+note 16x16 determinism test (covers all 1,680 UNet tensors at 16x16, 8x8, 4x4)
+if ne un_open mshm 1 0
+ret 6
+end
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+mu_print_times mu_out16
+i = ulong 0
+while lt i 1024 bound 2048
+put mu_ref i get un_lat_out i
+i = add i 1
+end
+un_close
+
+if ne un_open mshm 16 0
+ret 7
+end
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+mu_print_times mu_out16
+
+diffs = ulong 0
+i = ulong 0
+while lt i 1024 bound 2048
+if ne bitcast uint get un_lat_out i bitcast uint get mu_ref i
+diffs = add diffs 1
+end
+i = add i 1
+end
+if ne diffs 0
+un_close
+mu_wstr mu_det_fail
+ret 8
+end
+mu_wstr mu_det_ok
+hu = ulong 14695981039346656037
+i = ulong 0
+while lt i 1024 bound 2048
+hu = xor hu ulong bitcast uint get un_lat_out i
+hu = mul hu 1099511628211
+i = add i 1
+end
+if ne hu 9241678956156104098
+un_close
+mu_wstr mu_hash_fail
+ret 15
+end
+mu_wstr mu_hash_ok
+if ne mu_dump_f32 1024 0
+un_close
+ret 9
+end
+
+note Verify Step 2 K/V cache hit is 0-ULP bit-exact with Step 1
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+if ne get un_kv_use 0 1
+un_close
+mu_wstr mu_kvc_fail
+ret 11
+end
+diffs = ulong 0
+i = ulong 0
+while lt i 1024 bound 2048
+if ne bitcast uint get un_lat_out i bitcast uint get mu_ref i
+diffs = add diffs 1
+end
+i = add i 1
+end
+if ne diffs 0
+un_close
+mu_wstr mu_kvc_fail
+ret 12
+end
+
+note Verify changing cl_context invalidates K/V cache and changes output
+saved_c0 = get cl_context 0
+put cl_context 0 add saved_c0 f32 5.0
+mu_fill_lat 16 16 42
+un_forward 16 16 f32 999.0
+put cl_context 0 saved_c0
+if ne get un_kv_use 0 0
+un_close
+mu_wstr mu_kvc_fail
+ret 13
+end
+cdiffs = ulong 0
+i = ulong 0
+while lt i 1024 bound 2048
+if ne bitcast uint get un_lat_out i bitcast uint get mu_ref i
+cdiffs = add cdiffs 1
+end
+i = add i 1
+end
+un_close
+if eq cdiffs 0
+mu_wstr mu_kvc_fail
+ret 14
+end
+mu_wstr mu_kvc_ok
+
+fprc = mu_test_freeu_pag mshm
+if ne fprc 0
+ign = mapdrop mshm
+ign2 = fclose fd
+ret fprc
+end
+
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 0
+end

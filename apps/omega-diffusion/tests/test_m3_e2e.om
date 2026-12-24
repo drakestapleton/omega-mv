@@ -1,0 +1,542 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/tests/test_m3_e2e.om: End-to-end Pure-Omega SDXL Turbo 512x512 render & sampler unit gate.
+note Usage:
+note   test_m3_e2e unit                          -> fast (<10 ms) CompVis schedule + Euler-A + c_in unit test
+note   test_m3_e2e [prompt] [seed] [out_png]     -> full 4-step 512x512 SDXL Turbo render to PNG
+
+text me_sdxl "/home/drakestapleton/models/sdxl-turbo/sd_xl_turbo_1.0_fp16.safetensors"
+text me_bpe "/home/drakestapleton/models/sdxl-turbo/clip_bpe.bin"
+text me_def_prompt "a cinematic photograph of a golden retriever sitting in a sunlit meadow"
+text me_def_out "build/omega-diffusion/e2e_dog_512.png"
+text me_unit "unit"
+text me_u_ok "PASS: sampler unit checks (Discrete, Trailing, AYS, DPM++ 2M, Bicubic, Scout, oMGa CRC/Adler/FNV + tamper)\n"
+text me_u_fail "FAIL: sampler unit check code="
+text me_tmp_png "/tmp/od_unit_omga.png"
+text me_tmp_bad "/tmp/od_unit_omga_bad.png"
+text me_e2e_pfx "E2E_512 clip_ms="
+text me_t_unet " unet_ms="
+text me_t_vae " vae_ms="
+text me_t_png " png_ms="
+text me_t_tot " total_ms="
+text me_t_out " out="
+text me_nl "\n"
+
+global me_arg uchar 4096
+global me_prompt uchar 4096
+global me_out uchar 4096
+global me_dbuf uchar 32
+
+fn me_wstr t view uchar * to void
+ign = write 1 t 0 len t
+end
+
+fn me_wnum v ulong to void
+if eq v 0
+put me_dbuf 0 48
+ign = write 1 me_dbuf 0 1
+ret
+end
+k = ulong 0
+n = v
+while gt n 0 bound 32
+put me_dbuf k uchar add 48 uchar rem n 10
+n = div n 10
+k = add k 1
+end
+i = ulong 0
+j = sub k 1
+while lt i j bound 16
+tmp = get me_dbuf i
+put me_dbuf i get me_dbuf j
+put me_dbuf j tmp
+i = add i 1
+j = sub j 1
+end
+ign = write 1 me_dbuf 0 k
+end
+
+fn me_fabs f f32 to f32
+if lt f f32 0.0
+ret sub f32 0.0 f
+end
+ret f
+end
+
+fn me_run_unit to int
+note 1. CompVis 4-step schedule checks
+sm_init_schedule 4
+if or ne get sm_t 0 999 or ne get sm_t 1 666 or ne get sm_t 2 333 ne get sm_t 3 0
+ret 1
+end
+if gt me_fabs sub get sm_sigmas 0 f32 14.61464 f32 0.002
+ret 2
+end
+if gt me_fabs sub get sm_sigmas 3 f32 0.0291675 f32 0.001
+ret 3
+end
+if ne get sm_sigmas 4 f32 0.0
+ret 4
+end
+
+note 2. Input scaling c_in = 1/sqrt(s^2 + 1) check (s=3.0 -> c_in = 1/sqrt(10) = 0.31622776)
+put sm_x 0 f32 2.0
+put sm_x 1 f32 -4.0
+sm_scale_input 2 f32 3.0
+if gt me_fabs sub get un_lat_in 0 f32 0.6324555 f32 0.0005
+ret 5
+end
+if gt me_fabs sub get un_lat_in 1 f32 -1.2649111 f32 0.0005
+ret 6
+end
+
+note 3. Terminal Euler-A step (s_next=0 -> denoised = x - s*eps)
+put sm_x 0 f32 1.5
+put sm_x 1 f32 -0.5
+put un_lat_out 0 f32 0.25
+put un_lat_out 1 f32 -0.5
+sm_euler_a_step 2 f32 2.0 f32 0.0 f32 1.0
+if gt me_fabs sub get sm_x 0 f32 1.0 f32 0.0001
+ret 7
+end
+if gt me_fabs sub get sm_x 1 f32 0.5 f32 0.0001
+ret 8
+end
+
+note 4. Ancestral step (s=4.0, s_next=2.0, eta=1.0 -> s_up=sqrt(3), s_down=1.0; deterministic with seed)
+sm_rng_init 42
+r_exp = sm_randn_f32
+sm_rng_init 42
+put sm_x 0 f32 5.0
+put un_lat_out 0 f32 1.0
+sm_euler_a_step 1 f32 4.0 f32 2.0 f32 1.0
+want = add f32 2.0 mul r_exp f32 1.7320508
+if gt me_fabs sub get sm_x 0 want f32 0.001
+ret 9
+end
+
+note 5. Gaussian RNG sanity (mean near 0, std near 1, zero NaN/Inf across 1024 draws)
+sm_rng_init 12345
+sum = f64 0.0
+sq = f64 0.0
+i = ulong 0
+while lt i 1024 bound 2048
+v = sm_randn_f32
+if or gt v f32 10.0 lt v f32 -10.0
+ret 10
+end
+sum = add sum f64 v
+sq = add sq mul f64 v f64 v
+i = add i 1
+end
+mn = div sum f64 1024.0
+vr = sub div sq f64 1024.0 mul mn mn
+if or gt mn f64 0.2 lt mn f64 -0.2
+ret 11
+end
+if or lt vr f64 0.7 gt vr f64 1.3
+ret 12
+end
+ret 0
+end
+
+fn me_unit_sched_dpm to int
+note 6. SDXL-Turbo Trailing schedule (t=[999,749,499,249], sigmas strictly decreasing)
+sm_init_schedule_mode 4 SM_SCHED_TRAILING
+if or ne get sm_t 0 999 or ne get sm_t 1 749 or ne get sm_t 2 499 ne get sm_t 3 249
+ret 13
+end
+if le get sm_sigmas 0 get sm_sigmas 1
+ret 14
+end
+if le get sm_sigmas 1 get sm_sigmas 2
+ret 14
+end
+if le get sm_sigmas 2 get sm_sigmas 3
+ret 14
+end
+if ne get sm_sigmas 4 f32 0.0
+ret 15
+end
+
+note 7. NVIDIA AYS schedule (monotonic sigmas & continuous sm_sigma_to_t round-trip)
+sm_init_schedule_mode 4 SM_SCHED_AYS
+if gt me_fabs sub get sm_sigmas 0 f32 14.61464 f32 0.01
+ret 16
+end
+if le get sm_sigmas 0 get sm_sigmas 1
+ret 17
+end
+if le get sm_sigmas 1 get sm_sigmas 2
+ret 17
+end
+if le get sm_sigmas 2 get sm_sigmas 3
+ret 17
+end
+if le get sm_t 0 get sm_t 1
+ret 18
+end
+if le get sm_t 1 get sm_t 2
+ret 18
+end
+if le get sm_t 2 get sm_t 3
+ret 18
+end
+
+note 8. 2nd-Order Multistep DPM-Solver++ 2M exact 2-step trajectory check
+put sm_has_prev 0 0
+put sm_x 0 f32 4.0
+put un_lat_out 0 f32 0.5
+sm_dpmpp_2m_step 1 f32 4.0 f32 2.0 f32 0.0
+note Step 1: den0 = 4 - 4*0.5 = 2.0, ratio = 0.5, x1 = 0.5*4 + 0.5*2 = 3.0, h0 = ln(2)
+if ne get sm_has_prev 0 1
+ret 19
+end
+if gt me_fabs sub get sm_x 0 f32 3.0 f32 0.0005
+ret 20
+end
+note Step 2: s=2 -> s_next=1 (h1 = ln(2), r_h = 1.0 -> c1 = 1.5, c2 = 0.5)
+note eps=0.25 -> den1 = 3.0 - 2*0.25 = 2.5 -> dd = 1.5*2.5 - 0.5*2.0 = 2.75 -> x2 = 0.5*3.0 + 0.5*2.75 = 2.875
+put un_lat_out 0 f32 0.25
+sm_dpmpp_2m_step 1 f32 2.0 f32 1.0 f32 0.0
+if gt me_fabs sub get sm_x 0 f32 2.875 f32 0.0005
+ret 21
+end
+ret 0
+end
+
+fn me_unit_bicubic to int
+note 9. Catmull-Rom bicubic latent upscaler partition-of-unity & ramp preservation (4x4 -> 8x8)
+y = ulong 0
+while lt y 4 bound 8
+x = ulong 0
+while lt x 4 bound 8
+o = mul add mul y 4 x 4
+put sm_x o f32 1.5
+put sm_x add o 1 f32 x
+put sm_x add o 2 f32 y
+put sm_x add o 3 f32 -0.75
+x = add x 1
+end
+y = add y 1
+end
+sm_bicubic_upscale_lat 4 4 8 8
+i = ulong 0
+while lt i 64 bound 128
+o = mul i 4
+if gt me_fabs sub get sm_x o f32 1.5 f32 0.001
+ret 22
+end
+if gt me_fabs sub get sm_x add o 3 f32 -0.75 f32 0.001
+ret 23
+end
+i = add i 1
+end
+if le get sm_x ulong 29 get sm_x ulong 1
+ret 24
+end
+ret 0
+end
+
+fn me_unit_scout to int
+note 10. Step-0 Latent Coherence Scout: centered crisp subject must outscore burnt-out border clutter
+nlat = ulong 576
+i = ulong 0
+while lt i nlat bound 1024
+put sm_x i f32 0.0
+put un_lat_out i f32 0.0
+i = add i 1
+end
+y = ulong 3
+while lt y 9 bound 16
+x = ulong 3
+while lt x 9 bound 16
+o = mul add mul y 12 x 4
+val = f32 1.2
+if eq and add x y 1 1
+val = f32 -1.2
+end
+put sm_x o val
+put sm_x add o 1 val
+x = add x 1
+end
+y = add y 1
+end
+sc_good = sm_latent_coherence_score 12 12 f32 1.0
+
+i = ulong 0
+while lt i nlat bound 1024
+put sm_x i f32 0.0
+i = add i 1
+end
+y = ulong 0
+while lt y 12 bound 16
+x = ulong 0
+while lt x 12 bound 16
+if or lt y 2 or ge y 10 or lt x 2 ge x 10
+o = mul add mul y 12 x 4
+val = f32 6.0
+if eq and add x y 1 1
+val = f32 -6.0
+end
+put sm_x o val
+put sm_x add o 1 val
+end
+x = add x 1
+end
+y = add y 1
+end
+sc_bad = sm_latent_coherence_score 12 12 f32 1.0
+if le sc_good add sc_bad f64 1.0
+ret 25
+end
+note Dedicated anti-burnout check: identical centered geometry with |x0|=8.0 must score lower than clean |x0|=1.2
+i = ulong 0
+while lt i nlat bound 1024
+put sm_x i f32 0.0
+i = add i 1
+end
+y = ulong 3
+while lt y 9 bound 16
+x = ulong 3
+while lt x 9 bound 16
+o = mul add mul y 12 x 4
+val = f32 8.0
+if eq and add x y 1 1
+val = f32 -8.0
+end
+put sm_x o val
+put sm_x add o 1 val
+x = add x 1
+end
+y = add y 1
+end
+sc_burn = sm_latent_coherence_score 12 12 f32 1.0
+if le sc_good sc_burn
+ret 30
+end
+ret 0
+end
+
+fn me_unit_omga_verify to int
+note 11. oMGa PNG provenance chunk write + cryptographic self-verify + tamper rejection
+w = ulong 16
+h = ulong 16
+row_s = add mul w 3 1
+y = ulong 0
+while lt y h bound 32
+ro = mul y row_s
+put png_raw ro 0
+x = ulong 0
+while lt x mul w 3 bound 64
+put png_raw add add ro 1 x uchar rem add mul y 17 x 251
+x = add x 1
+end
+y = add y 1
+end
+rh = sm_hash_rgb h w
+put sm_last_lat_fnv 0 123456789
+put sm_last_rgb_fnv 0 rh
+put sm_prompt_fnv 0 987654321
+put sm_scout_k 0 0
+put sm_hires 0 0
+sm_build_omga_meta 42 4 1 0 0 0 1024
+if ne png_write_from_raw me_tmp_png len me_tmp_png w h 0
+ret 26
+end
+if ne png_verify_omga me_tmp_png len me_tmp_png 0
+ret 27
+end
+note Negative control: valid PNG CRC/Adler but rgb_fnv off by 1 must fail with code 8!
+put sm_last_rgb_fnv 0 add rh 1
+sm_build_omga_meta 42 4 1 0 0 0 1024
+if ne png_write_from_raw me_tmp_bad len me_tmp_bad w h 0
+ret 28
+end
+vbad = png_verify_omga me_tmp_bad len me_tmp_bad
+if ne vbad 8
+ret 29
+end
+put png_meta_len 0 0
+ret 0
+end
+
+fn me_is_unit to int
+if lt argcnt 2
+ret 0
+end
+n = argread 1 me_arg 0 64
+if ne ulong n len me_unit
+ret 0
+end
+i = ulong 0
+while lt i len me_unit bound 16
+if ne get me_arg i get me_unit i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn me_parse_u64 n ulong to ulong
+v = ulong 0
+i = ulong 0
+while lt i n bound 32
+b = get me_arg i
+if and ge b 48 le b 57
+v = add mul v 10 ulong sub b 48
+end
+i = add i 1
+end
+ret v
+end
+
+fn me_model_bytes to ulong
+mx = ulong 0
+cnt = get st_count 0
+i = ulong 0
+while lt i cnt bound 20000
+e = get st_doff_end i
+if gt e mx
+mx = e
+end
+i = add i 1
+end
+ret add get st_data_base 0 mx
+end
+
+fn main to int
+urc = me_run_unit
+if eq urc 0
+urc = me_unit_sched_dpm
+end
+if eq urc 0
+urc = me_unit_bicubic
+end
+if eq urc 0
+urc = me_unit_scout
+end
+if eq urc 0
+urc = me_unit_omga_verify
+end
+if ne urc 0
+me_wstr me_u_fail
+me_wnum ulong urc
+me_wstr me_nl
+ret urc
+end
+me_wstr me_u_ok
+if eq me_is_unit 1
+ret 0
+end
+
+plen = len me_def_prompt
+i = ulong 0
+while lt i plen bound 4096
+put me_prompt i get me_def_prompt i
+i = add i 1
+end
+seed = ulong 42
+olen = len me_def_out
+i = ulong 0
+while lt i olen bound 4096
+put me_out i get me_def_out i
+i = add i 1
+end
+
+ac = ulong argcnt
+if ge ac 2
+n = argread 1 me_prompt 0 4096
+if gt n 0
+plen = ulong n
+end
+end
+if ge ac 3
+n = argread 2 me_arg 0 64
+if gt n 0
+seed = me_parse_u64 ulong n
+end
+end
+if ge ac 4
+n = argread 3 me_out 0 4096
+if gt n 0
+olen = ulong n
+end
+end
+
+if ne st_open me_sdxl len me_sdxl 0
+ret 20
+end
+if ne bpe_load me_bpe len me_bpe 0
+ret 21
+end
+
+pview = new uchar 4096 0
+i = ulong 0
+while lt i plen bound 4096
+put pview i get me_prompt i
+i = add i 1
+end
+eos_pos = bpe_encode pview plen
+
+fdl = fopen me_sdxl 0 len me_sdxl 0 0
+if lt fdl 0
+ret 22
+end
+fd = int fdl
+mbytes = me_model_bytes
+mshm = mapnew fd 0 mbytes 1 1
+if le mshm 0
+ign = fclose fd
+ret 23
+end
+
+sm_set_omega_preset 1
+put sm_nw 0 19
+put sm_vae_nw 0 19
+grc = sm_generate mshm fd eos_pos 512 512 4 seed
+if ne grc 0
+ign = mapdrop mshm
+ign2 = fclose fd
+ret add 30 grc
+end
+
+t_png = monons
+oview = new uchar 4096 0
+i = ulong 0
+while lt i olen bound 4096
+put oview i get me_out i
+i = add i 1
+end
+if ne png_write_from_raw oview olen 512 512 0
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 40
+end
+if ne png_verify_omga oview olen 0
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 41
+end
+png_ms = sm_elapsed_ms t_png
+
+ign = mapdrop mshm
+ign2 = fclose fd
+
+me_wstr me_e2e_pfx
+me_wnum get sm_ms_clip 0
+me_wstr me_t_unet
+me_wnum get sm_ms_unet 0
+me_wstr me_t_vae
+me_wnum get sm_ms_vae 0
+me_wstr me_t_png
+me_wnum png_ms
+me_wstr me_t_tot
+me_wnum add get sm_ms_total 0 png_ms
+me_wstr me_t_out
+ign = write 1 me_out 0 olen
+me_wstr me_nl
+ret 0
+end

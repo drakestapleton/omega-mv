@@ -1,0 +1,689 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note src/worker.om: Drop-in Pure-Omega SDXL Turbo worker for sigmapulsar (9-column TSV protocol).
+note Request line: out\twidth\theight\tsteps\tcfg\tseed\tsampler\tref_path\tprompt
+note Executes the full 100% Pure Seeded OM-2 pipeline:
+note   BPE -> CLIP-L + OpenCLIP-G + ADM -> SDXL UNet (Euler-A) -> Winograd SDXL VAE -> PNG.
+
+text wk_ready "READY\n"
+text wk_ok "OK\n"
+text wk_err_args "omega-sd-worker: usage: omega-sd-worker <model_path> | model_path=<path> | --verify <file.png>\n"
+text wk_flag_ver "--verify"
+text wk_ver_ok "VERIFY PASS: oMGa CRC-32 + Adler-32 + pixel FNV-64 exact | "
+text wk_ver_fail "VERIFY FAIL: code="
+text wk_err_open "omega-sd-worker: failed to index safetensors header: "
+text wk_err_bpe "omega-sd-worker: failed to load clip_bpe.bin\n"
+text wk_err_mmap "omega-sd-worker: failed to mmap safetensors model\n"
+text wk_err_parse "ERR parse\n"
+text wk_err_dim "ERR invalid dimensions (must be multiple of 32, 128..1024)\n"
+text wk_err_gen "ERR generation failed\n"
+text wk_err_png "ERR png write failed\n"
+text wk_mkey "model_path="
+text wk_bpe_name "clip_bpe.bin"
+text wk_bpe_fallback "/home/drakestapleton/models/sdxl-turbo/clip_bpe.bin"
+text wk_log_hdr "omega-sd-worker M3 indexed tensors="
+text wk_log_clipl " clip_l="
+text wk_log_clipg " clip_g="
+text wk_log_unet " unet="
+text wk_log_vae " vae="
+text wk_log_ms " load_ms="
+text wk_log_nl "\n"
+text wk_m_legacy "legacy"
+text wk_m_trailing "trailing"
+text wk_m_ays "ays"
+text wk_m_euler "euler"
+text wk_m_dpm2m "dpmpp_2m"
+text wk_m_dpmsde "dpmpp_sde"
+text wk_m_omega "omega"
+text wk_m_opro "omega_pro"
+text wk_m_opag "omega_pag"
+text wk_m_osct "omega_scout"
+text wk_m_ohir "omega_hires"
+text wk_m_ofru "omega_freeu"
+
+global wk_arg uchar 4096
+global wk_mpath uchar 4096
+global wk_mplen ulong 1
+global wk_bpepath uchar 4096
+global wk_line uchar 16384
+global wk_byte uchar 1
+global wk_outpath uchar 4096
+global wk_prompt uchar 4096
+global wk_wbuf uchar 32
+global wk_hbuf uchar 32
+global wk_stbuf uchar 32
+global wk_cfgbuf uchar 32
+global wk_sbuf uchar 32
+global wk_sampbuf uchar 64
+global wk_dbuf uchar 32
+global wk_mshm long 1
+global wk_mfd int 1
+
+fn wk_wstr fd int t view uchar * to void
+ign = write fd t 0 len t
+end
+
+fn wk_wnum fd int v ulong to void
+if eq v 0
+put wk_dbuf 0 48
+ign = write fd wk_dbuf 0 1
+ret
+end
+k = ulong 0
+n = v
+while gt n 0 bound 32
+put wk_dbuf k uchar add 48 uchar rem n 10
+n = div n 10
+k = add k 1
+end
+i = ulong 0
+j = sub k 1
+while lt i j bound 16
+tmp = get wk_dbuf i
+put wk_dbuf i get wk_dbuf j
+put wk_dbuf j tmp
+i = add i 1
+j = sub j 1
+end
+ign = write fd wk_dbuf 0 k
+end
+
+fn wk_parse_model_arg to int
+ac = ulong argcnt
+if lt ac 2
+ret 1
+end
+i = ulong 1
+while lt i ac bound 64
+n = argread i wk_arg 0 4096
+if gt n 0
+un = ulong n
+if ge un len wk_mkey
+eqm = int 1
+j = ulong 0
+while lt j len wk_mkey bound 32
+if ne get wk_arg j get wk_mkey j
+eqm = 0
+break
+end
+j = add j 1
+end
+if eq eqm 1
+off = len wk_mkey
+ml = sub un off
+if eq ml 0
+ret 1
+end
+k = ulong 0
+while lt k ml bound 4096
+put wk_mpath k get wk_arg add off k
+k = add k 1
+end
+put wk_mplen 0 ml
+ret 0
+end
+end
+if eq i 1
+has_eq = int 0
+j = ulong 0
+while lt j un bound 4096
+if eq get wk_arg j 61
+has_eq = 1
+break
+end
+j = add j 1
+end
+if eq has_eq 0
+k = ulong 0
+while lt k un bound 4096
+put wk_mpath k get wk_arg k
+k = add k 1
+end
+put wk_mplen 0 un
+ret 0
+end
+end
+end
+i = add i 1
+end
+ret 1
+end
+
+fn wk_load_bpe_adjacent to int
+ml = get wk_mplen 0
+slash = long -1
+i = ulong 0
+while lt i ml bound 4096
+if eq get wk_mpath i 47
+slash = long i
+end
+i = add i 1
+end
+bl = ulong 0
+if ge slash 0
+dir_len = add ulong slash 1
+i = ulong 0
+while lt i dir_len bound 4096
+put wk_bpepath i get wk_mpath i
+i = add i 1
+end
+bl = dir_len
+end
+i = ulong 0
+while lt i len wk_bpe_name bound 32
+if lt bl 4096
+put wk_bpepath bl get wk_bpe_name i
+bl = add bl 1
+end
+i = add i 1
+end
+bv = new uchar 4096 0
+i = ulong 0
+while lt i bl bound 4096
+put bv i get wk_bpepath i
+i = add i 1
+end
+if eq bpe_load bv bl 0
+ret 0
+end
+ret bpe_load wk_bpe_fallback len wk_bpe_fallback
+end
+
+fn wk_model_bytes to ulong
+mx = ulong 0
+cnt = get st_count 0
+i = ulong 0
+while lt i cnt bound 20000
+e = get st_doff_end i
+if gt e mx
+mx = e
+end
+i = add i 1
+end
+ret add get st_data_base 0 mx
+end
+
+fn wk_parse_u64 kind ulong n ulong to ulong
+v = ulong 0
+i = ulong 0
+while lt i n bound 32
+b = uchar 0
+if eq kind 1
+b = get wk_wbuf i
+end
+if eq kind 2
+b = get wk_hbuf i
+end
+if eq kind 3
+b = get wk_stbuf i
+end
+if eq kind 4
+b = get wk_sbuf i
+end
+if and ge b 48 le b 57
+v = add mul v 10 ulong sub b 48
+else
+if eq i 0
+if eq b 45
+ret 0
+end
+end
+break
+end
+i = add i 1
+end
+ret v
+end
+
+fn wk_field_end cur ulong total ulong to ulong
+p = cur
+while lt p total bound 16384
+if eq get wk_line p 9
+ret add p 1
+end
+p = add p 1
+end
+ret total
+end
+
+fn wk_copy_field cur ulong total ulong kind ulong to long
+if ge cur total
+ret -1
+end
+i = ulong 0
+p = cur
+while lt p total bound 16384
+b = get wk_line p
+if and ne kind 5 eq b 9
+break
+end
+if eq kind 0
+if lt i 4096
+put wk_outpath i b
+i = add i 1
+end
+end
+if eq kind 1
+if lt i 32
+put wk_wbuf i b
+i = add i 1
+end
+end
+if eq kind 2
+if lt i 32
+put wk_hbuf i b
+i = add i 1
+end
+end
+if eq kind 3
+if lt i 32
+put wk_stbuf i b
+i = add i 1
+end
+end
+if eq kind 4
+if lt i 32
+put wk_sbuf i b
+i = add i 1
+end
+end
+if eq kind 5
+if lt i 4096
+put wk_prompt i b
+i = add i 1
+end
+end
+if eq kind 6
+if lt i 32
+put wk_cfgbuf i b
+i = add i 1
+end
+end
+if eq kind 7
+if lt i 64
+put wk_sampbuf i b
+i = add i 1
+end
+end
+p = add p 1
+end
+ret long i
+end
+
+fn wk_parse_cfg n ulong to f32
+v = f64 0.0
+frac = f64 0.1
+in_f = ulong 0
+i = ulong 0
+while lt i n bound 32
+b = get wk_cfgbuf i
+if eq b 46
+in_f = 1
+else
+if and ge b 48 le b 57
+d = f64 sub b 48
+if eq in_f 0
+v = add mul v f64 10.0 d
+else
+v = add v mul d frac
+frac = mul frac f64 0.1
+end
+else
+break
+end
+end
+i = add i 1
+end
+if le v f64 0.0
+ret f32 1.0
+end
+ret f32 v
+end
+
+fn wk_samp_eq n ulong t view uchar * to int
+if ne n len t
+ret 0
+end
+i = ulong 0
+while lt i n bound 64
+if ne get wk_sampbuf i get t i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn wk_apply_sampler slen ulong cfg f32 to void
+put sm_cfg 0 cfg
+put sm_emit_omga 0 1
+if eq wk_samp_eq slen wk_m_legacy 1
+sm_set_omega_preset 0
+put sm_emit_omga 0 0
+ret
+end
+if eq wk_samp_eq slen wk_m_trailing 1
+sm_set_omega_preset 0
+put sm_sched 0 SM_SCHED_TRAILING
+put sm_emit_omga 0 1
+ret
+end
+if eq wk_samp_eq slen wk_m_ays 1
+sm_set_omega_preset 1
+put sm_sched 0 SM_SCHED_AYS
+ret
+end
+if eq wk_samp_eq slen wk_m_euler 1
+sm_set_omega_preset 0
+put sm_sched 0 SM_SCHED_TRAILING
+put sm_method 0 SM_METH_EULER
+put sm_eta 0 f32 0.0
+put sm_orig_res 0 1024
+put sm_emit_omga 0 1
+ret
+end
+if eq wk_samp_eq slen wk_m_dpm2m 1
+sm_set_omega_preset 0
+put sm_sched 0 SM_SCHED_TRAILING
+put sm_method 0 SM_METH_DPMPP_2M
+put sm_orig_res 0 1024
+put sm_emit_omga 0 1
+ret
+end
+if eq wk_samp_eq slen wk_m_dpmsde 1
+sm_set_omega_preset 1
+put sm_method 0 SM_METH_DPMPP_2M_SDE
+put sm_eta 0 f32 0.35
+put sm_eta_set 0 1
+ret
+end
+if or eq wk_samp_eq slen wk_m_opro 1 eq wk_samp_eq slen wk_m_opag 1
+sm_set_omega_preset 2
+ret
+end
+if eq wk_samp_eq slen wk_m_osct 1
+sm_set_omega_preset 3
+ret
+end
+if eq wk_samp_eq slen wk_m_ohir 1
+sm_set_omega_preset 4
+ret
+end
+if eq wk_samp_eq slen wk_m_ofru 1
+sm_set_omega_preset 5
+ret
+end
+if eq wk_samp_eq slen wk_m_omega 1
+sm_set_omega_preset 1
+ret
+end
+note Default (including sigmapulsar euler_a): Omega quality pipeline
+sm_set_omega_preset 1
+end
+
+fn wk_render_sdxl out_len ulong plen ulong w ulong h ulong steps ulong seed ulong to int
+pv = new uchar 4096 0
+ph = ulong 14695981039346656037
+i = ulong 0
+while lt i plen bound 4096
+b = get wk_prompt i
+put pv i b
+ph = xor ph ulong b
+ph = mul ph 1099511628211
+i = add i 1
+end
+put sm_prompt_fnv 0 ph
+eos_pos = bpe_encode pv plen
+
+put sm_nw 0 19
+put sm_vae_nw 0 19
+if ne sm_generate get wk_mshm 0 get wk_mfd 0 eos_pos h w steps seed 0
+ret 1
+end
+
+op = new uchar 4096 0
+i = ulong 0
+while lt i out_len bound 4096
+put op i get wk_outpath i
+i = add i 1
+end
+if ne png_write_from_raw op out_len w h 0
+ret 2
+end
+ret 0
+end
+
+fn wk_handle_line n ulong to void
+note Format: out\twidth\theight\tsteps\tcfg\tseed\tsampler\tref_path\tprompt
+cur = ulong 0
+ol = wk_copy_field cur n 0
+if le ol 0
+wk_wstr 1 wk_err_parse
+ret
+end
+cur = wk_field_end cur n
+
+fl = wk_copy_field cur n 1
+if le fl 0
+wk_wstr 1 wk_err_parse
+ret
+end
+w = wk_parse_u64 1 ulong fl
+cur = wk_field_end cur n
+
+fl = wk_copy_field cur n 2
+if le fl 0
+wk_wstr 1 wk_err_parse
+ret
+end
+h = wk_parse_u64 2 ulong fl
+cur = wk_field_end cur n
+
+fl = wk_copy_field cur n 3
+if le fl 0
+wk_wstr 1 wk_err_parse
+ret
+end
+steps = wk_parse_u64 3 ulong fl
+cur = wk_field_end cur n
+
+fl = wk_copy_field cur n 6
+cfg = f32 1.0
+if gt fl 0
+cfg = wk_parse_cfg ulong fl
+end
+cur = wk_field_end cur n
+
+fl = wk_copy_field cur n 4
+if le fl 0
+wk_wstr 1 wk_err_parse
+ret
+end
+seed = wk_parse_u64 4 ulong fl
+cur = wk_field_end cur n
+
+fl = wk_copy_field cur n 7
+if gt fl 0
+wk_apply_sampler ulong fl cfg
+else
+wk_apply_sampler 0 cfg
+end
+cur = wk_field_end cur n
+note skip ref_path
+cur = wk_field_end cur n
+
+pl = wk_copy_field cur n 5
+if le pl 0
+wk_wstr 1 wk_err_parse
+ret
+end
+
+if eq seed 0
+if eq get wk_sbuf 0 45
+seed = ulong monons
+end
+end
+if eq steps 0
+steps = 4
+end
+if or lt w 128 or gt w 1024 or lt h 128 gt h 1024
+wk_wstr 1 wk_err_dim
+ret
+end
+if or ne rem w 32 0 ne rem h 32 0
+wk_wstr 1 wk_err_dim
+ret
+end
+
+rc = wk_render_sdxl ulong ol ulong pl w h steps seed
+if eq rc 1
+wk_wstr 1 wk_err_gen
+ret
+end
+if eq rc 2
+wk_wstr 1 wk_err_png
+ret
+end
+wk_wstr 1 wk_ok
+end
+
+fn wk_check_verify_cli to int
+if lt ulong argcnt 3
+ret -1
+end
+n = argread 1 wk_arg 0 64
+if ne ulong n len wk_flag_ver
+ret -1
+end
+i = ulong 0
+while lt i len wk_flag_ver bound 16
+if ne get wk_arg i get wk_flag_ver i
+ret -1
+end
+i = add i 1
+end
+pn = argread 2 wk_outpath 0 4096
+if le pn 0
+wk_wstr 2 wk_err_args
+ret 1
+end
+pv = new uchar 4096 0
+i = ulong 0
+while lt i ulong pn bound 4096
+put pv i get wk_outpath i
+i = add i 1
+end
+vrc = png_verify_omga pv ulong pn
+if ne vrc 0
+wk_wstr 1 wk_ver_fail
+wk_wnum 1 ulong vrc
+wk_wstr 1 wk_log_nl
+ret vrc
+end
+wk_wstr 1 wk_ver_ok
+ign = write 1 png_meta 0 get png_meta_len 0
+wk_wstr 1 wk_log_nl
+ret 0
+end
+
+fn main to int
+vcli = wk_check_verify_cli
+if ge vcli 0
+ret vcli
+end
+if ne wk_parse_model_arg 0
+wk_wstr 2 wk_err_args
+ret 1
+end
+mp = new uchar 4096 0
+i = ulong 0
+while lt i get wk_mplen 0 bound 4096
+put mp i get wk_mpath i
+i = add i 1
+end
+rc = st_open mp get wk_mplen 0
+if ne rc 0
+wk_wstr 2 wk_err_open
+ign = write 2 wk_mpath 0 get wk_mplen 0
+wk_wstr 2 wk_log_nl
+ret 1
+end
+if ne wk_load_bpe_adjacent 0
+wk_wstr 2 wk_err_bpe
+ret 1
+end
+fdl = fopen mp 0 get wk_mplen 0 0 0
+if lt fdl 0
+wk_wstr 2 wk_err_mmap
+ret 1
+end
+fd = int fdl
+mbytes = wk_model_bytes
+mshm = mapnew fd 0 mbytes 1 1
+if le mshm 0
+ign = fclose fd
+wk_wstr 2 wk_err_mmap
+ret 1
+end
+put wk_mfd 0 fd
+put wk_mshm 0 mshm
+
+wk_wstr 2 wk_log_hdr
+wk_wnum 2 get st_count 0
+wk_wstr 2 wk_log_clipl
+wk_wnum 2 get st_cnt_clipl 0
+wk_wstr 2 wk_log_clipg
+wk_wnum 2 get st_cnt_clipg 0
+wk_wstr 2 wk_log_unet
+wk_wnum 2 get st_cnt_unet 0
+wk_wstr 2 wk_log_vae
+wk_wnum 2 get st_cnt_vae 0
+wk_wstr 2 wk_log_ms
+wk_wnum 2 get st_load_ms 0
+wk_wstr 2 wk_log_nl
+
+wk_wstr 1 wk_ready
+
+while true bound 100000
+n = ulong 0
+eof = ulong 0
+while true bound 20000
+k = read 0 wk_byte 0 1
+if eq k -4
+continue
+end
+if lt k 0
+ret 1
+end
+if eq k 0
+eof = 1
+break
+end
+b = get wk_byte 0
+if eq b 10
+break
+end
+if lt n 16383
+put wk_line n b
+n = add n 1
+end
+end
+while gt n 0 bound 20000
+if eq get wk_line sub n 1 13
+n = sub n 1
+else
+break
+end
+end
+if gt n 0
+wk_handle_line n
+end
+if eq eof 1
+break
+end
+end
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 0
+end

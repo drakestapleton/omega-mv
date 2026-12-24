@@ -1,0 +1,232 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note src/vae_math.om: Pure-Omega diffusion math primitives (IEEE-754 f16_to_f32,
+note accurate exp, fused GroupNorm+SiLU, direct 3x3 conv2d, nearest 2x upsample).
+note No fma used so a64linux and x86linux compile cleanly from identical source.
+
+global vm_gn_groups ulong 1
+global vm_gn_eps f32 1
+global vm_c ulong 1
+global vm_cin ulong 1
+global vm_cout ulong 1
+global vm_h ulong 1
+global vm_w ulong 1
+
+note Exact IEEE-754 binary16 -> binary32 conversion (normal, zero, subnormal, inf, NaN).
+fn vm_f16_to_f32 h uint to f32
+sign = shl and shr h 15 1 31
+exp = and shr h 10 31
+mant = and h 1023
+if eq exp 0
+if eq mant 0
+ret bitcast f32 sign
+end
+m_f = f32 mant
+v = mul m_f f32 0.000000059604644775390625
+if ne sign 0
+ret sub f32 0.0 v
+end
+ret v
+end
+if eq exp 31
+if eq mant 0
+ret bitcast f32 or sign 2139095040
+end
+ret bitcast f32 or sign or 2143289344 shl mant 13
+end
+e32 = shl add exp 112 23
+m32 = shl mant 13
+ret bitcast f32 or sign or e32 m32
+end
+
+note Accurate exp(x) for f32 using range reduction x = k * ln(2) + r (|r| <= ln(2)/2)
+note and a degree-7 Taylor polynomial in f64.
+fn vm_exp_f32 x f32 to f32
+xf = f64 x
+if gt xf f64 88.0
+ret f32 3.4e38
+end
+if lt xf f64 -88.0
+ret f32 0.0
+end
+ln2 = f64 0.6931471805599453
+inv_ln2 = f64 1.4426950408889634
+kf = mul xf inv_ln2
+k = int 0
+if ge kf f64 0.0
+k = int add kf f64 0.5
+else
+k = int sub kf f64 0.5
+end
+r = sub xf mul f64 k ln2
+p = add f64 1.0 div r f64 7.0
+p = add f64 1.0 mul r div p f64 6.0
+p = add f64 1.0 mul r div p f64 5.0
+p = add f64 1.0 mul r div p f64 4.0
+p = add f64 1.0 mul r div p f64 3.0
+p = add f64 1.0 mul r div p f64 2.0
+p = add f64 1.0 mul r p
+ek = long add k 1023
+if le ek 0
+ret f32 0.0
+end
+if ge ek 2047
+ret f32 3.4e38
+end
+pow2k = bitcast f64 shl ulong ek 52
+ret f32 mul p pow2k
+end
+
+fn vm_silu x f32 to f32
+nx = sub f32 0.0 x
+ex = vm_exp_f32 nx
+ret div x add f32 1.0 ex
+end
+
+note Fused GroupNorm + SiLU over NCHW layout [C, H, W] (batch 1).
+note Uses vm_gn_groups, vm_gn_eps, vm_c, vm_h, vm_w globals (keeps ABI slots <= 8).
+fn vm_group_norm_silu dst edit f32 * x view f32 * gamma view f32 * beta view f32 * to void
+c = get vm_c 0
+h = get vm_h 0
+w = get vm_w 0
+groups = get vm_gn_groups 0
+eps = get vm_gn_eps 0
+if eq groups 0
+groups = 32
+end
+hw = mul h w
+cpg = div c groups
+gsz = mul cpg hw
+g = ulong 0
+while lt g groups bound 256
+cs = mul g cpg
+sum = f64 0.0
+ci = ulong 0
+while lt ci cpg bound 4096
+base = mul add cs ci hw
+p = ulong 0
+while lt p hw bound 16777216
+sum = add sum f64 get x add base p
+p = add p 1
+end
+ci = add ci 1
+end
+mean = div sum f64 gsz
+var_sum = f64 0.0
+ci = ulong 0
+while lt ci cpg bound 4096
+base = mul add cs ci hw
+p = ulong 0
+while lt p hw bound 16777216
+d = sub f64 get x add base p mean
+var_sum = add var_sum mul d d
+p = add p 1
+end
+ci = add ci 1
+end
+variance = div var_sum f64 gsz
+inv_std = f32 div f64 1.0 fsqrt add variance f64 eps
+mean32 = f32 mean
+ci = ulong 0
+while lt ci cpg bound 4096
+ch = add cs ci
+gam = get gamma ch
+bet = get beta ch
+base = mul ch hw
+p = ulong 0
+while lt p hw bound 16777216
+v = mul sub get x add base p mean32 inv_std
+y = add mul v gam bet
+put dst add base p vm_silu y
+p = add p 1
+end
+ci = add ci 1
+end
+g = add g 1
+end
+end
+
+note Inner 3x3 stride-1 pad-1 accumulation for one output pixel (oc, y, xx).
+fn vm_conv3x3_pix x view f32 * weight view f32 * oc ulong y ulong xx ulong to f32
+cin = get vm_cin 0
+h = get vm_h 0
+w = get vm_w 0
+hw = mul h w
+acc = f32 0.0
+ic = ulong 0
+while lt ic cin bound 4096
+wbase = mul add mul oc cin ic 9
+xbase = mul ic hw
+ky = ulong 0
+while lt ky 3 bound 4
+iy = sub add y ky 1
+if lt iy h
+kx = ulong 0
+while lt kx 3 bound 4
+ix = sub add xx kx 1
+if lt ix w
+wi = add wbase add mul ky 3 kx
+xi = add xbase add mul iy w ix
+acc = add acc mul get x xi get weight wi
+end
+kx = add kx 1
+end
+end
+ky = add ky 1
+end
+ic = add ic 1
+end
+ret acc
+end
+
+note Direct 3x3 stride-1 pad-1 Conv2d over NCHW [C_in, H, W] -> [C_out, H, W].
+note Uses vm_cin, vm_cout, vm_h, vm_w globals (keeps ABI slots <= 8).
+fn vm_conv2d_3x3_s1_p1 dst edit f32 * x view f32 * weight view f32 * bias view f32 * to void
+cout = get vm_cout 0
+h = get vm_h 0
+w = get vm_w 0
+hw = mul h w
+oc = ulong 0
+while lt oc cout bound 4096
+bval = get bias oc
+y = ulong 0
+while lt y h bound 4096
+xx = ulong 0
+while lt xx w bound 4096
+pv = vm_conv3x3_pix x weight oc y xx
+put dst add mul oc hw add mul y w xx add bval pv
+xx = add xx 1
+end
+y = add y 1
+end
+oc = add oc 1
+end
+end
+
+note Nearest-neighbor 2x spatial upsample over NCHW [C, H, W] -> [C, 2H, 2W].
+fn vm_upsample_nearest_2x dst edit f32 * x view f32 * c ulong h ulong w ulong to void
+oh = mul h 2
+ow = mul w 2
+ihw = mul h w
+ohw = mul oh ow
+ch = ulong 0
+while lt ch c bound 4096
+ibase = mul ch ihw
+obase = mul ch ohw
+y = ulong 0
+while lt y oh bound 8192
+sy = shr y 1
+orow = add obase mul y ow
+srow = add ibase mul sy w
+xx = ulong 0
+while lt xx ow bound 8192
+sx = shr xx 1
+put dst add orow xx get x add srow sx
+xx = add xx 1
+end
+y = add y 1
+end
+ch = add ch 1
+end
+end

@@ -1,0 +1,1449 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/clip.om: 100% Pure Seeded OM-2 SDXL Dual Text Encoders.
+note   - CLIP-L (conditioner.embedders.0): 12L (clip_skip=2 -> 11L), D=768, H=12, MLP=3072, QuickGELU
+note   - OpenCLIP-G (conditioner.embedders.1): 32L, D=1280, H=20, MLP=5120, GELU, penultimate + text_projection
+note   - SDXL adm[2816] = [pooled(1280), sin/cos_emb(H,W), sin/cos_emb(0,0), sin/cos_emb(H,W)]
+note Zero C, zero libc, zero GPU. Uses read-only mapnew over the 6.94 GB safetensors checkpoint
+note + persistent 16-worker unpinned pipe-doorbell pool + NEON v4f32 dot4x8 microkernel.
+
+const CL_SEQ ulong 77
+const CL_SEXPAD ulong 80
+const CL_MAX_WORKERS ulong 20
+const CL_ACT_BYTES ulong 16777216
+const CL_CTL_BYTES ulong 4096
+
+const CL_OFF_X ulong 0
+const CL_OFF_N ulong 2097152
+const CL_OFF_Q ulong 4194304
+const CL_OFF_K ulong 6291456
+const CL_OFF_V ulong 8388608
+const CL_OFF_O ulong 10485760
+const CL_OFF_H ulong 12582912
+
+const CL_CTL_OP ulong 0
+const CL_CTL_CIN ulong 8
+const CL_CTL_COUT ulong 16
+const CL_CTL_D ulong 24
+const CL_CTL_H ulong 32
+const CL_CTL_SRC ulong 40
+const CL_CTL_DST ulong 48
+const CL_CTL_WOFF ulong 56
+const CL_CTL_BOFF ulong 64
+const CL_CTL_NW ulong 72
+const CL_CTL_WROWOFF ulong 80
+const CL_CTL_NTASKS ulong 88
+const CL_CTL_ACT ulong 96
+
+const CL_OP_LINEAR ulong 1
+const CL_OP_ATTN ulong 2
+const CL_OP_QUIT ulong 99
+
+note Outputs (accessible to caller / UNet)
+global cl_context f32 157696
+global cl_pooled f32 1280
+global cl_adm f32 2816
+global cl_ms_l ulong 1
+global cl_ms_g ulong 1
+global cl_ms_total ulong 1
+global cl_orig_h ulong 1
+global cl_orig_w ulong 1
+
+note Shared handles & worker pool state
+global cl_shm_model long 1
+global cl_shm_act long 1
+global cl_shm_ctl long 1
+global cl_model_fd int 1
+global cl_model_fd_ok ulong 1
+global cl_nworkers ulong 1
+global cl_pool_on ulong 1
+global cl_wpids long 20
+global cl_go_wr int 20
+global cl_dn_rd int 20
+global cl_q_rd int 1
+global cl_q_wr int 1
+global cl_qbuf uchar 2048
+global cl_qitem uchar 2
+global cl_pfd uchar 8
+global cl_ping uchar 1
+global cl_wst uchar 4
+
+note Worker-private scratch (un_x, un_w, un_f16_lut, un_io, un_y live in hot_bufs.om X18..X22)
+global cl_bias f32 5120
+global cl_ln_w f32 1280
+global cl_ln_b f32 1280
+global cl_q f32 98560
+global cl_k f32 98560
+global cl_v f32 98560
+global cl_sc f32 80
+
+note Scratch scalars for ABI-clean helpers
+global cl_namebuf uchar 256
+global cl_namelen ulong 1
+global cl_w_cout ulong 1
+global cl_w_oc0 ulong 1
+global cl_w_m0 ulong 1
+global cl_d ulong 1
+global cl_h ulong 1
+global cl_w_doff ulong 1
+global cl_w_wbase ulong 1
+global cl_w_bbase ulong 1
+
+note CLIP-L tensor name pieces
+text clt_l_pfx "conditioner.embedders.0.transformer.text_model."
+text clt_l_tok "conditioner.embedders.0.transformer.text_model.embeddings.token_embedding.weight"
+text clt_l_pos "conditioner.embedders.0.transformer.text_model.embeddings.position_embedding.weight"
+text clt_l_lay "conditioner.embedders.0.transformer.text_model.encoder.layers."
+text clt_l_ln1w "layer_norm1.weight"
+text clt_l_ln1b "layer_norm1.bias"
+text clt_l_ln2w "layer_norm2.weight"
+text clt_l_ln2b "layer_norm2.bias"
+text clt_l_qw "self_attn.q_proj.weight"
+text clt_l_qb "self_attn.q_proj.bias"
+text clt_l_kw "self_attn.k_proj.weight"
+text clt_l_kb "self_attn.k_proj.bias"
+text clt_l_vw "self_attn.v_proj.weight"
+text clt_l_vb "self_attn.v_proj.bias"
+text clt_l_ow "self_attn.out_proj.weight"
+text clt_l_ob "self_attn.out_proj.bias"
+text clt_l_f1w "mlp.fc1.weight"
+text clt_l_f1b "mlp.fc1.bias"
+text clt_l_f2w "mlp.fc2.weight"
+text clt_l_f2b "mlp.fc2.bias"
+
+note OpenCLIP-G tensor name pieces
+text clt_g_tok "conditioner.embedders.1.model.token_embedding.weight"
+text clt_g_pos "conditioner.embedders.1.model.positional_embedding"
+text clt_g_lnfw "conditioner.embedders.1.model.ln_final.weight"
+text clt_g_lnfb "conditioner.embedders.1.model.ln_final.bias"
+text clt_g_tproj "conditioner.embedders.1.model.text_projection"
+text clt_g_lay "conditioner.embedders.1.model.transformer.resblocks."
+text clt_g_ln1w "ln_1.weight"
+text clt_g_ln1b "ln_1.bias"
+text clt_g_ln2w "ln_2.weight"
+text clt_g_ln2b "ln_2.bias"
+text clt_g_ipw "attn.in_proj_weight"
+text clt_g_ipb "attn.in_proj_bias"
+text clt_g_opw "attn.out_proj.weight"
+text clt_g_opb "attn.out_proj.bias"
+text clt_g_f1w "mlp.c_fc.weight"
+text clt_g_f1b "mlp.c_fc.bias"
+text clt_g_f2w "mlp.c_proj.weight"
+text clt_g_f2b "mlp.c_proj.bias"
+
+note ---- High-precision f64 math for sinusoidal embeddings ----
+
+fn cl_exp_f64 x f64 to f64
+if lt x f64 -700.0
+ret f64 0.0
+end
+if gt x f64 700.0
+ret f64 1.0e300
+end
+ln2 = f64 0.6931471805599453
+k = long div x ln2
+if lt x f64 0.0
+k = sub k 1
+end
+r = sub x mul f64 k ln2
+s = f64 1.0
+t = f64 1.0
+i = ulong 1
+while lt i 30 bound 32
+t = div mul t r f64 i
+s = add s t
+i = add i 1
+end
+p = s
+if ge k 0
+j = long 0
+while lt j k bound 1024
+p = mul p f64 2.0
+j = add j 1
+end
+else
+nk = sub 0 k
+j = long 0
+while lt j nk bound 1024
+p = div p f64 2.0
+j = add j 1
+end
+end
+ret p
+end
+
+fn cl_sin_f64 x f64 to f64
+two_pi = f64 6.283185307179586
+pi = f64 3.141592653589793
+q = long div x two_pi
+if lt x f64 0.0
+q = sub q 1
+end
+r = sub x mul f64 q two_pi
+if gt r pi
+r = sub r two_pi
+end
+r2 = mul r r
+s = r
+t = r
+i = ulong 1
+while lt i 18 bound 20
+d1 = f64 mul 2 i
+d2 = f64 add mul 2 i 1
+t = div mul mul f64 -1.0 t r2 mul d1 d2
+s = add s t
+i = add i 1
+end
+ret s
+end
+
+fn cl_cos_f64 x f64 to f64
+ret cl_sin_f64 add x f64 1.5707963267948966
+end
+
+fn cl_quick_gelu x f32 to f32
+return_v = div x add f32 1.0 vm_exp_f32 mul f32 -1.702 x
+ret return_v
+end
+
+fn cl_gelu x f32 to f32
+note Exact GELU tanh approximation: 0.5*x*(1 + tanh(sqrt(2/pi)*(x + 0.044715*x^3)))
+x3 = mul mul x x x
+u = mul f32 0.7978845608 add x mul f32 0.044715 x3
+if gt u f32 10.0
+ret x
+end
+if lt u f32 -10.0
+ret f32 0.0
+end
+e2 = vm_exp_f32 mul f32 2.0 u
+th = div sub e2 f32 1.0 add e2 f32 1.0
+ret mul mul f32 0.5 x add f32 1.0 th
+end
+
+note ---- Tensor name helpers ----
+
+fn cl_name_layer pfx view uchar * lay ulong suf view uchar * to void
+p = ulong 0
+i = ulong 0
+while lt i len pfx bound 256
+put cl_namebuf p get pfx i
+p = add p 1
+i = add i 1
+end
+if ge lay 10
+put cl_namebuf p uchar add 48 uchar div lay 10
+p = add p 1
+end
+put cl_namebuf p uchar add 48 uchar rem lay 10
+p = add p 1
+put cl_namebuf p 46
+p = add p 1
+i = ulong 0
+while lt i len suf bound 256
+put cl_namebuf p get suf i
+p = add p 1
+i = add i 1
+end
+put cl_namelen 0 p
+end
+
+fn cl_find_nb to long
+nb = new uchar 256 0
+nl = get cl_namelen 0
+i = ulong 0
+while lt i nl bound 256
+put nb i get cl_namebuf i
+i = add i 1
+end
+ret st_find nb nl
+end
+
+fn cl_tensor_abs_off idx ulong to ulong
+ret add get st_data_base 0 get st_doff_start idx
+end
+
+note ---- F16 & F32 Shared-Memory I/O ----
+
+fn cl_init_f16_lut to void
+if eq get hb_lut_ready 0 1
+ret
+end
+i = ulong 0
+while lt i 65536 bound 65537
+put un_f16_lut i vm_f16_to_f32 uint i
+i = add i 1
+end
+put hb_lut_ready 0 1
+end
+
+fn cl_model_read off ulong nb ulong to void
+if eq get cl_model_fd_ok 0 1
+fd = get cl_model_fd 0
+done = ulong 0
+while lt done nb bound 67108864
+k = pread fd un_io done sub nb done long add off done
+if eq k -4
+continue
+end
+if le k 0
+trap 3
+end
+done = add done ulong k
+end
+ret
+end
+r = mapread get cl_shm_model 0 off un_io 0 nb
+if ne r long nb
+trap 3
+end
+end
+
+fn cl_read_f16_to_f32 off ulong kind ulong doff ulong n ulong to void
+done = ulong 0
+while lt done n bound 16777216
+cnt = sub n done
+if gt cnt 524288
+cnt = 524288
+end
+nb = mul cnt 2
+cl_model_read add off mul done 2 nb
+i = ulong 0
+if eq kind 0
+while lt i cnt bound 524289
+o = mul i 2
+lo = uint get un_io o
+hi = shl uint get un_io add o 1 8
+put un_x add add doff done i get un_f16_lut or lo hi
+i = add i 1
+end
+else
+if eq kind 1
+while lt i cnt bound 524289
+o = mul i 2
+lo = uint get un_io o
+hi = shl uint get un_io add o 1 8
+put cl_bias add add doff done i get un_f16_lut or lo hi
+i = add i 1
+end
+else
+if eq kind 2
+while lt i cnt bound 524289
+o = mul i 2
+lo = uint get un_io o
+hi = shl uint get un_io add o 1 8
+put cl_ln_w add add doff done i get un_f16_lut or lo hi
+i = add i 1
+end
+else
+if eq kind 3
+while lt i cnt bound 524289
+o = mul i 2
+lo = uint get un_io o
+hi = shl uint get un_io add o 1 8
+put cl_ln_b add add doff done i get un_f16_lut or lo hi
+i = add i 1
+end
+else
+while lt i cnt bound 524289
+o = mul i 2
+lo = uint get un_io o
+hi = shl uint get un_io add o 1 8
+put un_y add add doff done i get un_f16_lut or lo hi
+i = add i 1
+end
+end
+end
+end
+end
+done = add done cnt
+end
+end
+
+fn cl_read_act_f32 boff ulong kind ulong doff ulong n ulong to void
+a = get cl_shm_act 0
+done = ulong 0
+while lt done n bound 1048576
+cnt = sub n done
+if gt cnt 262144
+cnt = 262144
+end
+nb = mul cnt 4
+r = mapread a add boff mul done 4 un_io 0 nb
+if ne r long nb
+trap 3
+end
+i = ulong 0
+if eq kind 0
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put un_x add add doff done i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+else
+if eq kind 1
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put un_y add add doff done i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+else
+if eq kind 2
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put cl_q add add doff done i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+else
+if eq kind 3
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put cl_k add add doff done i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+else
+while lt i cnt bound 262145
+o = mul i 4
+b0 = uint get un_io o
+b1 = shl uint get un_io add o 1 8
+b2 = shl uint get un_io add o 2 16
+b3 = shl uint get un_io add o 3 24
+put cl_v add add doff done i bitcast f32 or or b0 b1 or b2 b3
+i = add i 1
+end
+end
+end
+end
+end
+done = add done cnt
+end
+end
+
+fn cl_read_act_packed4 boff ulong cin ulong to void
+a = get cl_shm_act 0
+row_b = mul cin 4
+t = ulong 0
+while lt t CL_SEXPAD bound 32
+base = mul t cin
+r = ulong 0
+while lt r 4 bound 8
+row = add t r
+do = add base r
+if lt row CL_SEQ
+rr = mapread a add boff mul row row_b un_io 0 row_b
+if ne rr long row_b
+trap 3
+end
+so = ulong 0
+ic = ulong 0
+while lt ic cin bound 6144
+b0 = uint get un_io so
+b1 = shl uint get un_io add so 1 8
+b2 = shl uint get un_io add so 2 16
+b3 = shl uint get un_io add so 3 24
+put un_x do bitcast f32 or or b0 b1 or b2 b3
+so = add so 4
+do = add do 4
+ic = add ic 1
+end
+else
+ic = ulong 0
+while lt ic cin bound 6144
+put un_x do f32 0.0
+do = add do 4
+ic = add ic 1
+end
+end
+r = add r 1
+end
+t = add t 4
+end
+end
+
+fn cl_write_act_f32 boff ulong kind ulong soff ulong n ulong to void
+a = get cl_shm_act 0
+done = ulong 0
+while lt done n bound 1048576
+cnt = sub n done
+if gt cnt 262144
+cnt = 262144
+end
+i = ulong 0
+if eq kind 0
+while lt i cnt bound 262145
+u = bitcast uint get un_x add add soff done i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+else
+while lt i cnt bound 262145
+u = bitcast uint get un_y add add soff done i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+end
+nb = mul cnt 4
+r = mapwrite a add boff mul done 4 un_io 0 nb
+if ne r long nb
+trap 3
+end
+done = add done cnt
+end
+end
+
+fn cl_write_col_f32 boff ulong ntok ulong stride ulong oc0 ulong cnt ulong to void
+a = get cl_shm_act 0
+t = ulong 0
+while lt t ntok bound 128
+src_o = add mul t stride oc0
+i = ulong 0
+while lt i cnt bound 512
+u = bitcast uint get un_y add src_o i
+o = mul i 4
+put un_io o uchar and u 255
+put un_io add o 1 uchar and shr u 8 255
+put un_io add o 2 uchar and shr u 16 255
+put un_io add o 3 uchar and shr u 24 255
+i = add i 1
+end
+nb = mul cnt 4
+dst_o = add boff mul add mul t stride oc0 4
+r = mapwrite a dst_o un_io 0 nb
+if ne r long nb
+trap 3
+end
+t = add t 1
+end
+end
+
+note ---- Verified 2x-Unrolled Pinned vload+vext NEON v4f32 dot4x8 Microkernel ----
+
+fn cl_dot4x8 s0 ulong b0 ulong k ulong to void
+oc0 = get cl_w_oc0 0
+a00 = vload v4f32 cl_bias oc0
+a01 = vload v4f32 cl_bias add oc0 4
+a10 = a00
+a11 = a01
+a20 = a00
+a21 = a01
+a30 = a00
+a31 = a01
+k = add s0 mul k 4
+while le add s0 8 k bound 6144
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+end
+while lt s0 k bound 4
+w0 = vload v4f32 un_w b0
+w1 = vload v4f32 un_w add b0 4
+xv = vload v4f32 un_x s0
+x = vsplat v4f32 vext xv 0
+a00 = vfma x w0 a00
+a01 = vfma x w1 a01
+x = vsplat v4f32 vext xv 1
+a10 = vfma x w0 a10
+a11 = vfma x w1 a11
+x = vsplat v4f32 vext xv 2
+a20 = vfma x w0 a20
+a21 = vfma x w1 a21
+x = vsplat v4f32 vext xv 3
+a30 = vfma x w0 a30
+a31 = vfma x w1 a31
+b0 = add b0 8
+s0 = add s0 4
+end
+c0 = get cl_w_m0 0
+n = get cl_w_cout 0
+vstore un_y c0 a00
+vstore un_y add c0 4 a01
+c0 = add c0 n
+vstore un_y c0 a10
+vstore un_y add c0 4 a11
+c0 = add c0 n
+vstore un_y c0 a20
+vstore un_y add c0 4 a21
+c0 = add c0 n
+vstore un_y c0 a30
+vstore un_y add c0 4 a31
+end
+
+note ---- Worker Ops ----
+
+fn cl_fd_le off ulong to int
+a = int get cl_pfd off
+b = shl int get cl_pfd add off 1 8
+c = shl int get cl_pfd add off 2 16
+d = shl int get cl_pfd add off 3 24
+ret or or a b or c d
+end
+
+fn cl_reap pid long to void
+wr = waitpid int pid cl_wst 0 4 0
+while eq wr -4 bound 1000
+wr = waitpid int pid cl_wst 0 4 0
+end
+end
+
+fn cl_q_push n_tasks ulong nw ulong to void
+p = ulong 0
+i = ulong 0
+while lt i n_tasks bound 1024
+put cl_qbuf p uchar and i 255
+put cl_qbuf add p 1 uchar and shr i 8 255
+p = add p 2
+i = add i 1
+end
+i = ulong 0
+while lt i nw bound 32
+put cl_qbuf p 255
+put cl_qbuf add p 1 255
+p = add p 2
+i = add i 1
+end
+fd = get cl_q_wr 0
+done = ulong 0
+while lt done p bound 2048
+w = write fd cl_qbuf done sub p done
+if eq w -4
+continue
+end
+if le w 0
+trap 3
+end
+done = add done ulong w
+end
+end
+
+fn cl_q_pop to ulong
+fd = get cl_q_rd 0
+got = ulong 0
+while lt got 2 bound 1000
+r = read fd cl_qitem got sub 2 got
+if eq r -4
+continue
+end
+if le r 0
+trap 3
+end
+got = add got ulong r
+end
+ret or ulong get cl_qitem 0 shl ulong get cl_qitem 1 8
+end
+
+fn cl_unpack_8rows_at so0 ulong cin ulong dst_off ulong to void
+rb = mul cin 2
+s0 = so0
+s1 = add s0 rb
+s2 = add s1 rb
+s3 = add s2 rb
+s4 = add s3 rb
+s5 = add s4 rb
+s6 = add s5 rb
+s7 = add s6 rb
+do = dst_off
+ic = ulong 0
+while lt ic cin bound 6144
+v0 = get un_f16_lut or uint get un_io s0 shl uint get un_io add s0 1 8
+v1 = get un_f16_lut or uint get un_io s1 shl uint get un_io add s1 1 8
+v2 = get un_f16_lut or uint get un_io s2 shl uint get un_io add s2 1 8
+v3 = get un_f16_lut or uint get un_io s3 shl uint get un_io add s3 1 8
+put un_w do v0
+put un_w add do 1 v1
+put un_w add do 2 v2
+put un_w add do 3 v3
+v4 = get un_f16_lut or uint get un_io s4 shl uint get un_io add s4 1 8
+v5 = get un_f16_lut or uint get un_io s5 shl uint get un_io add s5 1 8
+v6 = get un_f16_lut or uint get un_io s6 shl uint get un_io add s6 1 8
+v7 = get un_f16_lut or uint get un_io s7 shl uint get un_io add s7 1 8
+put un_w add do 4 v4
+put un_w add do 5 v5
+put un_w add do 6 v6
+put un_w add do 7 v7
+s0 = add s0 2
+s1 = add s1 2
+s2 = add s2 2
+s3 = add s3 2
+s4 = add s4 2
+s5 = add s5 2
+s6 = add s6 2
+s7 = add s7 2
+do = add do 8
+ic = add ic 1
+end
+end
+
+fn cl_pack_w_tile w_abs ulong oc0 ulong oc_cnt ulong cin ulong to void
+nb = mul mul oc_cnt cin 2
+cl_model_read add w_abs mul mul oc0 cin 2 nb
+oc8_cnt = shr oc_cnt 3
+g = ulong 0
+while lt g oc8_cnt bound 64
+cl_unpack_8rows_at mul mul mul g 8 cin 2 cin mul mul g cin 8
+g = add g 1
+end
+end
+
+fn cl_op_linear wi ulong nw ulong to void
+ctl = get cl_shm_ctl 0
+cin = mapget ctl CL_CTL_CIN 8
+cout = mapget ctl CL_CTL_COUT 8
+src_off = mapget ctl CL_CTL_SRC 8
+dst_off = mapget ctl CL_CTL_DST 8
+w_abs = mapget ctl CL_CTL_WOFF 8
+b_abs = mapget ctl CL_CTL_BOFF 8
+w_row0 = mapget ctl CL_CTL_WROWOFF 8
+n_tasks = mapget ctl CL_CTL_NTASKS 8
+act_mode = mapget ctl CL_CTL_ACT 8
+
+cl_read_act_packed4 src_off cin
+cl_read_f16_to_f32 add b_abs mul w_row0 2 1 0 cout
+put cl_w_cout 0 cout
+
+oc8_tot = shr cout 3
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 512 bound 513
+tid = ulong 0
+if eq get cl_pool_on 0 1
+tid = cl_q_pop
+if eq tid 65535
+ret
+end
+else
+if ge serial_tid n_tasks
+ret
+end
+tid = serial_tid
+serial_tid = add serial_tid 1
+end
+oc8_cur = mul tid 2
+cnt8 = sub oc8_tot oc8_cur
+if gt cnt8 2
+cnt8 = 2
+end
+oc0 = mul oc8_cur 8
+oc_cnt = mul cnt8 8
+cl_pack_w_tile w_abs add w_row0 oc0 oc_cnt cin
+g = ulong 0
+while lt g cnt8 bound 8
+b0 = mul mul g cin 8
+ch0 = add oc0 mul g 8
+put cl_w_oc0 0 ch0
+t = ulong 0
+while lt t CL_SEXPAD bound 128
+put cl_w_m0 0 add mul t cout ch0
+cl_dot4x8 mul t cin b0 cin
+t = add t 4
+end
+g = add g 1
+end
+if ne act_mode 0
+t = ulong 0
+while lt t CL_SEQ bound 128
+so = add mul t cout oc0
+i = ulong 0
+if eq act_mode 2
+while lt i oc_cnt bound 32
+put un_y add so i cl_gelu get un_y add so i
+i = add i 1
+end
+else
+while lt i oc_cnt bound 32
+put un_y add so i cl_quick_gelu get un_y add so i
+i = add i 1
+end
+end
+t = add t 1
+end
+end
+cl_write_col_f32 dst_off CL_SEQ cout oc0 oc_cnt
+outer = add outer 1
+end
+end
+
+fn cl_attn_dot64 qo ulong ko ulong to f32
+acc = vsplat v4f32 f32 0.0
+g = ulong 0
+while lt g 16 bound 32
+d = mul g 4
+vq = vload v4f32 cl_q add qo d
+vk = vload v4f32 cl_k add ko d
+acc = vfma vq vk acc
+g = add g 1
+end
+ret add add vext acc 0 vext acc 1 add vext acc 2 vext acc 3
+end
+
+fn cl_attn_axpy64 doff ulong vo ulong wt f32 to void
+vwt = vsplat v4f32 wt
+g = ulong 0
+while lt g 16 bound 32
+d = mul g 4
+vo_v = vload v4f32 un_y add doff d
+vv = vload v4f32 cl_v add vo d
+vr = vfma vwt vv vo_v
+vstore un_y add doff d vr
+g = add g 1
+end
+end
+
+fn cl_attn_head h ulong d ulong to void
+h_off = mul h 64
+scale = f32 0.125
+qi = ulong 0
+while lt qi CL_SEQ bound 128
+qo = add mul qi d h_off
+mx = f32 -1.0e30
+kj = ulong 0
+while le kj qi bound 128
+ko = add mul kj d h_off
+sc = mul cl_attn_dot64 qo ko scale
+put cl_sc kj sc
+if gt sc mx
+mx = sc
+end
+kj = add kj 1
+end
+sm = f32 0.0
+kj = ulong 0
+while le kj qi bound 128
+ev = vm_exp_f32 sub get cl_sc kj mx
+put cl_sc kj ev
+sm = add sm ev
+kj = add kj 1
+end
+invS = div f32 1.0 sm
+doff = add mul qi d h_off
+g = ulong 0
+while lt g 64 bound 128
+put un_y add doff g f32 0.0
+g = add g 1
+end
+kj = ulong 0
+while le kj qi bound 128
+wt = mul get cl_sc kj invS
+vo = add mul kj d h_off
+cl_attn_axpy64 doff vo wt
+kj = add kj 1
+end
+qi = add qi 1
+end
+end
+
+fn cl_op_attn wi ulong nw ulong to void
+ctl = get cl_shm_ctl 0
+d = mapget ctl CL_CTL_D 8
+nh = mapget ctl CL_CTL_H 8
+ntot = mul CL_SEQ d
+cl_read_act_f32 CL_OFF_Q 2 0 ntot
+cl_read_act_f32 CL_OFF_K 3 0 ntot
+cl_read_act_f32 CL_OFF_V 4 0 ntot
+serial_tid = ulong 0
+outer = ulong 0
+while lt outer 64 bound 65
+h = ulong 0
+if eq get cl_pool_on 0 1
+h = cl_q_pop
+if eq h 65535
+ret
+end
+else
+if ge serial_tid nh
+ret
+end
+h = serial_tid
+serial_tid = add serial_tid 1
+end
+cl_attn_head h d
+cl_write_col_f32 CL_OFF_O CL_SEQ d mul h 64 64
+outer = add outer 1
+end
+end
+
+fn cl_worker_exec op ulong wi ulong nw ulong to void
+if eq op CL_OP_LINEAR
+cl_op_linear wi nw
+ret
+end
+if eq op CL_OP_ATTN
+cl_op_attn wi nw
+end
+end
+
+fn cl_worker_loop wi ulong g_rd int d_wr int to void
+ctl = get cl_shm_ctl 0
+outer = ulong 0
+while lt outer 100000 bound 100001
+n = read g_rd cl_ping 0 1
+while eq n -4 bound 1000
+n = read g_rd cl_ping 0 1
+end
+if le n 0
+ret
+end
+op = mapget ctl CL_CTL_OP 8
+if eq op CL_OP_QUIT
+ign = write d_wr cl_ping 0 1
+ret
+end
+nw = mapget ctl CL_CTL_NW 8
+cl_worker_exec op wi nw
+cpufence
+wrc = write d_wr cl_ping 0 1
+while eq wrc -4 bound 1000
+wrc = write d_wr cl_ping 0 1
+end
+outer = add outer 1
+end
+end
+
+fn cl_pool_start to void
+nw = get cl_nworkers 0
+if gt nw CL_MAX_WORKERS
+nw = CL_MAX_WORKERS
+end
+if le nw 1
+put cl_pool_on 0 0
+ret
+end
+if lt pipefds cl_pfd 0 8 0 0
+trap 3
+end
+put cl_q_rd 0 cl_fd_le 0
+put cl_q_wr 0 cl_fd_le 4
+put cl_pool_on 0 1
+wi = ulong 0
+while lt wi nw bound 32
+if lt pipefds cl_pfd 0 8 0 0
+trap 3
+end
+g_rd = cl_fd_le 0
+g_wr = cl_fd_le 4
+if lt pipefds cl_pfd 0 8 0 0
+trap 3
+end
+d_rd = cl_fd_le 0
+d_wr = cl_fd_le 4
+pid = fork
+if lt pid 0
+trap 3
+end
+if eq pid 0
+ign = fclose g_wr
+ign2 = fclose d_rd
+ign_q = fclose get cl_q_wr 0
+cl_worker_loop wi g_rd d_wr
+ign3 = fclose g_rd
+ign4 = fclose d_wr
+ign_q2 = fclose get cl_q_rd 0
+exit 0
+end
+ign5 = fclose g_rd
+ign6 = fclose d_wr
+put cl_go_wr wi g_wr
+put cl_dn_rd wi d_rd
+put cl_wpids wi pid
+wi = add wi 1
+end
+end
+
+fn cl_pool_stop to void
+if eq get cl_pool_on 0 0
+ret
+end
+ctl = get cl_shm_ctl 0
+nw = get cl_nworkers 0
+if gt nw CL_MAX_WORKERS
+nw = CL_MAX_WORKERS
+end
+r = mapset ctl CL_CTL_OP 8 CL_OP_QUIT
+cpufence
+put cl_ping 0 1
+wi = ulong 0
+while lt wi nw bound 32
+ign = write get cl_go_wr wi cl_ping 0 1
+wi = add wi 1
+end
+wi = ulong 0
+while lt wi nw bound 32
+ign = read get cl_dn_rd wi cl_ping 0 1
+ign2 = fclose get cl_go_wr wi
+ign3 = fclose get cl_dn_rd wi
+cl_reap get cl_wpids wi
+wi = add wi 1
+end
+put cl_pool_on 0 0
+ign_q = fclose get cl_q_rd 0
+ign_q2 = fclose get cl_q_wr 0
+end
+
+fn cl_dispatch_op op ulong n_tasks ulong to void
+ctl = get cl_shm_ctl 0
+nw = get cl_nworkers 0
+if gt nw CL_MAX_WORKERS
+nw = CL_MAX_WORKERS
+end
+if eq nw 0
+nw = 1
+end
+r = mapset ctl CL_CTL_OP 8 op
+r = mapset ctl CL_CTL_NW 8 nw
+r = mapset ctl CL_CTL_NTASKS 8 n_tasks
+if eq get cl_pool_on 0 0
+cl_worker_exec op 0 1
+ret
+end
+cl_q_push n_tasks nw
+cpufence
+put cl_ping 0 1
+wi = ulong 0
+while lt wi nw bound 32
+wrc = write get cl_go_wr wi cl_ping 0 1
+while eq wrc -4 bound 1000
+wrc = write get cl_go_wr wi cl_ping 0 1
+end
+wi = add wi 1
+end
+wi = ulong 0
+while lt wi nw bound 32
+rd = get cl_dn_rd wi
+rrc = read rd cl_ping 0 1
+while eq rrc -4 bound 1000
+rrc = read rd cl_ping 0 1
+end
+if le rrc 0
+trap 3
+end
+wi = add wi 1
+end
+end
+
+fn cl_linear_act src_off ulong dst_off ulong cin ulong cout ulong w_idx ulong b_idx ulong w_row0 ulong act_mode ulong to void
+ctl = get cl_shm_ctl 0
+r = mapset ctl CL_CTL_CIN 8 cin
+r = mapset ctl CL_CTL_COUT 8 cout
+r = mapset ctl CL_CTL_SRC 8 src_off
+r = mapset ctl CL_CTL_DST 8 dst_off
+r = mapset ctl CL_CTL_WOFF 8 cl_tensor_abs_off w_idx
+r = mapset ctl CL_CTL_BOFF 8 cl_tensor_abs_off b_idx
+r = mapset ctl CL_CTL_WROWOFF 8 w_row0
+r = mapset ctl CL_CTL_ACT 8 act_mode
+oc8_tot = shr cout 3
+n_tasks = div add oc8_tot 1 2
+cl_dispatch_op CL_OP_LINEAR n_tasks
+end
+
+fn cl_linear src_off ulong dst_off ulong cin ulong cout ulong w_idx ulong b_idx ulong w_row0 ulong to void
+cl_linear_act src_off dst_off cin cout w_idx b_idx w_row0 0
+end
+
+fn cl_layernorm_row t ulong d ulong to void
+base = mul t d
+sm = f64 0.0
+i = ulong 0
+while lt i d bound 2048
+sm = add sm f64 get un_x add base i
+i = add i 1
+end
+mean = div sm f64 d
+vs = f64 0.0
+i = ulong 0
+while lt i d bound 2048
+df = sub f64 get un_x add base i mean
+vs = add vs mul df df
+i = add i 1
+end
+istd = f32 div f64 1.0 fsqrt add div vs f64 d f64 0.00001
+m32 = f32 mean
+i = ulong 0
+while lt i d bound 2048
+idx = add base i
+v = mul sub get un_x idx m32 istd
+put un_y idx add mul v get cl_ln_w i get cl_ln_b i
+i = add i 1
+end
+end
+
+fn cl_layernorm d ulong w_idx ulong b_idx ulong to void
+ntot = mul CL_SEQ d
+cl_read_act_f32 CL_OFF_X 0 0 ntot
+cl_read_f16_to_f32 cl_tensor_abs_off w_idx 2 0 d
+cl_read_f16_to_f32 cl_tensor_abs_off b_idx 3 0 d
+t = ulong 0
+while lt t CL_SEQ bound 128
+cl_layernorm_row t d
+t = add t 1
+end
+cl_write_act_f32 CL_OFF_N 1 0 ntot
+end
+
+fn cl_add_resid_act o_off ulong n ulong to void
+cl_read_act_f32 CL_OFF_X 0 0 n
+cl_read_act_f32 o_off 1 0 n
+i = ulong 0
+while lt i n bound 200000
+put un_x i add get un_x i get un_y i
+i = add i 1
+end
+cl_write_act_f32 CL_OFF_X 0 0 n
+end
+
+fn cl_load_embeddings tok_idx ulong pos_idx ulong d ulong is_g ulong to void
+tok_abs = cl_tensor_abs_off tok_idx
+pos_abs = cl_tensor_abs_off pos_idx
+cl_read_f16_to_f32 pos_abs 4 0 mul CL_SEQ d
+t = ulong 0
+while lt t CL_SEQ bound 128
+tid = ulong 0
+if eq is_g 1
+tid = ulong get bpe_ids_g t
+else
+tid = ulong get bpe_ids_l t
+end
+row_abs = add tok_abs mul mul tid d 2
+cl_read_f16_to_f32 row_abs 0 mul t d d
+base = mul t d
+i = ulong 0
+while lt i d bound 2048
+put un_x add base i add get un_x add base i get un_y add base i
+i = add i 1
+end
+t = add t 1
+end
+cl_write_act_f32 CL_OFF_X 0 0 mul CL_SEQ d
+end
+
+fn cl_copy_ctx_slice d ulong col_off ulong to void
+cl_read_act_f32 CL_OFF_X 0 0 mul CL_SEQ d
+t = ulong 0
+while lt t CL_SEQ bound 128
+dst_b = add mul t 2048 col_off
+src_b = mul t d
+i = ulong 0
+while lt i d bound 2048
+put cl_context add dst_b i get un_x add src_b i
+i = add i 1
+end
+t = add t 1
+end
+end
+
+fn cl_must_find_nb to ulong
+idx = cl_find_nb
+if lt idx 0
+trap 3
+end
+ret ulong idx
+end
+
+fn cl_must_find t view uchar * to ulong
+idx = st_find t len t
+if lt idx 0
+trap 3
+end
+ret ulong idx
+end
+
+fn cl_run_attn d ulong nh ulong to void
+ctl = get cl_shm_ctl 0
+r = mapset ctl CL_CTL_D 8 d
+r = mapset ctl CL_CTL_H 8 nh
+cl_dispatch_op CL_OP_ATTN nh
+end
+
+fn cl_run_l_layer lay ulong to void
+d = ulong 768
+mlp = ulong 3072
+cl_name_layer clt_l_lay lay clt_l_ln1w
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_ln1b
+ib = cl_must_find_nb
+cl_layernorm d iw ib
+
+cl_name_layer clt_l_lay lay clt_l_qw
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_qb
+ib = cl_must_find_nb
+cl_linear CL_OFF_N CL_OFF_Q d d iw ib 0
+
+cl_name_layer clt_l_lay lay clt_l_kw
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_kb
+ib = cl_must_find_nb
+cl_linear CL_OFF_N CL_OFF_K d d iw ib 0
+
+cl_name_layer clt_l_lay lay clt_l_vw
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_vb
+ib = cl_must_find_nb
+cl_linear CL_OFF_N CL_OFF_V d d iw ib 0
+
+cl_run_attn d 12
+
+cl_name_layer clt_l_lay lay clt_l_ow
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_ob
+ib = cl_must_find_nb
+cl_linear CL_OFF_O CL_OFF_Q d d iw ib 0
+cl_add_resid_act CL_OFF_Q mul CL_SEQ d
+
+cl_name_layer clt_l_lay lay clt_l_ln2w
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_ln2b
+ib = cl_must_find_nb
+cl_layernorm d iw ib
+
+cl_name_layer clt_l_lay lay clt_l_f1w
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_f1b
+ib = cl_must_find_nb
+cl_linear_act CL_OFF_N CL_OFF_H d mlp iw ib 0 1
+
+cl_name_layer clt_l_lay lay clt_l_f2w
+iw = cl_must_find_nb
+cl_name_layer clt_l_lay lay clt_l_f2b
+ib = cl_must_find_nb
+cl_linear CL_OFF_H CL_OFF_O mlp d iw ib 0
+cl_add_resid_act CL_OFF_O mul CL_SEQ d
+end
+
+fn cl_run_g_layer lay ulong to void
+d = ulong 1280
+mlp = ulong 5120
+cl_name_layer clt_g_lay lay clt_g_ln1w
+iw = cl_must_find_nb
+cl_name_layer clt_g_lay lay clt_g_ln1b
+ib = cl_must_find_nb
+cl_layernorm d iw ib
+
+cl_name_layer clt_g_lay lay clt_g_ipw
+iw = cl_must_find_nb
+cl_name_layer clt_g_lay lay clt_g_ipb
+ib = cl_must_find_nb
+cl_linear CL_OFF_N CL_OFF_Q d d iw ib 0
+cl_linear CL_OFF_N CL_OFF_K d d iw ib d
+cl_linear CL_OFF_N CL_OFF_V d d iw ib mul d 2
+
+cl_run_attn d 20
+
+cl_name_layer clt_g_lay lay clt_g_opw
+iw = cl_must_find_nb
+cl_name_layer clt_g_lay lay clt_g_opb
+ib = cl_must_find_nb
+cl_linear CL_OFF_O CL_OFF_Q d d iw ib 0
+cl_add_resid_act CL_OFF_Q mul CL_SEQ d
+
+cl_name_layer clt_g_lay lay clt_g_ln2w
+iw = cl_must_find_nb
+cl_name_layer clt_g_lay lay clt_g_ln2b
+ib = cl_must_find_nb
+cl_layernorm d iw ib
+
+cl_name_layer clt_g_lay lay clt_g_f1w
+iw = cl_must_find_nb
+cl_name_layer clt_g_lay lay clt_g_f1b
+ib = cl_must_find_nb
+cl_linear_act CL_OFF_N CL_OFF_H d mlp iw ib 0 2
+
+cl_name_layer clt_g_lay lay clt_g_f2w
+iw = cl_must_find_nb
+cl_name_layer clt_g_lay lay clt_g_f2b
+ib = cl_must_find_nb
+cl_linear CL_OFF_H CL_OFF_O mlp d iw ib 0
+cl_add_resid_act CL_OFF_O mul CL_SEQ d
+end
+
+fn cl_pool_openclip_eos eos_pos ulong to void
+d = ulong 1280
+cl_read_act_f32 CL_OFF_X 0 0 mul CL_SEQ d
+cl_read_f16_to_f32 cl_tensor_abs_off cl_must_find clt_g_lnfw 2 0 d
+cl_read_f16_to_f32 cl_tensor_abs_off cl_must_find clt_g_lnfb 3 0 d
+cl_layernorm_row eos_pos d
+note Copy normalized EOS row [1280] into un_x[0..1279]
+eoff = mul eos_pos d
+i = ulong 0
+while lt i d bound 2048
+put un_x i get un_y add eoff i
+i = add i 1
+end
+note Project cl_pooled[j] = sum_i un_x[i] * text_projection[i, j] (OpenCLIP [1280,1280])
+tp_abs = cl_tensor_abs_off cl_must_find clt_g_tproj
+i = ulong 0
+while lt i d bound 2048
+put cl_pooled i f32 0.0
+i = add i 1
+end
+ri = ulong 0
+while lt ri d bound 2048
+xv = get un_x ri
+row_abs = add tp_abs mul mul ri d 2
+cl_model_read row_abs mul d 2
+j = ulong 0
+while lt j d bound 2048
+o = mul j 2
+lo = uint get un_io o
+hi = shl uint get un_io add o 1 8
+wv = get un_f16_lut or lo hi
+put cl_pooled j add get cl_pooled j mul xv wv
+j = add j 1
+end
+ri = add ri 1
+end
+end
+
+fn cl_sin_emb_append dst_off ulong v0 f64 v1 f64 to void
+note dim=256 per scalar (128 freqs each), max_period=10000, flip_sin_to_cos=true
+ln_mp = f64 9.210340371976184
+k = ulong 0
+while lt k 2 bound 4
+tv = v0
+if eq k 1
+tv = v1
+end
+bo = add dst_off mul k 256
+i = ulong 0
+while lt i 128 bound 256
+freq = cl_exp_f64 div mul f64 -1.0 mul ln_mp f64 i f64 128.0
+arg = mul tv freq
+put cl_adm add bo i f32 cl_cos_f64 arg
+put cl_adm add add bo 128 i f32 cl_sin_f64 arg
+i = add i 1
+end
+k = add k 1
+end
+end
+
+fn cl_build_adm img_h ulong img_w ulong to void
+i = ulong 0
+while lt i 1280 bound 2048
+put cl_adm i get cl_pooled i
+i = add i 1
+end
+oh = get cl_orig_h 0
+ow = get cl_orig_w 0
+if eq oh 0
+oh = img_h
+end
+if eq ow 0
+ow = img_w
+end
+cl_sin_emb_append 1280 f64 oh f64 ow
+cl_sin_emb_append 1792 f64 0.0 f64 0.0
+cl_sin_emb_append 2304 f64 img_h f64 img_w
+end
+
+fn cl_elapsed_ms t0 long to ulong
+t1 = monons
+if gt t1 t0
+ret ulong div sub t1 t0 1000000
+end
+ret 0
+end
+
+note Encode prompt already placed into bpe_ids_l / bpe_ids_g with eos_pos
+fn cl_encode_tokens model_shm long eos_pos ulong img_h ulong img_w ulong to int
+t_all = monons
+cl_init_f16_lut
+put cl_shm_model 0 model_shm
+sa = mapnew -1 0 CL_ACT_BYTES 3 33
+if le sa 0
+ret 1
+end
+put cl_shm_act 0 sa
+sc = mapnew -1 0 CL_CTL_BYTES 3 33
+if le sc 0
+ret 2
+end
+put cl_shm_ctl 0 sc
+cl_pool_start
+
+note 1. CLIP-L (11 layers, clip_skip=2, no final_layer_norm) -> cl_context[:, 0..767]
+t0 = monons
+cl_load_embeddings cl_must_find clt_l_tok cl_must_find clt_l_pos 768 0
+lay = ulong 0
+while lt lay 11 bound 16
+cl_run_l_layer lay
+lay = add lay 1
+end
+cl_copy_ctx_slice 768 0
+put cl_ms_l 0 cl_elapsed_ms t0
+
+note 2. OpenCLIP-G (32 layers; layer 30 -> cl_context[:, 768..2047]; layer 31 -> ln_final + text_projection)
+t0 = monons
+cl_load_embeddings cl_must_find clt_g_tok cl_must_find clt_g_pos 1280 1
+lay = ulong 0
+while lt lay 31 bound 36
+cl_run_g_layer lay
+lay = add lay 1
+end
+cl_copy_ctx_slice 1280 768
+cl_run_g_layer 31
+cl_pool_openclip_eos eos_pos
+cl_build_adm img_h img_w
+put cl_ms_g 0 cl_elapsed_ms t0
+put cl_ms_total 0 cl_elapsed_ms t_all
+
+cl_pool_stop
+ign = mapdrop get cl_shm_act 0
+ign2 = mapdrop get cl_shm_ctl 0
+put cl_shm_act 0 0
+put cl_shm_ctl 0 0
+ret 0
+end
