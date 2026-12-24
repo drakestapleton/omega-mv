@@ -1,0 +1,1542 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/emit_diff_sm121.om: Pure Seeded-OM-2 Blackwell SM121 SASS Emitter
+note for SDXL Turbo (UNet 1,680 tensors + VAE 140 tensors + Dual CLIP 586 tensors).
+note Composes after om/encoder/bw_enc_sm121.om (zero CUDA, zero C, zero Python).
+note All kernels pass sm121_addresses.om (taCheck=0), 6-cycle ALU floor, 22-cycle HMMA floor,
+note and SM121 register ceilings (<= R61 for 64-reg kernels, <= R125 for 128-reg HMMA GEMM).
+note
+note Kernel table (ids 0..15):
+note   0: bf16_gemm_hmma     -- 4-warp 64x32 Tensor Core HMMA.16816.F32.BF16 GEMM + opt bias + opt res (128 regs, 0 SMEM)
+note   1: cast_f32_to_bf16    -- Vectorized F32 -> packed BF16 (F2FP.BF16.F32.PACK_AB, 64 regs, 0 SMEM)
+note   2: im2col_3x3_bf16     -- Fused 3x3 pad=1 stride={1,2} striped NHWC im2col + BF16 pack (64 regs, 0 SMEM)
+note   3: gn_part_f32         -- Coalesced multi-SM shifted GroupNorm partial stats (mean, M2, cnt) (64 regs, 0 SMEM)
+note   4: layernorm_f32       -- Exact 2-pass FP32 LayerNorm + affine (64 regs, 256 B SMEM)
+note   5: geglu_f32           -- Exact Abramowitz-Stegun erf GEGLU: a * gelu(b) (64 regs, 0 SMEM)
+note   6: attn_hd64_f32       -- Warp-register online-softmax MHA hd=64 (non-causal & Nkv=0 causal) (64 regs, 0 SMEM)
+note   7: attn_hd512_f32      -- VAE mid_attn hd=512 (256 thr/tok, online softmax, 64 regs, 256 B SMEM)
+note   8: emb_add_f32         -- Broadcast add Y[p, c] = X[p, c] + Emb[c] (64 regs, 0 SMEM)
+note   9: res_add_f32         -- Linear combo Y[i] = alpha * A[i] + beta * B[i] (64 regs, 0 SMEM)
+note  10: concat_nhwc_f32     -- Channel concat Y[p, 0..C1+C2) = [A[p, :], B[p, :]] (64 regs, 0 SMEM)
+note  11: upsample2x_f32      -- Nearest-neighbor 2x spatial upsample NHWC (64 regs, 0 SMEM)
+note  12: silu_f32            -- Exact FP32 SiLU: x / (1 + 2^(-x * log2e)) (64 regs, 0 SMEM)
+note  13: clip_act_f32        -- FP32 QuickGELU (mode=0) & exact erf GELU (mode=1) for Dual CLIP (64 regs, 0 SMEM)
+note  14: gn_merge_f32        -- Exact Chan parallel-variance merge across GroupNorm chunks (64 regs, 256 B SMEM)
+note  15: gn_apply_f32        -- Coalesced multi-SM GroupNorm apply + affine + opt SiLU (64 regs, 0 SMEM)
+
+const DF_NUM_KERNELS ulong 16
+const DF_Z ulong 255
+global dfPc ulong 1
+global dfGuard ulong 1
+global dfBuf ulong 16384
+
+fn dCw st ulong wb ulong rbar ulong wt ulong yld ulong to ulong
+a = or shl st 9 shl yld 13
+b = or shl wb 14 shl rbar 17
+ret or or a b shl wt 20
+end
+
+fn dAlu1 to ulong
+ret dCw 2 7 7 0 0
+end
+fn dAlu4 to ulong
+ret dCw 6 7 7 0 0
+end
+fn dCmp to ulong
+ret dCw 14 7 7 0 0
+end
+fn dLd to ulong
+ret dCw 2 0 1 0 1
+end
+fn dLd2 to ulong
+ret dCw 2 2 1 0 1
+end
+fn dSt to ulong
+ret dCw 4 7 1 0 1
+end
+fn dW0 to ulong
+ret dCw 6 7 7 1 0
+end
+fn dW1 to ulong
+ret dCw 6 7 7 2 0
+end
+fn dW2 to ulong
+ret dCw 6 7 7 4 0
+end
+fn dWall to ulong
+ret dCw 6 7 7 7 0
+end
+fn dShfl to ulong
+ret dCw 4 0 7 0 1
+end
+fn dMufu to ulong
+ret dCw 4 0 7 0 1
+end
+fn dSafe to ulong
+ret dCw 6 7 7 7 0
+end
+fn dHmma4 to ulong
+ret dCw 4 7 7 0 0
+end
+fn dHmma10 to ulong
+ret dCw 10 7 7 0 0
+end
+fn dNop12 to ulong
+ret dCw 12 7 7 0 0
+end
+
+fn dEmitRaw o edit ulong 16 atPc ulong to void
+w = new ulong 4 0
+if ne get dfGuard 0 0
+put o 9 1
+end
+if eq get dfGuard 0 2
+put o 10 1
+end
+put dfGuard 0 0
+if ne get o 2 DF_Z
+put o 12 1
+end
+if ne get o 3 DF_Z
+put o 13 1
+end
+if ne enc1 o w 0
+exit 31
+end
+base = mul atPc 4
+for i ulong 4
+put dfBuf add base i get w i
+end
+end
+
+fn dIc op ulong dst ulong a ulong b ulong imm ulong ctrl ulong to void
+o = new ulong 16 0
+put o 0 op
+put o 1 dst
+put o 2 a
+put o 3 b
+put o 4 DF_Z
+put o 5 4
+put o 6 and imm 0xffffffff
+put o 7 ctrl
+pc = get dfPc 0
+dEmitRaw o pc
+put dfPc 0 add pc 1
+end
+
+fn dIc4 op ulong dst ulong a ulong b ulong c ulong ctrl ulong to void
+o = new ulong 16 0
+put o 0 op
+put o 1 dst
+put o 2 a
+put o 3 b
+put o 4 c
+put o 5 4
+put o 6 0
+put o 7 ctrl
+pc = get dfPc 0
+dEmitRaw o pc
+put dfPc 0 add pc 1
+end
+
+fn dIcImm op ulong dst ulong a ulong c ulong imm ulong ctrl ulong to void
+o = new ulong 16 0
+put o 0 op
+put o 1 dst
+put o 2 a
+put o 3 DF_Z
+put o 4 c
+put o 5 4
+put o 6 and imm 0xffffffff
+put o 7 ctrl
+pc = get dfPc 0
+dEmitRaw o pc
+put dfPc 0 add pc 1
+end
+
+fn dBraFwd gd ulong to ulong
+pos = get dfPc 0
+put dfGuard 0 gd
+dIc 46 DF_Z DF_Z DF_Z 0 dAlu4
+ret pos
+end
+
+fn dPatch pos ulong gd ulong to void
+o = new ulong 16 0
+put o 0 46
+put o 1 DF_Z
+put o 2 DF_Z
+put o 3 DF_Z
+put o 4 DF_Z
+put o 5 4
+put o 6 and sub get dfPc 0 pos 0xffffffff
+put o 7 dAlu4
+put dfGuard 0 gd
+dEmitRaw o pos
+end
+
+fn dBssy to ulong
+pos = get dfPc 0
+dIc 54 DF_Z DF_Z DF_Z 2 dSafe
+ret pos
+end
+
+fn dBsync bpos ulong to void
+dIc 55 DF_Z DF_Z DF_Z 0 dSafe
+o = new ulong 16 0
+put o 0 54
+put o 1 DF_Z
+put o 2 DF_Z
+put o 3 DF_Z
+put o 4 DF_Z
+put o 5 4
+put o 6 and sub get dfPc 0 bpos 0xffffffff
+put o 7 dSafe
+dEmitRaw o bpos
+end
+
+fn dLit d ulong x ulong to void
+dIc 2 d DF_Z DF_Z x dAlu4
+end
+
+fn dNum d ulong x f32 to void
+dLit d ulong bitcast uint x
+end
+
+fn dMov d ulong s ulong to void
+dIcImm 8 d s DF_Z 1 dAlu4
+end
+
+fn dMad d ulong a ulong s ulong c ulong to void
+dIcImm 8 d a c s dAlu4
+end
+
+fn dMadReg d ulong a ulong b ulong c ulong to void
+dIc4 8 d a b c dAlu4
+end
+
+fn dIadd d ulong a ulong b ulong to void
+dIc 14 d a b 0 dAlu4
+end
+
+fn dParam d ulong off ulong to void
+dIc 4 d DF_Z DF_Z add 896 off dCw 4 0 7 0 1
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+end
+
+fn dStart ptrs ulong to void
+dIc 7 4 DF_Z DF_Z 856 dCw 4 2 7 0 1
+for i ulong ptrs
+dIc 5 mul i 2 DF_Z DF_Z add 896 mul i 8 dCw 4 0 7 0 1
+end
+dIc 3 14 DF_Z DF_Z 33 dCw 4 0 7 0 1
+dIc 3 15 DF_Z DF_Z 37 dCw 4 0 7 0 1
+dIc 3 18 DF_Z DF_Z 38 dCw 4 0 7 0 1
+dIc 3 19 DF_Z DF_Z 39 dCw 4 0 7 0 1
+dIc 0 DF_Z DF_Z DF_Z 0 dWall
+end
+
+fn dBar to void
+dIc 0 DF_Z DF_Z DF_Z 0 dWall
+dIc 48 DF_Z DF_Z DF_Z 0 dSafe
+end
+
+fn dWarpBflySum acc ulong tmp ulong to void
+d = ulong 16
+while ge d 1 bound 5
+dIc 60 tmp acc DF_Z d dShfl
+dIc 30 acc acc tmp 0 dW0
+d = shr d 1
+end
+end
+
+fn dWarpBflyMax acc ulong tmp ulong to void
+d = ulong 16
+while ge d 1 bound 5
+dIc 60 tmp acc DF_Z d dShfl
+dIc 37 acc acc tmp 0 dW0
+d = shr d 1
+end
+end
+
+fn dSiluReg x ulong tmp ulong l2e ulong one ulong to void
+dIc 32 tmp x l2e 0 dAlu4
+dIc 47 tmp tmp DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 tmp tmp one 0 dAlu4
+dIc 40 tmp tmp DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 x x tmp 0 dAlu4
+end
+
+fn dFinish to void
+dIc 0 DF_Z DF_Z DF_Z 0 dWall
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+while or lt get dfPc 0 32 ne rem get dfPc 0 8 0 bound 4096
+dIc 0 DF_Z DF_Z DF_Z 0 dSafe
+end
+end
+
+note =========================================================================
+note 0: bf16_gemm_hmma -- SM121 Tensor Core HMMA.16816.F32.BF16 GEMM (128 regs, 0 SMEM)
+note Computes C_f32[M, N] = A_bf16[M, K] @ B_bf16[N, K]^T + opt Bias_f32[N] + opt Res_f32[M, N]
+note Args: A(0), B(8), C(16), Bias(24), Res(32), M(40), N(44), K(48, %16==0), flags(52)
+note   flags bit 0 (1): add Bias_f32[col]
+note   flags bit 1 (2): add Res_f32[row, col]
+note Grid: (ceil(M/64), ceil(N/32), 1), Block: 128 (4 warps x 16x32 = 64x32/CTA).
+note Peak GPR: R87 (<= R125 in 128-reg QMD mode).
+note =========================================================================
+fn dfHmmaLoad12 dst ulong off0 ulong ldCtrl ulong to void
+off1 = add off0 16
+dIc 11 dst 44 DF_Z off0 ldCtrl
+dIc 11 add dst 1 46 DF_Z off0 ldCtrl
+dIc 11 add dst 2 44 DF_Z off1 ldCtrl
+dIc 11 add dst 3 46 DF_Z off1 ldCtrl
+dIc 11 add dst 4 48 DF_Z off0 ldCtrl
+dIc 11 add dst 5 48 DF_Z off1 ldCtrl
+dIc 11 add dst 6 50 DF_Z off0 ldCtrl
+dIc 11 add dst 7 50 DF_Z off1 ldCtrl
+dIc 11 add dst 8 52 DF_Z off0 ldCtrl
+dIc 11 add dst 9 52 DF_Z off1 ldCtrl
+dIc 11 add dst 10 54 DF_Z off0 ldCtrl
+dIc 11 add dst 11 54 DF_Z off1 ldCtrl
+end
+
+fn dfHmma4 buf ulong to void
+dIc4 16 28 buf add buf 4 28 dHmma4
+dIc4 16 32 buf add buf 6 32 dHmma4
+dIc4 16 36 buf add buf 8 36 dHmma4
+dIc4 16 40 buf add buf 10 40 dHmma10
+end
+
+fn dfHmmaClamp dst ulong src ulong lim ulong limM1 ulong to void
+dMov dst src
+dIc 28 DF_Z dst lim 0 dCmp
+put dfGuard 0 1
+dMov dst limM1
+end
+
+fn dfHmmaStoreOne rowReg ulong colReg ulong accReg ulong to void
+note Branchless-guarded single FP32 output (zero divergent branches; uniform flags only!)
+note R78 = M-1, R79 = N-1, R82 = has_bias (uniform), R83 = has_res (uniform), R27 = 1
+dfHmmaClamp 84 rowReg 10 78
+dfHmmaClamp 85 colReg 11 79
+dMadReg 84 84 11 85
+dIc 28 DF_Z 82 27 0 dCmp
+skB = dBraFwd 2
+dIcImm 9 86 85 6 4 dAlu4
+dIc 11 85 86 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 accReg accReg 85 0 dAlu4
+dPatch skB 2
+dIc 28 DF_Z 83 27 0 dCmp
+skE = dBraFwd 2
+dIcImm 9 86 84 8 4 dAlu4
+dIc 11 85 86 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 accReg accReg 85 0 dAlu4
+dPatch skE 2
+dLit 85 1
+dIc 28 DF_Z rowReg 10 0 dCmp
+put dfGuard 0 1
+dLit 85 0
+dIc 28 DF_Z colReg 11 0 dCmp
+put dfGuard 0 1
+dLit 85 0
+dIcImm 9 86 84 4 4 dAlu4
+dIc 28 DF_Z 85 27 0 dCmp
+put dfGuard 0 1
+dIc 12 DF_Z 86 accReg 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+fn dfEmitBf16GemmHmma to void
+dStart 5
+dParam 10 40
+dParam 11 44
+dParam 12 48
+dParam 13 52
+dLit 27 1
+note Early exit if M==0, N==0, or K<16
+dIc 28 DF_Z 10 27 0 dCmp
+put dfGuard 0 2
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dIc 28 DF_Z 11 27 0 dCmp
+put dfGuard 0 2
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dLit 80 16
+dIc 28 DF_Z 12 80 0 dCmp
+put dfGuard 0 2
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+note Warp/lane coords: R20=warp(tid>>5), R21=lane(tid&31), R17=g(lane>>2), R22=t(lane&3)
+dIc 17 20 14 DF_Z 5 dAlu1
+dIc 18 21 14 DF_Z 31 dAlu4
+dIc 17 17 21 DF_Z 2 dAlu1
+dIc 18 22 21 DF_Z 3 dAlu4
+note Output rows: R23=row0 = ctaid.x*64 + warp*16 + g, R24=row1 = row0 + 8
+dMad 23 20 16 17
+dMad 23 15 64 23
+dLit 80 8
+dIadd 24 23 80
+note Base N tile: R16 = ctaid.y * 32
+dMad 16 18 32 DF_Z
+note Precompute K_u32 = K >> 1 in R25, M-1 in R80, N-1 in R81
+dIc 17 25 12 DF_Z 1 dAlu4
+dLit 80 0xffffffff
+dIadd 80 10 80
+dLit 81 0xffffffff
+dIadd 81 11 81
+note Precompute 6 clamped 64-bit base pointers R44..R55 (A0, A1, B0, B1, B2, B3)
+dfHmmaClamp 82 23 10 80
+dMadReg 82 82 25 22
+dIcImm 9 44 82 0 4 dAlu4
+dfHmmaClamp 82 24 10 80
+dMadReg 82 82 25 22
+dIcImm 9 46 82 0 4 dAlu4
+for q ulong 4
+dLit 83 mul q 8
+dIadd 83 16 83
+dIadd 83 83 17
+dfHmmaClamp 82 83 11 81
+dMadReg 82 82 25 22
+dIcImm 9 add 48 mul q 2 82 2 4 dAlu4
+end
+note Zero 16 FP32 accumulators R28..R43
+for i ulong 16
+dNum add 28 i 0.0f32
+end
+note Double-buffered K=32 main loop: R26 = K >> 5 (k32_iters), R19 = iter
+dIc 17 26 12 DF_Z 5 dAlu4
+dLit 19 0
+mK32 = get dfPc 0
+dIc 28 DF_Z 19 26 0 dCmp
+skK32 = dBraFwd 1
+dfHmmaLoad12 56 0 dLd
+dfHmmaLoad12 68 32 dLd2
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dfHmma4 56
+dIc 0 DF_Z DF_Z DF_Z 0 dW2
+dfHmma4 68
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIcImm 9 44 27 44 64 dAlu1
+dIcImm 9 46 27 46 64 dAlu1
+dIcImm 9 48 27 48 64 dAlu1
+dIcImm 9 50 27 50 64 dAlu1
+dIcImm 9 52 27 52 64 dAlu1
+dIcImm 9 54 27 54 64 dAlu4
+dIadd 19 19 27
+dIc 46 DF_Z DF_Z DF_Z sub mK32 get dfPc 0 dAlu4
+dPatch skK32 1
+note Optional K=16 tail if (K >> 4) & 1 != 0
+dIc 17 80 12 DF_Z 4 dAlu4
+dIc 18 80 80 DF_Z 1 dAlu4
+dIc 28 DF_Z 80 27 0 dCmp
+skK16 = dBraFwd 2
+dfHmmaLoad12 56 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dfHmma4 56
+dPatch skK16 2
+note Drain final HMMA (10 + 12 = 22 cycles before epilogue reads R28..R43)
+dIc 0 DF_Z DF_Z DF_Z 0 dNop12
+note Epilogue: R78 = M-1, R79 = N-1, R82 = has_bias (flags & 1), R83 = has_res ((flags >> 1) & 1)
+dLit 78 0xffffffff
+dIadd 78 10 78
+dLit 79 0xffffffff
+dIadd 79 11 79
+dIc 18 82 13 DF_Z 1 dAlu1
+dIc 17 83 13 DF_Z 1 dAlu4
+dIc 18 83 83 DF_Z 1 dAlu4
+for q ulong 4
+note c_even in R80 = ctaid.y*32 + q*8 + 2*t; c_odd in R81 = c_even + 1
+dMad 80 22 2 DF_Z
+dLit 81 mul q 8
+dIadd 80 80 81
+dIadd 80 16 80
+dIadd 81 80 27
+b = add 28 mul q 4
+dfHmmaStoreOne 23 80 b
+dfHmmaStoreOne 23 81 add b 1
+dfHmmaStoreOne 24 80 add b 2
+dfHmmaStoreOne 24 81 add b 3
+end
+end
+
+note =========================================================================
+note 1: cast_f32_to_bf16 -- Convert X_f32[2*npairs] -> Y_bf16[npairs] (u32)
+note Args: X_f32(0), Y_bf16(8), npairs(16). Grid=(ceil(npairs/256),1,1), Block=256.
+note =========================================================================
+fn dfEmitCastF32ToBf16 to void
+dStart 2
+dParam 20 16
+dMad 21 15 256 14
+dIc 28 DF_Z 21 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dIcImm 9 16 21 0 8 dAlu4
+dIc 56 22 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 61 24 23 22 0 dAlu4
+dIcImm 9 16 21 2 4 dAlu4
+dIc 12 DF_Z 16 24 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 2: im2col_3x3_bf16 -- Fused 3x3 pad=1 stride={1,2} NHWC im2col + BF16 pack
+note Args: X_f32[H,W,Cin](0), A_bf16[h_out*w_out, K_pad/2](8),
+note       H(16), W(20), Cin(24, %2==0), y0(28), h_out(32), w_out(36), stride(40), K_pad(44, %16==0)
+note Grid=(h_out, w_out, 1), Block=256. Zero integer div/mod!
+note =========================================================================
+fn dfEmitIm2col3x3Bf16 to void
+dStart 2
+dParam 20 16
+dParam 21 20
+dParam 22 24
+dParam 23 28
+dParam 24 32
+dParam 25 36
+dParam 26 40
+dParam 27 44
+note R28 = cin_pairs = Cin >> 1, R29 = kpad_pairs = K_pad >> 1
+dIc 17 28 22 DF_Z 1 dAlu1
+dIc 17 29 27 DF_Z 1 dAlu4
+note R30 = dst_row_pairs = (ctaid.x * w_out + ctaid.y) * kpad_pairs
+dMadReg 30 15 25 18
+dMadReg 30 30 29 DF_Z
+note R31 = oy = y0 + ctaid.x, R32 = ox = ctaid.y
+dIadd 31 23 15
+dMov 32 18
+note R33 = by = oy * stride - 1 (unsigned wrap for -1 -> 0xffffffff >= H!), R34 = bx = ox * stride - 1
+dLit 35 0xffffffff
+dMadReg 33 31 26 35
+dMadReg 34 32 26 35
+dLit 36 1
+dLit 37 256
+note Loop over 9 tap offsets (ky=0..2, kx=0..2) unrolled at emit time (zero outer loop regs!)
+for tap ulong 9
+ky = div tap 3
+kx = rem tap 3
+dLit 38 ky
+dIadd 38 33 38
+dLit 39 kx
+dIadd 39 34 39
+note R40 = valid = (iy < H) && (ix < W) (unsigned check catches negative -1 too!)
+dLit 40 0
+dIc 28 DF_Z 38 20 0 dCmp
+skV1 = dBraFwd 1
+dIc 28 DF_Z 39 21 0 dCmp
+skV2 = dBraFwd 1
+dLit 40 1
+dMadReg 41 38 21 39
+dMadReg 41 41 28 DF_Z
+dPatch skV2 1
+dPatch skV1 1
+note R42 = dst_tap_base = dst_row_pairs + tap * cin_pairs
+dMad 42 28 tap 30
+note Inner loop: icp = tid; while icp < cin_pairs; icp += 256
+dMov 43 14
+mIc = get dfPc 0
+dIc 28 DF_Z 43 28 0 dCmp
+skIc = dBraFwd 1
+dLit 46 0
+dIc 28 DF_Z 40 36 0 dCmp
+skLd = dBraFwd 2
+dIadd 44 41 43
+dIcImm 9 16 44 0 8 dAlu4
+dIc 56 44 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 61 46 45 44 0 dAlu4
+dPatch skLd 2
+dIadd 44 42 43
+dIcImm 9 16 44 2 4 dAlu4
+dIc 12 DF_Z 16 46 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIadd 43 43 37
+dIc 46 DF_Z DF_Z DF_Z sub mIc get dfPc 0 dAlu4
+dPatch skIc 1
+end
+note Zero-pad any tail columns [9*cin_pairs .. kpad_pairs)
+dMad 42 28 9 DF_Z
+dIadd 43 42 14
+dLit 46 0
+mPad = get dfPc 0
+dIc 28 DF_Z 43 29 0 dCmp
+skPd = dBraFwd 1
+dIadd 44 30 43
+dIcImm 9 16 44 2 4 dAlu4
+dIc 12 DF_Z 16 46 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIadd 43 43 37
+dIc 46 DF_Z DF_Z DF_Z sub mPad get dfPc 0 dAlu4
+dPatch skPd 1
+end
+
+note =========================================================================
+note 3: gn_part_f32 -- Coalesced multi-SM shifted GroupNorm partial stats
+note Args: X[HW,C](0), Part[3,nChunks,C](8), HW(16), C(20), nChunks(24)
+note Grid=(nChunks, ceil(C/128), 1), Block=128 (100% coalesced across channels), SMEM=0.
+note =========================================================================
+fn dfEmitGnPart to void
+dStart 2
+dParam 20 16
+dParam 21 20
+dParam 22 24
+dMad 23 18 128 14
+dIc 28 DF_Z 23 21 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dNum 24 0.0f32
+dNum 25 0.0f32
+dNum 26 0.0f32
+dIc 28 DF_Z 15 20 0 dCmp
+skEmp = dBraFwd 1
+dMov 27 15
+dMadReg 29 27 21 23
+dIcImm 9 16 29 0 4 dAlu4
+dIc 11 28 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dNum 30 0.0f32
+dNum 31 0.0f32
+dLit 32 0
+dLit 33 1
+mGnP = get dfPc 0
+dIc 28 DF_Z 27 20 0 dCmp
+skGnP = dBraFwd 1
+dMadReg 29 27 21 23
+dIcImm 9 16 29 0 4 dAlu4
+dIc 11 34 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 31 34 34 28 0 dAlu4
+dIc 30 30 30 34 0 dAlu1
+dIc4 33 31 34 34 31 dAlu4
+dIadd 32 32 33
+dIadd 27 27 22
+dIc 46 DF_Z DF_Z DF_Z sub mGnP get dfPc 0 dAlu4
+dPatch skGnP 1
+dIc 38 26 32 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 40 35 26 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 36 30 35 0 dAlu4
+dIc 30 24 28 36 0 dAlu4
+dNum 38 -1.0f32
+dIc 32 37 36 38 0 dAlu4
+dIc4 33 25 30 37 31 dAlu4
+dNum 38 0.0f32
+dIc 37 25 25 38 0 dAlu4
+dPatch skEmp 1
+dMadReg 39 22 21 DF_Z
+dMadReg 40 15 21 23
+dIcImm 9 16 40 2 4 dAlu4
+dIc 12 DF_Z 16 24 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIadd 40 40 39
+dIcImm 9 16 40 2 4 dAlu4
+dIc 12 DF_Z 16 25 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIadd 40 40 39
+dIcImm 9 16 40 2 4 dAlu4
+dIc 12 DF_Z 16 26 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 4: layernorm_f32 -- Exact 2-pass FP32 LayerNorm + affine (1 CTA/token)
+note Args: X(0), W(8), B(16), Y(24), C(32), eps_bits(36). Grid=(T,1,1), Block=256, SMEM=256.
+note =========================================================================
+fn dfEmitLayerNorm to void
+dStart 4
+dParam 20 32
+dParam 21 36
+dIc 17 26 14 DF_Z 5 dAlu1
+dIc 18 27 14 DF_Z 31 dAlu4
+dMadReg 22 15 20 DF_Z
+dIc 38 31 20 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 40 31 31 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dLit 25 256
+dLit 30 1
+note Pass 1: mean
+dNum 23 0.0f32
+dMov 24 14
+bp = dBssy
+mM = get dfPc 0
+dIc 28 DF_Z 24 20 0 dCmp
+skM = dBraFwd 1
+dIadd 28 22 24
+dIcImm 9 16 28 0 4 dAlu4
+dIc 11 29 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 23 23 29 0 dAlu4
+dIadd 24 24 25
+dIc 46 DF_Z DF_Z DF_Z sub mM get dfPc 0 dAlu4
+dPatch skM 1
+dBsync bp
+dWarpBflySum 23 29
+bp = dBssy
+dIc 28 DF_Z 27 30 0 dCmp
+skS1 = dBraFwd 1
+dMad 28 26 4 DF_Z
+dIc 50 DF_Z 28 23 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skS1 1
+dBsync bp
+dBar
+bp = dBssy
+dIc 28 DF_Z 14 30 0 dCmp
+skR1 = dBraFwd 1
+dNum 23 0.0f32
+for w ulong 8
+dLit 28 mul w 4
+dIc 49 29 28 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 23 23 29 0 dAlu4
+end
+dIc 32 23 23 31 0 dAlu4
+dLit 28 32
+dIc 50 DF_Z 28 23 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skR1 1
+dBsync bp
+dBar
+dLit 28 32
+dIc 49 32 28 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note Pass 2: var
+dNum 23 0.0f32
+dMov 24 14
+bp = dBssy
+mV = get dfPc 0
+dIc 28 DF_Z 24 20 0 dCmp
+skV = dBraFwd 1
+dIadd 28 22 24
+dIcImm 9 16 28 0 4 dAlu4
+dIc 11 29 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 31 29 29 32 0 dAlu4
+dIc4 33 23 29 29 23 dAlu4
+dIadd 24 24 25
+dIc 46 DF_Z DF_Z DF_Z sub mV get dfPc 0 dAlu4
+dPatch skV 1
+dBsync bp
+dWarpBflySum 23 29
+bp = dBssy
+dIc 28 DF_Z 27 30 0 dCmp
+skS2 = dBraFwd 1
+dMad 28 26 4 DF_Z
+dIc 50 DF_Z 28 23 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skS2 1
+dBsync bp
+dBar
+bp = dBssy
+dIc 28 DF_Z 14 30 0 dCmp
+skR2 = dBraFwd 1
+dNum 23 0.0f32
+for w ulong 8
+dLit 28 mul w 4
+dIc 49 29 28 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 23 23 29 0 dAlu4
+end
+dIc4 33 23 23 31 21 dAlu4
+dIc 41 23 23 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dLit 28 36
+dIc 50 DF_Z 28 23 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skR2 1
+dBsync bp
+dBar
+dLit 28 36
+dIc 49 33 28 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note Pass 3: apply
+dMov 24 14
+mAp = get dfPc 0
+dIc 28 DF_Z 24 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dIadd 28 22 24
+dIcImm 9 16 28 0 4 dAlu4
+dIc 11 29 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 24 2 4 dAlu4
+dIc 11 34 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 24 4 4 dAlu4
+dIc 11 35 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 31 29 29 32 0 dAlu4
+dIc 32 29 29 33 0 dAlu4
+dIc4 33 29 29 34 35 dAlu4
+dIcImm 9 16 28 6 4 dAlu4
+dIc 12 DF_Z 16 29 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIadd 24 24 25
+dIc 46 DF_Z DF_Z DF_Z sub mAp get dfPc 0 dAlu4
+end
+
+note =========================================================================
+note 5: geglu_f32 -- Exact Abramowitz-Stegun erf GEGLU: Y[t, j] = a * gelu(b)
+note Args: X_f32[T, 2*D](0), Y_f32[T, D](8), D(16). Grid=(T, ceil(D/256), 1), Block=256.
+note =========================================================================
+fn dfEmitGeglu to void
+dStart 2
+dParam 20 16
+dMad 21 18 256 14
+dIc 28 DF_Z 21 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+note R22 = t * (2*D) + j, R23 = t * (2*D) + D + j, R24 = t * D + j
+dMadReg 24 15 20 21
+dMad 22 15 2 DF_Z
+dMadReg 22 22 20 21
+dIadd 23 22 20
+dIcImm 9 16 22 0 4 dAlu4
+dIc 11 25 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 23 0 4 dAlu4
+dIc 11 26 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note R25 = a, R26 = b. Compute gelu(b) via Abramowitz-Stegun erf (<1.5e-7 error)
+dIc 18 27 26 DF_Z 0x7fffffff dAlu4
+dNum 28 0.7071067811865475f32
+dIc 32 28 27 28 0 dAlu4
+dNum 29 10.0f32
+dIc 36 28 28 29 0 dAlu4
+dNum 29 0.3275911f32
+dNum 30 1.0f32
+dIc4 33 29 28 29 30 dAlu4
+dIc 40 29 29 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note Horner polynomial p(t) in R31
+dNum 31 1.061405429f32
+dNum 32 -1.453152027f32
+dIc4 33 31 31 29 32 dAlu4
+dNum 32 1.421413741f32
+dIc4 33 31 31 29 32 dAlu4
+dNum 32 -0.284496736f32
+dIc4 33 31 31 29 32 dAlu4
+dNum 32 0.254829592f32
+dIc4 33 31 31 29 32 dAlu4
+dIc 32 31 31 29 0 dAlu4
+note e = 2^(-u^2 * log2e)
+dIc 32 32 28 28 0 dAlu4
+dNum 33 -1.4426950408889634f32
+dIc 32 32 32 33 0 dAlu4
+dIc 47 32 32 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dNum 33 0.5f32
+dIc 32 31 31 32 0 dAlu4
+dIc 32 31 31 33 0 dAlu4
+note R31 = herfc = 0.5 * p(t) * exp(-u^2). If b >= 0 (sign bit 0): mult = 1 - herfc, else herfc.
+dIc 31 34 30 31 0 dAlu4
+dIc 17 35 26 DF_Z 31 dAlu4
+dLit 36 1
+dIc 28 DF_Z 35 36 0 dCmp
+put dfGuard 0 2
+dMov 31 34
+note out = a * (b * mult)
+dIc 32 26 26 31 0 dAlu4
+dIc 32 25 25 26 0 dAlu4
+dIcImm 9 16 24 2 4 dAlu4
+dIc 12 DF_Z 16 25 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 6: attn_hd64_f32 -- Warp-register online-softmax multi-head attention (hd=64)
+note Args: Q[T,D](0), K[Nkv,D](8), V[Nkv,D](16), O[T,D](24), T(32), Nkv(36), D(40), scale_bits(44)
+note Grid=(ceil(T/4), H, 1), Block=128 (4 warps/CTA, 1 warp per (q_tok, head)), SMEM=0.
+note Each lane holds d0=lane and d1=lane+32 in registers (q0=R30, q1=R31, o0=R32, o1=R33).
+note =========================================================================
+fn dfEmitAttnHd64 to void
+dStart 4
+dParam 20 32
+dParam 21 36
+dParam 22 40
+dParam 23 44
+dIc 17 24 14 DF_Z 5 dAlu1
+dIc 18 25 14 DF_Z 31 dAlu4
+note R26 = q_tok = ctaid.x * 4 + warp
+dMad 26 15 4 24
+dIc 28 DF_Z 26 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+note R27 = h_off = ctaid.y * 64 + lane, R28 = q_idx0 = q_tok * D + h_off
+dMad 27 18 64 25
+dMadReg 28 26 22 27
+note Load q0 (R30) and q1 (R31 = +32 floats = +128 bytes), pre-multiply by scale (R23)
+dIcImm 9 16 28 0 4 dAlu4
+dIc 11 30 16 DF_Z 0 dLd
+dIc 11 31 16 DF_Z 128 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 30 30 23 0 dAlu1
+dIc 32 31 31 23 0 dAlu4
+note Init online softmax: m=R34(-1e30), l=R35(0), o0=R32(0), o1=R33(0), l2e=R36
+dNum 34 -1.0e30f32
+dNum 35 0.0f32
+dNum 32 0.0f32
+dNum 33 0.0f32
+dNum 36 1.4426950408889634f32
+dLit 37 0
+dLit 38 1
+note If Nkv == 0: causal attention mode -> limit = q_tok + 1 (warp-uniform!)
+dIc 28 DF_Z 21 38 0 dCmp
+put dfGuard 0 2
+dIadd 21 26 38
+note R39 = kv_idx0 = h_off (advances by +D each kj step)
+dMov 39 27
+mKv = get dfPc 0
+dIc 28 DF_Z 37 21 0 dCmp
+skKv = dBraFwd 1
+dIcImm 9 16 39 2 4 dAlu4
+dIc 11 40 16 DF_Z 0 dLd
+dIc 11 41 16 DF_Z 128 dLd
+dIcImm 9 44 39 4 4 dAlu4
+dIc 11 42 44 DF_Z 0 dLd
+dIc 11 43 44 DF_Z 128 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note dot = sum_warp(q0*k0 + q1*k1) in R46
+dIc 32 46 30 40 0 dAlu4
+dIc4 33 46 31 41 46 dAlu4
+dWarpBflySum 46 47
+note Online softmax: m_new = max(m, dot), alpha = exp2((m - m_new)*l2e), p = exp2((dot - m_new)*l2e)
+dIc 37 47 34 46 0 dAlu4
+dIc 31 48 34 47 0 dAlu1
+dIc 31 49 46 47 0 dAlu4
+dIc 32 48 48 36 0 dAlu1
+dIc 32 49 49 36 0 dAlu4
+dIc 47 48 48 DF_Z 0 dMufu
+dIc 47 49 49 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dMov 34 47
+dIc4 33 35 35 48 49 dAlu1
+dIc 32 32 32 48 0 dAlu1
+dIc 32 33 33 48 0 dAlu4
+dIc4 33 32 49 42 32 dAlu1
+dIc4 33 33 49 43 33 dAlu4
+dIadd 39 39 22
+dIadd 37 37 38
+dIc 46 DF_Z DF_Z DF_Z sub mKv get dfPc 0 dAlu4
+dPatch skKv 1
+note Normalize o0, o1 by 1/l and store O[q_tok, h*64 + lane] and +32
+dIc 40 35 35 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 32 32 35 0 dAlu1
+dIc 32 33 33 35 0 dAlu4
+dIcImm 9 16 28 6 4 dAlu4
+dIc 12 DF_Z 16 32 0 dSt
+dIc 12 DF_Z 16 33 128 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 7: attn_hd512_f32 -- VAE mid_attn (hd=512, 1 head, 256 thr/tok, SMEM=256 B)
+note Args: Q[T,512](0), K[T,512](8), V[T,512](16), O[T,512](24), T(32), scale_bits(36)
+note Grid=(T, 1, 1), Block=256 (8 warps, 2 dims/thread: d0=tid, d1=tid+256).
+note =========================================================================
+fn dfEmitAttnHd512 to void
+dStart 4
+dParam 20 32
+dParam 21 36
+dIc 17 24 14 DF_Z 5 dAlu1
+dIc 18 25 14 DF_Z 31 dAlu4
+dMad 26 15 512 14
+note Load q0 (R30) and q1 (R31 = +256 floats = +1024 bytes), pre-multiply by scale (R21)
+dIcImm 9 16 26 0 4 dAlu4
+dIc 11 30 16 DF_Z 0 dLd
+dIc 11 31 16 DF_Z 1024 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 30 30 21 0 dAlu1
+dIc 32 31 31 21 0 dAlu4
+dNum 34 -1.0e30f32
+dNum 35 0.0f32
+dNum 32 0.0f32
+dNum 33 0.0f32
+dNum 36 1.4426950408889634f32
+dLit 37 0
+dLit 38 1
+dLit 39 512
+dMov 27 14
+mKv5 = get dfPc 0
+dIc 28 DF_Z 37 20 0 dCmp
+skKv5 = dBraFwd 1
+dIcImm 9 16 27 2 4 dAlu4
+dIc 11 40 16 DF_Z 0 dLd
+dIc 11 41 16 DF_Z 1024 dLd
+dIcImm 9 44 27 4 4 dAlu4
+dIc 11 42 44 DF_Z 0 dLd
+dIc 11 43 44 DF_Z 1024 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note CTA-wide 512-dim dot product via warp reduce + 32B SMEM sum
+dIc 32 46 30 40 0 dAlu4
+dIc4 33 46 31 41 46 dAlu4
+dWarpBflySum 46 47
+bp = dBssy
+dIc 28 DF_Z 25 38 0 dCmp
+skSw = dBraFwd 1
+dMad 48 24 4 DF_Z
+dIc 50 DF_Z 48 46 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skSw 1
+dBsync bp
+dBar
+dNum 46 0.0f32
+for w ulong 8
+dLit 48 mul w 4
+dIc 49 47 48 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 46 46 47 0 dAlu4
+end
+dBar
+note Online softmax update in every thread (identical m, l, dot across CTA)
+dIc 37 47 34 46 0 dAlu4
+dIc 31 48 34 47 0 dAlu1
+dIc 31 49 46 47 0 dAlu4
+dIc 32 48 48 36 0 dAlu1
+dIc 32 49 49 36 0 dAlu4
+dIc 47 48 48 DF_Z 0 dMufu
+dIc 47 49 49 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dMov 34 47
+dIc4 33 35 35 48 49 dAlu1
+dIc 32 32 32 48 0 dAlu1
+dIc 32 33 33 48 0 dAlu4
+dIc4 33 32 49 42 32 dAlu1
+dIc4 33 33 49 43 33 dAlu4
+dIadd 27 27 39
+dIadd 37 37 38
+dIc 46 DF_Z DF_Z DF_Z sub mKv5 get dfPc 0 dAlu4
+dPatch skKv5 1
+dIc 40 35 35 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 32 32 35 0 dAlu1
+dIc 32 33 33 35 0 dAlu4
+dIcImm 9 16 26 6 4 dAlu4
+dIc 12 DF_Z 16 32 0 dSt
+dIc 12 DF_Z 16 33 1024 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 8: emb_add_f32 -- Y[p, c] = X[p, c] + Emb[c]
+note Args: X(0), Emb(8), Y(16), C(24). Grid=(HW, ceil(C/256), 1), Block=256.
+note =========================================================================
+fn dfEmitEmbAdd to void
+dStart 3
+dParam 20 24
+dMad 21 18 256 14
+dIc 28 DF_Z 21 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dMadReg 22 15 20 21
+dIcImm 9 16 22 0 4 dAlu4
+dIc 11 23 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 21 2 4 dAlu4
+dIc 11 24 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 23 23 24 0 dAlu4
+dIcImm 9 16 22 4 4 dAlu4
+dIc 12 DF_Z 16 23 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 9: res_add_f32 -- Y[i] = alpha * A[i] + beta * B[i]
+note Args: A(0), B(8), Y(16), N(24), alpha_bits(28), beta_bits(32). Grid=(ceil(N/256),1,1), Block=256.
+note =========================================================================
+fn dfEmitResAdd to void
+dStart 3
+dParam 20 24
+dParam 21 28
+dParam 22 32
+dMad 23 15 256 14
+dIc 28 DF_Z 23 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dIcImm 9 16 23 0 4 dAlu4
+dIc 11 24 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 23 2 4 dAlu4
+dIc 11 25 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 24 24 21 0 dAlu4
+dIc4 33 24 25 22 24 dAlu4
+dIcImm 9 16 23 4 4 dAlu4
+dIc 12 DF_Z 16 24 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 10: concat_nhwc_f32 -- Y[p, 0..C1+C2) = [A[p, 0..C1), B[p, 0..C2)]
+note Args: A(0), B(8), Y(16), C1(24), C2(28). Grid=(HW, ceil((C1+C2)/256), 1), Block=256.
+note =========================================================================
+fn dfEmitConcatNhwc to void
+dStart 3
+dParam 20 24
+dParam 21 28
+dIadd 22 20 21
+dMad 23 18 256 14
+dIc 28 DF_Z 23 22 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+bp = dBssy
+dIc 28 DF_Z 23 20 0 dCmp
+skA = dBraFwd 1
+dMadReg 24 15 20 23
+dIcImm 9 16 24 0 4 dAlu4
+dIc 11 25 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+skD = dBraFwd 0
+dPatch skA 1
+note B branch: c2 = c - C1 = c + (~C1 + 1)
+dIc 51 26 20 DF_Z 15 dAlu4
+dLit 27 1
+dIadd 26 26 27
+dIadd 26 23 26
+dMadReg 24 15 21 26
+dIcImm 9 16 24 2 4 dAlu4
+dIc 11 25 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dPatch skD 0
+dBsync bp
+dMadReg 24 15 22 23
+dIcImm 9 16 24 4 4 dAlu4
+dIc 12 DF_Z 16 25 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 11: upsample2x_f32 -- Nearest-neighbor 2x NHWC upsample [H,W,C] -> [2H,2W,C]
+note Args: X(0), Y(8), W_in(16), C(20). Grid=(2*H, 2*W, 1), Block=256.
+note =========================================================================
+fn dfEmitUpsample2x to void
+dStart 2
+dParam 20 16
+dParam 21 20
+note sy = ctaid.x >> 1, sx = ctaid.y >> 1, W_out = W_in * 2
+dIc 17 22 15 DF_Z 1 dAlu1
+dIc 17 23 18 DF_Z 1 dAlu1
+dMad 24 20 2 DF_Z
+dMadReg 25 22 20 23
+dMadReg 25 25 21 DF_Z
+dMadReg 26 15 24 18
+dMadReg 26 26 21 DF_Z
+dLit 27 256
+dMov 28 14
+mUp = get dfPc 0
+dIc 28 DF_Z 28 21 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dIadd 29 25 28
+dIcImm 9 16 29 0 4 dAlu4
+dIc 11 30 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIadd 29 26 28
+dIcImm 9 16 29 2 4 dAlu4
+dIc 12 DF_Z 16 30 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIadd 28 28 27
+dIc 46 DF_Z DF_Z DF_Z sub mUp get dfPc 0 dAlu4
+end
+
+note =========================================================================
+note 12: silu_f32 -- Elementwise FP32 SiLU: Y[i] = X[i] / (1 + 2^(-X[i]*log2e))
+note Args: X(0), Y(8), N(16). Grid=(ceil(N/256), 1, 1), Block=256.
+note =========================================================================
+fn dfEmitSilu to void
+dStart 2
+dParam 20 16
+dMad 21 15 256 14
+dIc 28 DF_Z 21 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dIcImm 9 16 21 0 4 dAlu4
+dIc 11 22 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dNum 24 -1.4426950408889634f32
+dNum 25 1.0f32
+dSiluReg 22 23 24 25
+dIcImm 9 16 21 2 4 dAlu4
+dIc 12 DF_Z 16 22 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 13: clip_act_f32 -- QuickGELU (mode=0) & exact erf GELU (mode=1)
+note Args: X(0), Y(8), N(16), mode(20). Grid=(ceil(N/256), 1, 1), Block=256.
+note =========================================================================
+fn dfEmitClipAct to void
+dStart 2
+dParam 20 16
+dParam 21 20
+dMad 22 15 256 14
+dIc 28 DF_Z 22 20 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dIcImm 9 16 22 0 4 dAlu4
+dIc 11 23 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dLit 24 1
+dIc 28 DF_Z 21 24 0 dCmp
+skGelu = dBraFwd 1
+dNum 25 -2.4554669595929956f32
+dNum 26 1.0f32
+dSiluReg 23 27 25 26
+skDone = dBraFwd 0
+dPatch skGelu 1
+dIc 18 27 23 DF_Z 0x7fffffff dAlu4
+dNum 28 0.7071067811865475f32
+dIc 32 28 27 28 0 dAlu4
+dNum 29 10.0f32
+dIc 36 28 28 29 0 dAlu4
+dNum 29 0.3275911f32
+dNum 30 1.0f32
+dIc4 33 29 28 29 30 dAlu4
+dIc 40 29 29 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dNum 31 1.061405429f32
+dNum 32 -1.453152027f32
+dIc4 33 31 31 29 32 dAlu4
+dNum 32 1.421413741f32
+dIc4 33 31 31 29 32 dAlu4
+dNum 32 -0.284496736f32
+dIc4 33 31 31 29 32 dAlu4
+dNum 32 0.254829592f32
+dIc4 33 31 31 29 32 dAlu4
+dIc 32 31 31 29 0 dAlu4
+dIc 32 32 28 28 0 dAlu4
+dNum 33 -1.4426950408889634f32
+dIc 32 32 32 33 0 dAlu4
+dIc 47 32 32 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dNum 33 0.5f32
+dIc 32 31 31 32 0 dAlu4
+dIc 32 31 31 33 0 dAlu4
+dIc 31 34 30 31 0 dAlu4
+dIc 17 35 23 DF_Z 31 dAlu4
+dLit 36 1
+dIc 28 DF_Z 35 36 0 dCmp
+put dfGuard 0 2
+dMov 31 34
+dIc 32 23 23 31 0 dAlu4
+dPatch skDone 0
+dIcImm 9 16 22 2 4 dAlu4
+dIc 12 DF_Z 16 23 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 14: gn_merge_f32 -- Exact Chan parallel-variance merge over GroupNorm chunks
+note Args: Part[3,nChunks,C](0), Stats[64](8), C(16), gsize(20), nChunks(24), eps_bits(28)
+note Grid=(32, 1, 1), Block=256 (8 warps), SMEM=256 B.
+note =========================================================================
+fn dfEmitGnMerge to void
+dStart 2
+dParam 20 16
+dParam 21 20
+dParam 22 24
+dParam 23 28
+dMadReg 24 15 21 DF_Z
+dMadReg 25 22 20 DF_Z
+dIc 17 26 14 DF_Z 5 dAlu1
+dIc 18 27 14 DF_Z 31 dAlu4
+dLit 28 1
+dLit 29 256
+dIadd 45 25 25
+note Pass 1: weighted mean = sum(m_bj * n_bj) / sum(n_bj)
+dNum 30 0.0f32
+dNum 31 0.0f32
+dMov 32 14
+bp = dBssy
+mM1 = get dfPc 0
+dIc 28 DF_Z 32 22 0 dCmp
+skM1 = dBraFwd 1
+dMadReg 33 32 20 24
+dLit 34 0
+mJ1 = get dfPc 0
+dIc 28 DF_Z 34 21 0 dCmp
+skJ1 = dBraFwd 1
+dIadd 35 33 34
+dIcImm 9 16 35 0 4 dAlu4
+dIc 11 36 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIadd 37 35 45
+dIcImm 9 16 37 0 4 dAlu4
+dIc 11 38 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc4 33 30 36 38 30 dAlu1
+dIc 30 31 31 38 0 dAlu4
+dIadd 34 34 28
+dIc 46 DF_Z DF_Z DF_Z sub mJ1 get dfPc 0 dAlu4
+dPatch skJ1 1
+dIadd 32 32 29
+dIc 46 DF_Z DF_Z DF_Z sub mM1 get dfPc 0 dAlu4
+dPatch skM1 1
+dBsync bp
+dWarpBflySum 30 36
+dWarpBflySum 31 38
+bp = dBssy
+dIc 28 DF_Z 27 28 0 dCmp
+skS1 = dBraFwd 1
+dMad 35 26 4 DF_Z
+dIc 50 DF_Z 35 30 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dLit 36 32
+dIadd 35 35 36
+dIc 50 DF_Z 35 31 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skS1 1
+dBsync bp
+dBar
+bp = dBssy
+dIc 28 DF_Z 14 28 0 dCmp
+skR1 = dBraFwd 1
+dNum 30 0.0f32
+dNum 31 0.0f32
+for w ulong 8
+dLit 35 mul w 4
+dIc 49 36 35 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 30 30 36 0 dAlu4
+dLit 35 add 32 mul w 4
+dIc 49 38 35 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 31 31 38 0 dAlu4
+end
+dIc 40 40 31 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 39 30 40 0 dAlu4
+dLit 35 64
+dIc 50 DF_Z 35 39 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dLit 35 68
+dIc 50 DF_Z 35 40 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skR1 1
+dBsync bp
+dBar
+dLit 35 64
+dIc 49 39 35 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dLit 35 68
+dIc 49 40 35 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note Pass 2: Chan exact variance merge sum(m2_bj + n_bj * (m_bj - mean)^2)
+dNum 30 0.0f32
+dMov 32 14
+bp = dBssy
+mM2 = get dfPc 0
+dIc 28 DF_Z 32 22 0 dCmp
+skM2 = dBraFwd 1
+dMadReg 33 32 20 24
+dLit 34 0
+mJ2 = get dfPc 0
+dIc 28 DF_Z 34 21 0 dCmp
+skJ2 = dBraFwd 1
+dIadd 35 33 34
+dIcImm 9 16 35 0 4 dAlu4
+dIc 11 36 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIadd 37 35 25
+dIcImm 9 16 37 0 4 dAlu4
+dIc 11 41 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIadd 37 37 25
+dIcImm 9 16 37 0 4 dAlu4
+dIc 11 38 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 31 36 36 39 0 dAlu4
+dIc 32 36 36 36 0 dAlu4
+dIc 30 30 30 41 0 dAlu4
+dIc4 33 30 38 36 30 dAlu4
+dIadd 34 34 28
+dIc 46 DF_Z DF_Z DF_Z sub mJ2 get dfPc 0 dAlu4
+dPatch skJ2 1
+dIadd 32 32 29
+dIc 46 DF_Z DF_Z DF_Z sub mM2 get dfPc 0 dAlu4
+dPatch skM2 1
+dBsync bp
+dWarpBflySum 30 36
+bp = dBssy
+dIc 28 DF_Z 27 28 0 dCmp
+skS2 = dBraFwd 1
+dMad 35 26 4 DF_Z
+dIc 50 DF_Z 35 30 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dPatch skS2 1
+dBsync bp
+dBar
+dIc 28 DF_Z 14 28 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dNum 30 0.0f32
+for w ulong 8
+dLit 35 mul w 4
+dIc 49 36 35 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 30 30 36 0 dAlu4
+end
+dIc4 33 30 30 40 23 dAlu4
+dIc 41 30 30 DF_Z 0 dMufu
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 15 2 4 dAlu4
+dIc 12 DF_Z 16 39 0 dSt
+dIc 12 DF_Z 16 30 128 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 15: gn_apply_f32 -- Coalesced multi-SM GroupNorm apply + affine + opt SiLU
+note Args: X(0), W(8), B(16), Stats[64](24), Y(32), HW(40), C(44), gMagic(48), do_silu(52)
+note Grid=(ceil(HW/16), ceil(C/128), 1), Block=128 (100% coalesced across channels), SMEM=0.
+note =========================================================================
+fn dfEmitGnApply to void
+dStart 5
+dParam 20 40
+dParam 21 44
+dParam 22 48
+dParam 23 52
+dMad 24 18 128 14
+dIc 28 DF_Z 24 21 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+note R25 = g = (ch * gMagic) >> 20
+dMadReg 25 24 22 DF_Z
+dIc 17 25 25 DF_Z 20 dAlu4
+note Load W[ch] (R26), B[ch] (R27), mean (R28), inv_std (R29) ONCE per 16 pixels
+dIcImm 9 16 24 2 4 dAlu4
+dIc 11 26 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 24 4 4 dAlu4
+dIc 11 27 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 25 6 4 dAlu4
+dIc 11 28 16 DF_Z 0 dLd
+dIc 11 29 16 DF_Z 128 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note R29 = scale = inv_std * W[ch]
+dIc 32 29 29 26 0 dAlu4
+dMad 30 15 16 DF_Z
+dLit 32 16
+dIadd 31 30 32
+dIc 28 DF_Z 31 20 0 dCmp
+put dfGuard 0 1
+dMov 31 20
+dLit 32 1
+dNum 33 -1.4426950408889634f32
+dNum 34 1.0f32
+mGa = get dfPc 0
+dIc 28 DF_Z 30 31 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dMadReg 35 30 21 24
+dIcImm 9 16 35 0 4 dAlu4
+dIc 11 36 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 31 36 36 28 0 dAlu4
+dIc4 33 36 36 29 27 dAlu4
+dIc 28 DF_Z 23 32 0 dCmp
+skGaSi = dBraFwd 2
+dSiluReg 36 37 33 34
+dPatch skGaSi 2
+dIcImm 9 16 35 8 4 dAlu4
+dIc 12 DF_Z 16 36 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+dIadd 30 30 32
+dIc 46 DF_Z DF_Z DF_Z sub mGa get dfPc 0 dAlu4
+end
+
+note =========================================================================
+note Kernel metadata & dispatch
+note =========================================================================
+fn dfKernelRegs kid ulong to ulong
+if eq kid 0
+ret 128
+end
+ret 64
+end
+
+fn dfKernelSmem kid ulong to ulong
+if or eq kid 4 or eq kid 7 eq kid 14
+ret 256
+end
+ret 0
+end
+
+fn dfEmitKernel kid ulong to bool
+put dfPc 0 0
+put dfGuard 0 0
+if eq kid 0
+dfEmitBf16GemmHmma
+else
+if eq kid 1
+dfEmitCastF32ToBf16
+else
+if eq kid 2
+dfEmitIm2col3x3Bf16
+else
+if eq kid 3
+dfEmitGnPart
+else
+if eq kid 4
+dfEmitLayerNorm
+else
+if eq kid 5
+dfEmitGeglu
+else
+if eq kid 6
+dfEmitAttnHd64
+else
+if eq kid 7
+dfEmitAttnHd512
+else
+if eq kid 8
+dfEmitEmbAdd
+else
+if eq kid 9
+dfEmitResAdd
+else
+if eq kid 10
+dfEmitConcatNhwc
+else
+if eq kid 11
+dfEmitUpsample2x
+else
+if eq kid 12
+dfEmitSilu
+else
+if eq kid 13
+dfEmitClipAct
+else
+if eq kid 14
+dfEmitGnMerge
+else
+if eq kid 15
+dfEmitGnApply
+else
+ret false
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+dFinish
+ret true
+end

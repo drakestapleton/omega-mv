@@ -1,0 +1,2180 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/runtime_gb10.om: Pure Seeded-OM-2 Blackwell GB10 NVRM Runtime,
+note Static SM121 Auditor, Batched Dispatcher, Single-Arena SDXL Weight Loader, and 13-Kernel Parity.
+note Composes after:
+note   gpu/tile/sha256_dyn.om, gpu/tile/sm121_addresses.om,
+note   gpu/nvidia/native/nvrm/context.om, gpu/nvidia/native/blackwell/{vector,launch,batch}.om,
+note   om/encoder/bw_enc_sm121.om, apps/omega-diffusion/src/{safetensors,vae_math}.om,
+note   apps/omega-diffusion/gpu/emit_diff_sm121.om.
+
+const DF_WORK_SZ ulong 4294967296
+const DF_WT_ARENA_SZ ulong 8053063680
+const DF_BATCH_MAX ulong 160
+const DF_IM2COL_CAP ulong 536870912
+
+note Activation workspace layout (4 GiB GPU-cached UVM arena — supports up to 768x768/1024x1024):
+note   0x00000000 .. 0x27ffffff (640 MiB): DF_W_A      (primary activation ping / pong)
+note   0x28000000 .. 0x4fffffff (640 MiB): DF_W_B      (secondary activation ping / pong)
+note   0x50000000 .. 0x77ffffff (640 MiB): DF_W_C      (tertiary / norm / residual scratch)
+note   0x78000000 .. 0x9fffffff (640 MiB): DF_W_D      (Q / MLP / attention scratch)
+note   0xa0000000 .. 0xbfffffff (512 MiB): DF_W_IM2COL (BF16 im2col / cast buffer)
+note   0xc0000000 .. 0xfeffffff (1008 MiB): DF_W_EXTRA (UNet skips, KV cache, ctx/adm, K/V/O, PAG)
+note   0xff000000 .. 0xffef0000 (15 MiB):  DF_W_GN_PART (Coalesced GroupNorm partial stats)
+note   0xfff00000 .. 0xffffffff (1 MiB):   DF_W_GN_STAT (GroupNorm 32x{mean,inv_std} + scratch)
+const DF_W_A       ulong 0x00000000
+const DF_W_B       ulong 0x28000000
+const DF_W_C       ulong 0x50000000
+const DF_W_D       ulong 0x78000000
+const DF_W_IM2COL  ulong 0xa0000000
+const DF_W_EXTRA   ulong 0xc0000000
+const DF_W_GN_PART ulong 0xff000000
+const DF_W_GN_STAT ulong 0xfff00000
+
+global dfCodeMap long 1
+global dfCodePos ulong 1
+global dfEntry ulong 16
+global dfWorkMap long 1
+global dfWorkVa ulong 1
+global dfWtMap long 1
+global dfWtVa ulong 1
+global dfWtPos ulong 1
+global dfArg uint 32
+global dfArgN ulong 1
+global dfP ulong 16
+global dfDirty uint 1
+global dfBatchOpen ulong 1
+global dfBatchCount ulong 1
+global dfBatchCap ulong 1
+global dfQueueMode ulong 1
+global dfQCount ulong 1
+global dfQArgPos ulong 1
+global dfQId ulong 256
+global dfQGx uint 256
+global dfQGy uint 256
+global dfQGz uint 256
+global dfQBx uint 256
+global dfQArgOff ulong 256
+global dfQArgN ulong 256
+global dfQArgs uint 8192
+global dfTotalLaunches ulong 1
+global dfTotalBatches ulong 1
+global dfLogFd int 1
+global dfIoScratch uchar 65536
+global dfLoadBuf uchar 2097152
+global dfConvTmp uchar 2097152
+global dfTensorVa ulong 4096
+global dfTensorBytes ulong 4096
+global dfTensorKind ulong 4096
+global dfF16ToBf16 uint 65536
+global dfF16ToF32 f32 65536
+global dfLutInit ulong 1
+
+note Host-side parity scratch buffers (for --parity)
+global dfHostA f32 131072
+global dfHostB f32 131072
+global dfHostC f32 131072
+global dfHostD f32 131072
+global dfHostRef f32 131072
+global dfHostOut f32 131072
+global dfHostU32 uint 131072
+
+text dfTxtNl "\n"
+text dfTxtDot "."
+text dfTxtMinus "-"
+text dfTxtAudHdr "=== OMEGA-DIFFUSION STATIC SM121 SASS AUDIT (16 KERNELS) ===\n"
+text dfTxtAudK "  kernel["
+text dfTxtAudIns "] insns="
+text dfTxtAudGpr " max_gpr=R"
+text dfTxtAudReg " reg_slot="
+text dfTxtAudTa " taCheck="
+text dfTxtAudOk "PASS: 16/16 SM121 kernels 0 address hazards, GPR ceilings & 6-cycle ALU floor verified.\n"
+text dfTxtAudBad "FAIL: SM121 static audit failed!\n"
+text dfTxtParHdr "=== OMEGA-DIFFUSION LIVE GB10 CPU-VS-GPU PARITY (16 KERNELS + CAUSAL ATTN) ===\n"
+text dfTxtParItem "  parity["
+text dfTxtParMax "] max_abs_err="
+text dfTxtParPass " PASS\n"
+text dfTxtParFail " FAIL\n"
+text dfTxtParOk "PASS: live GB10 16/16 diffusion kernel parity checks (XID_DELTA checked by runner).\n"
+text dfTxtParBad "FAIL: live GB10 parity check failed at test_id="
+text dfTxtWtPreUnet "model.diffusion_model."
+text dfTxtWtPreVae "first_stage_model.decoder."
+text dfTxtWtPostQ "first_stage_model.post_quant_conv."
+text dfTxtWtPreClipL "conditioner.embedders.0.transformer.text_model.encoder.layers."
+text dfTxtWtPreClipG "conditioner.embedders.1.model.transformer.resblocks."
+text dfTxtWtClipGLn "conditioner.embedders.1.model.ln_final."
+text dfTxtWtClipGTp "conditioner.embedders.1.model.text_projection"
+text dfTxtWtLoaded "Loaded SDXL GPU weights: tensors="
+text dfTxtWtBytes " arena_bytes="
+text dfTxtWtMs " load_ms="
+text dfTxtVaDbg "GB10_VA work=0x"
+text dfTxtVaWt " wt=0x"
+text dfTxtVaBad "FAIL_HOST_VA_GUARD kid="
+text dfTxtVaArg " arg_va=0x"
+text dfTxtBatchFail "FAIL_GPU_BATCH bad_idx="
+text dfTxtBatchKid " kid="
+text dfTxtBatchQ " batch_n="
+
+fn dfOutFd to int
+fd = get dfLogFd 0
+if le fd 0
+ret 1
+end
+ret fd
+end
+
+fn dfPrint s view uchar * to void
+r = write dfOutFd s 0 len s
+end
+
+fn dfPrintU v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write dfOutFd b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write dfOutFd b sub sub n 1 i 1
+end
+end
+
+fn dfPrintI v long to void
+if lt v 0
+dfPrint dfTxtMinus
+dfPrintU ulong neg v
+else
+dfPrintU ulong v
+end
+end
+
+fn dfPrintF32 x f32 to void
+u = bitcast uint x
+if ge and u 0x7f800000 0x7f800000
+dfPrintU ulong u
+ret
+end
+v = x
+if lt v 0.0f32
+dfPrint dfTxtMinus
+v = sub 0.0f32 v
+end
+iv = ulong v
+dfPrintU iv
+dfPrint dfTxtDot
+frac = mul sub v f32 iv 1000000.0f32
+fv = ulong add frac 0.5f32
+if ge fv 1000000
+fv = ulong 999999
+end
+b = new uchar 6 48
+for i ulong 6
+put b sub 5 i uchar add 48 rem fv 10
+fv = div fv 10
+end
+r = write dfOutFd b 0 6
+end
+
+fn dfAbsF32 x f32 to f32
+if lt x 0.0f32
+ret sub 0.0f32 x
+end
+ret x
+end
+
+fn dfAlign256 v ulong to ulong
+ret and add v 255 0xffffffffffffff00
+end
+
+fn dfF32ToBf16Bits x f32 to uint
+u = bitcast uint x
+if eq and u 0x7f800000 0x7f800000
+if ne and u 0x007fffff 0
+ret or shr u 16 uint 64
+end
+ret shr u 16
+end
+rnd = add uint 0x7fff and shr u 16 1
+ret shr add u rnd 16
+end
+
+fn dfBf16ToF32 b uint to f32
+ret bitcast f32 shl and b 65535 16
+end
+
+fn dfInitF16Luts to void
+if ne get dfLutInit 0 0
+ret
+end
+for i ulong 65536
+f = vm_f16_to_f32 uint i
+put dfF16ToF32 i f
+put dfF16ToBf16 i dfF32ToBf16Bits f
+end
+put dfLutInit 0 1
+end
+
+note =========================================================================
+note Static SM121 SASS Audit (host-only, zero GPU access)
+note =========================================================================
+fn dfAuditKernels to bool
+dfPrint dfTxtAudHdr
+allOk = true
+for kid ulong DF_NUM_KERNELS
+if not dfEmitKernel kid
+allOk = false
+break
+end
+cnt = get dfPc 0
+nb = mul cnt 16
+shEnsure nb
+maxGpr = ulong 0
+for i ulong cnt bound 4096
+base = mul i 4
+w0 = get dfBuf base
+w2 = get dfBuf add base 2
+for k ulong 4
+wv = get dfBuf add base k
+for b ulong 4
+put sh_dat add add mul i 16 mul k 4 b uchar and shr wv mul b 8 255
+end
+end
+op = and w0 4095
+width = taWidth op w2
+if and gt width 0 lt width 255
+dst = and shr w0 16 255
+if lt dst 255
+hi = sub add dst width 1
+if gt hi maxGpr
+maxGpr = hi
+end
+end
+end
+end
+ta = taCheck nb
+regSlot = dfKernelRegs kid
+regLim = sub regSlot 3
+dfPrint dfTxtAudK
+dfPrintU kid
+dfPrint dfTxtAudIns
+dfPrintU cnt
+dfPrint dfTxtAudGpr
+dfPrintU maxGpr
+dfPrint dfTxtAudReg
+dfPrintU regSlot
+dfPrint dfTxtAudTa
+dfPrintU ta
+dfPrint dfTxtNl
+if or ne ta 0 gt maxGpr regLim
+allOk = false
+end
+end
+if allOk
+dfPrint dfTxtAudOk
+else
+dfPrint dfTxtAudBad
+end
+ret allOk
+end
+
+note =========================================================================
+note Native GB10 Runtime Setup, Code Upload & Batched Execution
+note =========================================================================
+fn dfGpuArg u uint to void
+i = get dfArgN 0
+put dfArg i u
+put dfArgN 0 add i 1
+end
+
+fn dfGpuPtr va ulong to void
+dfGpuArg gblo va
+dfGpuArg gbhi va
+end
+
+fn dfGpuRecordOne id ulong gx uint gy uint gz uint bx uint to bool
+gbqmd 1
+a = add mapaddr get dfCodeMap 0 get dfEntry id
+put gbq1 32 gblo shr a 4
+put gbq1 33 or uint and shr a 36 2097151 20971520
+put gbq1 59 gblo shr a 8
+put gbq1 34 or uint 65536 bx
+regs = dfKernelRegs id
+put gbq1 35 or uint 131073 shl uint regs 8
+sm = dfKernelSmem id
+s7 = ulong 8
+if ne sm 0
+s7 = div add sm 127 128
+end
+put gbq1 36 uint or 78923776 s7
+put gbq1 37 0
+put gbq1 39 gx
+put gbq1 40 gy
+put gbq1 41 gz
+put gbcb 216 bx
+put gbcb 220 gx
+put gbcb 221 gy
+put gbcb 222 gz
+cb = mapaddr get gbmem 1
+words = get dfArgN 0
+endva = add cb add 896 mul words 4
+put gbcb 212 gbhi endva
+put gbcb 213 gblo endva
+put gbused 0 0
+gbsetup
+if ne get dfDirty 0 0
+gbmth 0 40 4
+gbemit 0
+gbemit 0
+gbemit 0
+gbemit 2281701376
+put dfDirty 0 0
+end
+gbdma cb 224
+for j ulong 224
+gbemit get gbcb j
+end
+gbdma add cb 896 uint words
+for j ulong words
+gbemit get dfArg j
+end
+q = mapaddr get gbmem 2
+gbinline q false
+gbdma add q 8192 1
+gbemit 1
+gbinline add q 4096 true
+put dfArgN 0 0
+ret gbappend id get gbst 1
+end
+
+fn dfPrintHex64 v ulong to void
+b = new uchar 16 0
+for i ulong 16
+nib = and shr v mul sub 15 i 4 15
+if lt nib 10
+put b i uchar add 48 nib
+else
+put b i uchar add 87 nib
+end
+end
+r = write dfOutFd b 0 16
+end
+
+fn dfVaOk va ulong to bool
+if eq va 0
+ret true
+end
+w0 = get dfWorkVa 0
+if and ge va w0 lt va add w0 DF_WORK_SZ
+ret true
+end
+a0 = get dfWtVa 0
+if and ne a0 0 and ge va a0 lt va add a0 DF_WT_ARENA_SZ
+ret true
+end
+ret false
+end
+
+fn dfKernelPtrs id ulong to ulong
+if or eq id 0 eq id 15
+ret 5
+end
+if or eq id 1 or eq id 2 or eq id 3 or eq id 5 or eq id 11 or eq id 12 or eq id 13 eq id 14
+ret 2
+end
+if or eq id 4 or eq id 6 eq id 7
+ret 4
+end
+ret 3
+end
+
+fn dfExecSingle id ulong gx uint gy uint gz uint bx uint to bool
+np = dfKernelPtrs id
+for p ulong np bound 8
+lo = ulong get dfArg mul p 2
+hi = ulong get dfArg add mul p 2 1
+va = or lo shl hi 32
+if not dfVaOk va
+dfPrint dfTxtVaBad
+dfPrintU id
+dfPrint dfTxtVaArg
+dfPrintHex64 va
+dfPrint dfTxtNl
+put dfArgN 0 0
+ret false
+end
+end
+if not gbbegin 1
+ret false
+end
+if not dfGpuRecordOne id gx gy gz bx
+ret false
+end
+if not gbbsubmit 25000000000
+ret false
+end
+put dfTotalLaunches 0 add get dfTotalLaunches 0 1
+put dfTotalBatches 0 add get dfTotalBatches 0 1
+ret true
+end
+
+fn dfBatchBegin count ulong to bool
+if not gbbegin count
+ret false
+end
+put dfBatchOpen 0 1
+put dfBatchCap 0 count
+put dfBatchCount 0 0
+ret true
+end
+
+fn dfGpuRecordQ idx ulong to bool
+id = get dfQId idx
+gx = get dfQGx idx
+gy = get dfQGy idx
+gz = get dfQGz idx
+bx = get dfQBx idx
+off = get dfQArgOff idx
+words = get dfQArgN idx
+gbqmd 1
+a = add mapaddr get dfCodeMap 0 get dfEntry id
+put gbq1 32 gblo shr a 4
+put gbq1 33 or uint and shr a 36 2097151 20971520
+put gbq1 59 gblo shr a 8
+put gbq1 34 or uint 65536 bx
+regs = dfKernelRegs id
+put gbq1 35 or uint 131073 shl uint regs 8
+sm = dfKernelSmem id
+s7 = ulong 8
+if ne sm 0
+s7 = div add sm 127 128
+end
+put gbq1 36 uint or 78923776 s7
+put gbq1 37 0
+put gbq1 39 gx
+put gbq1 40 gy
+put gbq1 41 gz
+put gbcb 216 bx
+put gbcb 220 gx
+put gbcb 221 gy
+put gbcb 222 gz
+cb = mapaddr get gbmem 1
+endva = add cb add 896 mul words 4
+put gbcb 212 gbhi endva
+put gbcb 213 gblo endva
+put gbused 0 0
+gbsetup
+if ne get dfDirty 0 0
+gbmth 0 40 4
+gbemit 0
+gbemit 0
+gbemit 0
+gbemit 2281701376
+put dfDirty 0 0
+end
+gbdma cb 224
+for j ulong 224
+gbemit get gbcb j
+end
+gbdma add cb 896 uint words
+for j ulong words bound 32
+gbemit get dfQArgs add off j
+end
+q = mapaddr get gbmem 2
+gbinline q false
+gbdma add q 8192 1
+gbemit 1
+gbinline add q 4096 true
+ret gbappend id get gbst 1
+end
+
+fn dfFlush to bool
+n = get dfQCount 0
+if eq n 0
+ret true
+end
+note Host-only pre-flight pointer bounds check on every queued kernel BEFORE touching GPU!
+for i ulong n bound 256
+kid = get dfQId i
+off = get dfQArgOff i
+np = dfKernelPtrs kid
+for p ulong np bound 8
+lo = ulong get dfQArgs add off mul p 2
+hi = ulong get dfQArgs add off add mul p 2 1
+va = or lo shl hi 32
+if not dfVaOk va
+dfPrint dfTxtVaBad
+dfPrintU kid
+dfPrint dfTxtVaArg
+dfPrintHex64 va
+dfPrint dfTxtNl
+ret false
+end
+end
+end
+if not gbbegin n
+ret false
+end
+for i ulong n bound 256
+if not dfGpuRecordQ i
+ret false
+end
+end
+put dfQCount 0 0
+put dfQArgPos 0 0
+if not gbbsubmit 25000000000
+dfPrint dfTxtBatchFail
+dfPrintU get gbst 4
+dfPrint dfTxtBatchKid
+dfPrintU get gbst 5
+dfPrint dfTxtBatchQ
+dfPrintU n
+dfPrint dfTxtNl
+ret false
+end
+put dfTotalLaunches 0 add get dfTotalLaunches 0 n
+put dfTotalBatches 0 add get dfTotalBatches 0 1
+ret true
+end
+
+fn dfBatchEmit id ulong gx uint gy uint gz uint bx uint to bool
+if eq get dfQueueMode 0 0
+ret dfExecSingle id gx gy gz bx
+end
+if ge get dfQCount 0 DF_BATCH_MAX
+if not dfFlush
+ret false
+end
+end
+idx = get dfQCount 0
+an = get dfArgN 0
+ap = get dfQArgPos 0
+if gt add ap an 8192
+if not dfFlush
+ret false
+end
+idx = get dfQCount 0
+ap = get dfQArgPos 0
+end
+put dfQId idx id
+put dfQGx idx gx
+put dfQGy idx gy
+put dfQGz idx gz
+put dfQBx idx bx
+put dfQArgOff idx ap
+put dfQArgN idx an
+for j ulong an bound 32
+put dfQArgs add ap j get dfArg j
+end
+put dfQArgPos 0 add ap an
+put dfQCount 0 add idx 1
+put dfArgN 0 0
+ret true
+end
+
+fn dfBatchSubmit to bool
+if eq get dfBatchOpen 0 0
+ret true
+end
+put dfBatchOpen 0 0
+if not gbbsubmit 25000000000
+ret false
+end
+put dfTotalBatches 0 add get dfTotalBatches 0 1
+ret true
+end
+
+fn dfGpuUploadCode to bool
+cm = nvalloc 524288 false
+if le cm 0
+ret false
+end
+put dfCodeMap 0 cm
+pos = ulong 0
+b16 = new uchar 16 0
+for kid ulong DF_NUM_KERNELS
+pos = dfAlign256 pos
+put dfEntry kid pos
+if not dfEmitKernel kid
+ret false
+end
+cnt = get dfPc 0
+for i ulong cnt bound 4096
+base = mul i 4
+for k ulong 4
+wv = get dfBuf add base k
+for b ulong 4
+put b16 add mul k 4 b uchar and shr wv mul b 8 255
+end
+end
+if ne mapwrite cm pos b16 0 16 16
+ret false
+end
+pos = add pos 16
+end
+end
+put dfCodePos 0 pos
+ret true
+end
+
+fn dfGpuInit needWtArena bool to int
+dfInitF16Luts
+if not gbopen 1
+ret 1
+end
+if not gbbopen
+ret 2
+end
+if not dfGpuUploadCode
+ret 3
+end
+wm = nvalloc DF_WORK_SZ true
+if le wm 0
+ret 4
+end
+put dfWorkMap 0 wm
+put dfWorkVa 0 mapaddr wm
+if needWtArena
+am = nvalloc DF_WT_ARENA_SZ true
+if le am 0
+ret 5
+end
+put dfWtMap 0 am
+put dfWtVa 0 mapaddr am
+put dfWtPos 0 0
+end
+put dfDirty 0 1
+put dfBatchOpen 0 0
+put dfQueueMode 0 0
+put dfQCount 0 0
+put dfQArgPos 0 0
+put dfTotalLaunches 0 0
+put dfTotalBatches 0 0
+dfPrint dfTxtVaDbg
+dfPrintHex64 get dfWorkVa 0
+dfPrint dfTxtVaWt
+dfPrintHex64 get dfWtVa 0
+dfPrint dfTxtNl
+ret 0
+end
+
+fn dfW off ulong to ulong
+ret add get dfWorkVa 0 off
+end
+
+fn dfWriteF32 m long baseOff ulong arr view f32 * n ulong to bool
+done = ulong 0
+while lt done n bound 262144
+chunk = sub n done
+if gt chunk 16384
+chunk = ulong 16384
+end
+for i ulong chunk bound 16384
+u = bitcast uint get arr add done i
+p4 = mul i 4
+put dfIoScratch p4 uchar and u 255
+put dfIoScratch add p4 1 uchar and shr u 8 255
+put dfIoScratch add p4 2 uchar and shr u 16 255
+put dfIoScratch add p4 3 uchar and shr u 24 255
+end
+nb = mul chunk 4
+if ne mapwrite m add baseOff mul done 4 dfIoScratch 0 nb long nb
+ret false
+end
+done = add done chunk
+end
+put dfDirty 0 1
+ret true
+end
+
+fn dfReadHostOut m long baseOff ulong n ulong to bool
+done = ulong 0
+while lt done n bound 262144
+chunk = sub n done
+if gt chunk 16384
+chunk = ulong 16384
+end
+nb = mul chunk 4
+if ne mapread m add baseOff mul done 4 dfIoScratch 0 nb long nb
+ret false
+end
+for i ulong chunk bound 16384
+p4 = mul i 4
+u = uint get dfIoScratch p4
+u = or u shl uint get dfIoScratch add p4 1 8
+u = or u shl uint get dfIoScratch add p4 2 16
+u = or u shl uint get dfIoScratch add p4 3 24
+put dfHostOut add done i bitcast f32 u
+end
+done = add done chunk
+end
+ret true
+end
+
+fn dfWriteU32 m long baseOff ulong arr view uint * n ulong to bool
+done = ulong 0
+while lt done n bound 262144
+chunk = sub n done
+if gt chunk 16384
+chunk = ulong 16384
+end
+for i ulong chunk bound 16384
+u = get arr add done i
+p4 = mul i 4
+put dfIoScratch p4 uchar and u 255
+put dfIoScratch add p4 1 uchar and shr u 8 255
+put dfIoScratch add p4 2 uchar and shr u 16 255
+put dfIoScratch add p4 3 uchar and shr u 24 255
+end
+nb = mul chunk 4
+if ne mapwrite m add baseOff mul done 4 dfIoScratch 0 nb long nb
+ret false
+end
+done = add done chunk
+end
+put dfDirty 0 1
+ret true
+end
+
+fn dfReadHostU32 m long baseOff ulong n ulong to bool
+done = ulong 0
+while lt done n bound 262144
+chunk = sub n done
+if gt chunk 16384
+chunk = ulong 16384
+end
+nb = mul chunk 4
+if ne mapread m add baseOff mul done 4 dfIoScratch 0 nb long nb
+ret false
+end
+for i ulong chunk bound 16384
+p4 = mul i 4
+u = uint get dfIoScratch p4
+u = or u shl uint get dfIoScratch add p4 1 8
+u = or u shl uint get dfIoScratch add p4 2 16
+u = or u shl uint get dfIoScratch add p4 3 24
+put dfHostU32 add done i u
+end
+done = add done chunk
+end
+ret true
+end
+
+note =========================================================================
+note High-Level GPU Op Launchers (<=6 params; wide ops use dfP[0..11])
+note =========================================================================
+fn dfSetGemm aVa ulong bVa ulong cVa ulong biasVa ulong resVa ulong to void
+put dfP 0 aVa
+put dfP 1 bVa
+put dfP 2 cVa
+put dfP 3 biasVa
+put dfP 4 resVa
+end
+
+fn dfOpGemm m ulong n ulong k ulong flags ulong to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuPtr get dfP 3
+dfGpuPtr get dfP 4
+dfGpuArg uint m
+dfGpuArg uint n
+dfGpuArg uint k
+dfGpuArg uint flags
+gx = uint div add m 63 64
+gy = uint div add n 31 32
+ret dfBatchEmit 0 gx gy 1 128
+end
+
+fn dfOpCastBf16 xVa ulong yVa ulong npairs ulong to bool
+dfGpuPtr xVa
+dfGpuPtr yVa
+dfGpuArg uint npairs
+gx = uint div add npairs 255 256
+ret dfBatchEmit 1 gx 1 1 256
+end
+
+fn dfSetIm2col xVa ulong aVa ulong h ulong w ulong cin ulong to void
+put dfP 0 xVa
+put dfP 1 aVa
+put dfP 2 h
+put dfP 3 w
+put dfP 4 cin
+end
+
+fn dfOpIm2col y0 ulong hout ulong wout ulong stride ulong kpad ulong to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuArg uint get dfP 2
+dfGpuArg uint get dfP 3
+dfGpuArg uint get dfP 4
+dfGpuArg uint y0
+dfGpuArg uint hout
+dfGpuArg uint wout
+dfGpuArg uint stride
+dfGpuArg uint kpad
+ret dfBatchEmit 2 uint hout uint wout 1 256
+end
+
+fn dfSet4Ptr p0 ulong p1 ulong p2 ulong p3 ulong to void
+put dfP 0 p0
+put dfP 1 p1
+put dfP 2 p2
+put dfP 3 p3
+end
+
+fn dfOpGroupNorm hw ulong c ulong epsBits uint doSilu ulong to bool
+xVa = get dfP 0
+wVa = get dfP 1
+bVa = get dfP 2
+yVa = get dfP 3
+partVa = dfW DF_W_GN_PART
+statVa = dfW DF_W_GN_STAT
+gsize = div c 32
+nChunks = ulong 1
+if ge hw 16384
+nChunks = ulong 192
+else
+if ge hw 256
+nChunks = ulong 64
+end
+end
+gyC = uint div add c 127 128
+note 1. Coalesced multi-SM partial reduction (k3)
+dfGpuPtr xVa
+dfGpuPtr partVa
+dfGpuArg uint hw
+dfGpuArg uint c
+dfGpuArg uint nChunks
+if not dfBatchEmit 3 uint nChunks gyC 1 128
+ret false
+end
+note 2. Exact Chan parallel-variance merge (k14)
+dfGpuPtr partVa
+dfGpuPtr statVa
+dfGpuArg uint c
+dfGpuArg uint gsize
+dfGpuArg uint nChunks
+dfGpuArg epsBits
+if not dfBatchEmit 14 32 1 1 256
+ret false
+end
+note 3. Coalesced multi-SM normalize + affine + opt SiLU (k15)
+gMagic = div add 1048576 sub gsize 1 gsize
+dfGpuPtr xVa
+dfGpuPtr wVa
+dfGpuPtr bVa
+dfGpuPtr statVa
+dfGpuPtr yVa
+dfGpuArg uint hw
+dfGpuArg uint c
+dfGpuArg uint gMagic
+dfGpuArg uint doSilu
+gxAp = uint div add hw 15 16
+ret dfBatchEmit 15 gxAp gyC 1 128
+end
+
+fn dfOpClipAct xVa ulong yVa ulong n ulong mode ulong to bool
+dfGpuPtr xVa
+dfGpuPtr yVa
+dfGpuArg uint n
+dfGpuArg uint mode
+gx = uint div add n 255 256
+ret dfBatchEmit 13 gx 1 1 256
+end
+
+fn dfOpLayerNorm t ulong c ulong epsBits uint to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuPtr get dfP 3
+dfGpuArg uint c
+dfGpuArg epsBits
+ret dfBatchEmit 4 uint t 1 1 256
+end
+
+fn dfOpGeglu xVa ulong yVa ulong t ulong d ulong to bool
+dfGpuPtr xVa
+dfGpuPtr yVa
+dfGpuArg uint d
+gy = uint div add d 255 256
+ret dfBatchEmit 5 uint t gy 1 256
+end
+
+fn dfOpAttnHd64 t ulong nkv ulong h ulong scaleBits uint to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuPtr get dfP 3
+dfGpuArg uint t
+dfGpuArg uint nkv
+dfGpuArg uint mul h 64
+dfGpuArg scaleBits
+gx = uint div add t 3 4
+ret dfBatchEmit 6 gx uint h 1 128
+end
+
+fn dfOpAttnHd512 t ulong scaleBits uint to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuPtr get dfP 3
+dfGpuArg uint t
+dfGpuArg scaleBits
+ret dfBatchEmit 7 uint t 1 1 256
+end
+
+fn dfOpEmbAdd xVa ulong eVa ulong yVa ulong hw ulong c ulong to bool
+dfGpuPtr xVa
+dfGpuPtr eVa
+dfGpuPtr yVa
+dfGpuArg uint c
+gy = uint div add c 255 256
+ret dfBatchEmit 8 uint hw gy 1 256
+end
+
+fn dfOpResAdd n ulong alphaBits uint betaBits uint to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuArg uint n
+dfGpuArg alphaBits
+dfGpuArg betaBits
+gx = uint div add n 255 256
+ret dfBatchEmit 9 gx 1 1 256
+end
+
+fn dfOpConcat hw ulong c1 ulong c2 ulong to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuArg uint c1
+dfGpuArg uint c2
+gy = uint div add add c1 c2 255 256
+ret dfBatchEmit 10 uint hw gy 1 256
+end
+
+fn dfOpUpsample2x xVa ulong yVa ulong hin ulong win ulong c ulong to bool
+dfGpuPtr xVa
+dfGpuPtr yVa
+dfGpuArg uint win
+dfGpuArg uint c
+ret dfBatchEmit 11 uint mul hin 2 uint mul win 2 1 256
+end
+
+fn dfOpSilu xVa ulong yVa ulong n ulong to bool
+dfGpuPtr xVa
+dfGpuPtr yVa
+dfGpuArg uint n
+gx = uint div add n 255 256
+ret dfBatchEmit 12 gx 1 1 256
+end
+
+note Composite GPU helpers: dfRunLinear & auto-striped dfRunConv3x3
+fn dfRunLinear m ulong k ulong n ulong flags ulong to bool
+note Caller set dfP[0]=srcVa, dfP[1]=wVa, dfP[2]=dstVa, dfP[3]=bVa, dfP[4]=resVa
+srcVa = get dfP 0
+wVa = get dfP 1
+dstVa = get dfP 2
+bVa = get dfP 3
+resVa = get dfP 4
+imVa = dfW DF_W_IM2COL
+if not dfOpCastBf16 srcVa imVa div mul m k 2
+ret false
+end
+dfSetGemm imVa wVa dstVa bVa resVa
+ret dfOpGemm m n k flags
+end
+
+fn dfRunConv3x3 h ulong w ulong cin ulong cout ulong stride ulong to bool
+note Caller set dfP[0]=srcVa, dfP[1]=wVa, dfP[2]=dstVa, dfP[3]=bVa
+srcVa = get dfP 0
+wVa = get dfP 1
+dstVa = get dfP 2
+bVa = get dfP 3
+imVa = dfW DF_W_IM2COL
+hout = h
+wout = w
+if eq stride 2
+hout = shr h 1
+wout = shr w 1
+end
+kRaw = mul cin 9
+kPad = mul div add kRaw 15 16 16
+rowBytes = mul mul wout kPad 2
+stripeH = div DF_IM2COL_CAP rowBytes
+if eq stripeH 0
+ret false
+end
+if gt stripeH hout
+stripeH = hout
+end
+y0 = ulong 0
+while lt y0 hout bound 1024
+sh = sub hout y0
+if gt sh stripeH
+sh = stripeH
+end
+dfSetIm2col srcVa imVa h w cin
+if not dfOpIm2col y0 sh wout stride kPad
+ret false
+end
+dstOff = mul mul mul y0 wout cout 4
+dfSetGemm imVa wVa add dstVa dstOff bVa 0
+if not dfOpGemm mul sh wout cout kPad 1
+ret false
+end
+y0 = add y0 sh
+end
+ret true
+end
+
+note =========================================================================
+note Single-Arena SDXL Safetensors GPU Weight Loader (UNet + VAE -> BF16/F32)
+note =========================================================================
+fn dfNameStartsWith idx ulong pfx view uchar * to bool
+nl = get st_name_len idx
+pl = len pfx
+if lt nl pl
+ret false
+end
+no = get st_name_off idx
+for i ulong pl bound 64
+if ne get st_hdr_buf add no i get pfx i
+ret false
+end
+end
+ret true
+end
+
+fn dfPreadLoadBuf fd int off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 65536
+r = pread fd dfLoadBuf done sub n done long add off done
+if eq r -4
+continue
+end
+if le r 0
+ret false
+end
+done = add done ulong r
+end
+ret true
+end
+
+fn dfLoadTensorF32 fd int idx ulong to bool
+nbytes = sub get st_doff_end idx get st_doff_start idx
+nelem = div nbytes 2
+off0 = add get st_data_base 0 get st_doff_start idx
+pos = dfAlign256 get dfWtPos 0
+dstBytes = mul nelem 4
+if gt add pos dstBytes DF_WT_ARENA_SZ
+ret false
+end
+put dfTensorVa idx add get dfWtVa 0 pos
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 1
+m = get dfWtMap 0
+done = ulong 0
+while lt done nelem bound 1024
+chunk = sub nelem done
+if gt chunk 16384
+chunk = ulong 16384
+end
+if not dfPreadLoadBuf fd add off0 mul done 2 mul chunk 2
+ret false
+end
+for i ulong chunk bound 16384
+lo = ulong get dfLoadBuf mul i 2
+hi = ulong get dfLoadBuf add mul i 2 1
+bits = or lo shl hi 8
+u = bitcast uint get dfF16ToF32 bits
+p4 = mul i 4
+put dfIoScratch p4 uchar and u 255
+put dfIoScratch add p4 1 uchar and shr u 8 255
+put dfIoScratch add p4 2 uchar and shr u 16 255
+put dfIoScratch add p4 3 uchar and shr u 24 255
+end
+nb = mul chunk 4
+if ne mapwrite m add pos mul done 4 dfIoScratch 0 nb long nb
+ret false
+end
+done = add done chunk
+end
+put dfWtPos 0 add pos dstBytes
+ret true
+end
+
+fn dfLoadTensorBf16Flat fd int idx ulong to bool
+nbytes = sub get st_doff_end idx get st_doff_start idx
+nelem = div nbytes 2
+off0 = add get st_data_base 0 get st_doff_start idx
+pos = dfAlign256 get dfWtPos 0
+if gt add pos nbytes DF_WT_ARENA_SZ
+ret false
+end
+put dfTensorVa idx add get dfWtVa 0 pos
+put dfTensorBytes idx nbytes
+put dfTensorKind idx 2
+m = get dfWtMap 0
+done = ulong 0
+while lt done nelem bound 4096
+chunk = sub nelem done
+if gt chunk 1048576
+chunk = ulong 1048576
+end
+if not dfPreadLoadBuf fd add off0 mul done 2 mul chunk 2
+ret false
+end
+for i ulong chunk bound 1048576
+lo = ulong get dfLoadBuf mul i 2
+hi = ulong get dfLoadBuf add mul i 2 1
+bits = or lo shl hi 8
+bf = get dfF16ToBf16 bits
+p2 = mul i 2
+put dfConvTmp p2 uchar and bf 255
+put dfConvTmp add p2 1 uchar and shr bf 8 255
+end
+nb = mul chunk 2
+if ne mapwrite m add pos mul done 2 dfConvTmp 0 nb long nb
+ret false
+end
+done = add done chunk
+end
+put dfWtPos 0 add pos nbytes
+ret true
+end
+
+fn dfLoadTensorConv3x3Bf16 fd int idx ulong cout ulong cin ulong to bool
+kRaw = mul cin 9
+kPad = mul div add kRaw 15 16 16
+dstBytes = mul mul cout kPad 2
+pos = dfAlign256 get dfWtPos 0
+if gt add pos dstBytes DF_WT_ARENA_SZ
+ret false
+end
+put dfTensorVa idx add get dfWtVa 0 pos
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 3
+m = get dfWtMap 0
+off0 = add get st_data_base 0 get st_doff_start idx
+inRowBytes = mul kRaw 2
+outRowBytes = mul kPad 2
+rowsMax = div 2097152 outRowBytes
+if eq rowsMax 0
+ret false
+end
+oc0 = ulong 0
+while lt oc0 cout bound 4096
+rcnt = sub cout oc0
+if gt rcnt rowsMax
+rcnt = rowsMax
+end
+if not dfPreadLoadBuf fd add off0 mul oc0 inRowBytes mul rcnt inRowBytes
+ret false
+end
+totOut = mul rcnt outRowBytes
+for z ulong totOut bound 2097152
+put dfConvTmp z 0
+end
+for r ulong rcnt bound 4096
+inBase = mul r inRowBytes
+outBase = mul r outRowBytes
+for ic ulong cin bound 4096
+for tap ulong 9
+srcB = add inBase mul add mul ic 9 tap 2
+lo = ulong get dfLoadBuf srcB
+hi = ulong get dfLoadBuf add srcB 1
+bits = or lo shl hi 8
+bf = get dfF16ToBf16 bits
+dstB = add outBase mul add mul tap cin ic 2
+put dfConvTmp dstB uchar and bf 255
+put dfConvTmp add dstB 1 uchar and shr bf 8 255
+end
+end
+end
+if ne mapwrite m add pos mul oc0 outRowBytes dfConvTmp 0 totOut long totOut
+ret false
+end
+oc0 = add oc0 rcnt
+end
+put dfWtPos 0 add pos dstBytes
+ret true
+end
+
+fn dfLoadTensorBf16Transpose fd int idx ulong rows ulong cols ulong to bool
+note Transpose 2D F16 [rows, cols] -> BF16 [cols, rows] in GPU arena (used for OpenCLIP text_projection [1280,1280])
+dstBytes = mul mul cols rows 2
+pos = dfAlign256 get dfWtPos 0
+if gt add pos dstBytes DF_WT_ARENA_SZ
+ret false
+end
+put dfTensorVa idx add get dfWtVa 0 pos
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 4
+m = get dfWtMap 0
+off0 = add get st_data_base 0 get st_doff_start idx
+note Stream chunks of output columns (tiles of rows=cols_out) into dfConvTmp
+inRowBytes = mul cols 2
+outRowBytes = mul rows 2
+cStep = div 2097152 outRowBytes
+if eq cStep 0
+ret false
+end
+c0 = ulong 0
+while lt c0 cols bound 4096
+ccnt = sub cols c0
+if gt ccnt cStep
+ccnt = cStep
+end
+for r ulong rows bound 4096
+if not dfPreadLoadBuf fd add add off0 mul r inRowBytes mul c0 2 mul ccnt 2
+ret false
+end
+for j ulong ccnt bound 4096
+lo = ulong get dfLoadBuf mul j 2
+hi = ulong get dfLoadBuf add mul j 2 1
+bf = get dfF16ToBf16 or lo shl hi 8
+dstB = add mul j outRowBytes mul r 2
+put dfConvTmp dstB uchar and bf 255
+put dfConvTmp add dstB 1 uchar and shr bf 8 255
+end
+end
+totOut = mul ccnt outRowBytes
+if ne mapwrite m add pos mul c0 outRowBytes dfConvTmp 0 totOut long totOut
+ret false
+end
+c0 = add c0 ccnt
+end
+put dfWtPos 0 add pos dstBytes
+ret true
+end
+
+fn dfLoadSdxlWeights fd int loadUnet bool loadClip bool to bool
+t0 = monons
+nt = get st_count 0
+loaded = ulong 0
+for i ulong nt bound 4096
+put dfTensorVa i 0
+put dfTensorBytes i 0
+put dfTensorKind i 0
+want = false
+isTproj = false
+if loadUnet
+want = dfNameStartsWith i dfTxtWtPreUnet
+end
+if not want
+want = dfNameStartsWith i dfTxtWtPreVae
+end
+if not want
+want = dfNameStartsWith i dfTxtWtPostQ
+end
+if and not want loadClip
+if dfNameStartsWith i dfTxtWtPreClipL
+want = true
+else
+if dfNameStartsWith i dfTxtWtPreClipG
+want = true
+else
+if dfNameStartsWith i dfTxtWtClipGLn
+want = true
+else
+if dfNameStartsWith i dfTxtWtClipGTp
+want = true
+isTproj = true
+end
+end
+end
+end
+end
+if want
+nd = get st_ndim i
+if eq nd 1
+if not dfLoadTensorF32 fd i
+ret false
+end
+loaded = add loaded 1
+else
+if isTproj
+if not dfLoadTensorBf16Transpose fd i get st_s0 i get st_s1 i
+ret false
+end
+loaded = add loaded 1
+else
+if eq nd 4
+s2 = get st_s2 i
+s3 = get st_s3 i
+if and eq s2 3 eq s3 3
+if not dfLoadTensorConv3x3Bf16 fd i get st_s0 i get st_s1 i
+ret false
+end
+else
+if not dfLoadTensorBf16Flat fd i
+ret false
+end
+end
+loaded = add loaded 1
+else
+if not dfLoadTensorBf16Flat fd i
+ret false
+end
+loaded = add loaded 1
+end
+end
+end
+end
+end
+put dfDirty 0 1
+t1 = monons
+ms = ulong 0
+if gt t1 t0
+ms = ulong div sub t1 t0 1000000
+end
+dfPrint dfTxtWtLoaded
+dfPrintU loaded
+dfPrint dfTxtWtBytes
+dfPrintU get dfWtPos 0
+dfPrint dfTxtWtMs
+dfPrintU ms
+dfPrint dfTxtNl
+ret true
+end
+
+note =========================================================================
+note Live GB10 13-Kernel CPU-vs-GPU Numerical Parity Suite
+note =========================================================================
+fn dfParityReport tid ulong maxErr f32 tol f32 to bool
+dfPrint dfTxtParItem
+dfPrintU tid
+dfPrint dfTxtParMax
+dfPrintF32 maxErr
+if le maxErr tol
+dfPrint dfTxtParPass
+ret true
+end
+dfPrint dfTxtParFail
+ret false
+end
+
+fn dfCpuGelu x f32 to f32
+ax = dfAbsF32 x
+u = mul ax 0.7071067811865475f32
+if gt u 10.0f32
+u = 10.0f32
+end
+t = div 1.0f32 add 1.0f32 mul 0.3275911f32 u
+p = add mul 1.061405429f32 t -1.453152027f32
+p = add mul p t 1.421413741f32
+p = add mul p t -0.284496736f32
+p = add mul p t 0.254829592f32
+p = mul p t
+e = vm_exp_f32 sub 0.0f32 mul u u
+herfc = mul 0.5f32 mul p e
+if ge x 0.0f32
+ret mul x sub 1.0f32 herfc
+end
+ret mul x herfc
+end
+
+fn dfSqrtF32 x f32 to f32
+if le x 0.0f32
+ret 0.0f32
+end
+g = x
+if gt g 1.0f32
+g = mul x 0.5f32
+else
+g = 1.0f32
+end
+for i ulong 16
+g = mul 0.5f32 add g div x g
+end
+ret g
+end
+
+fn dfParityK0Gemm to bool
+note Test k0 bf16_gemm_hmma on non-aligned M=77, N=35, K=48 (exercises K=32 loop + K=16 tail + clamping + Bias + Res!)
+M = ulong 77
+N = ulong 35
+K = ulong 48
+wm = get dfWorkMap 0
+for i ulong mul M K bound 65536
+v = mul f32 sub long rem add mul i 17 5 29 14 0.0625f32
+bf = dfF32ToBf16Bits v
+put dfHostA i dfBf16ToF32 bf
+end
+for i ulong mul N K bound 65536
+v = mul f32 sub long rem add mul i 13 7 31 15 0.0625f32
+bf = dfF32ToBf16Bits v
+put dfHostB i dfBf16ToF32 bf
+end
+for i ulong N bound 128
+put dfHostC i mul f32 sub long rem i 11 5 0.1f32
+end
+for i ulong mul M N bound 65536
+put dfHostD i mul f32 sub long rem i 19 9 0.05f32
+end
+note Pack A and B as BF16 u32 pairs
+for i ulong div mul M K 2 bound 65536
+lo = dfF32ToBf16Bits get dfHostA mul i 2
+hi = dfF32ToBf16Bits get dfHostA add mul i 2 1
+put dfHostU32 i or lo shl hi 16
+end
+if not dfWriteU32 wm DF_W_A dfHostU32 div mul M K 2
+ret false
+end
+for i ulong div mul N K 2 bound 65536
+lo = dfF32ToBf16Bits get dfHostB mul i 2
+hi = dfF32ToBf16Bits get dfHostB add mul i 2 1
+put dfHostU32 i or lo shl hi 16
+end
+if not dfWriteU32 wm DF_W_B dfHostU32 div mul N K 2
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC N
+ret false
+end
+if not dfWriteF32 wm DF_W_D dfHostD mul M N
+ret false
+end
+dfSetGemm dfW DF_W_A dfW DF_W_B dfW DF_W_EXTRA dfW DF_W_C dfW DF_W_D
+if not dfOpGemm M N K 3
+ret false
+end
+if not dfReadHostOut wm DF_W_EXTRA mul M N
+ret false
+end
+maxErr = 0.0f32
+for m ulong M bound 128
+for n ulong N bound 128
+s = add get dfHostC n get dfHostD add mul m N n
+for k ulong K bound 128
+s = add s mul get dfHostA add mul m K k get dfHostB add mul n K k
+end
+e = dfAbsF32 sub get dfHostOut add mul m N n s
+if gt e maxErr
+maxErr = e
+end
+end
+end
+ret dfParityReport 0 maxErr 0.0005f32
+end
+
+fn dfParityK1Cast to bool
+npairs = ulong 1024
+wm = get dfWorkMap 0
+for i ulong mul npairs 2 bound 4096
+put dfHostA i mul f32 sub long rem mul i 7 97 48 0.125f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul npairs 2
+ret false
+end
+if not dfOpCastBf16 dfW DF_W_A dfW DF_W_B npairs
+ret false
+end
+if not dfReadHostU32 wm DF_W_B npairs
+ret false
+end
+maxErr = 0.0f32
+for i ulong npairs bound 2048
+lo = dfF32ToBf16Bits get dfHostA mul i 2
+hi = dfF32ToBf16Bits get dfHostA add mul i 2 1
+exp = or lo shl hi 16
+if ne get dfHostU32 i exp
+maxErr = 1.0f32
+end
+end
+ret dfParityReport 1 maxErr 0.0f32
+end
+
+fn dfParityK2Im2col to bool
+note Test stride=2 striped y0=1 pad=1 with Cin=4 -> K_pad=48 (exact conv_in / downsample edge!)
+H = ulong 8
+W = ulong 8
+Cin = ulong 4
+y0 = ulong 1
+hout = ulong 3
+wout = ulong 4
+stride = ulong 2
+kpad = ulong 48
+wm = get dfWorkMap 0
+for i ulong mul mul H W Cin bound 1024
+put dfHostA i mul f32 sub long rem add mul i 11 3 41 20 0.25f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul mul H W Cin
+ret false
+end
+dfSetIm2col dfW DF_W_A dfW DF_W_B H W Cin
+if not dfOpIm2col y0 hout wout stride kpad
+ret false
+end
+npairs = div mul mul hout wout kpad 2
+if not dfReadHostU32 wm DF_W_B npairs
+ret false
+end
+maxErr = 0.0f32
+for oy0 ulong hout bound 16
+oy = add y0 oy0
+for ox ulong wout bound 16
+for tap ulong 9
+ky = div tap 3
+kx = rem tap 3
+iy = sub add mul oy stride ky 1
+ix = sub add mul ox stride kx 1
+for icp ulong div Cin 2 bound 16
+exp = uint 0
+if and lt iy H lt ix W
+sbase = add mul add mul iy W ix Cin mul icp 2
+lo = dfF32ToBf16Bits get dfHostA sbase
+hi = dfF32ToBf16Bits get dfHostA add sbase 1
+exp = or lo shl hi 16
+end
+didx = add add mul add mul oy0 wout ox div kpad 2 mul tap div Cin 2 icp
+if ne get dfHostU32 didx exp
+maxErr = 1.0f32
+end
+end
+end
+for tp ulong sub div kpad 2 div mul 9 Cin 2 bound 32
+didx = add add mul add mul oy0 wout ox div kpad 2 div mul 9 Cin 2 tp
+if ne get dfHostU32 didx 0
+maxErr = 1.0f32
+end
+end
+end
+end
+ret dfParityReport 2 maxErr 0.0f32
+end
+
+fn dfParityK3GroupNorm to bool
+note Test coalesced multi-SM GroupNorm (k3+k14+k15) at HW=512 (exercises nChunks=64 + Chan merge + 16-px apply!)
+HW = ulong 512
+C = ulong 128
+gsize = ulong 4
+wm = get dfWorkMap 0
+for i ulong mul HW C bound 131072
+put dfHostA i add 10.0f32 mul f32 sub long rem mul i 13 53 26 0.1f32
+end
+for c ulong C bound 256
+put dfHostB c add 0.8f32 mul f32 rem c 7 0.05f32
+put dfHostC c mul f32 sub long rem c 9 4 0.05f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul HW C
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB C
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC C
+ret false
+end
+eps = 1.0e-5f32
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C dfW DF_W_D
+if not dfOpGroupNorm HW C bitcast uint eps 1
+ret false
+end
+if not dfReadHostOut wm DF_W_D mul HW C
+ret false
+end
+maxErr = 0.0f32
+for g ulong 32
+c0 = mul g gsize
+mean = 0.0f32
+for p ulong HW bound 1024
+for j ulong gsize bound 16
+mean = add mean get dfHostA add mul p C add c0 j
+end
+end
+mean = div mean f32 mul HW gsize
+vr = 0.0f32
+for p ulong HW bound 1024
+for j ulong gsize bound 16
+d = sub get dfHostA add mul p C add c0 j mean
+vr = add vr mul d d
+end
+end
+inv = div 1.0f32 dfSqrtF32 add div vr f32 mul HW gsize eps
+for p ulong HW bound 1024
+for j ulong gsize bound 16
+ch = add c0 j
+idx = add mul p C ch
+y = add mul mul sub get dfHostA idx mean inv get dfHostB ch get dfHostC ch
+y = vm_silu y
+e = dfAbsF32 sub get dfHostOut idx y
+if gt e maxErr
+maxErr = e
+end
+end
+end
+end
+ret dfParityReport 3 maxErr 0.0001f32
+end
+
+fn dfParityK4LayerNorm to bool
+T = ulong 16
+C = ulong 320
+wm = get dfWorkMap 0
+for i ulong mul T C bound 8192
+put dfHostA i mul f32 sub long rem mul i 19 61 30 0.08f32
+end
+for c ulong C bound 512
+put dfHostB c add 0.9f32 mul f32 rem c 5 0.05f32
+put dfHostC c mul f32 sub long rem c 7 3 0.04f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul T C
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB C
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC C
+ret false
+end
+eps = 1.0e-5f32
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C dfW DF_W_D
+if not dfOpLayerNorm T C bitcast uint eps
+ret false
+end
+if not dfReadHostOut wm DF_W_D mul T C
+ret false
+end
+maxErr = 0.0f32
+for t ulong T bound 32
+mean = 0.0f32
+for c ulong C bound 512
+mean = add mean get dfHostA add mul t C c
+end
+mean = div mean f32 C
+vr = 0.0f32
+for c ulong C bound 512
+d = sub get dfHostA add mul t C c mean
+vr = add vr mul d d
+end
+inv = div 1.0f32 dfSqrtF32 add div vr f32 C eps
+for c ulong C bound 512
+idx = add mul t C c
+y = add mul mul sub get dfHostA idx mean inv get dfHostB c get dfHostC c
+e = dfAbsF32 sub get dfHostOut idx y
+if gt e maxErr
+maxErr = e
+end
+end
+end
+ret dfParityReport 4 maxErr 0.0001f32
+end
+
+fn dfParityK5Geglu to bool
+T = ulong 12
+D = ulong 300
+wm = get dfWorkMap 0
+for i ulong mul mul T D 2 bound 16384
+put dfHostA i mul f32 sub long rem mul i 23 71 35 0.12f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul mul T D 2
+ret false
+end
+if not dfOpGeglu dfW DF_W_A dfW DF_W_B T D
+ret false
+end
+if not dfReadHostOut wm DF_W_B mul T D
+ret false
+end
+maxErr = 0.0f32
+for t ulong T bound 32
+for j ulong D bound 512
+a = get dfHostA add mul mul t 2 D j
+b = get dfHostA add add mul mul t 2 D D j
+y = mul a dfCpuGelu b
+e = dfAbsF32 sub get dfHostOut add mul t D j y
+if gt e maxErr
+maxErr = e
+end
+end
+end
+ret dfParityReport 5 maxErr 0.0001f32
+end
+
+fn dfParityK6AttnHd64 to bool
+T = ulong 11
+Nkv = ulong 19
+H = ulong 4
+D = mul H 64
+wm = get dfWorkMap 0
+for i ulong mul T D bound 16384
+put dfHostA i mul f32 sub long rem add mul i 7 1 29 14 0.08f32
+end
+for i ulong mul Nkv D bound 16384
+put dfHostB i mul f32 sub long rem add mul i 11 3 31 15 0.08f32
+put dfHostC i mul f32 sub long rem add mul i 13 5 37 18 0.07f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul T D
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB mul Nkv D
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC mul Nkv D
+ret false
+end
+sc = 0.125f32
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C dfW DF_W_D
+if not dfOpAttnHd64 T Nkv H bitcast uint sc
+ret false
+end
+if not dfReadHostOut wm DF_W_D mul T D
+ret false
+end
+maxErr = 0.0f32
+scores = new f32 32 0.0f32
+for t ulong T bound 32
+for h ulong H bound 8
+hb = mul h 64
+mx = -1.0e30f32
+for kj ulong Nkv bound 32
+s = 0.0f32
+for d ulong 64
+q = get dfHostA add add mul t D hb d
+k = get dfHostB add add mul kj D hb d
+s = add s mul q k
+end
+s = mul s sc
+put scores kj s
+if gt s mx
+mx = s
+end
+end
+sm = 0.0f32
+for kj ulong Nkv bound 32
+w = vm_exp_f32 sub get scores kj mx
+put scores kj w
+sm = add sm w
+end
+for d ulong 64
+acc = 0.0f32
+for kj ulong Nkv bound 32
+acc = add acc mul get scores kj get dfHostC add add mul kj D hb d
+end
+y = div acc sm
+e = dfAbsF32 sub get dfHostOut add add mul t D hb d y
+if gt e maxErr
+maxErr = e
+end
+end
+end
+end
+ret dfParityReport 6 maxErr 0.0001f32
+end
+
+fn dfParityK7AttnHd512 to bool
+T = ulong 16
+D = ulong 512
+wm = get dfWorkMap 0
+for i ulong mul T D bound 16384
+put dfHostA i mul f32 sub long rem add mul i 5 1 23 11 0.05f32
+put dfHostB i mul f32 sub long rem add mul i 9 2 29 14 0.05f32
+put dfHostC i mul f32 sub long rem add mul i 13 4 31 15 0.05f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul T D
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB mul T D
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC mul T D
+ret false
+end
+sc = 0.04419417382415922f32
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C dfW DF_W_D
+if not dfOpAttnHd512 T bitcast uint sc
+ret false
+end
+if not dfReadHostOut wm DF_W_D mul T D
+ret false
+end
+maxErr = 0.0f32
+scores = new f32 32 0.0f32
+for t ulong T bound 32
+mx = -1.0e30f32
+for kj ulong T bound 32
+s = 0.0f32
+for d ulong 512
+s = add s mul get dfHostA add mul t D d get dfHostB add mul kj D d
+end
+s = mul s sc
+put scores kj s
+if gt s mx
+mx = s
+end
+end
+sm = 0.0f32
+for kj ulong T bound 32
+w = vm_exp_f32 sub get scores kj mx
+put scores kj w
+sm = add sm w
+end
+for d ulong 512
+acc = 0.0f32
+for kj ulong T bound 32
+acc = add acc mul get scores kj get dfHostC add mul kj D d
+end
+y = div acc sm
+e = dfAbsF32 sub get dfHostOut add mul t D d y
+if gt e maxErr
+maxErr = e
+end
+end
+end
+ret dfParityReport 7 maxErr 0.0001f32
+end
+
+fn dfParityK8EmbAdd to bool
+wm = get dfWorkMap 0
+for i ulong 4800
+put dfHostA i mul f32 rem i 41 0.1f32
+end
+for c ulong 300
+put dfHostB c mul f32 sub long rem c 17 8 0.25f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA 4800
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB 300
+ret false
+end
+if not dfOpEmbAdd dfW DF_W_A dfW DF_W_B dfW DF_W_C 16 300
+ret false
+end
+if not dfReadHostOut wm DF_W_C 4800
+ret false
+end
+m8 = 0.0f32
+for p ulong 16
+for c2 ulong 300
+idx = add mul p 300 c2
+e = dfAbsF32 sub get dfHostOut idx add get dfHostA idx get dfHostB c2
+if gt e m8
+m8 = e
+end
+end
+end
+ret dfParityReport 8 m8 0.00001f32
+end
+
+fn dfParityK9ResAdd to bool
+wm = get dfWorkMap 0
+for i ulong 1000
+put dfHostA i mul f32 sub long rem i 31 15 0.1f32
+put dfHostB i mul f32 sub long rem mul i 3 29 14 0.1f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA 1000
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB 1000
+ret false
+end
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C 0
+if not dfOpResAdd 1000 bitcast uint 1.75f32 bitcast uint -0.75f32
+ret false
+end
+if not dfReadHostOut wm DF_W_C 1000
+ret false
+end
+m9 = 0.0f32
+for j ulong 1000
+y = add mul 1.75f32 get dfHostA j mul -0.75f32 get dfHostB j
+e = dfAbsF32 sub get dfHostOut j y
+if gt e m9
+m9 = e
+end
+end
+ret dfParityReport 9 m9 0.00001f32
+end
+
+fn dfParityK10Concat to bool
+wm = get dfWorkMap 0
+for i ulong 1560
+put dfHostA i add 1.0f32 f32 rem i 97
+end
+for j ulong 2040
+put dfHostB j add 200.0f32 f32 rem j 89
+end
+if not dfWriteF32 wm DF_W_A dfHostA 1560
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB 2040
+ret false
+end
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C 0
+if not dfOpConcat 12 130 170
+ret false
+end
+if not dfReadHostOut wm DF_W_C 3600
+ret false
+end
+m10 = 0.0f32
+for p ulong 12
+for c ulong 300
+y = 0.0f32
+if lt c 130
+y = get dfHostA add mul p 130 c
+else
+y = get dfHostB add mul p 170 sub c 130
+end
+e = dfAbsF32 sub get dfHostOut add mul p 300 c y
+if gt e m10
+m10 = e
+end
+end
+end
+ret dfParityReport 10 m10 0.0f32
+end
+
+fn dfParityK11Upsample to bool
+wm = get dfWorkMap 0
+for i ulong 5200
+put dfHostA i mul f32 rem mul i 7 113 0.25f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA 5200
+ret false
+end
+if not dfOpUpsample2x dfW DF_W_A dfW DF_W_B 4 5 260
+ret false
+end
+if not dfReadHostOut wm DF_W_B 20800
+ret false
+end
+m11 = 0.0f32
+for oy ulong 8
+for ox ulong 10
+sy = shr oy 1
+sx = shr ox 1
+for c ulong 260
+y = get dfHostA add mul add mul sy 5 sx 260 c
+e = dfAbsF32 sub get dfHostOut add mul add mul oy 10 ox 260 c y
+if gt e m11
+m11 = e
+end
+end
+end
+end
+ret dfParityReport 11 m11 0.0f32
+end
+
+fn dfParityK12Silu to bool
+wm = get dfWorkMap 0
+for i ulong 1024
+put dfHostA i mul f32 sub long rem i 101 50 0.15f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA 1024
+ret false
+end
+if not dfOpSilu dfW DF_W_A dfW DF_W_B 1024
+ret false
+end
+if not dfReadHostOut wm DF_W_B 1024
+ret false
+end
+m12 = 0.0f32
+for j ulong 1024
+y = vm_silu get dfHostA j
+e = dfAbsF32 sub get dfHostOut j y
+if gt e m12
+m12 = e
+end
+end
+ret dfParityReport 12 m12 0.00001f32
+end
+
+fn dfParityK13ClipAct to bool
+wm = get dfWorkMap 0
+for i ulong 1024
+put dfHostA i mul f32 sub long rem i 101 50 0.12f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA 1024
+ret false
+end
+if not dfOpClipAct dfW DF_W_A dfW DF_W_B 1024 0
+ret false
+end
+if not dfReadHostOut wm DF_W_B 1024
+ret false
+end
+m13 = 0.0f32
+for j ulong 1024
+x = get dfHostA j
+y = div x add 1.0f32 vm_exp_f32 mul -1.702f32 x
+e = dfAbsF32 sub get dfHostOut j y
+if gt e m13
+m13 = e
+end
+end
+if not dfOpClipAct dfW DF_W_A dfW DF_W_C 1024 1
+ret false
+end
+if not dfReadHostOut wm DF_W_C 1024
+ret false
+end
+for j ulong 1024
+y = dfCpuGelu get dfHostA j
+e = dfAbsF32 sub get dfHostOut j y
+if gt e m13
+m13 = e
+end
+end
+ret dfParityReport 13 m13 0.0001f32
+end
+
+fn dfParityK14CausalAttn to bool
+T = ulong 13
+H = ulong 4
+D = mul H 64
+wm = get dfWorkMap 0
+for i ulong mul T D bound 16384
+put dfHostA i mul f32 sub long rem add mul i 7 1 29 14 0.08f32
+put dfHostB i mul f32 sub long rem add mul i 11 3 31 15 0.08f32
+put dfHostC i mul f32 sub long rem add mul i 13 5 37 18 0.07f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul T D
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB mul T D
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC mul T D
+ret false
+end
+sc = 0.125f32
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C dfW DF_W_D
+if not dfOpAttnHd64 T 0 H bitcast uint sc
+ret false
+end
+if not dfReadHostOut wm DF_W_D mul T D
+ret false
+end
+maxErr = 0.0f32
+scores = new f32 32 0.0f32
+for t ulong T bound 32
+for h ulong H bound 8
+hb = mul h 64
+mx = -1.0e30f32
+for kj ulong add t 1 bound 32
+s = 0.0f32
+for d ulong 64
+s = add s mul get dfHostA add add mul t D hb d get dfHostB add add mul kj D hb d
+end
+s = mul s sc
+put scores kj s
+if gt s mx
+mx = s
+end
+end
+sm = 0.0f32
+for kj ulong add t 1 bound 32
+w = vm_exp_f32 sub get scores kj mx
+put scores kj w
+sm = add sm w
+end
+for d ulong 64
+acc = 0.0f32
+for kj ulong add t 1 bound 32
+acc = add acc mul get scores kj get dfHostC add add mul kj D hb d
+end
+y = div acc sm
+e = dfAbsF32 sub get dfHostOut add add mul t D hb d y
+if gt e maxErr
+maxErr = e
+end
+end
+end
+end
+ret dfParityReport 14 maxErr 0.0001f32
+end
+
+fn dfParityK8ToK12 to bool
+if not dfParityK8EmbAdd
+ret false
+end
+if not dfParityK9ResAdd
+ret false
+end
+if not dfParityK10Concat
+ret false
+end
+if not dfParityK11Upsample
+ret false
+end
+if not dfParityK12Silu
+ret false
+end
+if not dfParityK13ClipAct
+ret false
+end
+ret dfParityK14CausalAttn
+end
+
+fn dfParityAll to bool
+dfPrint dfTxtParHdr
+if not dfParityK0Gemm
+dfPrint dfTxtParBad
+dfPrintU 0
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK1Cast
+dfPrint dfTxtParBad
+dfPrintU 1
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK2Im2col
+dfPrint dfTxtParBad
+dfPrintU 2
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK3GroupNorm
+dfPrint dfTxtParBad
+dfPrintU 3
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK4LayerNorm
+dfPrint dfTxtParBad
+dfPrintU 4
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK5Geglu
+dfPrint dfTxtParBad
+dfPrintU 5
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK6AttnHd64
+dfPrint dfTxtParBad
+dfPrintU 6
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK7AttnHd512
+dfPrint dfTxtParBad
+dfPrintU 7
+dfPrint dfTxtNl
+ret false
+end
+if not dfParityK8ToK12
+dfPrint dfTxtParBad
+dfPrintU 8
+dfPrint dfTxtNl
+ret false
+end
+dfPrint dfTxtParOk
+ret true
+end

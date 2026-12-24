@@ -1,0 +1,467 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/clip_gb10.om: 100% Pure Seeded-OM-2 Zero-CUDA Blackwell GB10
+note SDXL Dual Text Encoders (586 tensors: CLIP-L 11L D=768 H=12 QuickGELU + OpenCLIP-G
+note 32L D=1280 H=20 exact GELU + ln_final + text_projection + SDXL ADM[2816]).
+note Drop-in symbol contract for apps/omega-diffusion/src/{sampler,worker}.om (zero CPU forks).
+
+const CL_SEQ ulong 77
+const CG_EPS_LN uint 0x3727c5ac
+const CG_ATTN_SCALE uint 0x3e000000
+
+global cl_context f32 157696
+global cl_pooled f32 1280
+global cl_adm f32 2816
+global cl_ms_l ulong 1
+global cl_ms_g ulong 1
+global cl_ms_total ulong 1
+global cl_orig_h ulong 1
+global cl_orig_w ulong 1
+global cl_model_fd int 1
+global cl_model_fd_ok ulong 1
+global cl_nworkers ulong 1
+
+global cgNameBuf uchar 256
+global cgNameLen ulong 1
+
+text cgt_l_tok "conditioner.embedders.0.transformer.text_model.embeddings.token_embedding.weight"
+text cgt_l_pos "conditioner.embedders.0.transformer.text_model.embeddings.position_embedding.weight"
+text cgt_l_lay "conditioner.embedders.0.transformer.text_model.encoder.layers."
+text cgt_l_ln1w "layer_norm1.weight"
+text cgt_l_ln1b "layer_norm1.bias"
+text cgt_l_ln2w "layer_norm2.weight"
+text cgt_l_ln2b "layer_norm2.bias"
+text cgt_l_qw "self_attn.q_proj.weight"
+text cgt_l_qb "self_attn.q_proj.bias"
+text cgt_l_kw "self_attn.k_proj.weight"
+text cgt_l_kb "self_attn.k_proj.bias"
+text cgt_l_vw "self_attn.v_proj.weight"
+text cgt_l_vb "self_attn.v_proj.bias"
+text cgt_l_ow "self_attn.out_proj.weight"
+text cgt_l_ob "self_attn.out_proj.bias"
+text cgt_l_f1w "mlp.fc1.weight"
+text cgt_l_f1b "mlp.fc1.bias"
+text cgt_l_f2w "mlp.fc2.weight"
+text cgt_l_f2b "mlp.fc2.bias"
+
+text cgt_g_tok "conditioner.embedders.1.model.token_embedding.weight"
+text cgt_g_pos "conditioner.embedders.1.model.positional_embedding"
+text cgt_g_lnfw "conditioner.embedders.1.model.ln_final.weight"
+text cgt_g_lnfb "conditioner.embedders.1.model.ln_final.bias"
+text cgt_g_tproj "conditioner.embedders.1.model.text_projection"
+text cgt_g_lay "conditioner.embedders.1.model.transformer.resblocks."
+text cgt_g_ln1w "ln_1.weight"
+text cgt_g_ln1b "ln_1.bias"
+text cgt_g_ln2w "ln_2.weight"
+text cgt_g_ln2b "ln_2.bias"
+text cgt_g_ipw "attn.in_proj_weight"
+text cgt_g_ipb "attn.in_proj_bias"
+text cgt_g_opw "attn.out_proj.weight"
+text cgt_g_opb "attn.out_proj.bias"
+text cgt_g_f1w "mlp.c_fc.weight"
+text cgt_g_f1b "mlp.c_fc.bias"
+text cgt_g_f2w "mlp.c_proj.weight"
+text cgt_g_f2b "mlp.c_proj.bias"
+
+note ---- High-precision f64 math (shared with sampler.om & unet_gb10.om) ----
+
+fn cl_exp_f64 x f64 to f64
+if lt x f64 -700.0
+ret f64 0.0
+end
+if gt x f64 700.0
+ret f64 1.0e300
+end
+ln2 = f64 0.6931471805599453
+k = long div x ln2
+if lt x f64 0.0
+k = sub k 1
+end
+r = sub x mul f64 k ln2
+s = f64 1.0
+t = f64 1.0
+i = ulong 1
+while lt i 30 bound 32
+t = div mul t r f64 i
+s = add s t
+i = add i 1
+end
+p = s
+if ge k 0
+j = long 0
+while lt j k bound 1024
+p = mul p f64 2.0
+j = add j 1
+end
+else
+nk = sub 0 k
+j = long 0
+while lt j nk bound 1024
+p = div p f64 2.0
+j = add j 1
+end
+end
+ret p
+end
+
+fn cl_sin_f64 x f64 to f64
+two_pi = f64 6.283185307179586
+pi = f64 3.141592653589793
+q = long div x two_pi
+if lt x f64 0.0
+q = sub q 1
+end
+r = sub x mul f64 q two_pi
+if gt r pi
+r = sub r two_pi
+end
+r2 = mul r r
+s = r
+t = r
+i = ulong 1
+while lt i 18 bound 20
+d1 = f64 mul 2 i
+d2 = f64 add mul 2 i 1
+t = div mul mul f64 -1.0 t r2 mul d1 d2
+s = add s t
+i = add i 1
+end
+ret s
+end
+
+fn cl_cos_f64 x f64 to f64
+ret cl_sin_f64 add x f64 1.5707963267948966
+end
+
+fn cgVaText t view uchar * to ulong
+idx = st_find t len t
+if lt idx 0
+trap 3
+end
+va = get dfTensorVa ulong idx
+if eq va 0
+trap 3
+end
+ret va
+end
+
+fn cgVaLay pfx view uchar * lay ulong suf view uchar * to ulong
+p = ulong 0
+for i ulong len pfx bound 128
+put cgNameBuf p get pfx i
+p = add p 1
+end
+if ge lay 10
+put cgNameBuf p uchar add 48 div lay 10
+p = add p 1
+end
+put cgNameBuf p uchar add 48 rem lay 10
+p = add p 1
+put cgNameBuf p 46
+p = add p 1
+for i ulong len suf bound 128
+put cgNameBuf p get suf i
+p = add p 1
+end
+idx = st_find cgNameBuf p
+if lt idx 0
+trap 3
+end
+va = get dfTensorVa ulong idx
+if eq va 0
+trap 3
+end
+ret va
+end
+
+fn cgLoadEmbToGpu fd int tokName view uchar * posName view uchar * d ulong isG ulong to bool
+itok = st_find tokName len tokName
+ipos = st_find posName len posName
+if or lt itok 0 lt ipos 0
+ret false
+end
+tokBase = add get st_data_base 0 get st_doff_start ulong itok
+posBase = add get st_data_base 0 get st_doff_start ulong ipos
+posBytes = mul mul CL_SEQ d 2
+if not dfPreadLoadBuf fd posBase posBytes
+ret false
+end
+for i ulong mul CL_SEQ d bound 131072
+lo = ulong get dfLoadBuf mul i 2
+hi = ulong get dfLoadBuf add mul i 2 1
+put dfHostB i get dfF16ToF32 or lo shl hi 8
+end
+rowBytes = mul d 2
+for t ulong CL_SEQ bound 128
+tid = ulong 0
+if eq isG 1
+tid = ulong get bpe_ids_g t
+else
+tid = ulong get bpe_ids_l t
+end
+if not dfPreadLoadBuf fd add tokBase mul tid rowBytes rowBytes
+ret false
+end
+base = mul t d
+for i ulong d bound 2048
+lo = ulong get dfLoadBuf mul i 2
+hi = ulong get dfLoadBuf add mul i 2 1
+v = get dfF16ToF32 or lo shl hi 8
+put dfHostA add base i add v get dfHostB add base i
+end
+end
+ret dfWriteF32 get dfWorkMap 0 DF_W_A dfHostA mul CL_SEQ d
+end
+
+fn cgRunLLayer lay ulong to bool
+d = ulong 768
+mlp = ulong 3072
+vaA = dfW DF_W_A
+vaB = dfW DF_W_B
+vaC = dfW DF_W_C
+vaD = dfW DF_W_D
+vaV = dfW DF_W_EXTRA
+imVa = dfW DF_W_IM2COL
+note 1. layer_norm1: A -> B
+dfSet4Ptr vaA cgVaLay cgt_l_lay lay cgt_l_ln1w cgVaLay cgt_l_lay lay cgt_l_ln1b vaB
+if not dfOpLayerNorm CL_SEQ d CG_EPS_LN
+ret false
+end
+note 2. Cast B -> BF16 once, then Q, K, V projections
+if not dfOpCastBf16 vaB imVa div mul CL_SEQ d 2
+ret false
+end
+dfSetGemm imVa cgVaLay cgt_l_lay lay cgt_l_qw vaC cgVaLay cgt_l_lay lay cgt_l_qb 0
+if not dfOpGemm CL_SEQ d d 1
+ret false
+end
+dfSetGemm imVa cgVaLay cgt_l_lay lay cgt_l_kw vaD cgVaLay cgt_l_lay lay cgt_l_kb 0
+if not dfOpGemm CL_SEQ d d 1
+ret false
+end
+dfSetGemm imVa cgVaLay cgt_l_lay lay cgt_l_vw vaV cgVaLay cgt_l_lay lay cgt_l_vb 0
+if not dfOpGemm CL_SEQ d d 1
+ret false
+end
+note 3. Causal self-attention (Nkv=0, H=12, hd=64): Q(C), K(D), V(V) -> O(B)
+dfSet4Ptr vaC vaD vaV vaB
+if not dfOpAttnHd64 CL_SEQ 0 12 CG_ATTN_SCALE
+ret false
+end
+note 4. out_proj + in-place residual add into A
+dfSetGemm vaB cgVaLay cgt_l_lay lay cgt_l_ow vaA cgVaLay cgt_l_lay lay cgt_l_ob vaA
+if not dfRunLinear CL_SEQ d d 3
+ret false
+end
+note 5. layer_norm2: A -> B
+dfSet4Ptr vaA cgVaLay cgt_l_lay lay cgt_l_ln2w cgVaLay cgt_l_lay lay cgt_l_ln2b vaB
+if not dfOpLayerNorm CL_SEQ d CG_EPS_LN
+ret false
+end
+note 6. fc1 (768 -> 3072) + QuickGELU (mode=0)
+dfSetGemm vaB cgVaLay cgt_l_lay lay cgt_l_f1w vaC cgVaLay cgt_l_lay lay cgt_l_f1b 0
+if not dfRunLinear CL_SEQ d mlp 1
+ret false
+end
+if not dfOpClipAct vaC vaC mul CL_SEQ mlp 0
+ret false
+end
+note 7. fc2 (3072 -> 768) + in-place residual add into A
+dfSetGemm vaC cgVaLay cgt_l_lay lay cgt_l_f2w vaA cgVaLay cgt_l_lay lay cgt_l_f2b vaA
+ret dfRunLinear CL_SEQ mlp d 3
+end
+
+fn cgRunGLayer lay ulong to bool
+d = ulong 1280
+mlp = ulong 5120
+vaA = dfW DF_W_A
+vaB = dfW DF_W_B
+vaC = dfW DF_W_C
+vaD = dfW DF_W_D
+vaV = dfW DF_W_EXTRA
+imVa = dfW DF_W_IM2COL
+note 1. ln_1: A -> B
+dfSet4Ptr vaA cgVaLay cgt_g_lay lay cgt_g_ln1w cgVaLay cgt_g_lay lay cgt_g_ln1b vaB
+if not dfOpLayerNorm CL_SEQ d CG_EPS_LN
+ret false
+end
+note 2. Cast B -> BF16 once, then fused in_proj_weight[3840, 1280] split Q/K/V
+if not dfOpCastBf16 vaB imVa div mul CL_SEQ d 2
+ret false
+end
+ipW = cgVaLay cgt_g_lay lay cgt_g_ipw
+ipB = cgVaLay cgt_g_lay lay cgt_g_ipb
+wStride = mul mul d d 2
+bStride = mul d 4
+dfSetGemm imVa ipW vaC ipB 0
+if not dfOpGemm CL_SEQ d d 1
+ret false
+end
+dfSetGemm imVa add ipW wStride vaD add ipB bStride 0
+if not dfOpGemm CL_SEQ d d 1
+ret false
+end
+dfSetGemm imVa add ipW mul wStride 2 vaV add ipB mul bStride 2 0
+if not dfOpGemm CL_SEQ d d 1
+ret false
+end
+note 3. Causal self-attention (Nkv=0, H=20, hd=64): Q(C), K(D), V(V) -> O(B)
+dfSet4Ptr vaC vaD vaV vaB
+if not dfOpAttnHd64 CL_SEQ 0 20 CG_ATTN_SCALE
+ret false
+end
+note 4. out_proj + in-place residual add into A
+dfSetGemm vaB cgVaLay cgt_g_lay lay cgt_g_opw vaA cgVaLay cgt_g_lay lay cgt_g_opb vaA
+if not dfRunLinear CL_SEQ d d 3
+ret false
+end
+note 5. ln_2: A -> B
+dfSet4Ptr vaA cgVaLay cgt_g_lay lay cgt_g_ln2w cgVaLay cgt_g_lay lay cgt_g_ln2b vaB
+if not dfOpLayerNorm CL_SEQ d CG_EPS_LN
+ret false
+end
+note 6. c_fc (1280 -> 5120) + exact erf GELU (mode=1)
+dfSetGemm vaB cgVaLay cgt_g_lay lay cgt_g_f1w vaC cgVaLay cgt_g_lay lay cgt_g_f1b 0
+if not dfRunLinear CL_SEQ d mlp 1
+ret false
+end
+if not dfOpClipAct vaC vaC mul CL_SEQ mlp 1
+ret false
+end
+note 7. c_proj (5120 -> 1280) + in-place residual add into A
+dfSetGemm vaC cgVaLay cgt_g_lay lay cgt_g_f2w vaA cgVaLay cgt_g_lay lay cgt_g_f2b vaA
+ret dfRunLinear CL_SEQ mlp d 3
+end
+
+fn cgSinEmbAppend dstOff ulong v0 f64 v1 f64 to void
+lnMp = 9.210340371976184f64
+for k ulong 2
+tv = v0
+if eq k 1
+tv = v1
+end
+bo = add dstOff mul k 256
+for i ulong 128
+freq = cl_exp_f64 div mul -1.0f64 mul lnMp f64 i 128.0f64
+arg = mul tv freq
+put cl_adm add bo i f32 cl_cos_f64 arg
+put cl_adm add add bo 128 i f32 cl_sin_f64 arg
+end
+end
+end
+
+fn cgBuildAdm imgH ulong imgW ulong to void
+for i ulong 1280
+put cl_adm i get cl_pooled i
+end
+oh = get cl_orig_h 0
+ow = get cl_orig_w 0
+if eq oh 0
+oh = imgH
+end
+if eq ow 0
+ow = imgW
+end
+cgSinEmbAppend 1280 f64 oh f64 ow
+cgSinEmbAppend 1792 0.0f64 0.0f64
+cgSinEmbAppend 2304 f64 imgH f64 imgW
+end
+
+fn cl_encode_tokens model_shm long eos_pos ulong img_h ulong img_w ulong to int
+tAll = monons
+fd = get cl_model_fd 0
+rcInit = gb10EnsureInit fd
+if ne rcInit 0
+ret rcInit
+end
+wm = get dfWorkMap 0
+
+note 1. CLIP-L (11 layers, clip_skip=2) -> cl_context[:, 0..767]
+t0 = monons
+if not cgLoadEmbToGpu fd cgt_l_tok cgt_l_pos 768 0
+ret 10
+end
+put dfQueueMode 0 1
+for lay ulong 11
+if not cgRunLLayer lay
+put dfQueueMode 0 0
+ret 11
+end
+end
+if not dfFlush
+put dfQueueMode 0 0
+ret 12
+end
+put dfQueueMode 0 0
+if not dfReadHostOut wm DF_W_A mul CL_SEQ 768
+ret 13
+end
+for t ulong CL_SEQ bound 128
+dstB = mul t 2048
+srcB = mul t 768
+for i ulong 768
+put cl_context add dstB i get dfHostOut add srcB i
+end
+end
+put cl_ms_l 0 vgElapsedMs t0
+
+note 2. OpenCLIP-G (32 layers; layer 30 -> cl_context[:, 768..2047]; layer 31 -> ln_final -> text_projection)
+t1 = monons
+if not cgLoadEmbToGpu fd cgt_g_tok cgt_g_pos 1280 1
+ret 20
+end
+put dfQueueMode 0 1
+for lay ulong 31
+if not cgRunGLayer lay
+put dfQueueMode 0 0
+ret 21
+end
+end
+if not dfFlush
+put dfQueueMode 0 0
+ret 22
+end
+if not dfReadHostOut wm DF_W_A mul CL_SEQ 1280
+put dfQueueMode 0 0
+ret 23
+end
+for t ulong CL_SEQ bound 128
+dstB = add mul t 2048 768
+srcB = mul t 1280
+for i ulong 1280
+put cl_context add dstB i get dfHostOut add srcB i
+end
+end
+note Layer 31 + ln_final + EOS text_projection on GPU
+if not cgRunGLayer 31
+put dfQueueMode 0 0
+ret 24
+end
+dfSet4Ptr dfW DF_W_A cgVaText cgt_g_lnfw cgVaText cgt_g_lnfb dfW DF_W_B
+if not dfOpLayerNorm CL_SEQ 1280 CG_EPS_LN
+put dfQueueMode 0 0
+ret 25
+end
+eosVa = add dfW DF_W_B mul mul eos_pos 1280 4
+dfSetGemm eosVa cgVaText cgt_g_tproj dfW DF_W_C 0 0
+if not dfRunLinear 1 1280 1280 0
+put dfQueueMode 0 0
+ret 26
+end
+if not dfFlush
+put dfQueueMode 0 0
+ret 27
+end
+put dfQueueMode 0 0
+if not dfReadHostOut wm DF_W_C 1280
+ret 28
+end
+for i ulong 1280
+put cl_pooled i get dfHostOut i
+end
+cgBuildAdm img_h img_w
+put cl_ms_g 0 vgElapsedMs t1
+put cl_ms_total 0 vgElapsedMs tAll
+ret 0
+end
