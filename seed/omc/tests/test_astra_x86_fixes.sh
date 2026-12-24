@@ -1318,5 +1318,183 @@ else
   fail=$((fail + 1)); echo "FAIL v17_argview_bound compile: $(cat "$W/v17_argview_bound.err")"
 fi
 
+run_bin v17c_longname_sp_fn 0 "target x86linux
+om2
+global v17_in uchar 16
+text v17_s1 \"fn\"
+text v17_s2 \"if\"
+text v17_s3 \"while\"
+text v17_s4 \"for\"
+text v17_s5 \"struct\"
+text v17_s6 \"layout\"
+fn v17_word_eq_long a ulong b ulong p view uchar * to bool
+  n = sub b a
+  if ne n len p
+    ret false
+  end
+  for i ulong n bound 64
+    if ne get v17_in add a i get p i
+      ret false
+    end
+  end
+  ret true
+end
+fn v17_is_blk_open a ulong b ulong to bool
+  if or v17_word_eq_long a b v17_s1 or v17_word_eq_long a b v17_s2 or v17_word_eq_long a b v17_s3 or v17_word_eq_long a b v17_s4 or v17_word_eq_long a b v17_s5 v17_word_eq_long a b v17_s6
+    ret true
+  end
+  ret false
+end
+fn main to int
+  put v17_in 0 uchar 102
+  put v17_in 1 uchar 110
+  if not v17_is_blk_open 0 2
+    ret 1
+  end
+  if v17_is_blk_open 0 1
+    ret 2
+  end
+  ret 0
+end"
+
+cat > "$W/v17c_dense9_xphys.om" << 'EOF'
+target x86linux
+om2
+fn leaf9 a long b long c long d long e long f long g long h long to long
+  k = add a h
+  ret k
+end
+fn main to int
+  if ne leaf9 1 2 3 4 5 6 7 8 9
+    ret 1
+  end
+  ret 0
+end
+EOF
+if $RUN_OMC < "$W/v17c_dense9_xphys.om" > "$W/v17c_dense9_xphys.bin" 2>"$W/v17c_dense9_xphys.err"; then
+  chmod 755 "$W/v17c_dense9_xphys.bin"
+  set +e
+  $QEMU "$W/v17c_dense9_xphys.bin"
+  d9rc=$?
+  set -e
+  if [ "$d9rc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17c_dense9_xphys exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17c_dense9_xphys got=$d9rc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    d9d=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x78 "$W/v17c_dense9_xphys.bin" | awk 'NR>1{print} /ret/{if(NR>4)exit}')
+    if printf '%s\n' "$d9d" | grep -q '%r14' && printf '%s\n' "$d9d" | grep -q '%r13' && ! printf '%s\n' "$d9d" | grep -q '(%rbp)'; then
+      pass=$((pass + 1)); echo "PASS v17c_dense9_xphys_disasm r14_r13_nospill"
+    else
+      fail=$((fail + 1)); echo "FAIL v17c_dense9_xphys_disasm: $d9d"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17c_dense9_xphys compile: $(cat "$W/v17c_dense9_xphys.err")"
+fi
+
+cat > "$W/v17c_for_slice_nobnd.om" << 'EOF'
+target x86linux
+om2
+fn sum_u s view uchar * to ulong
+  tot = ulong 0
+  for i ulong len s bound 10000000
+    tot = add tot ulong get s i
+  end
+  ret tot
+end
+fn main to int
+  if ne sum_u argview 1 394
+    ret 1
+  end
+  ret 0
+end
+EOF
+if $RUN_OMC < "$W/v17c_for_slice_nobnd.om" > "$W/v17c_for_slice_nobnd.bin" 2>"$W/v17c_for_slice_nobnd.err"; then
+  chmod 755 "$W/v17c_for_slice_nobnd.bin"
+  set +e
+  $QEMU "$W/v17c_for_slice_nobnd.bin" "abcd"
+  fsbrc=$?
+  set -e
+  if [ "$fsbrc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17c_for_slice_nobnd exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17c_for_slice_nobnd got=$fsbrc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    fsbd=$($XOBJ -D -b binary -m i386:x86-64 --start-address=0x78 "$W/v17c_for_slice_nobnd.bin" | awk 'NR>1{print} /movzbq/{exit}')
+    jaec=$(printf '%s\n' "$fsbd" | grep -c 'jae' || true)
+    if [ "$jaec" -eq 1 ]; then
+      pass=$((pass + 1)); echo "PASS v17c_for_slice_nobnd_disasm single_jae"
+    else
+      fail=$((fail + 1)); echo "FAIL v17c_for_slice_nobnd_disasm jaec=$jaec: $fsbd"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17c_for_slice_nobnd compile: $(cat "$W/v17c_for_slice_nobnd.err")"
+fi
+
+cat > "$W/v17c_short_for_forms.om" << 'EOF'
+target x86linux
+omi
+om2
+short s, t[32] {
+  qf1 sum a s a
+  qf2 sum i a s i*a
+  qf3 sum a # a
+  qf4 sum a 1..#-1 a
+  qf5 sum a 0..# a
+  qf6 sum c to a c
+  qf7 sum d 1 to a d
+  qf8 sum b 2 to a b
+  qf9 sum a 1..a a
+  qf10 for a s { if a==98 continue; b+=a } b
+  qf11 for d 0 to 9223372036854775807 { if d==5 break; b+=d } b
+  qf12 while b<# and s b!=122 b++ b
+  qf13 c=2 t c=(max k c k) t c
+  qf14 sum d 1 to a:if d==2:continue;d
+}
+fn main() -> int {
+  if qf1(0, argview(1)) != 394 { return 1; }
+  if qf2(0, argview(1)) != 596 { return 2; }
+  if qf3(0, argview(1)) != 6 { return 3; }
+  if qf4(0, argview(1)) != 3 { return 4; }
+  if qf5(0, argview(1)) != 6 { return 5; }
+  if qf6(4, argview(2)) != 10 { return 6; }
+  if qf6(-5, argview(2)) != 0 { return 7; }
+  if qf7(4, argview(2)) != 10 { return 8; }
+  if qf7(1, argview(2)) != 1 { return 21; }
+  if qf7(-5, argview(2)) != 0 { return 9; }
+  if qf7(0, argview(2)) != 0 { return 10; }
+  if qf8(4, argview(2)) != 9 { return 11; }
+  if qf8(2, argview(2)) != 2 { return 22; }
+  if qf8(1, argview(2)) != 0 { return 12; }
+  if qf8(-5, argview(2)) != 0 { return 13; }
+  if qf9(-5, argview(2)) != 0 { return 14; }
+  if qf10(0, argview(1)) != 296 { return 15; }
+  if qf11(0, argview(2)) != 10 { return 16; }
+  if qf12(0, argview(3)) != 3 { return 17; }
+  if qf12(0, argview(4)) != 1 { return 18; }
+  if qf13(0, argview(2)) != 1 { return 19; }
+  if qf14(4, argview(2)) != 8 { return 20; }
+  return 0;
+}
+EOF
+if $RUN_OMC < "$W/v17c_short_for_forms.om" > "$W/v17c_short_for_forms.bin" 2>"$W/v17c_short_for_forms.err"; then
+  chmod 755 "$W/v17c_short_for_forms.bin"
+  set +e
+  $QEMU "$W/v17c_short_for_forms.bin" "abcd" "" "abc" "azc"
+  sfr=$?
+  set -e
+  if [ "$sfr" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v17c_short_for_forms exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v17c_short_for_forms got=$sfr want=0"
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v17c_short_for_forms compile: $(cat "$W/v17c_short_for_forms.err")"
+fi
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
