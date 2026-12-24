@@ -2,7 +2,11 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # apps: Interplane Forge, sites, Hop and publishing tools of Sovereign Intelligence (SI)
 
-Mirrors [gpu/README.md](../gpu/README.md) for the user-facing applications, sites and publishing layer (`interplane-forge`, `aienos.com`, `interplane.io`, `hop`, `omtex`, plus pure-Omega conversions of `omega-projects`, `aien-edge`, `readings-window`, and `aien-translate`).
+![1536x1024 Ultra-HD dragon perched on a coastal ocean cliff ledge beside a lush evergreen forest, rendered natively on NVIDIA Blackwell GB10 by apps/omega-diffusion (365 KB Pure-Omega Zero-CUDA static ELF64).](omega-diffusion/img/dragon-1536x1024-s42.jpg)
+
+> Featured flagship app: [**`apps/omega-diffusion/`**](omega-diffusion/README.md): 100% Pure-Omega SDXL image diffusion engine (`337 KB` Grace/x86-64 CPU worker + `365 KB` Zero-CUDA NVIDIA Blackwell GB10 SM121 worker: `1.62 s` `512x512` SDXL Turbo, `4.17 s` `768x768` `omega_hires`, seamless untiled `1536x1024` 1.57 MP `omega_ultra`, `oMGa --verify` cryptographic PNG receipts; see [`apps/omega-diffusion/README.md`](omega-diffusion/README.md) for full `XID_DELTA=0` silicon receipts).
+
+Mirrors [gpu/README.md](../gpu/README.md) for the user-facing applications, sites and publishing layer (`interplane-forge`, `aienos.com`, `interplane.io`, `hop`, `omtex`, plus pure-Omega conversions of `omega-projects`, `aien-edge`, `readings-window`, and `aien-translate`, and native Pure-Omega flagship apps including `apps/omega-diffusion/`).
 
 Everything under `apps/` is pure seeded Omega (`.om`) built by `omega-mv`'s own `seed/out/omc`, plus provenance records (`apps/import/`) and tables listing what compiles and what remains non-Omega upstream (`apps/NOT-YET-OMEGA.tsv`). **Only pure Omega lives here.**
 

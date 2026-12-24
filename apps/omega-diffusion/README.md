@@ -1,8 +1,22 @@
 # apps/omega-diffusion
 
-**A 100% Pure-Omega SDXL Turbo diffusion engine that beats `stable-diffusion.cpp` in image quality, speed, RAM, and binary size on CPU, and renders full `512x512` 4-step DSLR images in `1.62 s` (`768x768` in `4.17 s`) directly on NVIDIA Blackwell GB10 with zero CUDA, zero C, zero C++, zero Python, and zero Vulkan.**
+![1536x1024 Ultra-HD dragon perched on a coastal ocean cliff ledge beside a lush evergreen forest, rendered natively on NVIDIA Blackwell GB10 by our 365 KB Pure-Omega Zero-CUDA omega-sd-worker-gb10 binary.](img/dragon-1536x1024-s42.jpg)
 
-Drop one `337 KB` static ARM64 CPU ELF64 binary (`638 KB` on `x86linux`), or one **`362 KB` static ARM64 Zero-CUDA GB10 GPU ELF64 binary** (`omega-sd-worker-gb10`), compiled from Omega's 408-byte seed with zero C, zero C++, zero Python, zero `libc`, zero `libcuda.so`, zero `ggml`, and zero `stb_image`, straight into `sigmapulsar`'s `bin/sd-worker` slot (or `./bin/omega-sd-worker` with `--worker`). On Grace CPU you get DSLR-grade `512x512` renders in **`34.8 - 35.1 s`** (`454 - 470 MB` RAM, 11x less than `stable-diffusion.cpp`'s `5.1 GB`). On owned DGX Spark NVIDIA Blackwell GB10 (`SM121`), all **2,406 SDXL Turbo tensors** (`586` Dual CLIP + `1,680` UNet + `140` VAE) execute directly via hand-emitted SM121 SASS (`HMMA.16816.F32.BF16` Tensor Cores + `F2FP.BF16.F32.PACK_AB`) over Linux NVRM kernel modules (`580.173.02`, signed NVIDIA GSP firmware; zero user-space CUDA libraries) in **`1.62 s`** (`512x512` `omega`), **`1.76 s`** (`omega_pro` Middle-Block Decoder-Only PAG), **`~2.0 s`** (`omega_scout` 3-seed Step-0 K/V-Cached Scouting), and **`4.17 - 4.21 s`** (`768x768` `omega_hires` 2-stage Catmull-Rom Hi-Res Refinement) with **cryptographically self-verifying `oMGa` PNG receipts** (`--verify <file.png>`) that catch a 1-bit pixel or metadata tamper in `< 5 ms`.
+**A 100% Pure-Omega SDXL diffusion engine that beats `stable-diffusion.cpp` in image quality, speed, RAM, and binary size on CPU, and renders `512x512` 4-step DSLR images in `1.62 s` (`768x768` in `4.17 s`, seamless untiled `1536x1024` 1.57-Megapixel Cinema Ultra-HD via `omega_ultra`) directly on NVIDIA Blackwell GB10 with zero CUDA, zero C, zero C++, zero Python, and zero Vulkan.**
+
+## Live Blackwell GB10 Gallery (Zero CUDA, `365 KB` Static Binary, `oMGa --verify PASS`)
+
+Every image below was generated directly on DGX Spark NVIDIA Blackwell GB10 (`SM121`, all `2,406` tensors on GPU via hand-emitted `HMMA.16816.F32.BF16` SASS, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`) with embedded cryptographic `oMGa` receipts:
+
+| `1536x1024` Cinema 3:2 (`omega_ultra`, seed `2026`, RealVisXL V5.0 Lightning) | `1344x768` 16:9 Cinema Widescreen (`omega_ultra`, seed `2026`, RealVisXL V5.0 Lightning) |
+| :---: | :---: |
+| ![1536x1024 backlit sunset dragon on rocky coastal cliffs above evergreen forest and sea stacks.](img/dragon-1536x1024-s2026.jpg) | ![1344x768 wide landscape of an emerald dragon roaring from a rocky forest cliff over Pacific surf.](img/dragon-1344x768-s2026.jpg) |
+
+| `768x768` Hi-Res Wildlife (`omega_hires`, `4.17 s`, SDXL Turbo) | `512x512` Warm Multi-Prompt (`omega`, `1.62 s`, SDXL Turbo) |
+| :---: | :---: |
+| ![768x768 red fox in falling snow rendered on GB10 in 4.17 s.](img/fox-768x768-gb10.jpg) | ![512x512 red sports car parked on a coastal highway at sunset rendered on GB10 in 1.62 s.](img/car-512x512-gb10.jpg) |
+
+Drop one `337 KB` static ARM64 CPU ELF64 binary (`638 KB` on `x86linux`), or one **`365 KB` static ARM64 Zero-CUDA GB10 GPU ELF64 binary** (`omega-sd-worker-gb10`), compiled from Omega's 408-byte seed with zero C, zero C++, zero Python, zero `libc`, zero `libcuda.so`, zero `ggml`, and zero `stb_image`, straight into `sigmapulsar`'s `bin/sd-worker` slot (or `./bin/omega-sd-worker` with `--worker`). On Grace CPU you get DSLR-grade `512x512` renders in **`34.8 - 35.1 s`** (`454 - 470 MB` RAM, 11x less than `stable-diffusion.cpp`'s `5.1 GB`). On owned DGX Spark NVIDIA Blackwell GB10 (`SM121`), all **2,406 SDXL Turbo tensors** (`586` Dual CLIP + `1,680` UNet + `140` VAE) execute directly via hand-emitted SM121 SASS (`HMMA.16816.F32.BF16` Tensor Cores + `F2FP.BF16.F32.PACK_AB`) over Linux NVRM kernel modules (`580.173.02`, signed NVIDIA GSP firmware; zero user-space CUDA libraries) in **`1.62 s`** (`512x512` `omega`), **`1.76 s`** (`omega_pro` Middle-Block Decoder-Only PAG), **`~2.0 s`** (`omega_scout` 3-seed Step-0 K/V-Cached Scouting), **`4.17 - 4.21 s`** (`768x768` `omega_hires` 2-stage Catmull-Rom Hi-Res Refinement), and seamless untiled **`1344x768` / `1536x1024`** Ultra-HD (`omega_ultra` + True CLIP Negative-Prompt CFG) with **cryptographically self-verifying `oMGa` PNG receipts** (`--verify <file.png>`) that catch a 1-bit pixel or metadata tamper in `< 5 ms`.
 
 ## Why It Looks Sharper Than Standard 4-Step SDXL Turbo
 

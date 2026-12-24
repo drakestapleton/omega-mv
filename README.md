@@ -124,6 +124,19 @@ All numbers below come from full transformer runs on physical GPUs with exact FP
 
 **Scope:** All three paired runs are `FULL_WORKLOAD_GPU_PASS` (`workload_kind=decode`; `payload_bytes=27520000000` `layers=64` `tokens=256` on H200 `XID_DELTA=0` and `payload_bytes=28991029248` on MI325X `AMD_RAS_DELTA=0`; `payload_bytes=34700000000` `layers=40` `tokens=5379` on Spark GB10 `XID_DELTA=0`). Live v1.5.0 GB10 Tile Wave C ([receipt](docs/evidence/v15-m2b-tile-wavec/RECEIPT.md)) and `omega-helix` `sp2_chord_apply` + `.omk-1024` ([receipt](docs/evidence/v15-gb10-helix-chord/RECEIPT.md)) are also verified `FULL_WORKLOAD_GPU_PASS` with `XID_DELTA=0`.
 
+### Zero-CUDA Ultra-HD Image Generation on Blackwell GB10 (`apps/omega-diffusion/`)
+
+A single **`365 KB` static Pure-Omega binary** compiled from the 408-byte seed executes all **2,406 SDXL tensors** (`586` Dual CLIP + `1,680` UNet + `140` VAE) directly on owned DGX Spark NVIDIA Blackwell GB10 (`SM121`, `HMMA.16816.F32.BF16` Tensor Cores, Linux open kernel modules `580.173.02` + signed GSP firmware; zero CUDA toolkit, zero `libcuda.so`, zero C/C++/Python/Vulkan). Every PNG carries an IEEE-CRC-32 self-verifying `oMGa` provenance receipt (`--verify <file.png>`).
+
+![1536x1024 Ultra-HD dragon perched on a coastal ocean cliff ledge beside a lush evergreen forest, rendered natively on NVIDIA Blackwell GB10 by our 365 KB Pure-Omega Zero-CUDA omega-sd-worker-gb10 binary.](apps/omega-diffusion/img/dragon-1536x1024-s42.jpg)
+
+| 1536x1024 Cinema Backlit Sunset (`omega_ultra`, RealVisXL V5.0 Lightning) | 768x768 Hi-Res Wildlife (`omega_hires`, `4.17 s` SDXL Turbo) | 512x512 Warm Multi-Prompt (`omega`, `1.62 s` SDXL Turbo) |
+| :---: | :---: | :---: |
+| ![1536x1024 dragon with sunlit amber wings over coastal sea stacks and evergreen cliffs on GB10.](apps/omega-diffusion/img/dragon-1536x1024-s2026.jpg) | ![768x768 red fox in snow rendered in 4.17 s on GB10 by Pure-Omega Zero-CUDA SM121.](apps/omega-diffusion/img/fox-768x768-gb10.jpg) | ![512x512 red sports car on a coastal highway at sunset rendered in 1.62 s warm on GB10.](apps/omega-diffusion/img/car-512x512-gb10.jpg) |
+
+- **Speed & quality (`apps/omega-diffusion/`):** **`1.62 s`** (`512x512` 4-step SDXL Turbo `omega`, `21.6x` faster than Grace CPU; Dual CLIP `24 ms`, UNet `791 ms`, VAE `796 ms`), **`1.76 s`** (`omega_pro` Middle-Block Decoder-Only PAG), **`4.17 s`** (`768x768` `omega_hires`), and seamless untiled **`1344x768` / `1536x1024` (1.57 MP)** Cinema Ultra-HD (`omega_ultra`, True CLIP Negative-Prompt CFG, `DPM++ 2M`, `gpu_util_mean=79.5%`).
+- **Scope:** `FULL_WORKLOAD_GPU_PASS` (`workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`; CPU-vs-GB10 `cos_sim >= 0.999947` across Dual CLIP, UNet, and VAE; `30/30` `omega-inspector --strict CLEAN`; `30/30` Rule 24 mutants killed). See [apps/omega-diffusion/README.md](apps/omega-diffusion/README.md).
+
 ### Energy & efficiency on DGX Spark GB10
 
 ![Omega 1.4.0 wall energy per answer on DGX Spark GB10 vs SGLang and vLLM across cold start and steady state.](docs/img/launch/20-Energy-Savings.jpg)

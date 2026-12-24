@@ -2,6 +2,10 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu: the GPU layer of Sovereign Intelligence (SI)
 
+![1536x1024 backlit sunset dragon on coastal ocean cliffs above evergreen forest, rendered natively on physical NVIDIA Blackwell GB10 using Pure-Omega Zero-CUDA SM121 HMMA.16816.F32.BF16 SASS and direct NVRM ioctls.](../apps/omega-diffusion/img/dragon-1536x1024-s2026.jpg)
+
+> Live silicon showcase: [**`apps/omega-diffusion/gpu/`**](../apps/omega-diffusion/README.md) composes `gpu/nvidia/native/{nvrm,blackwell}/`, `gpu/tile/sm121_addresses.om`, and `om/encoder/bw_enc_sm121.om` into a **`365 KB` Zero-CUDA Blackwell GB10 binary** executing all `2,406` SDXL tensors (`512x512` in `1.62 s`, seamless untiled `1536x1024` 1.57 MP Ultra-HD, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`; NVIDIA open kernel modules `580.173.02` + signed GSP firmware).
+
 Drake named the combined stack Sovereign Intelligence (SI); Omega is its language and compiler. This
 directory, "Omega GPU", holds SI's GPU back ends: code generators and object writers, driver-interface
 data layers, launchers and the gates that check them. Everything here is seeded Omega (`.om`) built by
