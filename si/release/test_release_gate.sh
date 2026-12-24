@@ -76,8 +76,8 @@ make_shadow() {
   cp "$ROOT/docs/handbook/README.md" "$ROOT/docs/handbook/03-language-specification.md" \
      "$ROOT/docs/handbook/04-compiler-and-ir.md" "$ROOT/docs/handbook/09-verification-gates-and-evidence.md" \
      "$dst/docs/handbook/"
-  cp "$ROOT/docs/img/launch/omega.png" "$ROOT/docs/img/launch/24-Omega-1-6-Improvements.jpg" \
-     "$ROOT/docs/img/launch/25-Omega-1-6-Three-ISA.jpg" "$dst/docs/img/launch/"
+  cp "$ROOT/docs/img/launch/omega.png" "$ROOT/docs/img/launch/26-Omega-1-7-Improvements.jpg" \
+     "$ROOT/docs/img/launch/27-Omega-1-7-Three-ISA.jpg" "$dst/docs/img/launch/"
   cp "$ROOT/docs/img/omega-social-preview.jpg" "$dst/docs/img/omega-social-preview.jpg"
 }
 
@@ -85,8 +85,8 @@ resign_sums() {
   dst="$1"
   (cd "$dst" && sha256sum \
     LICENSE README.md docs/releases/v1.7.0.md \
-    docs/img/launch/omega.png docs/img/launch/24-Omega-1-6-Improvements.jpg \
-    docs/img/launch/25-Omega-1-6-Three-ISA.jpg docs/img/omega-social-preview.jpg \
+    docs/img/launch/omega.png docs/img/launch/26-Omega-1-7-Improvements.jpg \
+    docs/img/launch/27-Omega-1-7-Three-ISA.jpg docs/img/omega-social-preview.jpg \
     seed/out/omc seed/out/omc-macos seed/out/omc-x86_64 \
     seed/omc/omc.om seed/omc/proofs/for_clamp_sound.evp seed/omc/proofs/for_clamp_sound.omev2 \
     si/release/CURRENT.tsv docs/PROMPT-KIT.md si/harness/prompts/OMEGA-SYSTEM-PROMPT.md AGENTS.md \
