@@ -131,5 +131,5 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 
 - **Single-`PT_LOAD`, zero-`.bss` static ELF (`x86linux`):** Static executables pack hot code from Page 0 into one `R E` segment with zero `.bss`/`.data`. Note: `a64linux` emits 2 `PT_LOAD` segments (`R E` + demand-paged `RW` `.bss`).
 - **Compact lowering:** Dense `match` compiles to 2-byte offset jump tables, sibling 2-arg `(scalar, view)` tail calls (`x_tco_sv`) apply strict literal-range guards (`pt == 9 && tbig == 0 && a0v < 2^63`), `r15` holds the stack limit on `x86linux`, `xbackcc` emits `rel8` backward branches, and `xlpslot` keeps loop fuel in `[rbp - (c+1)*8]` even when `bound N > 2147483647`.
-- **Compiler size:** Unified `seed/out/omc-x86_64` shrank from `6,185,006 B` (`v1.5.0`) to `4,583,050 B` (`-25.9%`).
+- **Compiler size:** Unified `seed/out/omc-x86_64` shrank from `6,185,006 B` (`v1.5.0`) to `4,583,078 B` (`-25.9%`).
 - **Formal interval proof:** `seed/omc/proofs/rg_ubnd_sound.omev2` replays zero-axiom (`decls=20`, `axiom_mask=0`), with weakened negative control `seed/omc/proofs/rg_ubnd_bad.evp` rejected (`rc=76`). Scope: Peano interval lemmas; compiler-to-ASM lowering correspondence is not yet formalized.
