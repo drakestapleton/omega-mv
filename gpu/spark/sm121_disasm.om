@@ -1,0 +1,1578 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/sm121_disasm.om: Pure Seeded OM-2 Blackwell GB10 (sm_121) SASS disassembler library.
+note Library unit for Unified Rung-6 omc and standalone OM-2 tools (no bare om2 header, no fn main).
+note All top-level symbols prefixed sdis_ / SDIS_ for collision-free composition in omc-uni.units.
+note
+note Layout of a 128-bit SM121 instruction word (lo = bits 0..63, hi = bits 64..127):
+note opcode bits 0..11; guard predicate bits 12..14 with negation at bit 15 (7,0 = unguarded);
+note registers at lo 16, 24, 32 and hi 0; modifiers in hi 8..40; control metadata from hi 41 on.
+note Unknown words print ?? 0x<hi16><lo16> and set the unknown result status (never guessed).
+note
+note Public entry points:
+note   sdis_dis lo ulong hi ulong pc ulong o edit uchar 256 to ulong
+note   sdis_disasm_buf buf view uchar * n ulong pairs bool to int
+note   sdis_ens_in need ulong to void  /  sdis_disasm_in pairs bool to int (for dynamic sdis_in)
+note     Returns 0 all known, 1 unknown word(s) decoded as "?? 0x...", 2 invalid/misaligned length.
+
+const SDIS_HIM ulong 2199023255551
+const SDIS_P31 ulong 2147483648
+const SDIS_P55 ulong 36028797018963968
+const SDIS_SX56 ulong 18374686479671623680
+const SDIS_SX32 ulong 18446744069414584320
+const SDIS_MAX_BYTES ulong 33554432
+
+global sdis_in uchar *
+global sdis_in_len ulong 1
+global sdis_line uchar 512
+
+text sdis_e_aln "sdis: input must be non-empty and a multiple of 16 bytes\n"
+text sdis_e_tlong "sdis: formatted instruction exceeds 255 bytes\n"
+text sdis_e_io "sdis: output write error\n"
+
+note bits pos .. pos+n-1 of v (n below 64)
+fn sdis_bits v ulong pos ulong n ulong to ulong
+  ret and shr v pos sub shl ulong 1 n 1
+end
+
+note append one byte; past 255 bytes mark the text refused
+fn sdis_pc1 o edit uchar 256 s edit ulong 8 c ulong to void
+  a = get s 3
+  if lt a 255
+    put o a uchar c
+    put s 3 add a 1
+  else
+    put s 4 1
+  end
+end
+
+note append up to eight bytes packed little-endian in v, stopping at the first zero byte
+fn sdis_lit o edit uchar 256 s edit ulong 8 v ulong to void
+  x = v
+  for k ulong 8
+    if eq x 0
+      break
+    end
+    sdis_pc1 o s and x 255
+    x = shr x 8
+  end
+end
+
+note unsigned decimal
+fn sdis_dec o edit uchar 256 s edit ulong 8 v ulong to void
+  d = new ulong 20 0
+  x = v
+  n = ulong 0
+  for k ulong 20
+    put d n rem x 10
+    n = add n 1
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  for k ulong 20
+    if eq n 0
+      break
+    end
+    n = sub n 1
+    sdis_pc1 o s add 48 get d n
+  end
+end
+
+fn sdis_hexd d ulong to ulong
+  if lt d 10
+    ret add d 48
+  end
+  ret add d 87
+end
+
+note lowercase hex without leading zeros, no prefix
+fn sdis_hexn o edit uchar 256 s edit ulong 8 v ulong to void
+  n = ulong 1
+  for k ulong 15
+    if eq shr v mul n 4 0
+      break
+    end
+    n = add n 1
+  end
+  for k ulong 16
+    if eq n 0
+      break
+    end
+    n = sub n 1
+    sdis_pc1 o s sdis_hexd and shr v mul n 4 15
+  end
+end
+
+note 0x and lowercase hex
+fn sdis_hexu o edit uchar 256 s edit ulong 8 v ulong to void
+  sdis_lit o s 30768
+  sdis_hexn o s v
+end
+
+note exactly 16 hex digits
+fn sdis_hex16 o edit uchar 256 s edit ulong 8 v ulong to void
+  n = ulong 16
+  for k ulong 16
+    n = sub n 1
+    sdis_pc1 o s sdis_hexd and shr v mul n 4 15
+  end
+end
+
+note v read as an n-bit two's complement number: -0x... or 0x...
+fn sdis_hexs o edit uchar 256 s edit ulong 8 v ulong n ulong to void
+  if ge v shl ulong 1 sub n 1
+    sdis_pc1 o s 45
+    sdis_hexu o s sub shl ulong 1 n v
+    ret
+  end
+  sdis_hexu o s v
+end
+
+note a predicate: ! when negated, PT for 7, else P and the number
+fn sdis_prd o edit uchar 256 s edit ulong 8 p ulong ng ulong to void
+  if ne ng 0
+    sdis_pc1 o s 33
+  end
+  if eq p 7
+    sdis_lit o s 21584
+    ret
+  end
+  sdis_pc1 o s 80
+  sdis_dec o s p
+end
+
+note a register with prefix pf (R or UR): Z for 255, else the number
+fn sdis_reg o edit uchar 256 s edit ulong 8 pf ulong v ulong to void
+  sdis_lit o s pf
+  if eq v 255
+    sdis_pc1 o s 90
+    ret
+  end
+  sdis_dec o s v
+end
+
+note named special registers (107 of 256 bitmap): named ones absent from sdis_srn mark s[5]=1
+fn sdis_srnamed v ulong to bool
+  w = ulong 0
+  q = div v 64
+  if eq q 0
+    w = 9223363172042244111
+  end
+  if eq q 1
+    w = 18446744069418713119
+  end
+  if eq q 2
+    w = 61247
+  end
+  if eq q 3
+    w = 9223372036854775808
+  end
+  ret ne and shr w rem v 64 1 0
+end
+
+note special register names, else SR and the number
+fn sdis_srn o edit uchar 256 s edit ulong 8 v ulong to void
+  if eq v 33
+    sdis_lit o s 6354091206005183059
+    ret
+  end
+  if eq v 34
+    sdis_lit o s 6426148800043110995
+    ret
+  end
+  if eq v 35
+    sdis_lit o s 6498206394081038931
+    ret
+  end
+  if eq v 37
+    sdis_lit o s 4920535898042356307
+    sdis_lit o s 22574
+    ret
+  end
+  if eq v 38
+    sdis_lit o s 4920535898042356307
+    sdis_lit o s 22830
+    ret
+  end
+  if eq v 39
+    sdis_lit o s 4920535898042356307
+    sdis_lit o s 23086
+    ret
+  end
+  if eq v 0
+    sdis_lit o s 5279712180522930771
+    sdis_lit o s 68
+    ret
+  end
+  if eq v 80
+    sdis_lit o s 5423265565250638419
+    sdis_lit o s 20300
+    ret
+  end
+  if eq v 81
+    sdis_lit o s 5423265565250638419
+    sdis_lit o s 18760
+    ret
+  end
+  if eq v 82
+    sdis_lit o s 4702408149961757267
+    sdis_lit o s 5714032484829189196
+    ret
+  end
+  if eq v 83
+    sdis_lit o s 4702408149961757267
+    sdis_lit o s 5280561020694778956
+    ret
+  end
+  if sdis_srnamed v
+    put s 5 1
+    ret
+  end
+  sdis_lit o s 21075
+  sdis_dec o s v
+end
+
+note float compare names 0..15: F LT EQ LE GT NE GE NUM NAN LTU EQU LEU GTU NEU GEU T
+fn sdis_fcmp v ulong to ulong
+  if eq v 0
+    ret 70
+  end
+  if eq v 1
+    ret 21580
+  end
+  if eq v 2
+    ret 20805
+  end
+  if eq v 3
+    ret 17740
+  end
+  if eq v 4
+    ret 21575
+  end
+  if eq v 5
+    ret 17742
+  end
+  if eq v 6
+    ret 17735
+  end
+  if eq v 7
+    ret 5068110
+  end
+  if eq v 8
+    ret 5128526
+  end
+  if eq v 9
+    ret 5592140
+  end
+  if eq v 10
+    ret 5591365
+  end
+  if eq v 11
+    ret 5588300
+  end
+  if eq v 12
+    ret 5592135
+  end
+  if eq v 13
+    ret 5588302
+  end
+  if eq v 14
+    ret 5588295
+  end
+  ret 84
+end
+
+note integer compare names 0..7: F LT EQ LE GT NE GE T
+fn sdis_icmp v ulong to ulong
+  if eq v 7
+    ret 84
+  end
+  ret sdis_fcmp v
+end
+
+note memory access sizes 0..7: .U8 .S8 .U16 .S16 (none) .64 .128 .U.128
+fn sdis_msz v ulong to ulong
+  if eq v 0
+    ret 3691822
+  end
+  if eq v 1
+    ret 3691310
+  end
+  if eq v 2
+    ret 909202734
+  end
+  if eq v 3
+    ret 909202222
+  end
+  if eq v 4
+    ret 0
+  end
+  if eq v 5
+    ret 3421742
+  end
+  if eq v 6
+    ret 942813486
+  end
+  ret 61788224640302
+end
+
+fn sdis_pk h ulong pos ulong n ulong to ulong
+  ret add add mul h 65536 mul pos 256 n
+end
+
+note operand code c: hi word flag, first bit and width packed by sdis_pk
+fn sdis_fld c ulong to ulong
+  if or eq c 100 eq c 68
+    ret sdis_pk 0 16 8
+  end
+  if or eq c 97 eq c 65
+    ret sdis_pk 0 24 8
+  end
+  if or eq c 98 eq c 66
+    ret sdis_pk 0 32 8
+  end
+  if or eq c 99 eq c 67
+    ret sdis_pk 1 0 8
+  end
+  if or or eq c 105 eq c 115 eq c 102
+    ret sdis_pk 0 32 32
+  end
+  if or eq c 106 eq c 89
+    ret sdis_pk 0 32 32
+  end
+  if eq c 75
+    ret sdis_pk 0 38 21
+  end
+  if eq c 85
+    ret sdis_pk 0 37 22
+  end
+  if eq c 111
+    ret sdis_pk 0 40 24
+  end
+  if eq c 121
+    ret sdis_pk 0 16 4
+  end
+  if eq c 80
+    ret sdis_pk 1 17 3
+  end
+  if eq c 81
+    ret sdis_pk 1 20 3
+  end
+  if eq c 82
+    ret sdis_pk 1 23 4
+  end
+  if or eq c 108 eq c 83
+    ret sdis_pk 1 8 8
+  end
+  if eq c 104
+    ret sdis_pk 0 53 5
+  end
+  if eq c 109
+    ret sdis_pk 0 40 13
+  end
+  if eq c 71
+    ret sdis_pk 1 12 3
+  end
+  if eq c 103
+    ret sdis_pk 1 12 4
+  end
+  if eq c 90
+    ret sdis_pk 1 9 1
+  end
+  if eq c 122
+    ret sdis_pk 1 9 3
+  end
+  if eq c 78
+    ret sdis_pk 1 8 1
+  end
+  if eq c 77
+    ret sdis_pk 0 63 1
+  end
+  ret 0
+end
+
+note the bits field f reads, in lo (h 0) or hi (h 1)
+fn sdis_fmsk f ulong h ulong to ulong
+  if eq f 0
+    ret 0
+  end
+  if ne shr f 16 h
+    ret 0
+  end
+  ret shl sub shl ulong 1 and f 255 1 and shr f 8 255
+end
+
+note the BRA distance: 4-byte units, low 8 bits at 16..23, rest at 34..63 and hi 0..17
+fn sdis_tmsk h ulong to ulong
+  if eq h 0
+    ret or shl ulong 255 16 shl sub shl ulong 1 30 1 34
+  end
+  ret sub shl ulong 1 18 1
+end
+
+note the value field f reads from the word in s
+fn sdis_fval s view ulong 8 f ulong to ulong
+  v = get s 0
+  if ne shr f 16 0
+    v = get s 1
+  end
+  ret sdis_bits v and shr f 8 255 and f 255
+end
+
+note byte i of row r format
+fn sdis_fb t view ulong 80 r ulong i ulong to ulong
+  w = get t add add mul r 10 2 div i 8
+  ret and shr w mul rem i 8 8 255
+end
+
+note the bits row r format reads, in lo (h 0) or hi (h 1)
+fn sdis_rmask t view ulong 80 r ulong h ulong to ulong
+  m = ulong 0
+  i = ulong 0
+  for k ulong 64
+    if ge i 63
+      break
+    end
+    c = sdis_fb t r i
+    if eq c 0
+      break
+    end
+    if eq c 37
+      i = add i 1
+      d = sdis_fb t r i
+      if eq d 84
+        m = or m sdis_tmsk h
+      else
+        m = or m sdis_fmsk sdis_fld d h
+      end
+    end
+    i = add i 1
+  end
+  ret m
+end
+
+note row r matches when every bit outside its fields and the guard equals the row value
+fn sdis_hit t view ulong 80 r ulong lb ulong hb ulong to bool
+  b = mul r 10
+  lm = not or sdis_rmask t r 0 61440
+  hm = and SDIS_HIM not sdis_rmask t r 1
+  if ne and lb lm and get t b lm
+    ret false
+  end
+  ret eq and hb hm and get t add b 1 hm
+end
+
+note signed 56-bit BRA target and BSSY target as unsigned byte addresses
+fn sdis_btgt s view ulong 8 to ulong
+  lo = get s 0
+  u = or or sdis_bits lo 16 8 shl sdis_bits lo 34 30 8 shl sdis_bits get s 1 0 18 38
+  if ge u SDIS_P55
+    u = or u SDIS_SX56
+  end
+  ret add add get s 2 16 mul u 4
+end
+
+fn sdis_ytgt s view ulong 8 to ulong
+  v = sdis_bits get s 0 32 32
+  if ge v SDIS_P31
+    v = or v SDIS_SX32
+  end
+  ret add add get s 2 16 v
+end
+
+note one operand
+fn sdis_opd o edit uchar 256 s edit ulong 8 c ulong to void
+  v = sdis_fval s sdis_fld c
+  if or or or eq c 100 eq c 97 eq c 98 eq c 99
+    sdis_reg o s 82 v
+    ret
+  end
+  if or or or eq c 68 eq c 65 eq c 66 eq c 67
+    sdis_reg o s 21077 v
+    ret
+  end
+  if or or or eq c 105 eq c 108 eq c 104 eq c 109
+    sdis_hexu o s v
+    ret
+  end
+  if or eq c 115 eq c 106
+    sdis_hexs o s v 32
+    ret
+  end
+  if eq c 75
+    sdis_lit o s 2016435043
+    sdis_hexn o s sdis_bits get s 0 54 5
+    sdis_lit o s 2016435037
+    sdis_hexn o s sdis_bits get s 0 38 16
+    sdis_pc1 o s 93
+    ret
+  end
+  if eq c 85
+    sdis_lit o s 2016435043
+    sdis_hexn o s sdis_bits get s 0 54 5
+    sdis_lit o s 2016435037
+    sdis_hexn o s sdis_bits get s 0 37 17
+    sdis_pc1 o s 93
+    ret
+  end
+  if eq c 111
+    if ne v 0
+      sdis_pc1 o s 43
+      sdis_hexs o s v 24
+    end
+    ret
+  end
+  if eq c 89
+    sdis_hexu o s sdis_ytgt s
+    ret
+  end
+  if eq c 121
+    sdis_pc1 o s 66
+    sdis_dec o s v
+    ret
+  end
+  if or eq c 80 eq c 81
+    sdis_prd o s v 0
+    ret
+  end
+  if eq c 82
+    sdis_prd o s and v 7 and shr v 3 1
+    ret
+  end
+  if eq c 83
+    sdis_srn o s v
+    ret
+  end
+  if eq c 71
+    sdis_lit o s sdis_icmp v
+    ret
+  end
+  if eq c 103
+    sdis_lit o s sdis_fcmp v
+    ret
+  end
+  if eq c 90
+    if eq v 0
+      sdis_lit o s 842224942
+    end
+    ret
+  end
+  if eq c 122
+    sdis_lit o s sdis_msz v
+    ret
+  end
+  if or eq c 78 eq c 77
+    if ne v 0
+      sdis_pc1 o s 45
+    end
+    ret
+  end
+  if eq c 84
+    sdis_hexu o s sdis_btgt s
+    ret
+  end
+  put s 4 1
+end
+
+note write row r text
+fn sdis_rend o edit uchar 256 s edit ulong 8 t view ulong 80 r ulong to void
+  i = ulong 0
+  for k ulong 64
+    if ge i 64
+      break
+    end
+    c = sdis_fb t r i
+    if eq c 0
+      break
+    end
+    if eq c 37
+      i = add i 1
+      if ge i 64
+        put s 4 1
+        ret
+      end
+      sdis_opd o s sdis_fb t r i
+    else
+      sdis_pc1 o s c
+    end
+    i = add i 1
+  end
+end
+
+note IMAD with an immediate special case classifier
+fn sdis_imadn imm ulong c ulong to ulong
+  if eq imm 0
+    ret 1
+  end
+  if eq imm 1
+    if eq c 255
+      ret 1
+    end
+    ret 2
+  end
+  if ne c 255
+    ret 0
+  end
+  if ne and imm sub imm 1 0
+    ret 0
+  end
+  n = ulong 0
+  x = imm
+  for k ulong 32
+    if ne and x 1 0
+      break
+    end
+    x = shr x 1
+    n = add n 1
+  end
+  if or eq n 16 eq n 31
+    ret 0
+  end
+  ret 3
+end
+
+fn sdis_imadi o edit uchar 256 s edit ulong 8 lb ulong hb ulong to bool
+  if ne and lb 4095 2084
+    ret false
+  end
+  if ne and hb not ulong 255 126747136
+    ret false
+  end
+  imm = sdis_bits lb 32 32
+  c = and hb 255
+  k = sdis_imadn imm c
+  if eq k 0
+    sdis_lit o s 1145130313
+  end
+  if eq k 1
+    sdis_lit o s 6219274471530909001
+  end
+  if eq k 2
+    sdis_lit o s 4918292731127745865
+    sdis_lit o s 68
+  end
+  if eq k 3
+    sdis_lit o s 5496734803384421705
+  end
+  sdis_pc1 o s 32
+  sdis_reg o s 82 sdis_bits lb 16 8
+  sdis_lit o s 8236
+  sdis_reg o s 82 sdis_bits lb 24 8
+  sdis_lit o s 8236
+  sdis_hexs o s imm 32
+  sdis_lit o s 8236
+  sdis_reg o s 82 c
+  ret true
+end
+
+fn sdis_rowsa op ulong t edit ulong 80 to ulong
+if eq op 2050
+note MOV %d, %i
+put t 0 30722
+put t 1 3840
+put t 2 2318338018808057677
+put t 3 26917
+ret 1
+end
+if eq op 514
+note MOV %d, %b
+put t 0 4278219266
+put t 1 3840
+put t 2 2318338018808057677
+put t 3 25125
+note MOV %d, %b
+put t 10 29186
+put t 11 3840
+put t 12 2318338018808057677
+put t 13 25125
+ret 2
+end
+if eq op 2329
+note S2R %d, %S
+put t 0 31001
+put t 2 2318338018807788115
+put t 3 21285
+ret 1
+end
+if eq op 2946
+note LDC %d, %K
+put t 0 4278221698
+put t 1 2048
+put t 2 2318338018806809676
+put t 3 19237
+note LDC.64 %d, %K
+put t 10 4278221698
+put t 11 2560
+put t 12 2675195585967113292
+put t 13 322745412708
+ret 2
+end
+if eq op 1964
+note LDCU %D, %U
+put t 0 4278220716
+put t 1 134219776
+put t 2 3189715256884806732
+put t 3 5580064
+note LDCU.64 %D, %U
+put t 10 4278220716
+put t 11 134220288
+put t 12 2320539280629515340
+put t 13 93617941922853
+ret 2
+end
+if eq op 548
+note IMAD %d, %a, %b, %c
+put t 0 29220
+put t 1 126747136
+put t 2 3198722455854206281
+put t 3 3198159505500218656
+put t 4 6497568
+ret 1
+end
+if eq op 3108
+note IMAD %d, %a, %B, %c
+put t 0 31780
+put t 1 260964864
+put t 2 3198722455854206281
+put t 3 3189152306245477664
+put t 4 6497568
+ret 1
+end
+if eq op 2085
+note IMAD.WIDE.U32 %d, %a, %s, %c
+put t 0 30757
+put t 1 126746624
+put t 2 4920559924104219977
+put t 3 7216209377912761925
+put t 4 8297073263480479788
+put t 5 1663377452
+ret 1
+end
+if eq op 551
+note IMAD.HI.U32 %d, %a, %b, %c
+put t 0 29223
+put t 1 126746624
+put t 2 3335276362595388745
+put t 3 2318338018805691221
+put t 4 2318335819782054181
+put t 5 25381
+ret 1
+end
+if eq op 528
+note IADD3 %d, PT, PT, %N%a, %M%b, %c
+put t 0 29200
+put t 1 134209536
+put t 2 7216209382491832649
+put t 3 6075391272087986220
+put t 4 2318334721041702956
+put t 5 7144151758890421541
+ret 1
+end
+if eq op 2064
+note IADD3 %d, PT, PT, %N%a, %s, %c
+put t 0 30736
+put t 1 134209536
+put t 2 7216209382491832649
+put t 3 6075391272087986220
+put t 4 2318334721041702956
+put t 5 109011104723749
+ret 1
+end
+if eq op 530
+note LOP3.LUT %d, %a, %b, %c, %l, %R
+put t 0 29202
+put t 1 917504
+put t 2 6076847033519460172
+put t 3 3197878030523704608
+put t 4 3198440980476994848
+put t 5 23121768204739872
+ret 1
+end
+if eq op 2066
+note LOP3.LUT %d, %a, %i, %c, %l, %R
+put t 0 30738
+put t 1 917504
+put t 2 6076847033519460172
+put t 3 3197878030523704608
+put t 4 3198440980477453600
+put t 5 23121768204739872
+ret 1
+end
+if eq op 2073
+note SHF.R.U32.HI %d, %a, %i, %c
+put t 0 30745
+put t 1 71168
+put t 2 3698913599453284435
+put t 3 3198722455938543154
+put t 4 3200129830337193248
+put t 5 6497568
+note SHF.L.U32 %d, %a, %i, %c
+put t 10 30745
+put t 11 1536
+put t 12 3698913573683480659
+put t 13 7000036570848108594
+put t 14 7144151759007850540
+ret 2
+end
+if eq op 537
+note SHF.R.U32.HI %d, %a, %b, %c
+put t 0 29209
+put t 1 71168
+put t 2 3698913599453284435
+put t 3 3198722455938543154
+put t 4 3198159505500218656
+put t 5 6497568
+note SHF.L.U32 %d, %a, %b, %c
+put t 10 29209
+put t 11 1536
+put t 12 3698913573683480659
+put t 13 7000036570848108594
+put t 14 7144151758890410028
+ret 2
+end
+ret 0
+end
+
+fn sdis_rowsb op ulong t edit ulong 80 to ulong
+if eq op 524
+note ISETP.%G%Z.AND %P, %Q, %a, %b, %R
+put t 0 29196
+put t 1 112
+put t 2 5126554673377268553
+put t 3 2675213281549769253
+put t 4 2675186905684913232
+put t 5 2675186978699357281
+put t 6 82
+ret 1
+end
+if eq op 2060
+note ISETP.%G%Z.AND %P, %Q, %a, %j, %R
+put t 0 30732
+put t 1 112
+put t 2 5126554673377268553
+put t 3 2675213281549769253
+put t 4 2675186905684913232
+put t 5 2675187013059095649
+put t 6 82
+ret 1
+end
+if eq op 3084
+note ISETP.%G%Z.AND %P, %Q, %a, %B, %R
+put t 0 31756
+put t 1 134217840
+put t 2 5126554673377268553
+put t 3 2675213281549769253
+put t 4 2675186905684913232
+put t 5 2675186841260403809
+put t 6 82
+ret 1
+end
+if eq op 519
+note SEL %d, %a, %b, %R
+put t 0 29191
+put t 2 2318338018807399763
+put t 3 2318335819782054181
+put t 4 21029
+ret 1
+end
+if eq op 2055
+note SEL %d, %a, %i, %R
+put t 0 30727
+put t 2 2318338018807399763
+put t 3 2318343516363448613
+put t 4 21029
+ret 1
+end
+if eq op 545
+note FADD %d, %a, %b
+put t 0 29217
+put t 2 3198722455854399814
+put t 3 27625367831389472
+note FADD %d, %a, -%b
+put t 10 9223372036854805025
+put t 12 3198722455854399814
+put t 13 7072108406061999392
+ret 2
+end
+if eq op 544
+note FMUL %d, %a, %b
+put t 0 29216
+put t 1 4194304
+put t 2 3198722455989734726
+put t 3 27625367831389472
+ret 1
+end
+if eq op 547
+note FFMA %d, %a, %b, %c
+put t 0 29219
+put t 2 3198722455804659270
+put t 3 3198159505500218656
+put t 4 6497568
+ret 1
+end
+if eq op 521
+note FMNMX %d, %a, %b, %R
+put t 0 29193
+put t 2 7216209541557275974
+put t 3 7072094164835704876
+put t 4 1378164780
+ret 1
+end
+if eq op 523
+note FSETP.%g.AND %P, %Q, %a, %b, %R
+put t 0 29195
+put t 2 7432397682590962502
+put t 3 3193092956320842030
+put t 4 3197878030522459424
+put t 5 23121768204084512
+ret 1
+end
+if eq op 581
+note I2FP.F32.U32 %d, %b
+put t 0 29253
+put t 1 2101248
+put t 2 3617312090437857865
+put t 3 3198722455551300910
+put t 4 6432032
+note I2FP.F32.S32 %d, %b
+put t 10 29253
+put t 11 2102272
+put t 12 3617312090437857865
+put t 13 3198722455551300398
+put t 14 6432032
+ret 2
+end
+if eq op 773
+note F2I.U32.TRUNC.NTZ %d, %b
+put t 0 29445
+put t 1 2158592
+put t 2 3328779515522003526
+put t 3 6074843813981278804
+put t 4 7072094164886036570
+ret 1
+end
+if eq op 574
+note F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C %d, %a, %b, %c
+put t 0 29246
+put t 1 75526144
+put t 2 6071225231052517958
+put t 3 4984998065855154502
+put t 4 3328779451096059188
+put t 5 6864120659606454608
+put t 6 2324806583807264077
+put t 7 2318334720270427173
+put t 8 109011104719397
+note F2FP.BF16.F32.PACK_AB %d, %a, %b
+put t 10 29246
+put t 11 4351
+put t 12 3550598122910921286
+put t 13 4706312403745648182
+put t 14 7216209446867782467
+put t 15 7072094164835704876
+ret 2
+end
+if eq op 572
+note HMMA.16816.F32.BF16 %d, %a, %b, %c
+put t 0 29244
+put t 1 268288
+put t 2 4050478989600181576
+put t 3 4768804251234088497
+put t 4 2318338018805952838
+put t 5 2318335819782054181
+put t 6 25381
+note HMMA.16816.F32 %d, %a, %b, %c
+put t 10 29244
+put t 11 6144
+put t 12 4050478989600181576
+put t 13 2675193374460229169
+put t 14 2675186974404389988
+put t 15 425824627810
+ret 2
+end
+if eq op 634
+note QMMA.16832.F32.E4M3.E4M3 %d, %a, %b, %c
+put t 0 29306
+put t 1 11264
+put t 2 4050478989600181585
+put t 3 4984977033347871283
+put t 4 3696668340873547060
+put t 5 3197878030523704608
+put t 6 27906842808165664
+ret 1
+end
+ret 0
+end
+
+fn sdis_rowsc op ulong t edit ulong 80 to ulong
+if eq op 776
+note MUFU.EX2 %d, %b
+put t 0 29448
+put t 1 2048
+put t 2 3627725565148419405
+put t 3 27625367831586080
+note MUFU.RCP %d, %b
+put t 10 29448
+put t 11 4096
+put t 12 5783556705426494797
+put t 13 27625367831586080
+note MUFU.RSQ %d, %b
+put t 20 29448
+put t 21 5120
+put t 22 5860117899091793229
+put t 23 27625367831586080
+note MUFU.LG2 %d, %b
+put t 30 29448
+put t 31 3072
+put t 32 3622948187125732685
+put t 33 27625367831586080
+note MUFU.RCP64H %d, %b
+put t 40 29448
+put t 41 6144
+put t 42 5783556705426494797
+put t 43 2318338018807133238
+put t 44 25125
+note MUFU.RSQ64H %d, %b
+put t 50 29448
+put t 51 7168
+put t 52 5860117899091793229
+put t 53 2318338018807133238
+put t 54 25125
+ret 6
+end
+if eq op 2433
+note LDG.E%z %d, desc[%B][%a.64%o]
+put t 0 31105
+put t 1 203297024
+put t 2 2340223935431787596
+put t 3 7166182912787506213
+put t 4 3341993472822486363
+put t 5 401296667702
+note LDG.E.STRONG.SYS %d, desc[%B][%a.64%o]
+put t 10 31105
+put t 11 203380992
+put t 12 6076251196916974668
+put t 13 6005923036305182546
+put t 14 8315162376355980576
+put t 15 7000101651917134691
+put t 16 102731946931758
+note LDG.E.MMIO.GPU %d, desc[%B][%a.64%o]
+put t 20 31105
+put t 21 203364608
+put t 22 5570159188791215180
+put t 23 2675231981938036553
+put t 24 6585233959454518372
+put t 25 3904164740051321381
+put t 26 1567565108
+ret 3
+end
+if eq op 2438
+note STG.E%z desc[%C][%a.64%o], %b
+put t 0 31110
+put t 1 202379520
+put t 2 2340223935431791699
+put t 3 6720256143407670628
+put t 4 8008864919659291995
+put t 5 421529660509
+note STG.E.STRONG.SYS desc[%C][%a.64%o], %b
+put t 10 31110
+put t 11 202463488
+put t 12 6076251196916978771
+put t 13 6005923036305182546
+put t 14 4838373857375380512
+put t 15 2680827251018521437
+put t 16 107911593090415
+ret 2
+end
+if eq op 2472
+note ATOMG.E.ADD.STRONG.SYS PT, %d, desc[%C][%a.64], %b
+put t 0 9223372036854806952
+put t 1 136270080
+put t 2 3334121982912320577
+put t 3 5715723593321825345
+put t 4 5773706365401712462
+put t 5 7214815411678751828
+put t 6 6583492058011628389
+put t 7 2318330387017654565
+put t 8 25125
+note ATOMG.E.MIN.64.STRONG.SYS PT, %d, desc[%C][%a.64], %b
+put t 10 9223372036854806952
+put t 11 144659712
+put t 12 3334121982912320577
+put t 13 5993785561386469709
+put t 14 6436539176233947732
+put t 15 7216209352696275027
+put t 16 2691854549557452844
+put t 17 3762245533488078147
+put t 18 421529660509
+note ATOMG.E.EXCH.STRONG.SYS PT, %d, desc[%C][%a.64], %b
+put t 20 9223372036854806952
+put t 21 203378944
+put t 22 3334121982912320577
+put t 23 5932458067399759941
+put t 24 2329303646074261071
+put t 25 2318338018805306448
+put t 26 6720256143407670628
+put t 27 3196768717813917019
+put t 28 6432032
+ret 3
+end
+if eq op 2436
+note LDS %d, [%a+%B]
+put t 0 31108
+put t 1 134219776
+put t 2 2318338018807858252
+put t 3 26249900243101019
+note LDS%z %d, [%a%o]
+put t 10 31108
+put t 12 7216209686915400780
+put t 13 6732641067110965292
+ret 2
+end
+if eq op 2440
+note STS [%a+%C], %b
+put t 0 31112
+put t 1 134219776
+put t 2 3125820689686418515
+put t 3 27625367831135013
+ret 1
+end
+if eq op 2450
+note MEMBAR.ALL.SYS
+put t 0 31122
+put t 1 45056
+put t 2 4696781901632718157
+put t 3 91643112737868
+ret 1
+end
+if eq op 3977
+note SHFL.DOWN PT, %d, %a, %h, %m
+put t 0 576460752303456137
+put t 1 917504
+put t 2 6291322170098731091
+put t 3 7216209352696275022
+put t 4 7504439729063272492
+put t 5 1831149612
+note SHFL.BFLY PT, %d, %a, %h, %m
+put t 10 864691128455167881
+put t 11 917504
+put t 12 5496153161867872339
+put t 13 7216209352696275033
+put t 14 7504439729063272492
+put t 15 1831149612
+ret 2
+end
+if eq op 2328
+note NOP
+put t 0 31000
+put t 2 5263182
+ret 1
+end
+if eq op 2381
+note EXIT
+put t 0 31053
+put t 1 58720256
+put t 2 1414092869
+ret 1
+end
+if eq op 2375
+note BRA %T
+put t 0 31047
+put t 1 58720256
+put t 2 92518431674946
+ret 1
+end
+if eq op 2373
+note BSSY.RECONVERGENT %y, %Y
+put t 0 31045
+put t 1 58720768
+put t 2 4847370932954813250
+put t 3 5639992527027588687
+put t 4 6423575818897006676
+ret 1
+end
+if eq op 2369
+note BSYNC.RECONVERGENT %y
+put t 0 31041
+put t 1 58720768
+put t 2 4995105803319464770
+put t 3 4992049169717677891
+put t 4 520313918542
+ret 1
+end
+if eq op 2845
+note BAR.SYNC.DEFER_BLOCKING 0x0
+put t 0 31517
+put t 1 65536
+put t 2 4849912062518903106
+put t 3 4782631786775921710
+put t 4 2325913809262432076
+put t 5 3176496
+ret 1
+end
+note The #280 integration's conversions and binary64 forms (BlackwellIR ops 65..79): only the exact forms its
+note encoder writes, checked with nvdisasm 13.0.85 -b SM121 on 2026-11-10 (om/disasm/opmove_test.om).
+if eq op 560
+note HADD2.F32 %d, -RZ, %b.H0_H0
+put t 0 2305843013491913264
+put t 1 16640
+put t 2 3694691337732637000
+put t 3 5921424460092874802
+put t 4 3479081711208246362
+put t 5 3164255
+ret 1
+end
+if eq op 772
+note F2F.F16.F32 %d, %b
+put t 0 29444
+put t 1 2099200
+put t 2 3329903151980884550
+put t 3 2318338018805691206
+put t 4 25125
+ret 1
+end
+if eq op 553
+note DADD %d, %a, %c
+put t 0 29225
+put t 1 0
+put t 2 3198722455854399812
+put t 3 27906842808100128
+ret 1
+end
+if eq op 552
+note DMUL %d, %a, %b
+put t 0 29224
+put t 1 0
+put t 2 3198722455989734724
+put t 3 27625367831389472
+ret 1
+end
+if eq op 555
+note DFMA %d, %a, %b, %c
+put t 0 29227
+put t 1 0
+put t 2 3198722455804659268
+put t 3 3198159505500218656
+put t 4 6497568
+ret 1
+end
+if eq op 554
+note DSETP.%g.AND %P, %Q, %a, %b, %R
+put t 0 29226
+put t 1 0
+put t 2 7432397682590962500
+put t 3 3193092956320842030
+put t 4 3197878030522459424
+put t 5 23121768204084512
+ret 1
+end
+if eq op 784
+note F2F.F64.F32 %d, %b
+put t 0 29456
+put t 1 2103296
+put t 2 3329345699585602118
+put t 3 2318338018805691206
+put t 4 25125
+note F2F.F32.F64 %d, %b
+put t 10 29456
+put t 11 3149824
+put t 12 3328779451097297478
+put t 13 2318338018805823046
+put t 14 25125
+ret 2
+end
+if eq op 786
+note I2F.F64 %d, %b
+put t 0 29458
+put t 1 2104320
+put t 2 2320539383054611017
+put t 3 107911593092133
+note I2F.F64.U32 %d, %b
+put t 10 29458
+put t 11 2103296
+put t 12 3329345699585602121
+put t 13 2318338018805691221
+put t 14 25125
+ret 2
+end
+if eq op 785
+note F2I.F64.TRUNC %d, %b
+put t 0 29457
+put t 1 3199232
+put t 2 3329345699585798726
+put t 3 7216209451380200020
+put t 4 1646600236
+ret 1
+end
+ret 0
+end
+
+
+note rows of opcode op in table order, written to t (stride 10); returns count
+fn sdis_rows op ulong t edit ulong 80 to ulong
+  n = sdis_rowsa op t
+  if ne n 0
+    ret n
+  end
+  n = sdis_rowsb op t
+  if ne n 0
+    ret n
+  end
+  ret sdis_rowsc op t
+end
+
+fn sdis_fin s view ulong 8 x ulong to ulong
+  ret or or get s 3 x mul get s 4 262144
+end
+
+note Decode one 128-bit SM121 instruction word (lo, hi) at byte address pc into o[0..255].
+note Result: bits 0..15 text length, bit 16 unknown, bit 17 EXIT, bit 18 overflow.
+fn sdis_dis lo ulong hi ulong pc ulong o edit uchar 256 to ulong
+  s = new ulong 8 0
+  t = new ulong 80 0
+  put s 0 lo
+  put s 1 hi
+  put s 2 pc
+  g = sdis_bits lo 12 3
+  gn = sdis_bits lo 15 1
+  if or ne g 7 ne gn 0
+    sdis_pc1 o s 64
+    sdis_prd o s g gn
+    sdis_pc1 o s 32
+  end
+  lb = and lo not ulong 61440
+  hb = and hi SDIS_HIM
+  x = ulong 0
+  if eq and lo 4095 2381
+    x = 131072
+  end
+  if sdis_imadi o s lb hb
+    ret sdis_fin s x
+  end
+  n = sdis_rows and lb 4095 t
+  for r ulong n bound 8
+    if sdis_hit t r lb hb
+      sdis_rend o s t r
+      if eq get s 5 0
+        ret sdis_fin s x
+      end
+      break
+    end
+  end
+  put s 3 0
+  sdis_lit o s 516203495231
+  sdis_hex16 o s hi
+  sdis_hex16 o s lo
+  ret sdis_fin s or x 65536
+end
+
+note ---- Buffer disassembler matching sm121dis listing & --pairs format ----
+
+fn sdis_rd64 buf view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get buf add off i mul i 8
+  end
+  ret v
+end
+
+fn sdis_find_pad buf view uchar * n ulong to ulong
+  pad = ulong 0
+  off = ulong 0
+  while lt off n bound 2097152
+    lo = sdis_rd64 buf off
+    if eq and lo 4095 2381
+      pad = add off 16
+    end
+    off = add off 16
+  end
+  ret pad
+end
+
+fn sdis_hex_digits v ulong to ulong
+  d = ulong 4
+  x = shr v 16
+  while gt x 0 bound 12
+    d = add d 1
+    x = shr x 4
+  end
+  ret d
+end
+
+fn sdis_puthex pos ulong v ulong digits ulong to ulong
+  p = pos
+  for i ulong digits bound 16
+    sh = mul sub sub digits 1 i 4
+    put sdis_line p uchar sdis_hexd and shr v sh 15
+    p = add p 1
+  end
+  ret p
+end
+
+fn sdis_write_line n ulong to int
+  pos = ulong 0
+  while lt pos n bound 64
+    w = write 1 sdis_line pos sub n pos
+    if le w 0
+      r = write 2 sdis_e_io 0 len sdis_e_io
+      ret 1
+    end
+    pos = add pos ulong w
+  end
+  ret 0
+end
+
+fn sdis_dis_one lo ulong hi ulong off ulong pad ulong pairs bool to long
+  txt = new uchar 256 0
+  res = sdis_dis lo hi off edit txt
+  if ne and res 262144 0
+    r = write 2 sdis_e_tlong 0 len sdis_e_tlong
+    ret neg long 1
+  end
+  unk = long 0
+  if ne and res 65536 0
+    unk = long 1
+  end
+  tlen = and res 65535
+  p = ulong 0
+  off_d = sdis_hex_digits off
+  if pairs
+    p = sdis_puthex p off off_d
+    put sdis_line p 32
+    p = add p 1
+    p = sdis_puthex p lo 16
+    put sdis_line p 32
+    p = add p 1
+    p = sdis_puthex p hi 16
+    put sdis_line p 32
+    p = add p 1
+  else
+    put sdis_line p 32
+    p = add p 1
+    put sdis_line p 32
+    p = add p 1
+    put sdis_line p 47
+    p = add p 1
+    put sdis_line p 42
+    p = add p 1
+    p = sdis_puthex p off off_d
+    put sdis_line p 42
+    p = add p 1
+    put sdis_line p 47
+    p = add p 1
+    put sdis_line p 32
+    p = add p 1
+  end
+  if gt add p add tlen 3 512
+    r = write 2 sdis_e_tlong 0 len sdis_e_tlong
+    ret neg long 1
+  end
+  for k ulong tlen bound 256
+    put sdis_line p get txt k
+    p = add p 1
+  end
+  if or eq pad 0 lt off pad
+    put sdis_line p 32
+    p = add p 1
+  end
+  put sdis_line p 59
+  p = add p 1
+  put sdis_line p 10
+  p = add p 1
+  if ne sdis_write_line p 0
+    ret neg long 1
+  end
+  ret unk
+end
+
+note Public entry: disassemble n bytes of SM121 SASS from buf[0..n-1] to stdout.
+note Returns 0 all known, 1 unknown word(s) printed as "?? 0x...", 2 invalid/misaligned length.
+fn sdis_disasm_buf buf view uchar * n ulong pairs bool to int
+  if or eq n 0 or gt n len buf or gt n SDIS_MAX_BYTES ne and n 15 0
+    r = write 2 sdis_e_aln 0 len sdis_e_aln
+    ret 2
+  end
+  pad = sdis_find_pad buf n
+  unknown = ulong 0
+  off = ulong 0
+  while lt off n bound 2097152
+    lo = sdis_rd64 buf off
+    hi = sdis_rd64 buf add off 8
+    rc = sdis_dis_one lo hi off pad pairs
+    if lt rc 0
+      ret 2
+    end
+    unknown = add unknown ulong rc
+    off = add off 16
+  end
+  if ne unknown 0
+    ret 1
+  end
+  ret 0
+end
+
+note Dynamic input buffer entry points for callers sourcing from dynamic globals (e.g. ud_in).
+fn sdis_ens_in need ulong to void
+  cur = len sdis_in
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 65536
+    nc = ulong 65536
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge sdis_in nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn sdis_rd64_in off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get sdis_in add off i mul i 8
+  end
+  ret v
+end
+
+fn sdis_find_pad_in n ulong to ulong
+  pad = ulong 0
+  off = ulong 0
+  while lt off n bound 2097152
+    lo = sdis_rd64_in off
+    if eq and lo 4095 2381
+      pad = add off 16
+    end
+    off = add off 16
+  end
+  ret pad
+end
+
+fn sdis_disasm_in pairs bool to int
+  n = get sdis_in_len 0
+  if or eq n 0 or gt n len sdis_in or gt n SDIS_MAX_BYTES ne and n 15 0
+    r = write 2 sdis_e_aln 0 len sdis_e_aln
+    ret 2
+  end
+  pad = sdis_find_pad_in n
+  unknown = ulong 0
+  off = ulong 0
+  while lt off n bound 2097152
+    lo = sdis_rd64_in off
+    hi = sdis_rd64_in add off 8
+    rc = sdis_dis_one lo hi off pad pairs
+    if lt rc 0
+      ret 2
+    end
+    unknown = add unknown ulong rc
+    off = add off 16
+  end
+  if ne unknown 0
+    ret 1
+  end
+  ret 0
+end

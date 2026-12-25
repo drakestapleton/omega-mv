@@ -68,6 +68,15 @@ trap 'rm -rf "$B"' EXIT HUP INT TERM
 bad() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 on() { [ -z "${POOLS_ONLY:-}" ] && return 0; case " $POOLS_ONLY " in *" $1 "*) return 0 ;; esac; return 1; }
+files_differ() {
+  [ -f "$1" ] && [ -r "$1" ] && [ -f "$2" ] && [ -r "$2" ] || return 1
+  _fd_err=$(mktemp "${TMPDIR:-/tmp}/omc-pools-cmp.XXXXXX") || return 1
+  _fd_rc=0
+  cmp -s "$1" "$2" >"$_fd_err" 2>&1 || _fd_rc=$?
+  _fd_sz=$(wc -c < "$_fd_err" | tr -d ' ')
+  rm -f "$_fd_err"
+  [ "$_fd_rc" -eq 1 ] && [ "$_fd_sz" -eq 0 ]
+}
 for t in python3 objdump strace prlimit timeout patch; do command -v $t > /dev/null || bad "$t not found"; done
 printf abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN > $B/letters
 seq 1 200000 > $B/seqin
@@ -709,11 +718,13 @@ if on 11; then
       timeout 60 "$S" < "$f" > $B/ea 2> $B/eae; a=$?
       timeout 60 "$CTRL" < "$f" > $B/eb 2> $B/ebe; b=$?
       set -e
-      if [ $a != $b ] || ! cmp -s $B/ea $B/eb || ! cmp -s $B/eae $B/ebe; then d=$((d + 1)); say "DIFF $f $a $b"; fi
+      ea_rc=0; cmp -s "$B/ea" "$B/eb" || ea_rc=$?
+      eae_rc=0; cmp -s "$B/eae" "$B/ebe" || eae_rc=$?
+      if [ "$a" != "$b" ] || [ "$ea_rc" -ne 0 ] || [ "$eae_rc" -ne 0 ]; then d=$((d + 1)); say "DIFF $f $a $b"; fi
     done < $B/files
     [ $d = 0 ] || bad "11 byte identity: $d of $n units differ"
     "$S" < $T/g1.om > $B/ea 2> $B/eae || true; "$CTRL" < $T/g1.om > $B/eb 2> $B/ebe || true
-    ! cmp -s $B/eae $B/ebe || bad "11 control: the comparison does not tell g1 apart"
+    files_differ "$B/eae" "$B/ebe" || bad "11 control: the comparison does not tell g1 apart"
     say "PASS 11 byte identity: $n tracked units, status stdout stderr equal under OMC and CTRL${POOLS_EQUIV_MAX:+ (first $POOLS_EQUIV_MAX only)}; control g1 differs"
   fi
 fi
@@ -752,7 +763,7 @@ if on M; then
         NR == FNR { if (index($0, p) == 1) alt = substr($0, length(p) + 1); next }
         skip { skip = 0; if (alt != "note removed") print alt; next }
         { print } $0 == t { skip = 1 }' $B/m.om $B/m.om > $B/m2.om
-      ! cmp -s $B/m.om $B/m2.om || { why="marker $m changes nothing"; break; }
+      files_differ "$B/m.om" "$B/m2.om" || { why="marker $m did not cleanly alter m.om (cmp rc=1 + zero diagnostics required)"; break; }
       mv $B/m2.om $B/m.om
     done
     if [ -n "$why" ]; then say "MUTANT $name NOT_BUILT: $why"; fails=$((fails + 1)); continue; fi
@@ -812,7 +823,7 @@ if on X; then
         NR == FNR { if (index($0, p) == 1) alt = substr($0, length(p) + 1); next }
         skip { skip = 0; if (alt != "note removed") print alt; next }
         { print } $0 == t { skip = 1 }' seed/omc/omc.om seed/omc/omc.om > $X/m.om
-      ! cmp -s seed/omc/omc.om $X/m.om || bad "X mutant $m: marker changes nothing"
+      files_differ seed/omc/omc.om "$X/m.om" || bad "X mutant $m: marker did not cleanly alter omc.om (cmp rc=1 + zero diagnostics required)"
       cat si/directives/target-x86linux.om $X/m.om | "$S" > $X/momc 2> $X/w.err || bad "X mutant $m: not built ($(head -1 $X/w.err))"
       chmod +x $X/momc
       TO=120 ckx $X/momc g4base || bad "X mutant $m: compiles g4base wrong ($(cat $B/why))"

@@ -1,0 +1,948 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/lora_extract.om: Pure Seeded OM-2 Randomized Subspace-Iteration
+note SVD LoRA Extractor (--extract-lora <base.safetensors> <tuned.safetensors> <out.safetensors> [rank] [alpha]).
+note Streams W_tuned - W_base row-by-row with low memory overhead (< 16 MB), computes optimal rank-r
+note SVD factors (Halko-Martinsson-Tropp power iteration + exact Modified Gram-Schmidt + singular-value
+note balanced scaling), and writes a standard Kohya-compatible F16 .safetensors LoRA file.
+note Composes after src/safetensors.om, src/vae_math.om, and src/lora.om. All symbols prefixed lxe_.
+
+const LXE_MAX_OUT_T ulong 4096
+const LXE_MAX_HDR ulong 1048576
+const LXE_O_WR_CREAT_TRUNC int 577
+const LXE_MODE_0644 int 420
+
+global lxe_t_hdr uchar *
+global lxe_t_dbase ulong 1
+global lxe_t_n ulong 1
+global lxe_t_noff ulong 8192
+global lxe_t_nlen ulong 8192
+global lxe_t_dt ulong 8192
+global lxe_t_d0 ulong 8192
+global lxe_t_d1 ulong 8192
+global lxe_t_ht_idx long 32768
+global lxe_t_ht_hash ulong 32768
+
+global lxe_rng ulong 1
+global lxe_io_a uchar 65536
+global lxe_io_b uchar 65536
+global lxe_row f32 16384
+global lxe_omega f64 655360
+global lxe_q f64 655360
+global lxe_z f64 655360
+global lxe_a f32 655360
+global lxe_b f32 655360
+
+global lxe_hdr_out uchar 1048576
+global lxe_hdr_pos ulong 1
+global lxe_payload_pos ulong 1
+global lxe_tmp_payload uchar *
+global lxe_tmp_cap ulong 1
+global lxe_len8 uchar 8
+global lxe_kname uchar 512
+global lxe_knlen ulong 1
+global lxe_dbuf uchar 32
+global lxe_extracted ulong 1
+global lxe_rel_err_sum f64 1
+global lxe_path_base uchar 4096
+global lxe_path_base_len ulong 1
+global lxe_path_tuned uchar 4096
+global lxe_path_tuned_len ulong 1
+global lxe_path_out uchar 4096
+global lxe_path_out_len ulong 1
+
+text lxet_dm "model.diffusion_model."
+text lxet_att "transformer_blocks."
+text lxet_pi "proj_in.weight"
+text lxet_po "proj_out.weight"
+text lxet_lup "lora_unet_"
+text lxet_ldn ".lora_down.weight"
+text lxet_lup_s ".lora_up.weight"
+text lxet_lal ".alpha"
+text lxet_j_open "{\""
+text lxet_j_mid "\":{\"dtype\":\"F16\",\"shape\":["
+text lxet_j_off "],\"data_offsets\":["
+text lxet_j_close "]}"
+text lxet_j_comma ",\""
+text lxet_done_1 "OMEGA-LORA EXTRACT PASS layers="
+text lxet_done_2 " rank="
+text lxet_done_3 " bytes="
+text lxet_done_4 " mean_captured_pct="
+text lxet_nl "\n"
+
+fn lxe_rng_u64 to ulong
+s = add get lxe_rng 0 11400714819323198485
+put lxe_rng 0 s
+z = mul xor s shr s 30 13787848793156543929
+z = mul xor z shr z 27 10723151780598845931
+ret xor z shr z 31
+end
+
+note Exact IEEE-754 F32 -> F16 round-to-nearest-even (pure integer bit manipulation)
+fn lxe_f32_to_f16 x f32 to ushort
+u = bitcast uint x
+sign = shl and shr u 31 1 15
+exp = and shr u 23 255
+mant = and u 8388607
+if eq exp 255
+if ne mant 0
+ret ushort or sign 32256
+end
+ret ushort or sign 31744
+end
+if lt exp 103
+ret ushort sign
+end
+if gt exp 142
+ret ushort or sign 31743
+end
+if lt exp 113
+shift = sub 113 exp
+m = or mant 8388608
+if ge shift 24
+ret ushort sign
+end
+r = shr m add shift 13
+ret ushort or sign r
+end
+he = sub exp 112
+hm = shr add mant 4096 13
+if ge hm 1024
+hm = 0
+he = add he 1
+if ge he 31
+ret ushort or sign 31743
+end
+end
+ret ushort or or sign shl he 10 hm
+end
+
+fn lxe_hdr_app s view uchar * to void
+p = get lxe_hdr_pos 0
+i = ulong 0
+while lt i len s bound 128
+if lt p sub LXE_MAX_HDR 16
+put lxe_hdr_out p get s i
+p = add p 1
+end
+i = add i 1
+end
+put lxe_hdr_pos 0 p
+end
+
+fn lxe_hdr_app_c c uchar to void
+p = get lxe_hdr_pos 0
+if lt p sub LXE_MAX_HDR 16
+put lxe_hdr_out p c
+put lxe_hdr_pos 0 add p 1
+end
+end
+
+fn lxe_hdr_app_u v ulong to void
+if eq v 0
+lxe_hdr_app_c 48
+ret
+end
+k = ulong 0
+x = v
+while gt x 0 bound 24
+put lxe_dbuf k uchar add 48 rem x 10
+x = div x 10
+k = add k 1
+end
+while gt k 0 bound 24
+k = sub k 1
+lxe_hdr_app_c get lxe_dbuf k
+end
+end
+
+fn lxe_hdr_app_kname to void
+kn = get lxe_knlen 0
+i = ulong 0
+while lt i kn bound 512
+lxe_hdr_app_c get lxe_kname i
+i = add i 1
+end
+end
+
+fn lxe_payload_ensure need ulong to int
+cap = get lxe_tmp_cap 0
+if le need cap
+ret 0
+end
+ncap = cap
+if lt ncap 1048576
+ncap = 1048576
+end
+while lt ncap need bound 32
+ncap = mul ncap 2
+end
+rc = enlarge lxe_tmp_payload ncap
+if ne rc 0
+ret 1
+end
+put lxe_tmp_cap 0 ncap
+ret 0
+end
+
+fn lxe_payload_push_f16 v f32 to void
+h = lxe_f32_to_f16 v
+p = get lxe_payload_pos 0
+put lxe_tmp_payload p uchar and h 255
+put lxe_tmp_payload add p 1 uchar and shr h 8 255
+put lxe_payload_pos 0 add p 2
+end
+
+fn lxe_pread_buf fd int off ulong n ulong which ulong to int
+done = ulong 0
+while lt done n bound 65536
+k = long 0
+if eq which 0
+k = pread fd lxe_io_a done sub n done long add off done
+else
+k = pread fd lxe_io_b done sub n done long add off done
+end
+if eq k -4
+continue
+end
+if le k 0
+ret 1
+end
+done = add done ulong k
+end
+ret 0
+end
+
+fn lxe_decode_row fd int off ulong n ulong dt ulong which ulong out_sign f32 to int
+esz = ulong 2
+if eq dt ST_DT_F32
+esz = 4
+end
+if ne lxe_pread_buf fd off mul n esz which 0
+ret 1
+end
+i = ulong 0
+if eq which 0
+if eq dt ST_DT_F16
+while lt i n bound 16384
+p2 = mul i 2
+bits = or uint get lxe_io_a p2 shl uint get lxe_io_a add p2 1 8
+put lxe_row i mul out_sign vm_f16_to_f32 bits
+i = add i 1
+end
+else
+if eq dt ST_DT_BF16
+while lt i n bound 16384
+p2 = mul i 2
+bits = or uint get lxe_io_a p2 shl uint get lxe_io_a add p2 1 8
+put lxe_row i mul out_sign lr_bf16_to_f32 bits
+i = add i 1
+end
+else
+while lt i n bound 16384
+p4 = mul i 4
+u = or or uint get lxe_io_a p4 shl uint get lxe_io_a add p4 1 8 or shl uint get lxe_io_a add p4 2 16 shl uint get lxe_io_a add p4 3 24
+put lxe_row i mul out_sign bitcast f32 u
+i = add i 1
+end
+end
+end
+else
+if eq dt ST_DT_F16
+while lt i n bound 16384
+p2 = mul i 2
+bits = or uint get lxe_io_b p2 shl uint get lxe_io_b add p2 1 8
+put lxe_row i add get lxe_row i mul out_sign vm_f16_to_f32 bits
+i = add i 1
+end
+else
+if eq dt ST_DT_BF16
+while lt i n bound 16384
+p2 = mul i 2
+bits = or uint get lxe_io_b p2 shl uint get lxe_io_b add p2 1 8
+put lxe_row i add get lxe_row i mul out_sign lr_bf16_to_f32 bits
+i = add i 1
+end
+else
+while lt i n bound 16384
+p4 = mul i 4
+u = or or uint get lxe_io_b p4 shl uint get lxe_io_b add p4 1 8 or shl uint get lxe_io_b add p4 2 16 shl uint get lxe_io_b add p4 3 24
+put lxe_row i add get lxe_row i mul out_sign bitcast f32 u
+i = add i 1
+end
+end
+end
+end
+ret 0
+end
+
+note Parse tuned safetensors header into lxe_t_* hash table using lr_hdr_buf & lr_parse_tobj
+fn lxe_index_tuned fd int to int
+db = new ulong 1 0
+hl = new ulong 1 0
+if ne lr_parse_file_header fd db hl 0
+ret 1
+end
+hlen = get hl 0
+rce = enlarge lxe_t_hdr hlen
+if ne rce 0
+ret 2
+end
+i = ulong 0
+while lt i hlen bound 16777216
+put lxe_t_hdr i get lr_hdr_buf i
+i = add i 1
+end
+put lxe_t_dbase 0 get db 0
+i = ulong 0
+while lt i 32768 bound 32769
+put lxe_t_ht_idx i -1
+i = add i 1
+end
+n = get lr_raw_n 0
+put lxe_t_n 0 n
+i = ulong 0
+while lt i n bound 8192
+no = get lr_raw_noff i
+nl = get lr_raw_nlen i
+put lxe_t_noff i no
+put lxe_t_nlen i nl
+put lxe_t_dt i get lr_raw_dt i
+put lxe_t_d0 i get lr_raw_d0 i
+put lxe_t_d1 i get lr_raw_d1 i
+h = lr_fnv_hdr no nl
+slot = and h 32767
+pr = ulong 0
+while lt pr 32768 bound 32769
+if lt get lxe_t_ht_idx slot 0
+put lxe_t_ht_idx slot long i
+put lxe_t_ht_hash slot h
+break
+end
+slot = and add slot 1 32767
+pr = add pr 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn lxe_find_tuned_matching_base bidx ulong to long
+no = get st_name_off bidx
+nl = get st_name_len bidx
+h = st_hash_hdr no nl
+slot = and h 32767
+pr = ulong 0
+while lt pr 32768 bound 32769
+il = get lxe_t_ht_idx slot
+if lt il 0
+ret -1
+end
+if eq get lxe_t_ht_hash slot h
+ti = ulong il
+if eq get lxe_t_nlen ti nl
+toff = get lxe_t_noff ti
+ok = int 1
+j = ulong 0
+while lt j nl bound 512
+if ne get lxe_t_hdr add toff j get st_hdr_buf add no j
+ok = 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret il
+end
+end
+end
+slot = and add slot 1 32767
+pr = add pr 1
+end
+ret -1
+end
+
+fn lxe_is_target_unet_linear bidx ulong to int
+if ne get st_ndim bidx 2
+ret 0
+end
+m = get st_s0 bidx
+n = get st_s1 bidx
+if or lt m 64 or lt n 64 or gt m 10240 gt n 10240
+ret 0
+end
+no = get st_name_off bidx
+nl = get st_name_len bidx
+if eq st_span_prefix no nl lxet_dm 0
+ret 0
+end
+note Must end in ".weight" and be inside transformer_blocks or proj_in/proj_out
+if lt nl 8
+ret 0
+end
+if or ne get st_hdr_buf sub add no nl 7 46 ne get st_hdr_buf sub add no nl 1 116
+ret 0
+end
+note Scan for "transformer_blocks." or "proj_in.weight" or "proj_out.weight"
+p = ulong 0
+while le add p 19 nl bound 512
+ok = int 1
+j = ulong 0
+while lt j 19 bound 32
+if ne get st_hdr_buf add add no p j get lxet_att j
+ok = 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+p = add p 1
+end
+if ge nl 14
+ok1 = int 1
+j = ulong 0
+while lt j 14 bound 16
+if ne get st_hdr_buf add sub add no nl 14 j get lxet_pi j
+ok1 = 0
+break
+end
+j = add j 1
+end
+if eq ok1 1
+ret 1
+end
+end
+if ge nl 15
+ok2 = int 1
+j = ulong 0
+while lt j 15 bound 16
+if ne get st_hdr_buf add sub add no nl 15 j get lxet_po j
+ok2 = 0
+break
+end
+j = add j 1
+end
+if eq ok2 1
+ret 1
+end
+end
+ret 0
+end
+
+note Build Kohya-LDM LoRA stem: "model.diffusion_model.foo.bar.weight" -> "lora_unet_foo_bar"
+fn lxe_build_kohya_stem bidx ulong to void
+no = get st_name_off bidx
+nl = get st_name_len bidx
+p = ulong 0
+i = ulong 0
+while lt i len lxet_lup bound 32
+put lxe_kname p get lxet_lup i
+p = add p 1
+i = add i 1
+end
+start = len lxet_dm
+stop = sub nl 7
+i = start
+while lt i stop bound 512
+c = get st_hdr_buf add no i
+if eq c 46
+c = 95
+end
+if lt p 500
+put lxe_kname p c
+p = add p 1
+end
+i = add i 1
+end
+put lxe_knlen 0 p
+end
+
+note Modified Gram-Schmidt orthonormalize columns of mat[rows, r] stored in lxe_q (which=0) or lxe_z (which=1)
+fn lxe_mgs_cols rows ulong r ulong which ulong to void
+c = ulong 0
+while lt c r bound 64
+k = ulong 0
+while lt k c bound 64
+dot = 0.0f64
+i = ulong 0
+while lt i rows bound 10240
+idx_k = add mul i r k
+idx_c = add mul i r c
+if eq which 0
+dot = add dot mul get lxe_q idx_k get lxe_q idx_c
+else
+dot = add dot mul get lxe_z idx_k get lxe_z idx_c
+end
+i = add i 1
+end
+i = ulong 0
+while lt i rows bound 10240
+idx_k = add mul i r k
+idx_c = add mul i r c
+if eq which 0
+put lxe_q idx_c sub get lxe_q idx_c mul dot get lxe_q idx_k
+else
+put lxe_z idx_c sub get lxe_z idx_c mul dot get lxe_z idx_k
+end
+i = add i 1
+end
+k = add k 1
+end
+n2 = 0.0f64
+i = ulong 0
+while lt i rows bound 10240
+idx_c = add mul i r c
+v = 0.0f64
+if eq which 0
+v = get lxe_q idx_c
+else
+v = get lxe_z idx_c
+end
+n2 = add n2 mul v v
+i = add i 1
+end
+if gt n2 1.0e-18f64
+invn = div 1.0f64 fsqrt n2
+i = ulong 0
+while lt i rows bound 10240
+idx_c = add mul i r c
+if eq which 0
+put lxe_q idx_c mul get lxe_q idx_c invn
+else
+put lxe_z idx_c mul get lxe_z idx_c invn
+end
+i = add i 1
+end
+else
+i = ulong 0
+while lt i rows bound 10240
+idx_c = add mul i r c
+if eq which 0
+put lxe_q idx_c 0.0f64
+else
+put lxe_z idx_c 0.0f64
+end
+i = add i 1
+end
+end
+c = add c 1
+end
+end
+
+fn lxe_append_tensor_json is_first ulong suf view uchar * d0 ulong d1 ulong nd ulong off0 ulong off1 ulong to void
+if eq is_first 1
+lxe_hdr_app lxet_j_open
+else
+lxe_hdr_app lxet_j_comma
+end
+lxe_hdr_app_kname
+lxe_hdr_app suf
+lxe_hdr_app lxet_j_mid
+if ge nd 1
+lxe_hdr_app_u d0
+end
+if ge nd 2
+lxe_hdr_app_c 44
+lxe_hdr_app_u d1
+end
+lxe_hdr_app lxet_j_off
+lxe_hdr_app_u off0
+lxe_hdr_app_c 44
+lxe_hdr_app_u off1
+lxe_hdr_app lxet_j_close
+end
+
+fn lxe_extract_one_layer base_fd int tuned_fd int bidx ulong tidx ulong rank ulong alpha f32 to int
+m = get st_s0 bidx
+n = get st_s1 bidx
+r = rank
+if gt r m
+r = m
+end
+if gt r n
+r = n
+end
+if gt r 64
+r = 64
+end
+if or gt mul m r 655360 gt mul n r 655360
+ret 0
+end
+bdt = get st_dtype bidx
+tdt = get lxe_t_dt tidx
+besz = ulong 2
+if eq bdt ST_DT_F32
+besz = 4
+end
+tesz = ulong 2
+if eq tdt ST_DT_F32
+tesz = 4
+end
+b_base = add get st_data_base 0 get st_doff_start bidx
+t_base = add get lxe_t_dbase 0 get lxe_t_d0 tidx
+
+note 1. Deterministic Rademacher probe Omega[n, r] in lxe_omega
+i = ulong 0
+tot_nr = mul n r
+while lt i tot_nr bound 655360
+v = 1.0f64
+if eq and lxe_rng_u64 1 1
+v = -1.0f64
+end
+put lxe_omega i v
+i = add i 1
+end
+
+note 2. Pass 1: Y = Delta @ Omega (streaming row-by-row -> lxe_q[m, r]) + exact ||Delta||_F^2
+delta_n2 = 0.0f64
+row = ulong 0
+while lt row m bound 10240
+if ne lxe_decode_row tuned_fd add t_base mul mul row n tesz n tdt 0 1.0f32 0
+ret 1
+end
+if ne lxe_decode_row base_fd add b_base mul mul row n besz n bdt 1 -1.0f32 0
+ret 1
+end
+k = ulong 0
+while lt k r bound 64
+put lxe_q add mul row r k 0.0f64
+k = add k 1
+end
+col = ulong 0
+while lt col n bound 10240
+dv = f64 get lxe_row col
+delta_n2 = add delta_n2 mul dv dv
+ob = mul col r
+qb = mul row r
+k = ulong 0
+while lt k r bound 64
+put lxe_q add qb k add get lxe_q add qb k mul dv get lxe_omega add ob k
+k = add k 1
+end
+col = add col 1
+end
+row = add row 1
+end
+if le delta_n2 1.0e-10f64
+ret 0
+end
+lxe_mgs_cols m r 0
+
+note 3. Pass 2 (Power iteration): Z = Delta^T @ Q -> lxe_z[n, r], orthonormalize Z
+i = ulong 0
+while lt i tot_nr bound 655360
+put lxe_z i 0.0f64
+i = add i 1
+end
+row = ulong 0
+while lt row m bound 10240
+if ne lxe_decode_row tuned_fd add t_base mul mul row n tesz n tdt 0 1.0f32 0
+ret 1
+end
+if ne lxe_decode_row base_fd add b_base mul mul row n besz n bdt 1 -1.0f32 0
+ret 1
+end
+qb = mul row r
+col = ulong 0
+while lt col n bound 10240
+dv = f64 get lxe_row col
+zb = mul col r
+k = ulong 0
+while lt k r bound 64
+put lxe_z add zb k add get lxe_z add zb k mul dv get lxe_q add qb k
+k = add k 1
+end
+col = add col 1
+end
+row = add row 1
+end
+lxe_mgs_cols n r 1
+
+note 4. Pass 3: Y2 = Delta @ Z -> lxe_q[m, r], orthonormalize Q2
+row = ulong 0
+while lt row m bound 10240
+if ne lxe_decode_row tuned_fd add t_base mul mul row n tesz n tdt 0 1.0f32 0
+ret 1
+end
+if ne lxe_decode_row base_fd add b_base mul mul row n besz n bdt 1 -1.0f32 0
+ret 1
+end
+qb = mul row r
+k = ulong 0
+while lt k r bound 64
+put lxe_q add qb k 0.0f64
+k = add k 1
+end
+col = ulong 0
+while lt col n bound 10240
+dv = f64 get lxe_row col
+zb = mul col r
+k = ulong 0
+while lt k r bound 64
+put lxe_q add qb k add get lxe_q add qb k mul dv get lxe_z add zb k
+k = add k 1
+end
+col = add col 1
+end
+row = add row 1
+end
+lxe_mgs_cols m r 0
+
+note 5. Pass 4: Exact least-squares projection A[r, n] = Q2^T @ Delta (stored in lxe_z[col, k])
+i = ulong 0
+while lt i tot_nr bound 655360
+put lxe_z i 0.0f64
+i = add i 1
+end
+row = ulong 0
+while lt row m bound 10240
+if ne lxe_decode_row tuned_fd add t_base mul mul row n tesz n tdt 0 1.0f32 0
+ret 1
+end
+if ne lxe_decode_row base_fd add b_base mul mul row n besz n bdt 1 -1.0f32 0
+ret 1
+end
+qb = mul row r
+col = ulong 0
+while lt col n bound 10240
+dv = f64 get lxe_row col
+zb = mul col r
+k = ulong 0
+while lt k r bound 64
+put lxe_z add zb k add get lxe_z add zb k mul dv get lxe_q add qb k
+k = add k 1
+end
+col = add col 1
+end
+row = add row 1
+end
+
+note 6. Singular-value balanced scaling (B_k *= sqrt(norm_k) / sqrt(scale), A_k /= sqrt(norm_k) * sqrt(scale))
+note So that (alpha / r) * B @ A == Q2 @ A_raw with optimal F16 dynamic range!
+sc = div f64 alpha f64 r
+if le sc 1.0e-9f64
+sc = 1.0f64
+end
+inv_sc = div 1.0f64 sc
+cap_n2 = 0.0f64
+k = ulong 0
+while lt k r bound 64
+ak_n2 = 0.0f64
+col = ulong 0
+while lt col n bound 10240
+v = get lxe_z add mul col r k
+ak_n2 = add ak_n2 mul v v
+col = add col 1
+end
+cap_n2 = add cap_n2 ak_n2
+an = fsqrt add ak_n2 1.0e-18f64
+sb = fsqrt mul an inv_sc
+sa = div mul an inv_sc add sb 1.0e-18f64
+if gt an 1.0e-12f64
+sa = div sa an
+end
+row = ulong 0
+while lt row m bound 10240
+put lxe_b add mul row r k f32 mul get lxe_q add mul row r k sb
+row = add row 1
+end
+col = ulong 0
+while lt col n bound 10240
+put lxe_a add mul k n col f32 mul get lxe_z add mul col r k sa
+col = add col 1
+end
+k = add k 1
+end
+put lxe_rel_err_sum 0 add get lxe_rel_err_sum 0 div cap_n2 delta_n2
+
+note 7. Append F16 tensors (alpha, lora_down[r, n], lora_up[m, r]) to output payload & JSON header
+add_bytes = add add 2 mul mul r n 2 mul mul m r 2
+if ne lxe_payload_ensure add get lxe_payload_pos 0 add_bytes 0
+ret 2
+end
+lxe_build_kohya_stem bidx
+is_first = ulong 0
+if eq get lxe_extracted 0 0
+is_first = 1
+end
+o0 = get lxe_payload_pos 0
+lxe_payload_push_f16 alpha
+o1 = get lxe_payload_pos 0
+lxe_append_tensor_json is_first lxet_lal 0 0 0 o0 o1
+
+o0 = get lxe_payload_pos 0
+i = ulong 0
+while lt i mul r n bound 655360
+lxe_payload_push_f16 get lxe_a i
+i = add i 1
+end
+o1 = get lxe_payload_pos 0
+lxe_append_tensor_json 0 lxet_ldn r n 2 o0 o1
+
+o0 = get lxe_payload_pos 0
+i = ulong 0
+while lt i mul m r bound 655360
+lxe_payload_push_f16 get lxe_b i
+i = add i 1
+end
+o1 = get lxe_payload_pos 0
+lxe_append_tensor_json 0 lxet_lup_s m r 2 o0 o1
+
+put lxe_extracted 0 add get lxe_extracted 0 1
+ret 0
+end
+
+fn lxe_write_all_hdr fd int n ulong to int
+done = ulong 0
+while lt done n bound 1048576
+k = write fd lxe_hdr_out done sub n done
+if eq k -4
+continue
+end
+if le k 0
+ret 1
+end
+done = add done ulong k
+end
+ret 0
+end
+
+fn lxe_write_all_payload fd int n ulong to int
+done = ulong 0
+while lt done n bound 134217728
+chunk = sub n done
+if gt chunk 1048576
+chunk = 1048576
+end
+k = write fd lxe_tmp_payload done chunk
+if eq k -4
+continue
+end
+if le k 0
+ret 1
+end
+done = add done ulong k
+end
+ret 0
+end
+
+note Extract a Kohya-compatible F16 SDXL LoRA from (lxe_path_tuned - lxe_path_base) -> lxe_path_out.
+note max_layers == 0 extracts all matched UNet transformer linear layers; >0 caps count for fast testing.
+fn lora_extract_checkpoint rank ulong alpha f32 max_layers ulong to int
+blen = get lxe_path_base_len 0
+tlen = get lxe_path_tuned_len 0
+olen = get lxe_path_out_len 0
+bp = new uchar 4096 0
+tp = new uchar 4096 0
+op = new uchar 4096 0
+i = ulong 0
+while lt i blen bound 4096
+put bp i get lxe_path_base i
+i = add i 1
+end
+i = ulong 0
+while lt i tlen bound 4096
+put tp i get lxe_path_tuned i
+i = add i 1
+end
+i = ulong 0
+while lt i olen bound 4096
+put op i get lxe_path_out i
+i = add i 1
+end
+if ne st_open bp blen 0
+ret 1
+end
+bfdl = fopen bp 0 blen 0 0
+if lt bfdl 0
+ret 2
+end
+bfd = int bfdl
+tfdl = fopen tp 0 tlen 0 0
+if lt tfdl 0
+ign = fclose bfd
+ret 3
+end
+tfd = int tfdl
+if ne lxe_index_tuned tfd 0
+ign = fclose bfd
+ign2 = fclose tfd
+ret 4
+end
+
+put lxe_rng 0 ulong 88172645463325252
+put lxe_hdr_pos 0 0
+put lxe_payload_pos 0 0
+put lxe_extracted 0 0
+put lxe_rel_err_sum 0 0.0f64
+
+nt = get st_count 0
+bi = ulong 0
+while lt bi nt bound 16384
+if and gt max_layers 0 ge get lxe_extracted 0 max_layers
+break
+end
+if eq lxe_is_target_unet_linear bi 1
+ti_l = lxe_find_tuned_matching_base bi
+if ge ti_l 0
+rc = lxe_extract_one_layer bfd tfd bi ulong ti_l rank alpha
+if ne rc 0
+ign = fclose bfd
+ign2 = fclose tfd
+ret add 10 rc
+end
+end
+end
+bi = add bi 1
+end
+
+ign = fclose bfd
+ign2 = fclose tfd
+if eq get lxe_extracted 0 0
+ret 20
+end
+lxe_hdr_app_c 125
+note Pad JSON header with spaces to 8-byte alignment
+while ne rem get lxe_hdr_pos 0 8 0 bound 8
+lxe_hdr_app_c 32
+end
+hlen = get lxe_hdr_pos 0
+i = ulong 0
+while lt i 8 bound 16
+put lxe_len8 i uchar and shr hlen mul i 8 255
+i = add i 1
+end
+ofdl = fopen op 0 olen LXE_O_WR_CREAT_TRUNC LXE_MODE_0644
+if lt ofdl 0
+ret 21
+end
+ofd = int ofdl
+if ne write ofd lxe_len8 0 8 8
+ign3 = fclose ofd
+ret 22
+end
+if ne lxe_write_all_hdr ofd hlen 0
+ign3 = fclose ofd
+ret 23
+end
+if ne lxe_write_all_payload ofd get lxe_payload_pos 0 0
+ign3 = fclose ofd
+ret 24
+end
+ign3 = fclose ofd
+
+lr_wstr 1 lxet_done_1
+lr_wnum 1 get lxe_extracted 0
+lr_wstr 1 lxet_done_2
+lr_wnum 1 rank
+lr_wstr 1 lxet_done_3
+lr_wnum 1 add add 8 hlen get lxe_payload_pos 0
+lr_wstr 1 lxet_done_4
+pct = ulong int mul div get lxe_rel_err_sum 0 f64 get lxe_extracted 0 100.0f64
+lr_wnum 1 pct
+lr_wstr 1 lxet_nl
+ret 0
+end

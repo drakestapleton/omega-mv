@@ -1,0 +1,1228 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/runtime_av_gb10.om: Pure Seeded-OM-2 Blackwell GB10 NVRM Runtime
+note for LTX-2.3 22B Joint Audio-Video + Gemma-3-12B FP8 + Causal 3D Video VAE + Audio VAE
+note + 48 kHz AMP1 BWE Vocoder + x2 Spatial Upscaler.
+note Composes after:
+note   gpu/tile/sha256_dyn.om, gpu/tile/sm121_addresses.om,
+note   gpu/nvidia/native/nvrm/context.om, gpu/nvidia/native/blackwell/{vector,launch,batch}.om,
+note   om/encoder/bw_enc_sm121.om, apps/omega-diffusion/gpu/emit_av_sm121.om.
+
+note Activation arena = 12 GiB (holds activations, Q/K/V, RoPE tables, 49 Gemma hidden states, im2col, VAE/Vocoder buffers)
+note Weight arena = 32 GiB (holds Gemma-3 11.2 GiB first, then reused for LTX-2.3 27.5 GiB + Upscaler 0.95 GiB = 28.5 GiB!)
+const AV_WORK_SZ ulong 12884901888
+const AV_WT_SLAB_MAX ulong 12884901888
+const AV_WT_ARENA_SZ ulong 25769803776
+const AV_BATCH_MAX ulong 160
+const AV_ST_MAX_TENSORS ulong 16384
+const AV_ST_HT_SIZE ulong 32768
+const AV_ST_HT_MASK ulong 32767
+
+const AV_DT_UNKNOWN ulong 0
+const AV_DT_F16 ulong 1
+const AV_DT_BF16 ulong 2
+const AV_DT_F32 ulong 3
+const AV_DT_I64 ulong 4
+const AV_DT_I32 ulong 5
+const AV_DT_U8 ulong 6
+const AV_DT_F64 ulong 7
+const AV_DT_F8_E4M3 ulong 8
+
+note Fixed reserved offsets inside the 12 GiB activation workspace (avWorkVa):
+note   0x000000000 .. 0x000000fff (  4 KiB): AV_W_FP8_LUT  (512 x u32 FP8 E4M3 -> BF16 LUT)
+note   0x000001000 .. 0x000001fff (  4 KiB): AV_W_SCALARS  (small scalar buffers: rescale, etc.)
+note   0x000010000 .. 0x03fffffff ( ~1 GiB): AV_W_GEMMA_HS (49 layers x T x 3840 F32/BF16 hidden states + embeddings)
+note   0x040000000 .. 0x0ffffffff (  3 GiB): AV_W_ACT_A    (primary activations / video+audio latents / VAE buffer A)
+note   0x100000000 .. 0x1bfffffff (  3 GiB): AV_W_ACT_B    (secondary activations / VAE buffer B)
+note   0x1c0000000 .. 0x23fffffff (  2 GiB): AV_W_ACT_C    (tertiary / QKV / attention / STG snapshot)
+note   0x240000000 .. 0x2bfffffff (  2 GiB): AV_W_ACT_D    (FFN / projection / RoPE / AdaLN / Audio)
+note   0x2c0000000 .. 0x2ffffffff (  1 GiB): AV_W_IM2COL   (BF16 im2col / cast scratch, striped)
+const AV_W_FP8_LUT  ulong 0x000000000
+const AV_W_SCALARS  ulong 0x000001000
+const AV_W_GEMMA_HS ulong 0x000010000
+const AV_W_ACT_A    ulong 0x040000000
+const AV_W_ACT_B    ulong 0x100000000
+const AV_W_ACT_C    ulong 0x1c0000000
+const AV_W_ACT_D    ulong 0x240000000
+const AV_W_IM2COL   ulong 0x2c0000000
+
+global avCodeMap long 1
+global avCodePos ulong 1
+global avEntry ulong 32
+global avWorkMap long 1
+global avWorkVa ulong 1
+global avWtMap long 4
+global avWtVa ulong 4
+global avWtPos ulong 4
+global avWtCap ulong 4
+global avWtNSlabs ulong 1
+global avWtLastSlab ulong 1
+global avArg uint 32
+global avArgN ulong 1
+global avDirty uint 1
+global avQueueMode ulong 1
+global avQCount ulong 1
+global avQArgPos ulong 1
+global avQId ulong 256
+global avQGx uint 256
+global avQGy uint 256
+global avQGz uint 256
+global avQBx uint 256
+global avQArgOff ulong 256
+global avQArgN ulong 256
+global avQArgs uint 8192
+global avTotalLaunches ulong 1
+global avTotalBatches ulong 1
+global avLogFd int 1
+global avIoScratch uchar 65536
+global avLoadBuf uchar 4194304
+global avConvTmp uchar 4194304
+
+note FP8 E4M3 lookup tables (host F32 + packed BF16 lo/hi for GPU SMEM)
+global avFp8ToF32 f32 256
+global avFp8Lut512 uint 512
+global avFp8LutReady ulong 1
+
+note Extended Safetensors registry (supports F8_E4M3, BF16, F32, 5D shapes, up to 16,384 tensors)
+global avStHdr uchar *
+global avStHdrLen ulong 1
+global avStDataBase ulong 1
+global avStCount ulong 1
+global avStPos ulong 1
+global avStNum ulong 1
+global avStLen8 uchar 8
+global avStNameOff ulong 16384
+global avStNameLen ulong 16384
+global avStDtype ulong 16384
+global avStNdim ulong 16384
+global avStS0 ulong 16384
+global avStS1 ulong 16384
+global avStS2 ulong 16384
+global avStS3 ulong 16384
+global avStS4 ulong 16384
+global avStOff0 ulong 16384
+global avStOff1 ulong 16384
+global avStHtIdx long 32768
+global avStHtHash ulong 32768
+
+note GPU-resident tensor directory (indexed by avSt tensor idx)
+global avTensorVa ulong 16384
+global avTensorBytes ulong 16384
+global avTensorDtype ulong 16384
+global avTensorScale f32 16384
+
+note Host-side parity scratch buffers
+global avHostA f32 131072
+global avHostB f32 131072
+global avHostC f32 131072
+global avHostD f32 131072
+global avHostRef f32 131072
+global avHostOut f32 131072
+global avHostU32 uint 131072
+global avHostU8 uchar 131072
+global avGemmAlpha f32 1
+global avOpP ulong 12
+
+text avTxtNl "\n"
+text avTxtDot "."
+text avTxtMinus "-"
+text avTxtAudHdr "=== OMEGA-DIFFUSION AV STATIC SM121 SASS AUDIT (17 KERNELS) ===\n"
+text avTxtAudK "  av_kernel["
+text avTxtAudIns "] insns="
+text avTxtAudGpr " max_gpr=R"
+text avTxtAudReg " reg_slot="
+text avTxtAudTa " taCheck="
+text avTxtAudOk "PASS: 17/17 AV SM121 kernels 0 address hazards, GPR ceilings & 6-cycle ALU floor verified.\n"
+text avTxtAudBad "FAIL: AV SM121 static audit failed!\n"
+text avTxtVaDbg "GB10_AV_VA work=0x"
+text avTxtVaWt " wt=0x"
+text avTxtVaBad "FAIL_AV_HOST_VA_GUARD kid="
+text avTxtVaArg " arg_va=0x"
+text avTxtBatchFail "FAIL_AV_GPU_BATCH bad_idx="
+text avTxtBatchKid " kid="
+text avTxtBatchQ " batch_n="
+text avStKDtype "dtype"
+text avStKShape "shape"
+text avStKOff "data_offsets"
+text avStKMeta "__metadata__"
+text avDtF16 "F16"
+text avDtBf16 "BF16"
+text avDtF32 "F32"
+text avDtI64 "I64"
+text avDtI32 "I32"
+text avDtU8 "U8"
+text avDtF64 "F64"
+text avDtF8 "F8_E4M3"
+
+fn avOutFd to int
+  fd = get avLogFd 0
+  if le fd 0
+    ret 1
+  end
+  ret fd
+end
+
+fn avPrint s view uchar * to void
+  r = write avOutFd s 0 len s
+end
+
+fn avPrintU v ulong to void
+  b = new uchar 32 0
+  if eq v 0
+    put b 0 48
+    r = write avOutFd b 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put b n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    r = write avOutFd b sub sub n 1 i 1
+  end
+end
+
+fn avPrintF32 x f32 to void
+  u = bitcast uint x
+  if ge and u 0x7f800000 0x7f800000
+    avPrintU ulong u
+    ret
+  end
+  v = x
+  if lt v 0.0f32
+    avPrint avTxtMinus
+    v = sub 0.0f32 v
+  end
+  iv = ulong v
+  avPrintU iv
+  avPrint avTxtDot
+  frac = mul sub v f32 iv 1000000.0f32
+  fv = ulong add frac 0.5f32
+  if ge fv 1000000
+    fv = ulong 999999
+  end
+  b = new uchar 6 48
+  for i ulong 6
+    put b sub 5 i uchar add 48 rem fv 10
+    fv = div fv 10
+  end
+  r = write avOutFd b 0 6
+end
+
+fn avPrintHex64 v ulong to void
+  b = new uchar 16 0
+  for i ulong 16
+    nib = and shr v mul sub 15 i 4 15
+    if lt nib 10
+      put b i uchar add 48 nib
+    else
+      put b i uchar add 87 nib
+    end
+  end
+  r = write avOutFd b 0 16
+end
+
+fn avAlign256 v ulong to ulong
+  ret and add v 255 0xffffffffffffff00
+end
+
+fn avF32ToBf16Bits x f32 to uint
+  u = bitcast uint x
+  if eq and u 0x7f800000 0x7f800000
+    if ne and u 0x007fffff 0
+      ret or shr u 16 uint 64
+    end
+    ret shr u 16
+  end
+  rnd = add uint 0x7fff and shr u 16 1
+  ret shr add u rnd 16
+end
+
+fn avBf16ToF32 b uint to f32
+  ret bitcast f32 shl and b 65535 16
+end
+
+note Exact IEEE-style FP8 E4M3FN (OCP FP8, bias=7, no Inf, NaN=0x7F/0xFF) -> F32 & BF16 LUT.
+fn avFp8DecodeByte b ulong to f32
+  sign = and shr b 7 1
+  exp = and shr b 3 15
+  mant = and b 7
+  if and eq exp 15 eq mant 7
+    ret 0.0f32
+  end
+  val = f32 0.0
+  if eq exp 0
+    note Subnormal: mant * 2^(-9) = mant / 512.0
+    val = mul f32 mant 0.001953125f32
+  else
+    note Normal: (1 + mant/8) * 2^(exp - 7)
+    f_bits = or shl uint add exp 120 23 shl uint mant 20
+    val = bitcast f32 f_bits
+  end
+  if eq sign 1
+    ret sub 0.0f32 val
+  end
+  ret val
+end
+
+fn avInitFp8Luts to void
+  if ne get avFp8LutReady 0 0
+    ret
+  end
+  for i ulong 256
+    f = avFp8DecodeByte i
+    put avFp8ToF32 i f
+    bf = avF32ToBf16Bits f
+    put avFp8Lut512 i bf
+    put avFp8Lut512 add i 256 shl bf 16
+  end
+  put avFp8LutReady 0 1
+end
+
+note =========================================================================
+note Static SM121 SASS Audit (host-only, zero GPU access)
+note =========================================================================
+fn avAuditKernels to bool
+  avPrint avTxtAudHdr
+  allOk = true
+  for kid ulong AV_NUM_KERNELS
+    if not avEmitKernel kid
+      allOk = false
+      break
+    end
+    cnt = get avPc 0
+    nb = mul cnt 16
+    shEnsure nb
+    maxGpr = ulong 0
+    for i ulong cnt bound 4096
+      base = mul i 4
+      w0 = get avBuf base
+      w2 = get avBuf add base 2
+      for k ulong 4
+        wv = get avBuf add base k
+        for b ulong 4
+          put sh_dat add add mul i 16 mul k 4 b uchar and shr wv mul b 8 255
+        end
+      end
+      op = and w0 4095
+      width = taWidth op w2
+      if and gt width 0 lt width 255
+        dst = and shr w0 16 255
+        if lt dst 255
+          hi = sub add dst width 1
+          if gt hi maxGpr
+            maxGpr = hi
+          end
+        end
+      end
+    end
+    ta = taCheck nb
+    regSlot = avKernelRegs kid
+    regLim = sub regSlot 3
+    avPrint avTxtAudK
+    avPrintU kid
+    avPrint avTxtAudIns
+    avPrintU cnt
+    avPrint avTxtAudGpr
+    avPrintU maxGpr
+    avPrint avTxtAudReg
+    avPrintU regSlot
+    avPrint avTxtAudTa
+    avPrintU ta
+    avPrint avTxtNl
+    if or ne ta 0 gt maxGpr regLim
+      allOk = false
+    end
+  end
+  if allOk
+    avPrint avTxtAudOk
+  else
+    avPrint avTxtAudBad
+  end
+  ret allOk
+end
+
+note =========================================================================
+note Native GB10 Runtime Setup, Code Upload, VA Guard & Batched Dispatch
+note =========================================================================
+fn avGpuArg u uint to void
+  i = get avArgN 0
+  put avArg i u
+  put avArgN 0 add i 1
+end
+
+fn avGpuPtr va ulong to void
+  avGpuArg gblo va
+  avGpuArg gbhi va
+end
+
+fn avVaOk va ulong to bool
+  if eq va 0
+    ret true
+  end
+  w0 = get avWorkVa 0
+  if and ge va w0 lt va add w0 AV_WORK_SZ
+    ret true
+  end
+  ns = get avWtNSlabs 0
+  for s ulong ns bound 4
+    a0 = get avWtVa s
+    cap = get avWtCap s
+    if ne a0 0
+      if and ge va a0 lt va add a0 cap
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn avGpuRecordOne id ulong gx uint gy uint gz uint bx uint to bool
+  gbqmd 1
+  a = add mapaddr get avCodeMap 0 get avEntry id
+  put gbq1 32 gblo shr a 4
+  put gbq1 33 or uint and shr a 36 2097151 20971520
+  put gbq1 59 gblo shr a 8
+  put gbq1 34 or uint 65536 bx
+  regs = avKernelRegs id
+  put gbq1 35 or uint 131073 shl uint regs 8
+  sm = avKernelSmem id
+  s7 = ulong 8
+  if ne sm 0
+    s7 = div add sm 127 128
+  end
+  put gbq1 36 uint or 78923776 s7
+  put gbq1 37 0
+  put gbq1 39 gx
+  put gbq1 40 gy
+  put gbq1 41 gz
+  put gbcb 216 bx
+  put gbcb 220 gx
+  put gbcb 221 gy
+  put gbcb 222 gz
+  cb = mapaddr get gbmem 1
+  words = get avArgN 0
+  endva = add cb add 896 mul words 4
+  put gbcb 212 gbhi endva
+  put gbcb 213 gblo endva
+  put gbused 0 0
+  gbsetup
+  if ne get avDirty 0 0
+    gbmth 0 40 4
+    gbemit 0
+    gbemit 0
+    gbemit 0
+    gbemit 2281701376
+    put avDirty 0 0
+  end
+  gbdma cb 224
+  for j ulong 224
+    gbemit get gbcb j
+  end
+  gbdma add cb 896 uint words
+  for j ulong words bound 32
+    gbemit get avArg j
+  end
+  q = mapaddr get gbmem 2
+  gbinline q false
+  gbdma add q 8192 1
+  gbemit 1
+  gbinline add q 4096 true
+  put avArgN 0 0
+  ret gbappend id get gbst 1
+end
+
+fn avExecSingle id ulong gx uint gy uint gz uint bx uint to bool
+  np = avKernelPtrs id
+  for p ulong np bound 8
+    lo = ulong get avArg mul p 2
+    hi = ulong get avArg add mul p 2 1
+    va = or lo shl hi 32
+    if not avVaOk va
+      avPrint avTxtVaBad
+      avPrintU id
+      avPrint avTxtVaArg
+      avPrintHex64 va
+      avPrint avTxtNl
+      put avArgN 0 0
+      ret false
+    end
+  end
+  if not gbbegin 1
+    ret false
+  end
+  if not avGpuRecordOne id gx gy gz bx
+    ret false
+  end
+  if not gbbsubmit 25000000000
+    ret false
+  end
+  put avTotalLaunches 0 add get avTotalLaunches 0 1
+  put avTotalBatches 0 add get avTotalBatches 0 1
+  ret true
+end
+
+fn avGpuRecordQ idx ulong to bool
+  id = get avQId idx
+  gx = get avQGx idx
+  gy = get avQGy idx
+  gz = get avQGz idx
+  bx = get avQBx idx
+  off = get avQArgOff idx
+  words = get avQArgN idx
+  gbqmd 1
+  a = add mapaddr get avCodeMap 0 get avEntry id
+  put gbq1 32 gblo shr a 4
+  put gbq1 33 or uint and shr a 36 2097151 20971520
+  put gbq1 59 gblo shr a 8
+  put gbq1 34 or uint 65536 bx
+  regs = avKernelRegs id
+  put gbq1 35 or uint 131073 shl uint regs 8
+  sm = avKernelSmem id
+  s7 = ulong 8
+  if ne sm 0
+    s7 = div add sm 127 128
+  end
+  put gbq1 36 uint or 78923776 s7
+  put gbq1 37 0
+  put gbq1 39 gx
+  put gbq1 40 gy
+  put gbq1 41 gz
+  put gbcb 216 bx
+  put gbcb 220 gx
+  put gbcb 221 gy
+  put gbcb 222 gz
+  cb = mapaddr get gbmem 1
+  endva = add cb add 896 mul words 4
+  put gbcb 212 gbhi endva
+  put gbcb 213 gblo endva
+  put gbused 0 0
+  gbsetup
+  if ne get avDirty 0 0
+    gbmth 0 40 4
+    gbemit 0
+    gbemit 0
+    gbemit 0
+    gbemit 2281701376
+    put avDirty 0 0
+  end
+  gbdma cb 224
+  for j ulong 224
+    gbemit get gbcb j
+  end
+  gbdma add cb 896 uint words
+  for j ulong words bound 32
+    gbemit get avQArgs add off j
+  end
+  q = mapaddr get gbmem 2
+  gbinline q false
+  gbdma add q 8192 1
+  gbemit 1
+  gbinline add q 4096 true
+  ret gbappend id get gbst 1
+end
+
+fn avFlush to bool
+  n = get avQCount 0
+  if eq n 0
+    ret true
+  end
+  for i ulong n bound 256
+    kid = get avQId i
+    off = get avQArgOff i
+    np = avKernelPtrs kid
+    for p ulong np bound 8
+      lo = ulong get avQArgs add off mul p 2
+      hi = ulong get avQArgs add off add mul p 2 1
+      va = or lo shl hi 32
+      if not avVaOk va
+        avPrint avTxtVaBad
+        avPrintU kid
+        avPrint avTxtVaArg
+        avPrintHex64 va
+        avPrint avTxtNl
+        ret false
+      end
+    end
+  end
+  if not gbbegin n
+    ret false
+  end
+  for i ulong n bound 256
+    if not avGpuRecordQ i
+      ret false
+    end
+  end
+  put avQCount 0 0
+  put avQArgPos 0 0
+  if not gbbsubmit 25000000000
+    avPrint avTxtBatchFail
+    avPrintU get gbst 4
+    avPrint avTxtBatchKid
+    avPrintU get gbst 5
+    avPrint avTxtBatchQ
+    avPrintU n
+    avPrint avTxtNl
+    ret false
+  end
+  put avTotalLaunches 0 add get avTotalLaunches 0 n
+  put avTotalBatches 0 add get avTotalBatches 0 1
+  ret true
+end
+
+fn avBatchEmit id ulong gx uint gy uint gz uint bx uint to bool
+  if eq get avQueueMode 0 0
+    ret avExecSingle id gx gy gz bx
+  end
+  if ge get avQCount 0 AV_BATCH_MAX
+    if not avFlush
+      ret false
+    end
+  end
+  idx = get avQCount 0
+  an = get avArgN 0
+  ap = get avQArgPos 0
+  if gt add ap an 8192
+    if not avFlush
+      ret false
+    end
+    idx = get avQCount 0
+    ap = get avQArgPos 0
+  end
+  put avQId idx id
+  put avQGx idx gx
+  put avQGy idx gy
+  put avQGz idx gz
+  put avQBx idx bx
+  put avQArgOff idx ap
+  put avQArgN idx an
+  for j ulong an bound 32
+    put avQArgs add ap j get avArg j
+  end
+  put avQArgPos 0 add ap an
+  put avQCount 0 add idx 1
+  put avArgN 0 0
+  ret true
+end
+
+fn avGpuUploadCode to bool
+  cm = nvalloc 524288 false
+  if le cm 0
+    ret false
+  end
+  put avCodeMap 0 cm
+  pos = ulong 0
+  b16 = new uchar 16 0
+  for kid ulong AV_NUM_KERNELS
+    pos = avAlign256 pos
+    put avEntry kid pos
+    if not avEmitKernel kid
+      ret false
+    end
+    cnt = get avPc 0
+    for i ulong cnt bound 4096
+      base = mul i 4
+      for k ulong 4
+        wv = get avBuf add base k
+        for b ulong 4
+          put b16 add mul k 4 b uchar and shr wv mul b 8 255
+        end
+      end
+      if ne mapwrite cm pos b16 0 16 16
+        ret false
+      end
+      pos = add pos 16
+    end
+  end
+  put avCodePos 0 pos
+  ret true
+end
+
+fn avUploadFp8Lut to bool
+  avInitFp8Luts
+  b = new uchar 2048 0
+  for i ulong 512
+    v = get avFp8Lut512 i
+    p4 = mul i 4
+    put b p4 uchar and v 255
+    put b add p4 1 uchar and shr v 8 255
+    put b add p4 2 uchar and shr v 16 255
+    put b add p4 3 uchar and shr v 24 255
+  end
+  if ne mapwrite get avWorkMap 0 AV_W_FP8_LUT b 0 2048 2048
+    ret false
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn avGpuInit wtArenaBytes ulong to int
+  avInitFp8Luts
+  if not gbopen 1
+    ret 1
+  end
+  if not gbbopen
+    ret 2
+  end
+  if not avGpuUploadCode
+    ret 3
+  end
+  wm = nvalloc AV_WORK_SZ true
+  if le wm 0
+    ret 4
+  end
+  put avWorkMap 0 wm
+  put avWorkVa 0 mapaddr wm
+  for s ulong 4
+    put avWtMap s 0
+    put avWtVa s 0
+    put avWtPos s 0
+    put avWtCap s 0
+  end
+  put avWtNSlabs 0 0
+  put avWtLastSlab 0 0
+  remB = wtArenaBytes
+  ns = ulong 0
+  while and gt remB 0 lt ns 4 bound 4
+    chunk = remB
+    if gt chunk AV_WT_SLAB_MAX
+      chunk = AV_WT_SLAB_MAX
+    end
+    am = nvalloc chunk true
+    if le am 0
+      ret 5
+    end
+    put avWtMap ns am
+    put avWtVa ns mapaddr am
+    put avWtPos ns 0
+    put avWtCap ns chunk
+    remB = sub remB chunk
+    ns = add ns 1
+  end
+  put avWtNSlabs 0 ns
+  if not avUploadFp8Lut
+    ret 6
+  end
+  put avDirty 0 1
+  put avQueueMode 0 0
+  put avQCount 0 0
+  put avQArgPos 0 0
+  put avTotalLaunches 0 0
+  put avTotalBatches 0 0
+  avPrint avTxtVaDbg
+  avPrintHex64 get avWorkVa 0
+  avPrint avTxtVaWt
+  avPrintHex64 get avWtVa 0
+  avPrint avTxtNl
+  ret 0
+end
+
+fn avW off ulong to ulong
+  ret add get avWorkVa 0 off
+end
+
+note =========================================================================
+note Host <-> GPU Data Transfer Helpers
+note =========================================================================
+fn avWriteHostA m long baseOff ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 262144
+    chunk = sub n done
+    if gt chunk 16384
+      chunk = ulong 16384
+    end
+    for i ulong chunk bound 16384
+      u = bitcast uint get avHostA add done i
+      p4 = mul i 4
+      put avIoScratch p4 uchar and u 255
+      put avIoScratch add p4 1 uchar and shr u 8 255
+      put avIoScratch add p4 2 uchar and shr u 16 255
+      put avIoScratch add p4 3 uchar and shr u 24 255
+    end
+    nb = mul chunk 4
+    if ne mapwrite m add baseOff mul done 4 avIoScratch 0 nb long nb
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn avWriteHostB m long baseOff ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 262144
+    chunk = sub n done
+    if gt chunk 16384
+      chunk = ulong 16384
+    end
+    for i ulong chunk bound 16384
+      u = bitcast uint get avHostB add done i
+      p4 = mul i 4
+      put avIoScratch p4 uchar and u 255
+      put avIoScratch add p4 1 uchar and shr u 8 255
+      put avIoScratch add p4 2 uchar and shr u 16 255
+      put avIoScratch add p4 3 uchar and shr u 24 255
+    end
+    nb = mul chunk 4
+    if ne mapwrite m add baseOff mul done 4 avIoScratch 0 nb long nb
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn avWriteHostC m long baseOff ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 262144
+    chunk = sub n done
+    if gt chunk 16384
+      chunk = ulong 16384
+    end
+    for i ulong chunk bound 16384
+      u = bitcast uint get avHostC add done i
+      p4 = mul i 4
+      put avIoScratch p4 uchar and u 255
+      put avIoScratch add p4 1 uchar and shr u 8 255
+      put avIoScratch add p4 2 uchar and shr u 16 255
+      put avIoScratch add p4 3 uchar and shr u 24 255
+    end
+    nb = mul chunk 4
+    if ne mapwrite m add baseOff mul done 4 avIoScratch 0 nb long nb
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn avWriteHostD m long baseOff ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 262144
+    chunk = sub n done
+    if gt chunk 16384
+      chunk = ulong 16384
+    end
+    for i ulong chunk bound 16384
+      u = bitcast uint get avHostD add done i
+      p4 = mul i 4
+      put avIoScratch p4 uchar and u 255
+      put avIoScratch add p4 1 uchar and shr u 8 255
+      put avIoScratch add p4 2 uchar and shr u 16 255
+      put avIoScratch add p4 3 uchar and shr u 24 255
+    end
+    nb = mul chunk 4
+    if ne mapwrite m add baseOff mul done 4 avIoScratch 0 nb long nb
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn avWriteHostU8 m long baseOff ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 262144
+    chunk = sub n done
+    if gt chunk 65536
+      chunk = ulong 65536
+    end
+    for i ulong chunk bound 65536
+      put avIoScratch i get avHostU8 add done i
+    end
+    if ne mapwrite m add baseOff done avIoScratch 0 chunk long chunk
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn avReadHostOut m long baseOff ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 262144
+    chunk = sub n done
+    if gt chunk 16384
+      chunk = ulong 16384
+    end
+    nb = mul chunk 4
+    if ne mapread m add baseOff mul done 4 avIoScratch 0 nb long nb
+      ret false
+    end
+    for i ulong chunk bound 16384
+      p4 = mul i 4
+      u = uint get avIoScratch p4
+      u = or u shl uint get avIoScratch add p4 1 8
+      u = or u shl uint get avIoScratch add p4 2 16
+      u = or u shl uint get avIoScratch add p4 3 24
+      put avHostOut add done i bitcast f32 u
+    end
+    done = add done chunk
+  end
+  ret true
+end
+
+note =========================================================================
+note High-Level GPU Dispatch Wrappers (16 Kernels)
+note =========================================================================
+
+fn avDispatchBf16Gemm aVa ulong bVa ulong cVa ulong biasVa ulong resVa ulong m ulong n ulong k ulong to bool
+  put avArgN 0 0
+  avGpuPtr aVa
+  avGpuPtr bVa
+  avGpuPtr cVa
+  avGpuPtr biasVa
+  avGpuPtr resVa
+  avGpuArg uint m
+  avGpuArg uint n
+  avGpuArg uint k
+  al = get avGemmAlpha 0
+  if eq bitcast uint al 0
+    al = 1.0f32
+  end
+  avGpuArg bitcast uint al
+  fl = uint 0
+  if ne biasVa 0
+    fl = or fl 1
+  end
+  if ne resVa 0
+    fl = or fl 2
+  end
+  if ne bitcast uint al bitcast uint 1.0f32
+    fl = or fl 4
+  end
+  avGpuArg fl
+  gx = uint div add m 63 64
+  gy = uint div add n 31 32
+  ret avBatchEmit 0 gx gy 1 128
+end
+
+fn avDispatchFp8Gemm aVa ulong bVa ulong cVa ulong biasVa ulong resVa ulong m ulong n ulong k ulong to bool
+  put avArgN 0 0
+  avGpuPtr aVa
+  avGpuPtr bVa
+  avGpuPtr cVa
+  avGpuPtr biasVa
+  avGpuPtr resVa
+  avGpuPtr avW AV_W_FP8_LUT
+  avGpuArg uint m
+  avGpuArg uint n
+  avGpuArg uint k
+  avGpuArg bitcast uint get avGemmAlpha 0
+  fl = uint 0
+  if ne biasVa 0
+    fl = or fl 1
+  end
+  if ne resVa 0
+    fl = or fl 2
+  end
+  avGpuArg fl
+  gx = uint div add m 63 64
+  gy = uint div add n 31 32
+  ret avBatchEmit 1 gx gy 1 128
+end
+
+fn avDispatchCastF32Bf16 xVa ulong yVa ulong npairs ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr yVa
+  avGpuArg uint npairs
+  gx = uint div add npairs 255 256
+  ret avBatchEmit 2 gx 1 1 256
+end
+
+fn avDispatchRmsNorm xVa ulong wVa ulong bVa ulong yVa ulong t ulong d ulong eps f32 mode ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr wVa
+  avGpuPtr bVa
+  avGpuPtr yVa
+  avGpuArg uint t
+  avGpuArg uint d
+  avGpuArg bitcast uint eps
+  avGpuArg uint mode
+  ret avBatchEmit 3 uint t 1 1 256
+end
+
+fn avDispatchRopeSplit xVa ulong cosVa ulong sinVa ulong t ulong h ulong hd ulong peH ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr cosVa
+  avGpuPtr sinVa
+  avGpuArg uint t
+  avGpuArg uint h
+  avGpuArg uint hd
+  avGpuArg uint peH
+  ret avBatchEmit 4 uint t uint h 1 128
+end
+
+fn avDispatchAttnHd64 qVa ulong kVa ulong vVa ulong oVa ulong gVa ulong tq ulong tkv ulong d ulong to bool
+  put avArgN 0 0
+  avGpuPtr qVa
+  avGpuPtr kVa
+  avGpuPtr vVa
+  avGpuPtr oVa
+  avGpuPtr gVa
+  avGpuArg uint tq
+  avGpuArg uint tkv
+  avGpuArg uint d
+  avGpuArg bitcast uint 0.125f32
+  fl = uint 0
+  if ne gVa 0
+    fl = 1
+  end
+  avGpuArg fl
+  gx = uint div add tq 3 4
+  gy = uint shr d 6
+  ret avBatchEmit 5 gx gy 1 128
+end
+
+fn avDispatchAttnHd128Scalar qVa ulong kVa ulong vVa ulong oVa ulong gVa ulong tq ulong tkv ulong d ulong to bool
+  put avArgN 0 0
+  avGpuPtr qVa
+  avGpuPtr kVa
+  avGpuPtr vVa
+  avGpuPtr oVa
+  avGpuPtr gVa
+  avGpuArg uint tq
+  avGpuArg uint tkv
+  avGpuArg uint d
+  avGpuArg bitcast uint 0.08838834764831845f32
+  fl = uint 0
+  if ne gVa 0
+    fl = 1
+  end
+  avGpuArg fl
+  gx = uint div add tq 3 4
+  gy = uint shr d 7
+  ret avBatchEmit 6 gx gy 1 128
+end
+
+fn avDispatchFlashAttnHd128 qVa ulong kVa ulong vVa ulong oVa ulong gVa ulong tq ulong tkv ulong d ulong to bool
+  if or gt mul tq d 134217728 gt mul tkv d 134217728
+    ret avDispatchAttnHd128Scalar qVa kVa vVa oVa gVa tq tkv d
+  end
+  qBfVa = avW AV_W_IM2COL
+  kBfVa = avW add AV_W_IM2COL 0x10000000
+  vBfVa = avW add AV_W_IM2COL 0x20000000
+  if not avDispatchCastF32Bf16 qVa qBfVa shr mul tq d 1
+    ret false
+  end
+  if not avDispatchCastF32Bf16 kVa kBfVa shr mul tkv d 1
+    ret false
+  end
+  if not avDispatchCastF32Bf16 vVa vBfVa shr mul tkv d 1
+    ret false
+  end
+  put avArgN 0 0
+  avGpuPtr qBfVa
+  avGpuPtr kBfVa
+  avGpuPtr vBfVa
+  avGpuPtr oVa
+  avGpuPtr gVa
+  avGpuArg uint tq
+  avGpuArg uint tkv
+  avGpuArg uint d
+  avGpuArg bitcast uint 0.08838834764831845f32
+  fl = uint 0
+  if ne gVa 0
+    fl = 1
+  end
+  avGpuArg fl
+  gx = uint div add tq 63 64
+  gy = uint shr d 7
+  ret avBatchEmit 16 gx gy 1 128
+end
+
+fn avDispatchAttnHd128 qVa ulong kVa ulong vVa ulong oVa ulong gVa ulong tq ulong tkv ulong d ulong to bool
+  ret avDispatchFlashAttnHd128 qVa kVa vVa oVa gVa tq tkv d
+end
+
+fn avDispatchAttnGqa256 qVa ulong kVa ulong vVa ulong oVa ulong t ulong padL ulong win ulong to bool
+  put avArgN 0 0
+  avGpuPtr qVa
+  avGpuPtr kVa
+  avGpuPtr vVa
+  avGpuPtr oVa
+  avGpuArg uint t
+  avGpuArg uint 4096
+  avGpuArg uint 2048
+  avGpuArg uint padL
+  avGpuArg uint win
+  avGpuArg bitcast uint 0.0625f32
+  gx = uint div add t 3 4
+  ret avBatchEmit 7 gx 16 1 128
+end
+
+fn avDispatchGeluTanh aVa ulong bVa ulong yVa ulong n ulong mode ulong to bool
+  put avArgN 0 0
+  avGpuPtr aVa
+  avGpuPtr bVa
+  avGpuPtr yVa
+  avGpuArg uint n
+  avGpuArg uint mode
+  gx = uint div add n 255 256
+  ret avBatchEmit 8 gx 1 1 256
+end
+
+fn avDispatchGatedRes xVa ulong aVa ulong gVa ulong yVa ulong t ulong d ulong alpha f32 beta f32 to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr aVa
+  avGpuPtr gVa
+  avGpuPtr yVa
+  avGpuArg uint t
+  avGpuArg uint d
+  avGpuArg bitcast uint alpha
+  avGpuArg bitcast uint beta
+  avGpuArg uint 0
+  gy = uint div add d 255 256
+  ret avBatchEmit 9 uint t gy 1 256
+end
+
+fn avDispatchGatedResMode xVa ulong aVa ulong gVa ulong yVa ulong t ulong d ulong mode ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr aVa
+  avGpuPtr gVa
+  avGpuPtr yVa
+  avGpuArg uint t
+  avGpuArg uint d
+  avGpuArg bitcast uint 1.0f32
+  avGpuArg bitcast uint 1.0f32
+  avGpuArg uint mode
+  gy = uint div add d 255 256
+  ret avBatchEmit 9 uint t gy 1 256
+end
+
+fn avDispatchLinearCombo xVa ulong aVa ulong yVa ulong n ulong alpha f32 beta f32 to bool
+  if eq n 0
+    ret true
+  end
+  if gt n 65536
+    rows = shr n 16
+    put avArgN 0 0
+    avGpuPtr xVa
+    avGpuPtr aVa
+    avGpuPtr 0
+    avGpuPtr yVa
+    avGpuArg uint rows
+    avGpuArg uint 65536
+    avGpuArg bitcast uint alpha
+    avGpuArg bitcast uint beta
+    avGpuArg uint 2
+    if not avBatchEmit 9 uint rows 256 1 256
+      ret false
+    end
+    tail = and n 65535
+    if eq tail 0
+      ret true
+    end
+    offB = shl shl rows 16 2
+    put avArgN 0 0
+    avGpuPtr add xVa offB
+    avGpuPtr add aVa offB
+    avGpuPtr 0
+    avGpuPtr add yVa offB
+    avGpuArg uint 1
+    avGpuArg uint tail
+    avGpuArg bitcast uint alpha
+    avGpuArg bitcast uint beta
+    avGpuArg uint 2
+    gyT = uint div add tail 255 256
+    ret avBatchEmit 9 1 gyT 1 256
+  end
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr aVa
+  avGpuPtr 0
+  avGpuPtr yVa
+  avGpuArg uint 1
+  avGpuArg uint n
+  avGpuArg bitcast uint alpha
+  avGpuArg bitcast uint beta
+  avGpuArg uint 2
+  gy = uint div add n 255 256
+  ret avBatchEmit 9 1 gy 1 256
+end
+
+fn avDispatchLnGn xVa ulong wVa ulong bVa ulong yVa ulong t ulong d ulong eps f32 mode ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr wVa
+  avGpuPtr bVa
+  avGpuPtr yVa
+  avGpuArg uint t
+  avGpuArg uint d
+  avGpuArg bitcast uint eps
+  avGpuArg uint mode
+  if eq mode 0
+    ret avBatchEmit 10 uint t 1 1 256
+  end
+  ret avBatchEmit 10 uint t 32 1 32
+end
+
+fn avDispatchSnakeBeta xVa ulong aVa ulong bVa ulong yVa ulong t ulong c ulong mode ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr aVa
+  avGpuPtr bVa
+  avGpuPtr yVa
+  avGpuArg uint t
+  avGpuArg uint c
+  avGpuArg uint mode
+  gy = uint div add c 255 256
+  ret avBatchEmit 14 uint t gy 1 256
+end
+
+fn avDispatchIm2col3d xVa ulong aVa ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr aVa
+  for i ulong 8
+    avGpuArg uint get avOpP i
+  end
+  ret avBatchEmit 11 uint get avOpP 1 uint get avOpP 2 uint get avOpP 5 256
+end
+
+fn avDispatchIm2col2dCausal xVa ulong aVa ulong h ulong w ulong cin ulong kpad ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr aVa
+  avGpuArg uint h
+  avGpuArg uint w
+  avGpuArg uint cin
+  avGpuArg uint kpad
+  ret avBatchEmit 12 uint h uint w 1 256
+end
+
+fn avDispatchIm2col1d xVa ulong aVa ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr aVa
+  for i ulong 8
+    avGpuArg uint get avOpP i
+  end
+  ret avBatchEmit 13 uint get avOpP 1 1 1 256
+end
+
+fn avDispatchAudioOps xVa ulong fVa ulong yVa ulong to bool
+  put avArgN 0 0
+  avGpuPtr xVa
+  avGpuPtr fVa
+  avGpuPtr yVa
+  for i ulong 7
+    avGpuArg uint get avOpP i
+  end
+  gy = uint div add get avOpP 2 255 256
+  ret avBatchEmit 15 uint get avOpP 1 gy 1 256
+end

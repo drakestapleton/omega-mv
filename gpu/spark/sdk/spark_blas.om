@@ -1,0 +1,1661 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/sdk/spark_blas.om: Pure Seeded OM-2 Blackwell GB10 (sm_121) Tensor Core BLAS library.
+note Source-embeddable library unit for `driver spark-blas` (no om2 header, no fn main).
+note Composes cleanly after gpu/spark/spark_nvrm_rt.om.
+note Embeds the SM121 v2 SASS encoder + static auditor, Blackwell 128x128 BF16 HMMA.16816 GEMM,
+note deterministic split-K tree reducer, Blackwell 128x128 NVFP4 OMMA.SF.16864 GEMM, and 1.58-bit
+note ternary L2-pinned LUT-GEMM. All internal symbols prefixed sblas_ / SBLAS_.
+
+const SBLAS_MAX_SLOTS ulong 16
+const SBLAS_SLOT_BYTES ulong 16384
+const SBLAS_MAX_INSNS ulong 1024
+const SBLAS_RZ ulong 255
+const SBLAS_PT ulong 7
+const SBLAS_URZ ulong 63
+
+const SBLAS_L2_NORM ulong 0
+const SBLAS_L2_EF ulong 1
+const SBLAS_L2_EL ulong 2
+const SBLAS_L2_LU ulong 3
+
+const SBLAS_SZ_32 ulong 0
+const SBLAS_SZ_64 ulong 1
+const SBLAS_SZ_128 ulong 2
+
+const SBLAS_SHFL_IDX ulong 0
+const SBLAS_SHFL_UP ulong 1
+const SBLAS_SHFL_DOWN ulong 2
+const SBLAS_SHFL_BFLY ulong 3
+
+const SBLAS_MUFU_EX2 ulong 2048
+const SBLAS_MUFU_LG2 ulong 3072
+const SBLAS_MUFU_RCP ulong 4096
+const SBLAS_MUFU_RSQ ulong 5120
+
+const SBLAS_CMP_LT ulong 1
+const SBLAS_CMP_EQ ulong 2
+const SBLAS_CMP_LE ulong 3
+const SBLAS_CMP_GT ulong 4
+const SBLAS_CMP_NE ulong 5
+const SBLAS_CMP_GE ulong 6
+
+const SBLAS_MODE_FWD ulong 0
+const SBLAS_MODE_DX ulong 1
+const SBLAS_MODE_DW ulong 2
+
+const SBLAS_EPI_NONE ulong 0
+const SBLAS_EPI_ADD_RES ulong 1
+const SBLAS_EPI_RELU_MASK ulong 2
+const SBLAS_EPI_PACK_OUT ulong 3
+
+const SBLAS_SR_TID_X ulong 33
+const SBLAS_SR_CTAID_X ulong 37
+const SBLAS_SR_CTAID_Y ulong 38
+const SBLAS_SR_CTAID_Z ulong 39
+
+const SBLAS_UREG_DEF ulong 4
+const SBLAS_THREADS ulong 256
+const SBLAS_B16_STAGE ulong 16384
+const SBLAS_B16_SMEM ulong 32768
+const SBLAS_N4_STAGE ulong 9216
+const SBLAS_N4_SMEM ulong 18432
+const SBLAS_TERN_SMEM ulong 20480
+
+const SBLAS_F32_QUARTER ulong 1048576000
+const SBLAS_F32_INV6 ulong 1042983595
+const SBLAS_F32_ONE ulong 1065353216
+const SBLAS_F32_SIGN_MASK ulong 2147483648
+const SBLAS_F32_ABS_MASK ulong 2147483647
+const SBLAS_F32_DITHER ulong 1031798784
+const SBLAS_PHILOX_MUL ulong 3528531795
+const SBLAS_PHILOX_WEYL ulong 2654435769
+
+const SBLAS_PRMT_B0 ulong 17472
+const SBLAS_PRMT_B1 ulong 17473
+const SBLAS_PRMT_B2 ulong 17474
+const SBLAS_PRMT_B3 ulong 17475
+const SBLAS_NEG3 ulong 4294967293
+const SBLAS_NEG1 ulong 4294967295
+
+note 16 kernel slots x 16 KiB = 262,144 bytes
+global sblas_code uchar 262144
+note Per-slot metadata (slot * 8 + k): 0=insns, 1=bytes, 2=gpr_max, 3=gpr_decl,
+note 4=smem_bytes, 5=threads, 6=el_loads, 7=ef_loads
+global sblas_meta ulong 128
+note Active emitter cursor: 0=slot, 1=pc, 2=pend_wait, 3=guard(0=PT,1=@P0,2=@!P0),
+note 4=err, 5=gpr_max, 6=el_cnt, 7=ef_cnt, 8=ureg
+global sblas_cur ulong 12
+note Audit summary from last sblas_audit_slot: 0=flags, 1=insns, 2=el_ldg, 3=ef_ldg,
+note 4=omma_cnt, 5=hmma_cnt, 6=fp_atomic_cnt, 7=has_exit
+global sblas_aud ulong 8
+
+note ---- Embedded Blackwell SM121 v2 SASS Encoder Primitives (<=5 params per fn) ----
+
+fn sblas_cw st ulong wb ulong rb ulong wt ulong yld ulong to ulong
+  a = or shl and st 15 9 shl and yld 1 13
+  b = or shl and wb 7 14 shl and rb 7 17
+  ret or or a b shl and wt 63 20
+end
+
+fn sblas_take_cw st ulong wb ulong rb ulong yld ulong to ulong
+  wt = get sblas_cur 2
+  put sblas_cur 2 0
+  ret sblas_cw st wb rb wt yld
+end
+
+fn sblas_track_reg r ulong to void
+  if lt r 254
+    if gt r get sblas_cur 5
+      put sblas_cur 5 r
+    end
+  end
+end
+
+fn sblas_w32 byte_off ulong val ulong to void
+  put sblas_code byte_off uchar and val 255
+  put sblas_code add byte_off 1 uchar and shr val 8 255
+  put sblas_code add byte_off 2 uchar and shr val 16 255
+  put sblas_code add byte_off 3 uchar and shr val 24 255
+end
+
+fn sblas_rd32 slot ulong byte_off ulong to ulong
+  base = add mul slot SBLAS_SLOT_BYTES byte_off
+  b0 = ulong get sblas_code base
+  b1 = shl ulong get sblas_code add base 1 8
+  b2 = shl ulong get sblas_code add base 2 16
+  b3 = shl ulong get sblas_code add base 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn sblas_pc to ulong
+  ret get sblas_cur 1
+end
+
+fn sblas_set_guard g ulong to void
+  put sblas_cur 3 g
+end
+
+fn sblas_set_ureg ur ulong to void
+  put sblas_cur 8 and ur 255
+end
+
+fn sblas_rs2 rsa ulong rsb ulong to ulong
+  ret or and rsa 255 shl and rsb 255 8
+end
+
+fn sblas_apply_guard w0 ulong to ulong
+  g = get sblas_cur 3
+  put sblas_cur 3 0
+  if eq g 0
+    ret w0
+  end
+  p = ulong 0
+  if eq g 2
+    p = ulong 8
+  end
+  ret or and w0 4294905855 shl p 12
+end
+
+fn sblas_emit4 w0 ulong w1 ulong w2 ulong w3 ulong to void
+  sl = get sblas_cur 0
+  pc = get sblas_cur 1
+  if or ge sl SBLAS_MAX_SLOTS ge pc SBLAS_MAX_INSNS
+    put sblas_cur 4 1
+    ret
+  end
+  off = add mul sl SBLAS_SLOT_BYTES mul pc 16
+  g0 = sblas_apply_guard w0
+  sblas_w32 off g0
+  sblas_w32 add off 4 w1
+  sblas_w32 add off 8 w2
+  sblas_w32 add off 12 w3
+  put sblas_cur 1 add pc 1
+end
+
+fn sblas_begin slot ulong thr ulong smem ulong to void
+  if ge slot SBLAS_MAX_SLOTS
+    put sblas_cur 4 2
+    ret
+  end
+  base = mul slot SBLAS_SLOT_BYTES
+  for i ulong SBLAS_SLOT_BYTES
+    put sblas_code add base i uchar 0
+  end
+  for k ulong 12
+    put sblas_cur k 0
+  end
+  put sblas_cur 0 slot
+  put sblas_cur 8 SBLAS_UREG_DEF
+  m = mul slot 8
+  for j ulong 8
+    put sblas_meta add m j 0
+  end
+  put sblas_meta add m 4 smem
+  put sblas_meta add m 5 thr
+end
+
+fn sblas_nop to void
+  sblas_emit4 31000 0 0 1032192
+end
+
+fn sblas_wait mask ulong to void
+  sblas_emit4 31000 0 0 sblas_cw 6 7 7 and mask 63 0
+end
+
+fn sblas_end gpr_hint ulong to ulong
+  sl = get sblas_cur 0
+  if ne get sblas_cur 4 0
+    ret 0
+  end
+  n = get sblas_cur 1
+  cnt = mul div add n 7 8 8
+  if lt cnt 32
+    cnt = ulong 32
+  end
+  if gt cnt SBLAS_MAX_INSNS
+    put sblas_cur 4 3
+    ret 0
+  end
+  while lt get sblas_cur 1 cnt bound 1024
+    sblas_nop
+  end
+  gm = get sblas_cur 5
+  if gt gpr_hint gm
+    gm = gpr_hint
+  end
+  need = add gm 3
+  decl = mul div add need 7 8 8
+  if lt decl 16
+    decl = ulong 16
+  end
+  m = mul sl 8
+  put sblas_meta m cnt
+  put sblas_meta add m 1 mul cnt 16
+  put sblas_meta add m 2 gm
+  put sblas_meta add m 3 decl
+  put sblas_meta add m 6 get sblas_cur 6
+  put sblas_meta add m 7 get sblas_cur 7
+  ret mul cnt 16
+end
+
+fn sblas_w0 op ulong d ulong a ulong to ulong
+  sblas_track_reg d
+  sblas_track_reg a
+  ret or or op shl and d 255 16 shl and a 255 24
+end
+
+fn sblas_bar to void
+  w = sblas_take_cw 6 7 7 0
+  sblas_emit4 31517 0 65536 w
+end
+
+fn sblas_membar_sys to void
+  w = sblas_take_cw 6 7 7 0
+  sblas_emit4 31122 0 12288 w
+end
+
+fn sblas_exit to void
+  w = or sblas_take_cw 5 7 7 0 8192
+  sblas_emit4 31053 0 58720256 w
+  sblas_emit4 16546119 4294967292 58982399 1032192
+end
+
+fn sblas_exit_p p ulong to void
+  w = or sblas_take_cw 5 7 7 0 8192
+  sblas_emit4 or 2381 shl and p 15 12 0 58720256 w
+end
+
+fn sblas_bra_rel p ulong rel ulong to void
+  r = and sub rel 1 4294967295
+  w1 = shl shr r 6 2
+  w2 = ulong 58720256
+  if ge r 2147483648
+    w1 = or w1 4026531840
+    w2 = ulong 58982399
+  end
+  w0 = or or 2375 shl and p 15 12 shl and r 63 18
+  w3 = sblas_take_cw 5 7 7 0
+  sblas_emit4 w0 w1 w2 w3
+end
+
+fn sblas_bra_to p ulong tgt ulong to void
+  here = get sblas_cur 1
+  rel = and sub tgt here 4294967295
+  sblas_bra_rel p rel
+end
+
+fn sblas_s2r d ulong sr ulong to void
+  sblas_track_reg d
+  w = sblas_cw 4 0 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 3
+  sblas_emit4 or 31001 shl and d 255 16 0 shl and sr 255 8 w
+end
+
+fn sblas_ldc d ulong off ulong to void
+  sblas_track_reg d
+  w = sblas_cw 4 0 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 3
+  sblas_emit4 or 4278221698 shl and d 255 16 shl div off 4 8 2048 w
+end
+
+fn sblas_ldc64 d ulong off ulong to void
+  sblas_track_reg d
+  sblas_track_reg add d 1
+  w = sblas_cw 4 0 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 3
+  sblas_emit4 or 4278221698 shl and d 255 16 shl div off 4 8 2560 w
+end
+
+fn sblas_ldcu64 ud ulong off ulong to void
+  w = sblas_cw 4 2 7 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 4
+  sblas_emit4 or 4278220716 shl and ud 255 16 and shl off 5 16776960 134220288 w
+end
+
+fn sblas_movz d ulong to void
+  sblas_track_reg d
+  sblas_emit4 or 29186 shl and d 255 16 255 3840 sblas_take_cw 2 7 7 0
+end
+
+fn sblas_movi d ulong imm ulong to void
+  sblas_track_reg d
+  sblas_emit4 or 30722 shl and d 255 16 and imm 4294967295 3840 sblas_take_cw 2 7 7 0
+end
+
+fn sblas_iadd3 d ulong a ulong b ulong c ulong to void
+  sblas_track_reg b
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 29200 d a and b 255 or 134209536 and c 255 sblas_take_cw 2 7 7 0
+end
+
+fn sblas_imad d ulong a ulong b ulong c ulong to void
+  sblas_track_reg b
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 29220 d a and b 255 or 126747136 and c 255 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_imadi d ulong a ulong imm ulong c ulong to void
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 30756 d a and imm 4294967295 or 126747136 and c 255 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_imadw d ulong a ulong imm ulong c ulong to void
+  sblas_track_reg add d 1
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 30757 d a and imm 4294967295 or 126746624 and c 255 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_imadwr d ulong a ulong b ulong c ulong to void
+  sblas_track_reg add d 1
+  sblas_track_reg b
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 29221 d a and b 255 or 126746624 and c 255 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_shr d ulong a ulong n ulong to void
+  sblas_track_reg d
+  sblas_track_reg a
+  sblas_emit4 or 4278220825 shl and d 255 16 and n 31 or 71168 and a 255 sblas_take_cw 2 7 7 0
+end
+
+fn sblas_andi d ulong a ulong imm ulong to void
+  sblas_emit4 sblas_w0 30738 d a and imm 4294967295 126796031 sblas_take_cw 2 7 7 0
+end
+
+fn sblas_lop3 d ulong a ulong b ulong c ulong lut ulong to void
+  sblas_track_reg b
+  sblas_track_reg c
+  w2 = or or 126746624 shl and lut 255 8 and c 255
+  sblas_emit4 sblas_w0 29202 d a and b 255 w2 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_prmt d ulong a ulong sel ulong c ulong to void
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 30742 d a and sel 4294967295 and c 255 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_isetp p ulong a ulong b ulong cc ulong to void
+  sblas_track_reg a
+  sblas_track_reg b
+  w2 = or or 66060400 shl and cc 7 12 shl and p 7 17
+  sblas_emit4 or 29196 shl and a 255 24 and b 255 w2 sblas_take_cw 14 7 7 0
+end
+
+fn sblas_isge p ulong a ulong imm ulong to void
+  sblas_track_reg a
+  w2 = or 66085488 shl and p 7 17
+  sblas_emit4 or 30732 shl and a 255 24 and imm 4294967295 w2 sblas_take_cw 14 7 7 0
+end
+
+fn sblas_shfl mode ulong d ulong a ulong lane ulong mask ulong to void
+  w1 = or or shl and mode 3 26 shl and lane 31 21 shl and mask 31 8
+  w3 = sblas_cw 4 0 7 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 1
+  sblas_emit4 sblas_w0 32649 d a w1 917504 w3
+end
+
+fn sblas_vote d ulong pd ulong ps ulong mode ulong to void
+  sblas_track_reg d
+  w2 = or or shl and ps 7 23 shl and pd 7 17 shl and mode 3 8
+  sblas_emit4 or 30726 shl and d 255 16 0 w2 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_popc d ulong a ulong to void
+  sblas_track_reg d
+  sblas_track_reg a
+  w3 = sblas_cw 4 0 7 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 1
+  sblas_emit4 or 29449 shl and d 255 16 and a 255 0 w3
+end
+
+fn sblas_fadd d ulong a ulong b ulong to void
+  sblas_track_reg b
+  sblas_emit4 sblas_w0 29217 d a and b 255 0 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_fsub d ulong a ulong b ulong to void
+  sblas_track_reg b
+  sblas_emit4 sblas_w0 29217 d a or and b 255 2147483648 0 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_fmul d ulong a ulong b ulong to void
+  sblas_track_reg b
+  sblas_emit4 sblas_w0 29216 d a and b 255 4194304 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_ffma d ulong a ulong b ulong c ulong to void
+  sblas_track_reg b
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 29219 d a and b 255 and c 255 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_fmax d ulong a ulong b ulong to void
+  sblas_track_reg b
+  sblas_emit4 sblas_w0 29193 d a and b 255 125829120 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_fsetp p ulong a ulong b ulong cc ulong to void
+  sblas_track_reg a
+  sblas_track_reg b
+  w2 = or or 66060288 shl and cc 15 12 shl and p 7 17
+  sblas_emit4 or 29195 shl and a 255 24 and b 255 w2 sblas_take_cw 14 7 7 0
+end
+
+fn sblas_fsel d ulong a ulong b ulong p ulong to void
+  sblas_track_reg b
+  sblas_emit4 sblas_w0 29192 d a and b 255 shl and p 7 23 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_mufu d ulong a ulong func ulong to void
+  sblas_track_reg d
+  sblas_track_reg a
+  w3 = sblas_cw 4 0 7 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 1
+  sblas_emit4 or 29448 shl and d 255 16 and a 255 func w3
+end
+
+fn sblas_sz_bits sz_code ulong to ulong
+  if eq sz_code SBLAS_SZ_64
+    ret 2560
+  end
+  if eq sz_code SBLAS_SZ_128
+    ret 3072
+  end
+  ret 2048
+end
+
+fn sblas_ldg_pol_bits pol ulong to ulong
+  if eq pol SBLAS_L2_EF
+    ret 202248448
+  end
+  if eq pol SBLAS_L2_EL
+    ret 204345600
+  end
+  if eq pol SBLAS_L2_LU
+    ret 205394176
+  end
+  ret 203297024
+end
+
+fn sblas_ldg_pol d ulong addr ulong off ulong sz_code ulong pol ulong to void
+  ureg = get sblas_cur 8
+  if eq sz_code SBLAS_SZ_64
+    sblas_track_reg add d 1
+  end
+  if eq sz_code SBLAS_SZ_128
+    sblas_track_reg add d 3
+  end
+  sblas_track_reg add addr 1
+  if eq pol SBLAS_L2_EL
+    put sblas_cur 6 add get sblas_cur 6 1
+  end
+  if eq pol SBLAS_L2_EF
+    put sblas_cur 7 add get sblas_cur 7 1
+  end
+  w1 = or and ureg 255 shl and off 16777215 8
+  w2 = or sblas_ldg_pol_bits pol sblas_sz_bits sz_code
+  w3 = sblas_cw 2 0 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 3
+  sblas_emit4 sblas_w0 31105 d addr w1 w2 w3
+end
+
+fn sblas_stg_pol_bits pol ulong to ulong
+  if eq pol SBLAS_L2_EF
+    ret 201330944
+  end
+  if eq pol SBLAS_L2_EL
+    ret 203428096
+  end
+  if eq pol SBLAS_L2_LU
+    ret 204476672
+  end
+  ret 202379520
+end
+
+fn sblas_stg_pol addr ulong src ulong off ulong sz_code ulong pol ulong to void
+  ureg = get sblas_cur 8
+  sblas_track_reg add addr 1
+  sblas_track_reg src
+  if eq sz_code SBLAS_SZ_64
+    sblas_track_reg add src 1
+  end
+  if eq sz_code SBLAS_SZ_128
+    sblas_track_reg add src 3
+  end
+  w0 = or 31110 shl and addr 255 24
+  w1 = or and src 255 shl and off 16777215 8
+  w2 = or or sblas_stg_pol_bits pol sblas_sz_bits sz_code and ureg 255
+  w3 = sblas_cw 2 7 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 2
+  sblas_emit4 w0 w1 w2 w3
+end
+
+fn sblas_lds d ulong addr ulong off ulong sz_code ulong to void
+  if eq sz_code SBLAS_SZ_128
+    sblas_track_reg add d 3
+  end
+  w1 = shl and off 16777215 8
+  w2 = sblas_sz_bits sz_code
+  w3 = sblas_cw 2 0 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 3
+  sblas_emit4 sblas_w0 31108 d addr w1 w2 w3
+end
+
+fn sblas_sts addr ulong src ulong off ulong sz_code ulong to void
+  sblas_track_reg addr
+  sblas_track_reg src
+  if eq sz_code SBLAS_SZ_128
+    sblas_track_reg add src 3
+  end
+  w0 = or 31112 shl and addr 255 24
+  w1 = or and src 255 shl and off 16777215 8
+  w2 = or or 134217728 sblas_sz_bits sz_code 255
+  w3 = sblas_cw 2 7 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 2
+  sblas_emit4 w0 w1 w2 w3
+end
+
+fn sblas_ldgsts_pol_bits pol ulong to ulong
+  if eq pol SBLAS_L2_EF
+    ret 193468928
+  end
+  if eq pol SBLAS_L2_EL
+    ret 195566080
+  end
+  if eq pol SBLAS_L2_LU
+    ret 196614656
+  end
+  ret 194517504
+end
+
+fn sblas_ldgsts128 smem_r ulong gmem_r ulong ureg ulong pol ulong to void
+  sblas_track_reg smem_r
+  sblas_track_reg add gmem_r 1
+  if eq pol SBLAS_L2_EL
+    put sblas_cur 6 add get sblas_cur 6 1
+  end
+  if eq pol SBLAS_L2_EF
+    put sblas_cur 7 add get sblas_cur 7 1
+  end
+  w0 = or or 32686 shl and smem_r 255 16 shl and gmem_r 255 24
+  w1 = ulong 0
+  w2 = or sblas_ldgsts_pol_bits pol and ureg 255
+  w3 = sblas_cw 2 1 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 2
+  sblas_emit4 w0 w1 w2 w3
+end
+
+fn sblas_ldsm4 d ulong smem_r ulong off ulong trans ulong to void
+  sblas_track_reg add d 3
+  w1 = shl and off 16777215 8
+  w2 = ulong 512
+  if ne trans 0
+    w2 = or w2 16384
+  end
+  w3 = sblas_cw 2 0 1 get sblas_cur 2 1
+  put sblas_cur 2 or get sblas_cur 2 3
+  sblas_emit4 sblas_w0 30779 d smem_r w1 w2 w3
+end
+
+fn sblas_hmma_bf16 d ulong a ulong b ulong c ulong stall ulong to void
+  sblas_track_reg add d 3
+  sblas_track_reg add a 3
+  sblas_track_reg add b 1
+  sblas_track_reg add c 3
+  w2 = or 268288 and c 255
+  sblas_emit4 sblas_w0 29244 d a and b 255 w2 sblas_take_cw stall 7 7 0
+end
+
+fn sblas_omma_nvfp4 d ulong a ulong b ulong rs_pair ulong stall ulong to void
+  rsa = and rs_pair 255
+  rsb = and shr rs_pair 8 255
+  sblas_track_reg add d 3
+  sblas_track_reg add a 3
+  sblas_track_reg add b 1
+  sblas_track_reg rsa
+  sblas_track_reg rsb
+  w1 = or 1879048192 and b 255
+  w1 = or w1 shl rsa 8
+  w1 = or w1 shl rsb 20
+  w2 = or 278016 and d 255
+  w0 = sblas_w0 29823 d a
+  w3 = sblas_take_cw stall 7 7 0
+  sblas_emit4 w0 w1 w2 w3
+end
+
+fn sblas_f2fp_bf16 d ulong a ulong b ulong to void
+  sblas_track_reg b
+  sblas_emit4 sblas_w0 29246 d a and b 255 4351 sblas_take_cw 2 7 7 0
+end
+
+fn sblas_f2fp_e4m3 d ulong a ulong b ulong c ulong to void
+  sblas_track_reg b
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 29246 d a and b 255 or 75526144 and c 255 sblas_take_cw 4 7 7 0
+end
+
+fn sblas_f2fp_e2m1 d ulong a ulong b ulong c ulong to void
+  sblas_track_reg b
+  sblas_track_reg c
+  sblas_emit4 sblas_w0 29246 d a and b 255 or 69234688 and c 255 sblas_take_cw 4 7 7 0
+end
+
+note ---- Static SM121 SASS Auditor & Slot Utilities ----
+
+fn sblas_is_fp_atomic op12 ulong to bool
+  if or eq op12 2467 eq op12 931
+    ret true
+  end
+  if or eq op12 936 or eq op12 2472 or eq op12 938 eq op12 2474
+    ret true
+  end
+  if or eq op12 937 or eq op12 2473 or eq op12 906 eq op12 2442
+    ret true
+  end
+  if or eq op12 907 eq op12 2443
+    ret true
+  end
+  ret false
+end
+
+fn sblas_audit_insn slot ulong i ulong to ulong
+  off = mul i 16
+  w0 = sblas_rd32 slot off
+  w2 = sblas_rd32 slot add off 8
+  op12 = and w0 4095
+  fl = ulong 0
+  if sblas_is_fp_atomic op12
+    put sblas_aud 6 add get sblas_aud 6 1
+    fl = or fl 4
+  end
+  if eq op12 2381
+    put sblas_aud 7 1
+  end
+  if or eq op12 2433 eq op12 4014
+    pol = and shr w2 20 3
+    if eq pol 2
+      put sblas_aud 2 add get sblas_aud 2 1
+    end
+    if eq pol 0
+      put sblas_aud 3 add get sblas_aud 3 1
+    end
+  end
+  if eq op12 1151
+    put sblas_aud 4 add get sblas_aud 4 1
+  end
+  if eq op12 572
+    put sblas_aud 5 add get sblas_aud 5 1
+  end
+  ret fl
+end
+
+fn sblas_audit_slot slot ulong req_el ulong to ulong
+  for k ulong 8
+    put sblas_aud k 0
+  end
+  if ge slot SBLAS_MAX_SLOTS
+    put sblas_aud 0 1
+    ret 1
+  end
+  m = mul slot 8
+  cnt = get sblas_meta m
+  decl = get sblas_meta add m 3
+  if or eq cnt 0 gt cnt SBLAS_MAX_INSNS
+    put sblas_aud 0 1
+    ret 1
+  end
+  put sblas_aud 1 cnt
+  fl = ulong 0
+  if gt decl 128
+    fl = or fl 2
+  end
+  for i ulong cnt bound 1024
+    fl = or fl sblas_audit_insn slot i
+  end
+  if eq get sblas_aud 7 0
+    fl = or fl 8
+  end
+  if and ne req_el 0 eq get sblas_aud 2 0
+    fl = or fl 16
+  end
+  put sblas_aud 0 fl
+  ret fl
+end
+
+fn sblas_mutant_strip_el slot ulong to ulong
+  if ge slot SBLAS_MAX_SLOTS
+    ret 0
+  end
+  m = mul slot 8
+  cnt = get sblas_meta m
+  hit = ulong 0
+  for i ulong cnt bound 1024
+    off = mul i 16
+    w0 = sblas_rd32 slot off
+    if eq and w0 4095 2433
+      w2 = sblas_rd32 slot add off 8
+      if eq and shr w2 20 3 2
+        nw2 = and w2 4291821567
+        sblas_w32 add mul slot SBLAS_SLOT_BYTES add off 8 nw2
+        hit = add hit 1
+      end
+    end
+  end
+  ret hit
+end
+
+fn sblas_mutant_inject_fp_atomic slot ulong insn_idx ulong to void
+  if or ge slot SBLAS_MAX_SLOTS ge insn_idx SBLAS_MAX_INSNS
+    ret
+  end
+  off = add mul slot SBLAS_SLOT_BYTES mul insn_idx 16
+  sblas_w32 off 31139
+  sblas_w32 add off 4 2147483648
+  sblas_w32 add off 8 203379456
+  sblas_w32 add off 12 3284480
+end
+
+fn sblas_slot_bytes slot ulong to ulong
+  if ge slot SBLAS_MAX_SLOTS
+    ret 0
+  end
+  ret get sblas_meta add mul slot 8 1
+end
+
+fn sblas_slot_regs slot ulong to ulong
+  if ge slot SBLAS_MAX_SLOTS
+    ret 0
+  end
+  ret get sblas_meta add mul slot 8 3
+end
+
+fn sblas_slot_smem slot ulong to ulong
+  if ge slot SBLAS_MAX_SLOTS
+    ret 0
+  end
+  ret get sblas_meta add mul slot 8 4
+end
+
+fn sblas_copy_slot slot ulong dst edit uchar * to ulong
+  if ge slot SBLAS_MAX_SLOTS
+    ret 0
+  end
+  nb = get sblas_meta add mul slot 8 1
+  if or eq nb 0 gt nb SBLAS_SLOT_BYTES
+    ret 0
+  end
+  if lt len dst nb
+    ret 0
+  end
+  base = mul slot SBLAS_SLOT_BYTES
+  for i ulong nb bound 16384
+    put dst i get sblas_code add base i
+  end
+  ret nb
+end
+
+note ---- Blackwell 128x128 BF16 HMMA.16816 GEMM + Deterministic Split-K Reducer ----
+
+fn sblas_b16_pol_a mode ulong to ulong
+  if eq mode SBLAS_MODE_DW
+    ret SBLAS_L2_EL
+  end
+  if eq mode SBLAS_MODE_DX
+    ret SBLAS_L2_LU
+  end
+  ret SBLAS_L2_NORM
+end
+
+fn sblas_b16_pol_b mode ulong to ulong
+  if eq mode SBLAS_MODE_DW
+    ret SBLAS_L2_LU
+  end
+  ret SBLAS_L2_EL
+end
+
+fn sblas_b16_pol_st mode ulong epi ulong to ulong
+  if eq mode SBLAS_MODE_DW
+    ret SBLAS_L2_EL
+  end
+  if eq epi SBLAS_EPI_PACK_OUT
+    ret SBLAS_L2_EL
+  end
+  ret SBLAS_L2_NORM
+end
+
+fn sblas_b16_prologue mode ulong to void
+  sblas_ldcu64 SBLAS_UREG_DEF 856
+  sblas_ldc64 4 896
+  sblas_ldc64 6 904
+  sblas_ldc64 8 912
+  sblas_ldc64 10 920
+  sblas_ldc 12 928
+  sblas_ldc 13 932
+  sblas_ldc 14 936
+  sblas_ldc 15 940
+  sblas_ldc 16 944
+  sblas_ldc 17 948
+  sblas_ldc 18 952
+  sblas_ldc 19 956
+  sblas_s2r 0 SBLAS_SR_TID_X
+  sblas_s2r 1 SBLAS_SR_CTAID_X
+  sblas_s2r 2 SBLAS_SR_CTAID_Y
+  sblas_s2r 3 SBLAS_SR_CTAID_Z
+  sblas_wait 7
+  sblas_shr 20 1 3
+  sblas_andi 44 1 7
+  sblas_imadi 21 2 8 44
+  sblas_imadi 44 20 128 SBLAS_RZ
+  sblas_isetp 0 44 12 SBLAS_CMP_GE
+  sblas_exit_p 0
+  sblas_imadi 45 21 128 SBLAS_RZ
+  sblas_isetp 0 45 13 SBLAS_CMP_GE
+  sblas_exit_p 0
+  sblas_shr 22 0 5
+  sblas_andi 23 0 31
+  sblas_shr 24 22 2
+  sblas_andi 25 22 3
+  sblas_shr 26 0 2
+  sblas_andi 44 0 3
+  sblas_imadi 27 44 16 SBLAS_RZ
+  sblas_andi 44 26 3
+  sblas_imadi 45 44 16 SBLAS_RZ
+  sblas_lop3 45 27 45 SBLAS_RZ 60
+  sblas_imadi 28 26 64 45
+  sblas_movi 44 8192
+  sblas_iadd3 29 28 44 SBLAS_RZ
+  sblas_imadi 44 24 4096 SBLAS_RZ
+  sblas_imadi 30 23 64 44
+  sblas_imadi 45 25 2048 SBLAS_RZ
+  sblas_imadi 31 23 64 45
+  sblas_movi 44 8192
+  sblas_iadd3 31 31 44 SBLAS_RZ
+  if eq mode SBLAS_MODE_DW
+    sblas_imad 44 3 14 SBLAS_RZ
+    sblas_imadw 4 44 2 4
+    sblas_imadw 6 44 2 6
+    sblas_imadwr 8 3 19 8
+  end
+end
+
+fn sblas_b16_gmem_init to void
+  sblas_imadi 44 20 128 26
+  sblas_imadwr 32 44 15 4
+  sblas_movi 45 1
+  sblas_imadwr 32 45 27 32
+  sblas_movi 45 64
+  sblas_iadd3 44 44 45 SBLAS_RZ
+  sblas_imadwr 34 44 15 4
+  sblas_movi 45 1
+  sblas_imadwr 34 45 27 34
+  sblas_imadi 44 21 128 26
+  sblas_imadwr 36 44 16 6
+  sblas_movi 45 1
+  sblas_imadwr 36 45 27 36
+  sblas_movi 45 64
+  sblas_iadd3 44 44 45 SBLAS_RZ
+  sblas_imadwr 38 44 16 6
+  sblas_movi 45 1
+  sblas_imadwr 38 45 27 38
+end
+
+fn sblas_b16_prime pa ulong pb ulong to void
+  for i ulong 32
+    sblas_movz add 64 i
+  end
+  sblas_movi 40 32
+  sblas_movz 41
+  sblas_movi 43 SBLAS_B16_STAGE
+  sblas_ldg_pol 48 32 0 SBLAS_SZ_128 pa
+  sblas_ldg_pol 52 34 0 SBLAS_SZ_128 pa
+  sblas_ldg_pol 56 36 0 SBLAS_SZ_128 pb
+  sblas_ldg_pol 60 38 0 SBLAS_SZ_128 pb
+  sblas_movi 44 1
+  sblas_imadw 32 44 64 32
+  sblas_imadw 34 44 64 34
+  sblas_imadw 36 44 64 36
+  sblas_imadw 38 44 64 38
+  sblas_wait 3
+  sblas_sts 28 48 0 SBLAS_SZ_128
+  sblas_sts 28 52 4096 SBLAS_SZ_128
+  sblas_sts 29 56 0 SBLAS_SZ_128
+  sblas_sts 29 60 4096 SBLAS_SZ_128
+  sblas_bar
+end
+
+fn sblas_b16_hmma8 b0 ulong b1 ulong to void
+  sblas_hmma_bf16 64 96 b0 64 4
+  sblas_hmma_bf16 68 96 b1 68 4
+  sblas_hmma_bf16 72 100 b0 72 4
+  sblas_hmma_bf16 76 100 b1 76 4
+  sblas_hmma_bf16 80 104 b0 80 4
+  sblas_hmma_bf16 84 104 b1 84 4
+  sblas_hmma_bf16 88 108 b0 88 4
+  sblas_hmma_bf16 92 108 b1 92 4
+end
+
+fn sblas_b16_kloop pa ulong pb ulong to void
+  loop_pc = sblas_pc
+  sblas_isetp 0 40 14 SBLAS_CMP_LT
+  sblas_lop3 42 41 43 SBLAS_RZ 60
+  sblas_set_guard 1
+  sblas_ldg_pol 48 32 0 SBLAS_SZ_128 pa
+  sblas_set_guard 1
+  sblas_ldg_pol 52 34 0 SBLAS_SZ_128 pa
+  sblas_set_guard 1
+  sblas_ldg_pol 56 36 0 SBLAS_SZ_128 pb
+  sblas_set_guard 1
+  sblas_ldg_pol 60 38 0 SBLAS_SZ_128 pb
+  sblas_iadd3 44 30 41 SBLAS_RZ
+  sblas_iadd3 45 31 41 SBLAS_RZ
+  sblas_lds 96 44 0 SBLAS_SZ_128
+  sblas_lds 100 44 1024 SBLAS_SZ_128
+  sblas_lds 104 44 2048 SBLAS_SZ_128
+  sblas_lds 108 44 3072 SBLAS_SZ_128
+  sblas_lds 112 45 0 SBLAS_SZ_128
+  sblas_lds 116 45 32 SBLAS_SZ_128
+  sblas_wait 3
+  sblas_b16_hmma8 112 114
+  sblas_lds 96 44 32 SBLAS_SZ_128
+  sblas_lds 100 44 1056 SBLAS_SZ_128
+  sblas_lds 104 44 2080 SBLAS_SZ_128
+  sblas_lds 108 44 3104 SBLAS_SZ_128
+  sblas_wait 3
+  sblas_b16_hmma8 116 118
+  sblas_iadd3 44 28 42 SBLAS_RZ
+  sblas_iadd3 45 29 42 SBLAS_RZ
+  sblas_set_guard 1
+  sblas_sts 44 48 0 SBLAS_SZ_128
+  sblas_set_guard 1
+  sblas_sts 44 52 4096 SBLAS_SZ_128
+  sblas_set_guard 1
+  sblas_sts 45 56 0 SBLAS_SZ_128
+  sblas_set_guard 1
+  sblas_sts 45 60 4096 SBLAS_SZ_128
+  sblas_movi 44 1
+  sblas_imadw 32 44 64 32
+  sblas_imadw 34 44 64 34
+  sblas_imadw 36 44 64 36
+  sblas_imadw 38 44 64 38
+  sblas_movi 45 32
+  sblas_iadd3 40 40 45 SBLAS_RZ
+  sblas_iadd3 41 42 SBLAS_RZ SBLAS_RZ
+  sblas_bar
+  sblas_bra_to 0 loop_pc
+end
+
+fn sblas_b16_epi_addr epi ulong to void
+  sblas_shr 44 23 2
+  sblas_imadi 45 24 64 44
+  sblas_imadi 44 20 128 45
+  sblas_andi 45 23 3
+  sblas_imadi 26 25 32 SBLAS_RZ
+  sblas_imadi 27 21 128 26
+  sblas_imadi 45 45 4 27
+  sblas_imadwr 46 44 17 8
+  if eq epi SBLAS_EPI_PACK_OUT
+    sblas_imadw 46 45 2 46
+  else
+    sblas_imadw 46 45 4 46
+  end
+  if eq epi SBLAS_EPI_ADD_RES
+    sblas_imadwr 32 44 17 10
+    sblas_imadw 32 45 4 32
+  end
+  if eq epi SBLAS_EPI_RELU_MASK
+    sblas_imadi 45 20 16 24
+    sblas_imadw 32 45 128 10
+  end
+end
+
+fn sblas_b16_epi_none pol_st ulong to void
+  for q ulong 8
+    sblas_stg_pol 46 add 64 mul q 4 mul q 16 SBLAS_SZ_128 pol_st
+  end
+end
+
+fn sblas_b16_epi_res pol_st ulong to void
+  for q ulong 8
+    off = mul q 16
+    base = add 64 mul q 4
+    sblas_ldg_pol 120 32 off SBLAS_SZ_128 SBLAS_L2_NORM
+    sblas_wait 3
+    sblas_fadd base base 120
+    sblas_fadd add base 1 add base 1 121
+    sblas_fadd add base 2 add base 2 122
+    sblas_fadd add base 3 add base 3 123
+    sblas_stg_pol 46 base off SBLAS_SZ_128 pol_st
+  end
+end
+
+fn sblas_b16_epi_relu pol_st ulong to void
+  for q ulong 8
+    off = mul q 16
+    base = add 64 mul q 4
+    for c ulong 4
+      r = add base c
+      sblas_fsetp 0 r SBLAS_RZ SBLAS_CMP_GT
+      sblas_fsel r r SBLAS_RZ 0
+      sblas_vote add 120 c SBLAS_PT 0 0
+    end
+    sblas_stg_pol 46 base off SBLAS_SZ_128 pol_st
+    sblas_isetp 0 23 SBLAS_RZ SBLAS_CMP_EQ
+    sblas_set_guard 1
+    sblas_stg_pol 32 120 off SBLAS_SZ_128 SBLAS_L2_NORM
+  end
+end
+
+fn sblas_b16_epi_bf16 pol_st ulong to void
+  for grp ulong 4
+    b = add 64 mul grp 8
+    sblas_f2fp_bf16 120 b add b 1
+    sblas_f2fp_bf16 121 add b 2 add b 3
+    sblas_f2fp_bf16 122 add b 4 add b 5
+    sblas_f2fp_bf16 123 add b 6 add b 7
+    sblas_stg_pol 46 120 mul grp 16 SBLAS_SZ_128 pol_st
+  end
+end
+
+fn sblas_emit_bf16_128x128 slot ulong mode ulong epi ulong to ulong
+  sblas_begin slot SBLAS_THREADS SBLAS_B16_SMEM
+  pa = sblas_b16_pol_a mode
+  pb = sblas_b16_pol_b mode
+  ps = sblas_b16_pol_st mode epi
+  sblas_b16_prologue mode
+  sblas_b16_gmem_init
+  sblas_b16_prime pa pb
+  sblas_b16_kloop pa pb
+  sblas_b16_epi_addr epi
+  if eq epi SBLAS_EPI_ADD_RES
+    sblas_b16_epi_res ps
+  else
+    if eq epi SBLAS_EPI_RELU_MASK
+      sblas_b16_epi_relu ps
+    else
+      if eq epi SBLAS_EPI_PACK_OUT
+        sblas_b16_epi_bf16 ps
+      else
+        sblas_b16_epi_none ps
+      end
+    end
+  end
+  sblas_exit
+  ret sblas_end 123
+end
+
+fn sblas_emit_splitk_reduce slot ulong to ulong
+  sblas_begin slot SBLAS_THREADS 0
+  sblas_ldcu64 SBLAS_UREG_DEF 856
+  sblas_ldc64 4 896
+  sblas_ldc64 6 904
+  sblas_ldc 8 912
+  sblas_ldc 9 916
+  sblas_ldc 10 920
+  sblas_s2r 0 SBLAS_SR_TID_X
+  sblas_s2r 1 SBLAS_SR_CTAID_X
+  sblas_wait 7
+  sblas_imadi 2 1 256 0
+  sblas_imadi 3 2 4 SBLAS_RZ
+  sblas_isetp 0 3 8 SBLAS_CMP_GE
+  sblas_exit_p 0
+  sblas_imadw 12 3 4 4
+  sblas_imadw 14 3 4 6
+  sblas_ldg_pol 16 14 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_wait 3
+  sblas_movz 11
+  sblas_movi 28 1
+  sblas_movi 29 2
+  loop_pc = sblas_pc
+  sblas_imadwr 30 28 10 12
+  sblas_ldg_pol 20 12 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_iadd3 32 11 28 SBLAS_RZ
+  sblas_isetp 0 32 9 SBLAS_CMP_LT
+  sblas_movz 24
+  sblas_movz 25
+  sblas_movz 26
+  sblas_movz 27
+  sblas_set_guard 1
+  sblas_ldg_pol 24 30 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_wait 3
+  for c ulong 4
+    sblas_fadd add 20 c add 20 c add 24 c
+    sblas_fadd add 16 c add 16 c add 20 c
+  end
+  sblas_imadwr 12 29 10 12
+  sblas_iadd3 11 11 29 SBLAS_RZ
+  sblas_isetp 0 11 9 SBLAS_CMP_LT
+  sblas_bra_to 0 loop_pc
+  sblas_stg_pol 14 16 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_exit
+  ret sblas_end 33
+end
+
+note ---- Blackwell 128x128 NVFP4 OMMA.SF.16864 GEMM + 1.58-Bit Ternary LUT-GEMM ----
+
+fn sblas_n4_pol_a mode ulong to ulong
+  if eq mode SBLAS_MODE_DW
+    ret SBLAS_L2_EL
+  end
+  if eq mode SBLAS_MODE_DX
+    ret SBLAS_L2_LU
+  end
+  ret SBLAS_L2_NORM
+end
+
+fn sblas_n4_pol_b mode ulong to ulong
+  if eq mode SBLAS_MODE_DW
+    ret SBLAS_L2_LU
+  end
+  ret SBLAS_L2_EL
+end
+
+fn sblas_n4_prologue mode ulong to void
+  sblas_ldcu64 SBLAS_UREG_DEF 856
+  sblas_ldc64 4 896
+  sblas_ldc64 6 904
+  sblas_ldc64 8 912
+  sblas_ldc64 10 920
+  sblas_ldc 16 944
+  sblas_ldc 17 948
+  sblas_ldc 18 952
+  sblas_ldc 31 968
+  sblas_s2r 0 SBLAS_SR_TID_X
+  sblas_s2r 1 SBLAS_SR_CTAID_X
+  sblas_s2r 2 SBLAS_SR_CTAID_Y
+  sblas_s2r 3 SBLAS_SR_CTAID_Z
+  sblas_wait 7
+  sblas_andi 46 1 7
+  sblas_shr 1 1 3
+  sblas_imadi 2 2 8 46
+  sblas_imadi 46 1 128 SBLAS_RZ
+  sblas_isetp 0 46 16 SBLAS_CMP_GE
+  sblas_exit_p 0
+  sblas_imadi 47 2 128 SBLAS_RZ
+  sblas_isetp 0 47 17 SBLAS_CMP_GE
+  sblas_exit_p 0
+  sblas_ldc 16 956
+  sblas_ldc 17 960
+  sblas_wait 3
+  if eq mode SBLAS_MODE_DW
+    sblas_shr 46 18 1
+    sblas_imad 47 3 46 SBLAS_RZ
+    sblas_imadw 4 47 1 4
+    sblas_imadw 6 47 1 6
+    sblas_shr 46 18 4
+    sblas_imad 47 3 46 SBLAS_RZ
+    sblas_imadw 8 47 1 8
+    sblas_imadw 10 47 1 10
+  end
+  sblas_shr 46 0 1
+  sblas_andi 47 0 1
+  sblas_imadi 47 47 16 SBLAS_RZ
+  sblas_imadi 24 46 32 47
+  sblas_movi 42 4096
+  sblas_iadd3 25 24 42 SBLAS_RZ
+  sblas_movi 42 8192
+  sblas_imadi 26 0 4 42
+  sblas_imadi 42 1 128 46
+  sblas_imadwr 4 42 16 4
+  sblas_movi 23 1
+  sblas_imadwr 4 23 47 4
+  sblas_imadi 43 2 128 46
+  sblas_imadwr 6 43 17 6
+  sblas_imadwr 6 23 47 6
+  sblas_shr 44 18 4
+  sblas_andi 45 0 127
+  sblas_imadi 42 1 128 45
+  sblas_imadwr 8 42 44 8
+  sblas_imadi 43 2 128 45
+  sblas_imadwr 10 43 44 10
+  sblas_shr 42 0 5
+  sblas_andi 43 0 31
+  sblas_shr 44 42 2
+  sblas_andi 45 42 3
+  sblas_imadi 46 44 2048 SBLAS_RZ
+  sblas_imadi 27 43 32 46
+  sblas_imadi 46 45 1024 SBLAS_RZ
+  sblas_movi 47 4096
+  sblas_iadd3 46 46 47 SBLAS_RZ
+  sblas_imadi 28 43 32 46
+  sblas_imadi 46 44 256 SBLAS_RZ
+  sblas_movi 47 8192
+  sblas_iadd3 46 46 47 SBLAS_RZ
+  sblas_imadi 29 43 4 46
+  sblas_imadi 46 45 128 SBLAS_RZ
+  sblas_movi 47 8704
+  sblas_iadd3 46 46 47 SBLAS_RZ
+  sblas_imadi 30 43 4 46
+end
+
+fn sblas_n4_prime pa ulong pb ulong to void
+  for i ulong 64
+    sblas_movz add 48 i
+  end
+  sblas_movi 19 64
+  sblas_movz 20
+  sblas_movi 22 SBLAS_N4_STAGE
+  sblas_ldg_pol 32 4 0 SBLAS_SZ_128 pa
+  sblas_ldg_pol 36 6 0 SBLAS_SZ_128 pb
+  sblas_movi 46 128
+  sblas_isetp 0 0 46 SBLAS_CMP_LT
+  sblas_set_guard 1
+  sblas_ldg_pol 40 8 0 SBLAS_SZ_32 pa
+  sblas_set_guard 1
+  sblas_ldg_pol 41 10 0 SBLAS_SZ_32 pb
+  sblas_imadw 4 23 32 4
+  sblas_imadw 6 23 32 6
+  sblas_imadw 8 23 4 8
+  sblas_imadw 10 23 4 10
+  sblas_wait 3
+  sblas_sts 24 32 0 SBLAS_SZ_128
+  sblas_sts 25 36 0 SBLAS_SZ_128
+  sblas_set_guard 1
+  sblas_sts 26 40 0 SBLAS_SZ_32
+  sblas_set_guard 1
+  sblas_sts 26 41 512 SBLAS_SZ_32
+  sblas_bar
+end
+
+fn sblas_n4_kloop pa ulong pb ulong to void
+  loop_pc = sblas_pc
+  sblas_isetp 0 19 18 SBLAS_CMP_LT
+  sblas_lop3 21 20 22 SBLAS_RZ 60
+  sblas_set_guard 1
+  sblas_ldg_pol 32 4 0 SBLAS_SZ_128 pa
+  sblas_set_guard 1
+  sblas_ldg_pol 36 6 0 SBLAS_SZ_128 pb
+  sblas_iadd3 42 27 20 SBLAS_RZ
+  sblas_iadd3 43 28 20 SBLAS_RZ
+  sblas_iadd3 44 29 20 SBLAS_RZ
+  sblas_iadd3 45 30 20 SBLAS_RZ
+  sblas_lds 116 43 0 SBLAS_SZ_128
+  sblas_lds 120 43 512 SBLAS_SZ_128
+  sblas_lds 12 45 0 SBLAS_SZ_128
+  for m ulong 4
+    sblas_lds 112 42 mul m 512 SBLAS_SZ_128
+    sblas_lds 124 44 mul m 64 SBLAS_SZ_32
+    sblas_wait 3
+    base = add 48 mul m 16
+    sblas_omma_nvfp4 base 112 116 sblas_rs2 124 12 8
+    sblas_omma_nvfp4 add base 4 112 118 sblas_rs2 124 13 8
+    sblas_omma_nvfp4 add base 8 112 120 sblas_rs2 124 14 8
+    sblas_omma_nvfp4 add base 12 112 122 sblas_rs2 124 15 8
+  end
+  sblas_movz 46
+  sblas_set_guard 1
+  sblas_movi 46 128
+  sblas_isetp 0 0 46 SBLAS_CMP_LT
+  sblas_set_guard 1
+  sblas_ldg_pol 40 8 0 SBLAS_SZ_32 pa
+  sblas_set_guard 1
+  sblas_ldg_pol 41 10 0 SBLAS_SZ_32 pb
+  sblas_wait 3
+  sblas_iadd3 42 24 21 SBLAS_RZ
+  sblas_iadd3 43 25 21 SBLAS_RZ
+  sblas_iadd3 44 26 21 SBLAS_RZ
+  sblas_set_guard 1
+  sblas_sts 44 40 0 SBLAS_SZ_32
+  sblas_set_guard 1
+  sblas_sts 44 41 512 SBLAS_SZ_32
+  sblas_isetp 0 19 18 SBLAS_CMP_LT
+  sblas_set_guard 1
+  sblas_sts 42 32 0 SBLAS_SZ_128
+  sblas_set_guard 1
+  sblas_sts 43 36 0 SBLAS_SZ_128
+  sblas_imadw 4 23 32 4
+  sblas_imadw 6 23 32 6
+  sblas_imadw 8 23 4 8
+  sblas_imadw 10 23 4 10
+  sblas_movi 46 64
+  sblas_iadd3 19 19 46 SBLAS_RZ
+  sblas_iadd3 20 21 SBLAS_RZ SBLAS_RZ
+  sblas_bar
+  sblas_bra_to 0 loop_pc
+end
+
+fn sblas_n4_epi_addr mode ulong epi ulong to void
+  sblas_ldc64 12 928
+  sblas_ldc64 14 936
+  sblas_ldc 16 964
+  sblas_ldc 17 972
+  sblas_wait 3
+  if eq mode SBLAS_MODE_DW
+    sblas_imadwr 12 3 17 12
+  end
+  sblas_shr 42 0 7
+  sblas_shr 43 0 5
+  sblas_andi 43 43 3
+  sblas_andi 44 0 31
+  sblas_shr 45 44 2
+  sblas_imadi 46 42 64 45
+  sblas_imadi 42 1 128 46
+  sblas_andi 45 44 3
+  sblas_imadi 46 43 32 SBLAS_RZ
+  sblas_imadi 47 2 128 46
+  sblas_imadi 45 45 4 47
+  sblas_imadwr 12 42 16 12
+  if and ne mode SBLAS_MODE_DW eq epi SBLAS_EPI_PACK_OUT
+    sblas_shr 46 45 1
+    sblas_imadw 12 46 1 12
+    sblas_shr 46 45 4
+    sblas_imadw 14 42 8 14
+    sblas_imadw 14 46 1 14
+  else
+    sblas_imadw 12 45 4 12
+    sblas_imadwr 14 42 16 14
+    sblas_imadw 14 45 4 14
+  end
+end
+
+fn sblas_n4_rht16 r ulong lane_r ulong to void
+  sblas_lop3 46 31 lane_r SBLAS_RZ 60
+  sblas_movi 47 SBLAS_F32_SIGN_MASK
+  sblas_lop3 46 46 47 SBLAS_RZ 192
+  sblas_lop3 r r 46 SBLAS_RZ 60
+  for st ulong 4
+    delta = shl ulong 1 st
+    sblas_shfl SBLAS_SHFL_BFLY 120 r delta 31
+    sblas_andi 46 lane_r delta
+    sblas_isetp 0 46 SBLAS_RZ SBLAS_CMP_NE
+    sblas_fadd 121 r 120
+    sblas_fsub 122 120 r
+    sblas_fsel r 122 121 0
+  end
+  sblas_movi 47 SBLAS_F32_QUARTER
+  sblas_fmul r r 47
+end
+
+fn sblas_n4_philox_dither to void
+  sblas_imadi 46 0 257 3
+  sblas_lop3 46 46 31 SBLAS_RZ 60
+  sblas_imadi 47 46 SBLAS_PHILOX_MUL SBLAS_PHILOX_WEYL
+  sblas_lop3 46 47 31 SBLAS_RZ 60
+  sblas_imadi 47 46 SBLAS_PHILOX_MUL SBLAS_PHILOX_WEYL
+  sblas_shr 47 47 9
+  sblas_movi 46 SBLAS_F32_ONE
+  sblas_lop3 123 47 46 SBLAS_RZ 252
+  sblas_fsub 123 123 46
+  sblas_movi 46 SBLAS_F32_DITHER
+  sblas_fmul 123 123 46
+end
+
+fn sblas_n4_epi_dw to void
+  sblas_andi 44 0 31
+  for c ulong 4
+    sblas_iadd3 add 112 c add 48 c SBLAS_RZ SBLAS_RZ
+  end
+  sblas_n4_rht16 112 44
+  sblas_n4_rht16 113 44
+  sblas_n4_rht16 114 44
+  sblas_n4_rht16 115 44
+  sblas_n4_philox_dither
+  sblas_movi 46 SBLAS_F32_ABS_MASK
+  sblas_lop3 116 112 46 SBLAS_RZ 192
+  sblas_lop3 117 113 46 SBLAS_RZ 192
+  sblas_fmax 116 116 117
+  sblas_lop3 118 114 46 SBLAS_RZ 192
+  sblas_lop3 119 115 46 SBLAS_RZ 192
+  sblas_fmax 118 118 119
+  sblas_fmax 116 116 118
+  sblas_movi 47 SBLAS_F32_INV6
+  sblas_fmul 117 116 47
+  sblas_f2fp_e4m3 124 117 117 SBLAS_RZ
+  sblas_mufu 118 117 SBLAS_MUFU_RCP
+  sblas_wait 1
+  sblas_fmul 116 112 118
+  sblas_fmul 117 113 118
+  sblas_fmul 119 114 118
+  sblas_fmul 121 115 118
+  sblas_fadd 116 116 123
+  sblas_fadd 117 117 123
+  sblas_fadd 119 119 123
+  sblas_fadd 121 121 123
+  sblas_f2fp_e2m1 120 116 117 SBLAS_RZ
+  sblas_f2fp_e2m1 120 119 121 120
+  sblas_stg_pol 14 124 0 SBLAS_SZ_32 SBLAS_L2_EL
+  sblas_stg_pol 14 120 4 SBLAS_SZ_32 SBLAS_L2_EL
+  for q ulong 16
+    sblas_stg_pol 12 add 48 mul q 4 mul q 16 SBLAS_SZ_128 SBLAS_L2_EL
+  end
+end
+
+fn sblas_n4_quant_blk16 acc_base ulong dst_word0 ulong sc_dst ulong to void
+  sblas_movi 46 SBLAS_F32_ABS_MASK
+  sblas_lop3 120 acc_base 46 SBLAS_RZ 192
+  for i ulong 15
+    sblas_lop3 121 add acc_base add i 1 46 SBLAS_RZ 192
+    sblas_fmax 120 120 121
+  end
+  sblas_movi 47 SBLAS_F32_INV6
+  sblas_fmul 121 120 47
+  sblas_f2fp_e4m3 sc_dst 121 121 sc_dst
+  sblas_mufu 122 121 SBLAS_MUFU_RCP
+  sblas_wait 1
+  sblas_movz dst_word0
+  for p ulong 4
+    r0 = add acc_base mul p 2
+    r1 = add r0 1
+    sblas_fmul 120 r0 122
+    sblas_fmul 121 r1 122
+    sblas_f2fp_e2m1 dst_word0 120 121 dst_word0
+  end
+  w1 = add dst_word0 1
+  sblas_movz w1
+  for p ulong 4
+    r0 = add acc_base add 8 mul p 2
+    r1 = add r0 1
+    sblas_fmul 120 r0 122
+    sblas_fmul 121 r1 122
+    sblas_f2fp_e2m1 w1 120 121 w1
+  end
+end
+
+fn sblas_n4_epi_nvfp4 to void
+  sblas_movz 124
+  sblas_n4_quant_blk16 48 112 124
+  sblas_n4_quant_blk16 64 114 124
+  sblas_stg_pol 12 112 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_n4_quant_blk16 80 116 124
+  sblas_n4_quant_blk16 96 118 124
+  sblas_stg_pol 12 116 16 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_stg_pol 14 124 0 SBLAS_SZ_32 SBLAS_L2_EL
+end
+
+fn sblas_n4_epi_std epi ulong to void
+  if eq epi SBLAS_EPI_ADD_RES
+    for q ulong 16
+      off = mul q 16
+      base = add 48 mul q 4
+      sblas_ldg_pol 112 14 off SBLAS_SZ_128 SBLAS_L2_NORM
+      sblas_wait 3
+      sblas_fadd base base 112
+      sblas_fadd add base 1 add base 1 113
+      sblas_fadd add base 2 add base 2 114
+      sblas_fadd add base 3 add base 3 115
+      sblas_stg_pol 12 base off SBLAS_SZ_128 SBLAS_L2_NORM
+    end
+  else
+    if eq epi SBLAS_EPI_RELU_MASK
+      sblas_andi 44 0 31
+      for q ulong 16
+        off = mul q 16
+        base = add 48 mul q 4
+        for c ulong 4
+          r = add base c
+          sblas_fsetp 0 r SBLAS_RZ SBLAS_CMP_GT
+          sblas_fsel r r SBLAS_RZ 0
+          sblas_vote add 112 c SBLAS_PT 0 0
+        end
+        sblas_stg_pol 12 base off SBLAS_SZ_128 SBLAS_L2_NORM
+        sblas_isetp 0 44 SBLAS_RZ SBLAS_CMP_EQ
+        sblas_set_guard 1
+        sblas_stg_pol 14 112 off SBLAS_SZ_128 SBLAS_L2_NORM
+      end
+    else
+      for q ulong 16
+        sblas_stg_pol 12 add 48 mul q 4 mul q 16 SBLAS_SZ_128 SBLAS_L2_NORM
+      end
+    end
+  end
+end
+
+fn sblas_emit_nvfp4_128x128 slot ulong mode ulong epi ulong to ulong
+  sblas_begin slot SBLAS_THREADS SBLAS_N4_SMEM
+  pa = sblas_n4_pol_a mode
+  pb = sblas_n4_pol_b mode
+  sblas_n4_prologue mode
+  sblas_n4_prime pa pb
+  sblas_n4_kloop pa pb
+  sblas_n4_epi_addr mode epi
+  if eq mode SBLAS_MODE_DW
+    sblas_n4_epi_dw
+  else
+    if eq epi SBLAS_EPI_PACK_OUT
+      sblas_n4_epi_nvfp4
+    else
+      sblas_n4_epi_std epi
+    end
+  end
+  sblas_exit
+  ret sblas_end 124
+end
+
+fn sblas_tern_decode5 smem_x_reg ulong to void
+  sblas_movz 37
+  sblas_movi 38 5
+  trit_pc = sblas_pc
+  sblas_imadi 39 36 171 SBLAS_RZ
+  sblas_shr 39 39 9
+  sblas_imadi 40 39 SBLAS_NEG3 36
+  sblas_movi 41 SBLAS_NEG1
+  sblas_iadd3 42 40 41 SBLAS_RZ
+  sblas_movi 43 SBLAS_F32_SIGN_MASK
+  sblas_lop3 42 42 43 SBLAS_RZ 192
+  sblas_movi 43 1
+  sblas_lop3 44 40 43 SBLAS_RZ 60
+  sblas_andi 44 44 1
+  sblas_imadi 44 44 SBLAS_NEG1 SBLAS_RZ
+  sblas_iadd3 36 39 SBLAS_RZ SBLAS_RZ
+  sblas_lds 52 smem_x_reg 0 SBLAS_SZ_128
+  sblas_wait 3
+  for r ulong 4
+    sblas_lop3 add 56 r add 52 r 42 44 40
+    sblas_fadd add 64 r add 64 r add 56 r
+  end
+  sblas_movi 43 16
+  sblas_iadd3 smem_x_reg smem_x_reg 43 SBLAS_RZ
+  sblas_movi 43 1
+  sblas_iadd3 37 37 43 SBLAS_RZ
+  sblas_isetp 0 37 38 SBLAS_CMP_LT
+  sblas_bra_to 0 trit_pc
+end
+
+fn sblas_emit_ternary_l2_128 slot ulong to ulong
+  sblas_begin slot SBLAS_THREADS SBLAS_TERN_SMEM
+  sblas_ldcu64 SBLAS_UREG_DEF 856
+  sblas_ldc64 4 896
+  sblas_ldc64 6 904
+  sblas_ldc64 8 912
+  sblas_ldc64 10 920
+  sblas_ldc 12 928
+  sblas_ldc 13 932
+  sblas_ldc 14 936
+  sblas_ldc 15 940
+  sblas_ldc 16 944
+  sblas_s2r 0 SBLAS_SR_TID_X
+  sblas_s2r 1 SBLAS_SR_CTAID_X
+  sblas_s2r 2 SBLAS_SR_CTAID_Y
+  sblas_wait 7
+  sblas_andi 20 1 7
+  sblas_shr 18 1 3
+  sblas_imadi 19 2 8 20
+  sblas_andi 21 0 127
+  sblas_imadi 22 19 128 21
+  sblas_isetp 0 22 13 SBLAS_CMP_GE
+  sblas_exit_p 0
+  sblas_shr 23 0 7
+  sblas_imadi 24 23 64 SBLAS_RZ
+  sblas_imadi 24 18 128 24
+  sblas_isetp 0 24 12 SBLAS_CMP_GE
+  sblas_exit_p 0
+  sblas_imadwr 26 24 15 4
+  sblas_imadwr 28 22 14 6
+  sblas_imadw 30 22 4 8
+  sblas_movz 64
+  sblas_movz 65
+  sblas_movz 66
+  sblas_movz 67
+  sblas_ldg_pol 68 30 0 SBLAS_SZ_32 SBLAS_L2_EL
+  sblas_imadi 34 0 16 SBLAS_RZ
+  sblas_movz 32
+  sblas_movi 33 1
+  k_pc = sblas_pc
+  sblas_ldg_pol 48 28 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_ldg_pol 52 26 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_wait 3
+  sblas_sts 34 52 0 SBLAS_SZ_128
+  sblas_bar
+  sblas_movz 35
+  for w ulong 4
+    wreg = add 48 w
+    sblas_prmt 36 wreg SBLAS_PRMT_B0 SBLAS_RZ
+    sblas_tern_decode5 35
+    sblas_prmt 36 wreg SBLAS_PRMT_B1 SBLAS_RZ
+    sblas_tern_decode5 35
+    sblas_prmt 36 wreg SBLAS_PRMT_B2 SBLAS_RZ
+    sblas_tern_decode5 35
+    sblas_prmt 36 wreg SBLAS_PRMT_B3 SBLAS_RZ
+    sblas_tern_decode5 35
+  end
+  sblas_imadw 28 33 16 28
+  sblas_imadw 26 33 320 26
+  sblas_movi 43 16
+  sblas_iadd3 32 32 43 SBLAS_RZ
+  sblas_bar
+  sblas_isetp 0 32 14 SBLAS_CMP_LT
+  sblas_bra_to 0 k_pc
+  sblas_fmul 64 64 68
+  sblas_fmul 65 65 68
+  sblas_fmul 66 66 68
+  sblas_fmul 67 67 68
+  sblas_imadwr 70 24 16 10
+  sblas_imadw 70 22 4 70
+  sblas_stg_pol 70 64 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_exit
+  ret sblas_end 75
+end
+
+note ---- Public Spark BLAS Kernel Helpers ----
+
+note Emit audited Blackwell SM121 128x128 BF16 HMMA.16816 GEMM SASS into dst.
+note Returns emitted byte count (>0, 16-byte aligned), or 0 fail-closed if dst is too small or audit fails.
+fn spark_blas_emit_bf16_gemm dst edit uchar * to ulong
+  nb = sblas_emit_bf16_128x128 0 SBLAS_MODE_FWD SBLAS_EPI_NONE
+  if eq nb 0
+    ret 0
+  end
+  if ne sblas_audit_slot 0 1 0
+    ret 0
+  end
+  if eq get sblas_aud 5 0
+    ret 0
+  end
+  ret sblas_copy_slot 0 dst
+end
+
+note Emit audited Blackwell SM121 128x128 NVFP4 OMMA.SF.16864 GEMM SASS into dst.
+note Returns emitted byte count (>0, 16-byte aligned), or 0 fail-closed if dst is too small or audit fails.
+fn spark_blas_emit_nvfp4_gemm dst edit uchar * to ulong
+  nb = sblas_emit_nvfp4_128x128 1 SBLAS_MODE_FWD SBLAS_EPI_NONE
+  if eq nb 0
+    ret 0
+  end
+  if ne sblas_audit_slot 1 1 0
+    ret 0
+  end
+  if eq get sblas_aud 4 0
+    ret 0
+  end
+  ret sblas_copy_slot 1 dst
+end

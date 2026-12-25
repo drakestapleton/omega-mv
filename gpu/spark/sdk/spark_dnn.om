@@ -1,0 +1,1200 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/sdk/spark_dnn.om: Pure Seeded OM-2 Blackwell GB10 (sm_121) Deep Neural Network kernel library.
+note Source-embeddable library unit for `driver spark-dnn` (no om2 header, no fn main).
+note Composes cleanly after gpu/spark/spark_nvrm_rt.om + gpu/spark/sdk/spark_blas.om.
+note Exposes FlashAttention-2 HMMA.16816 (forward, backward, deterministic dQ reduction) and
+note fused RMSNorm+QKV / RMSNorm+MLP reversible blocks. All internal symbols prefixed sdnn_ / SDNN_.
+
+const SDNN_SR_TIDX ulong 33
+const SDNN_SR_CTAX ulong 37
+const SDNN_SR_CTAY ulong 38
+const SDNN_UR_DESC ulong 4
+const SDNN_DESC_OFF ulong 856
+const SDNN_PARAM_BASE ulong 896
+const SDNN_THREADS ulong 128
+
+const SDNN_NEG_INF ulong 3769465068
+const SDNN_ONE ulong 1065353216
+const SDNN_LOG2E ulong 1069066811
+const SDNN_LN2 ulong 1060205080
+const SDNN_INV_S32 ulong 1043662067
+const SDNN_INV_S64 ulong 1040187392
+const SDNN_INV_S128 ulong 1035273459
+const SDNN_INV_S256 ulong 1031798784
+const SDNN_SL2E_32 ulong 1048744942
+const SDNN_SL2E_64 ulong 1043900987
+const SDNN_SL2E_128 ulong 1040356334
+const SDNN_SL2E_256 ulong 1035512379
+
+const SDNN_ABS_MASK ulong 2147483647
+const SDNN_INV6 ulong 1042983595
+const SDNN_E4M3_MIN ulong 989855744
+const SDNN_E4M3_MAX ulong 1138753536
+const SDNN_Q32_SCALE ulong 1266679808
+const SDNN_EPS ulong 897988541
+const SDNN_LUT_NOT_A ulong 15
+
+note ---- FlashAttention-2 HMMA.16816 Helpers ----
+
+fn sdnn_valid_hd hd ulong to bool
+  ret or or eq hd 32 eq hd 64 or eq hd 128 eq hd 256
+end
+
+fn sdnn_hd_pol hd ulong pol ulong to ulong
+  ret or and hd 65535 shl and pol 15 16
+end
+
+fn sdnn_slice_dim hd ulong to ulong
+  if eq hd 32
+    ret 32
+  end
+  ret 64
+end
+
+fn sdnn_d_slices hd ulong to ulong
+  if le hd 64
+    ret 1
+  end
+  if eq hd 128
+    ret 2
+  end
+  ret 4
+end
+
+fn sdnn_row_bytes hd ulong to ulong
+  ret mul add sdnn_slice_dim hd 8 2
+end
+
+fn sdnn_tile_bytes hd ulong to ulong
+  ret mul 64 sdnn_row_bytes hd
+end
+
+fn sdnn_smem_bytes hd ulong to ulong
+  ret add mul 3 sdnn_tile_bytes hd 512
+end
+
+fn sdnn_scale_l2e hd ulong to ulong
+  if eq hd 32
+    ret SDNN_SL2E_32
+  end
+  if eq hd 64
+    ret SDNN_SL2E_64
+  end
+  if eq hd 128
+    ret SDNN_SL2E_128
+  end
+  ret SDNN_SL2E_256
+end
+
+fn sdnn_inv_sqrt hd ulong to ulong
+  if eq hd 32
+    ret SDNN_INV_S32
+  end
+  if eq hd 64
+    ret SDNN_INV_S64
+  end
+  if eq hd 128
+    ret SDNN_INV_S128
+  end
+  ret SDNN_INV_S256
+end
+
+fn sdnn_zero_regs base ulong cnt ulong to void
+  for i ulong cnt bound 64
+    sblas_movz add base i
+  end
+end
+
+fn sdnn_quad_max r0 ulong r1 ulong tmp ulong to void
+  sblas_shfl SBLAS_SHFL_BFLY tmp r0 2 31
+  sblas_fmax r0 r0 tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r0 1 31
+  sblas_fmax r0 r0 tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r1 2 31
+  sblas_fmax r1 r1 tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r1 1 31
+  sblas_fmax r1 r1 tmp
+end
+
+fn sdnn_quad_sum r0 ulong r1 ulong tmp ulong to void
+  sblas_shfl SBLAS_SHFL_BFLY tmp r0 2 31
+  sblas_fadd r0 r0 tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r0 1 31
+  sblas_fadd r0 r0 tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r1 2 31
+  sblas_fadd r1 r1 tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r1 1 31
+  sblas_fadd r1 r1 tmp
+end
+
+fn sdnn_warp_sum r ulong tmp ulong to void
+  sblas_shfl SBLAS_SHFL_BFLY tmp r 16 31
+  sblas_fadd r r tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r 8 31
+  sblas_fadd r r tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r 4 31
+  sblas_fadd r r tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r 2 31
+  sblas_fadd r r tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp r 1 31
+  sblas_fadd r r tmp
+end
+
+fn sdnn_warp_max16 acc ulong tmp ulong to void
+  sblas_shfl SBLAS_SHFL_BFLY tmp acc 8 31
+  sblas_fmax acc acc tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp acc 4 31
+  sblas_fmax acc acc tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp acc 2 31
+  sblas_fmax acc acc tmp
+  sblas_shfl SBLAS_SHFL_BFLY tmp acc 1 31
+  sblas_fmax acc acc tmp
+end
+
+fn sdnn_load_tile_d base_ptr ulong row_reg ulong d_reg ulong smem_off ulong hd_pol ulong to void
+  hd = and hd_pol 65535
+  pol = and shr hd_pol 16 15
+  sdim = sdnn_slice_dim hd
+  row_b = sdnn_row_bytes hd
+  vpr = div sdim 8
+  iters = div mul 64 vpr SDNN_THREADS
+  sblas_movz 42
+  sblas_movi 43 iters
+  lp = sblas_pc
+  sblas_imadi 41 42 SDNN_THREADS 12
+  if eq vpr 4
+    sblas_shr 40 41 2
+    sblas_andi 36 41 3
+  else
+    sblas_shr 40 41 3
+    sblas_andi 36 41 7
+  end
+  sblas_iadd3 37 row_reg 40 SBLAS_RZ
+  sblas_imadi 37 37 hd 19
+  sblas_iadd3 37 37 d_reg SBLAS_RZ
+  sblas_imadi 37 36 8 37
+  sblas_imadw 38 37 2 base_ptr
+  sblas_ldg_pol 32 38 0 SBLAS_SZ_128 pol
+  sblas_imadi 40 40 row_b SBLAS_RZ
+  sblas_imadi 40 36 16 40
+  if ne smem_off 0
+    sblas_movi 37 smem_off
+    sblas_iadd3 40 40 37 SBLAS_RZ
+  end
+  sblas_sts 40 32 0 SBLAS_SZ_128
+  sblas_movi 37 1
+  sblas_iadd3 42 42 37 SBLAS_RZ
+  sblas_isetp 0 42 43 SBLAS_CMP_LT
+  sblas_bra_to 0 lp
+end
+
+fn sdnn_hmma_s_accum a_smem ulong b_smem ulong hd ulong sub_reg ulong to void
+  row_b = sdnn_row_bytes hd
+  k_steps = div sdnn_slice_dim hd 16
+  sblas_shr 40 16 2
+  sblas_imadi 40 15 16 40
+  sblas_imadi 40 40 row_b SBLAS_RZ
+  if ne a_smem 0
+    sblas_movi 42 a_smem
+    sblas_iadd3 40 40 42 SBLAS_RZ
+  end
+  sblas_andi 41 16 7
+  sblas_imadi 41 sub_reg 32 41
+  sblas_imadi 41 41 row_b SBLAS_RZ
+  if ne b_smem 0
+    sblas_movi 42 b_smem
+    sblas_iadd3 41 41 42 SBLAS_RZ
+  end
+  sblas_movz 42
+  sblas_movi 43 k_steps
+  klp = sblas_pc
+  sblas_lds 32 40 0 SBLAS_SZ_128
+  for nt ulong 4
+    sblas_lds 36 41 mul nt mul 8 row_b SBLAS_SZ_64
+    sblas_hmma_bf16 add 48 mul nt 4 32 36 add 48 mul nt 4 4
+  end
+  sblas_movi 37 32
+  sblas_iadd3 40 40 37 SBLAS_RZ
+  sblas_iadd3 41 41 37 SBLAS_RZ
+  sblas_movi 37 1
+  sblas_iadd3 42 42 37 SBLAS_RZ
+  sblas_isetp 0 42 43 SBLAS_CMP_LT
+  sblas_bra_to 0 klp
+end
+
+fn sdnn_hmma_s_subtile a_smem ulong b_smem ulong hd ulong sub_reg ulong to void
+  sdnn_zero_regs 48 16
+  sdnn_hmma_s_accum a_smem b_smem hd sub_reg
+end
+
+fn sdnn_scale_mask_s sub_reg ulong to void
+  sblas_andi 36 16 3
+  sblas_imadi 36 36 2 20
+  sblas_imadi 36 sub_reg 32 36
+  for nt ulong 4
+    b = add 48 mul nt 4
+    sblas_fmul b b 28
+    sblas_fmul add b 1 add b 1 28
+    sblas_fmul add b 2 add b 2 28
+    sblas_fmul add b 3 add b 3 28
+    sblas_movi 37 mul nt 8
+    sblas_iadd3 37 36 37 SBLAS_RZ
+    sblas_isetp 0 37 23 SBLAS_CMP_GT
+    sblas_fsel b 29 b 0
+    sblas_fsel add b 1 29 add b 1 0
+    sblas_movi 38 8
+    sblas_iadd3 38 23 38 SBLAS_RZ
+    sblas_isetp 0 37 38 SBLAS_CMP_GT
+    sblas_fsel add b 2 29 add b 2 0
+    sblas_fsel add b 3 29 add b 3 0
+  end
+end
+
+fn sdnn_online_softmax_pack out_ntiles ulong to void
+  sblas_fmax 40 48 49
+  sblas_fmax 42 52 53
+  sblas_fmax 40 40 42
+  sblas_fmax 42 56 57
+  sblas_fmax 40 40 42
+  sblas_fmax 42 60 61
+  sblas_fmax 40 40 42
+  sblas_fmax 41 50 51
+  sblas_fmax 42 54 55
+  sblas_fmax 41 41 42
+  sblas_fmax 42 58 59
+  sblas_fmax 41 41 42
+  sblas_fmax 42 62 63
+  sblas_fmax 41 41 42
+  sdnn_quad_max 40 41 42
+  sblas_fmax 42 24 40
+  sblas_fmax 43 25 41
+  sblas_fsub 44 24 42
+  sblas_mufu 44 44 SBLAS_MUFU_EX2
+  sblas_fsub 45 25 43
+  sblas_mufu 45 45 SBLAS_MUFU_EX2
+  sblas_fmul 26 26 44
+  sblas_fmul 27 27 45
+  for vn ulong out_ntiles bound 8
+    o = add 64 mul vn 4
+    sblas_fmul o o 44
+    sblas_fmul add o 1 add o 1 44
+    sblas_fmul add o 2 add o 2 45
+    sblas_fmul add o 3 add o 3 45
+  end
+  sblas_iadd3 24 42 SBLAS_RZ SBLAS_RZ
+  sblas_iadd3 25 43 SBLAS_RZ SBLAS_RZ
+  for nt ulong 4
+    b = add 48 mul nt 4
+    sblas_fsub b b 24
+    sblas_mufu b b SBLAS_MUFU_EX2
+    sblas_fsub add b 1 add b 1 24
+    sblas_mufu add b 1 add b 1 SBLAS_MUFU_EX2
+    sblas_fsub add b 2 add b 2 25
+    sblas_mufu add b 2 add b 2 SBLAS_MUFU_EX2
+    sblas_fsub add b 3 add b 3 25
+    sblas_mufu add b 3 add b 3 SBLAS_MUFU_EX2
+  end
+  sblas_fadd 40 48 49
+  sblas_fadd 42 52 53
+  sblas_fadd 40 40 42
+  sblas_fadd 42 56 57
+  sblas_fadd 40 40 42
+  sblas_fadd 42 60 61
+  sblas_fadd 40 40 42
+  sblas_fadd 41 50 51
+  sblas_fadd 42 54 55
+  sblas_fadd 41 41 42
+  sblas_fadd 42 58 59
+  sblas_fadd 41 41 42
+  sblas_fadd 42 62 63
+  sblas_fadd 41 41 42
+  sdnn_quad_sum 40 41 42
+  sblas_fadd 26 26 40
+  sblas_fadd 27 27 41
+  sblas_f2fp_bf16 32 49 48
+  sblas_f2fp_bf16 33 51 50
+  sblas_f2fp_bf16 34 53 52
+  sblas_f2fp_bf16 35 55 54
+  sblas_f2fp_bf16 40 57 56
+  sblas_f2fp_bf16 41 59 58
+  sblas_f2fp_bf16 42 61 60
+  sblas_f2fp_bf16 43 63 62
+end
+
+fn sdnn_hmma_pv_subtile v_smem ulong hd ulong sub_reg ulong out_ntiles ulong to void
+  row_b = sdnn_row_bytes hd
+  sblas_andi 44 16 7
+  sblas_imadi 44 sub_reg 32 44
+  sblas_imadi 44 44 row_b SBLAS_RZ
+  sblas_movi 45 v_smem
+  sblas_iadd3 44 44 45 SBLAS_RZ
+  for vn ulong out_ntiles bound 8
+    sblas_lds 36 44 mul vn 16 SBLAS_SZ_64
+    sblas_hmma_bf16 add 64 mul vn 4 32 36 add 64 mul vn 4 4
+  end
+  sblas_movi 45 mul 16 row_b
+  sblas_iadd3 44 44 45 SBLAS_RZ
+  for vn ulong out_ntiles bound 8
+    sblas_lds 36 44 mul vn 16 SBLAS_SZ_64
+    sblas_hmma_bf16 add 64 mul vn 4 40 36 add 64 mul vn 4 4
+  end
+end
+
+fn sdnn_fa2_fwd_epilogue hd ulong out_ntiles ulong to void
+  sblas_mufu 44 26 SBLAS_MUFU_RCP
+  sblas_mufu 45 27 SBLAS_MUFU_RCP
+  for vn ulong out_ntiles bound 8
+    o = add 64 mul vn 4
+    sblas_fmul o o 44
+    sblas_fmul add o 1 add o 1 44
+    sblas_fmul add o 2 add o 2 45
+    sblas_fmul add o 3 add o 3 45
+  end
+  sblas_imadi 37 23 hd 19
+  sblas_iadd3 37 37 22 SBLAS_RZ
+  sblas_andi 36 16 3
+  sblas_imadi 37 36 8 37
+  sblas_imadw 38 37 2 6
+  sblas_f2fp_bf16 32 65 64
+  sblas_f2fp_bf16 33 69 68
+  sblas_f2fp_bf16 34 73 72
+  sblas_f2fp_bf16 35 77 76
+  sblas_stg_pol 38 32 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  if eq out_ntiles 8
+    sblas_f2fp_bf16 32 81 80
+    sblas_f2fp_bf16 33 85 84
+    sblas_f2fp_bf16 34 89 88
+    sblas_f2fp_bf16 35 93 92
+    sblas_stg_pol 38 32 64 SBLAS_SZ_128 SBLAS_L2_NORM
+  end
+  sblas_mufu 40 26 SBLAS_MUFU_LG2
+  sblas_fadd 40 24 40
+  sblas_movi 42 SDNN_LN2
+  sblas_fmul 40 40 42
+  sblas_mufu 41 27 SBLAS_MUFU_LG2
+  sblas_fadd 41 25 41
+  sblas_fmul 41 41 42
+  sblas_imad 37 14 10 23
+  sblas_imadw 38 37 4 8
+  sblas_andi 36 16 3
+  sblas_iadd3 36 36 22 SBLAS_RZ
+  sblas_isetp 0 36 SBLAS_RZ SBLAS_CMP_EQ
+  sblas_set_guard 1
+  sblas_stg_pol 38 40 0 SBLAS_SZ_32 SBLAS_L2_EL
+  sblas_set_guard 1
+  sblas_stg_pol 38 41 32 SBLAS_SZ_32 SBLAS_L2_EL
+end
+
+fn sdnn_emit_fa2_fwd slot ulong head_dim ulong to ulong
+  if not sdnn_valid_hd head_dim
+    ret 0
+  end
+  sdim = sdnn_slice_dim head_dim
+  tb = sdnn_tile_bytes head_dim
+  out_nt = div sdim 8
+  sblas_begin slot SDNN_THREADS sdnn_smem_bytes head_dim
+  sblas_ldcu64 SDNN_UR_DESC SDNN_DESC_OFF
+  sblas_ldc64 0 SDNN_PARAM_BASE
+  sblas_ldc64 2 add SDNN_PARAM_BASE 8
+  sblas_ldc64 4 add SDNN_PARAM_BASE 16
+  sblas_ldc64 6 add SDNN_PARAM_BASE 24
+  sblas_ldc64 8 add SDNN_PARAM_BASE 32
+  sblas_ldc 10 add SDNN_PARAM_BASE 40
+  sblas_ldc 11 add SDNN_PARAM_BASE 44
+  sblas_s2r 12 SDNN_SR_TIDX
+  sblas_s2r 13 SDNN_SR_CTAX
+  sblas_s2r 14 SDNN_SR_CTAY
+  sblas_shr 15 12 5
+  sblas_andi 16 12 31
+  sblas_imadi 17 13 64 SBLAS_RZ
+  sblas_movi 18 64
+  sblas_iadd3 18 17 18 SBLAS_RZ
+  sblas_isetp 0 18 10 SBLAS_CMP_GT
+  sblas_set_guard 1
+  sblas_iadd3 18 10 SBLAS_RZ SBLAS_RZ
+  sblas_imad 19 14 10 SBLAS_RZ
+  sblas_imadi 19 19 head_dim SBLAS_RZ
+  sblas_shr 23 16 2
+  sblas_imadi 23 15 16 23
+  sblas_iadd3 23 17 23 SBLAS_RZ
+  sblas_movi 28 sdnn_scale_l2e head_dim
+  sblas_movi 29 SDNN_NEG_INF
+  sblas_movz 22
+  d_lp = sblas_pc
+  if le head_dim 64
+    sdnn_load_tile_d 0 17 22 0 sdnn_hd_pol head_dim SBLAS_L2_NORM
+    sblas_bar
+  end
+  sblas_movi 24 SDNN_NEG_INF
+  sblas_movi 25 SDNN_NEG_INF
+  sblas_movz 26
+  sblas_movz 27
+  sdnn_zero_regs 64 mul out_nt 4
+  sblas_movz 20
+  kv_lp = sblas_pc
+  if le head_dim 64
+    sdnn_load_tile_d 2 20 22 tb sdnn_hd_pol head_dim SBLAS_L2_EL
+  end
+  sdnn_load_tile_d 4 20 22 mul 2 tb sdnn_hd_pol head_dim SBLAS_L2_EL
+  sblas_bar
+  sblas_movz 21
+  sub_lp = sblas_pc
+  if le head_dim 64
+    sdnn_hmma_s_subtile 0 tb head_dim 21
+  else
+    sdnn_zero_regs 48 16
+    sblas_movz 30
+    din_lp = sblas_pc
+    sdnn_load_tile_d 0 17 30 0 sdnn_hd_pol head_dim SBLAS_L2_NORM
+    sdnn_load_tile_d 2 20 30 tb sdnn_hd_pol head_dim SBLAS_L2_EL
+    sblas_bar
+    sdnn_hmma_s_accum 0 tb head_dim 21
+    sblas_movi 37 64
+    sblas_iadd3 30 30 37 SBLAS_RZ
+    sblas_movi 38 head_dim
+    sblas_isetp 0 30 38 SBLAS_CMP_LT
+    sblas_bra_to 0 din_lp
+  end
+  sdnn_scale_mask_s 21
+  sdnn_online_softmax_pack out_nt
+  sdnn_hmma_pv_subtile mul 2 tb head_dim 21 out_nt
+  sblas_movi 37 1
+  sblas_iadd3 21 21 37 SBLAS_RZ
+  sblas_movi 38 2
+  sblas_isetp 0 21 38 SBLAS_CMP_LT
+  sblas_bra_to 0 sub_lp
+  sblas_movi 37 64
+  sblas_iadd3 20 20 37 SBLAS_RZ
+  sblas_isetp 0 20 18 SBLAS_CMP_LT
+  sblas_bra_to 0 kv_lp
+  sdnn_fa2_fwd_epilogue head_dim out_nt
+  if gt sdnn_d_slices head_dim 1
+    sblas_movi 37 64
+    sblas_iadd3 22 22 37 SBLAS_RZ
+    sblas_movi 38 head_dim
+    sblas_isetp 0 22 38 SBLAS_CMP_LT
+    sblas_bra_to 0 d_lp
+  end
+  sblas_exit
+  ret sblas_end 0
+end
+
+fn sdnn_bwd_compute_di hd ulong to void
+  sblas_imadi 37 23 hd 19
+  sblas_iadd3 37 37 22 SBLAS_RZ
+  sblas_imadi 37 16 4 37
+  sblas_imadw 38 37 2 6
+  sblas_ldg_pol 96 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_imadw 38 37 2 8
+  sblas_ldg_pol 100 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_movz 26
+  sblas_ffma 26 96 100 26
+  sblas_ffma 26 97 101 26
+  sblas_ffma 26 98 102 26
+  sblas_ffma 26 99 103 26
+  sdnn_warp_sum 26 42
+  sblas_ldc64 38 add SDNN_PARAM_BASE 40
+  sblas_imad 37 14 10 23
+  sblas_imadw 38 37 4 38
+  sblas_ldg_pol 24 38 0 SBLAS_SZ_32 SBLAS_L2_EL
+  sblas_movi 42 SDNN_LOG2E
+  sblas_fmul 25 24 42
+end
+
+fn sdnn_bwd_recompute_p sub_reg ulong to void
+  sblas_andi 36 16 3
+  sblas_imadi 36 36 2 17
+  sblas_imadi 36 sub_reg 32 36
+  for nt ulong 4
+    b = add 48 mul nt 4
+    sblas_movi 37 mul nt 8
+    sblas_iadd3 37 36 37 SBLAS_RZ
+    sblas_isetp 0 37 23 SBLAS_CMP_GT
+    sblas_fmul b b 28
+    sblas_fsub b b 25
+    sblas_fsel b 29 b 0
+    sblas_mufu b b SBLAS_MUFU_EX2
+    sblas_fmul add b 1 add b 1 28
+    sblas_fsub add b 1 add b 1 25
+    sblas_fsel add b 1 29 add b 1 0
+    sblas_mufu add b 1 add b 1 SBLAS_MUFU_EX2
+    sblas_movi 38 8
+    sblas_iadd3 38 23 38 SBLAS_RZ
+    sblas_isetp 0 37 38 SBLAS_CMP_GT
+    sblas_fmul add b 2 add b 2 28
+    sblas_fsub add b 2 add b 2 25
+    sblas_fsel add b 2 29 add b 2 0
+    sblas_mufu add b 2 add b 2 SBLAS_MUFU_EX2
+    sblas_fmul add b 3 add b 3 28
+    sblas_fsub add b 3 add b 3 25
+    sblas_fsel add b 3 29 add b 3 0
+    sblas_mufu add b 3 add b 3 SBLAS_MUFU_EX2
+  end
+  sblas_f2fp_bf16 104 49 48
+  sblas_f2fp_bf16 105 51 50
+  sblas_f2fp_bf16 106 53 52
+  sblas_f2fp_bf16 107 55 54
+end
+
+fn sdnn_bwd_hmma_acc acc_base ulong frag_a ulong smem_b ulong hd ulong to void
+  row_b = sdnn_row_bytes hd
+  sblas_andi 44 16 7
+  sblas_imadi 44 44 row_b SBLAS_RZ
+  if ne smem_b 0
+    sblas_movi 45 smem_b
+    sblas_iadd3 44 44 45 SBLAS_RZ
+  end
+  for nt ulong 4
+    sblas_lds 36 44 mul nt 16 SBLAS_SZ_64
+    sblas_hmma_bf16 add acc_base mul nt 4 frag_a 36 add acc_base mul nt 4 4
+  end
+end
+
+fn sdnn_bwd_ds_pack to void
+  for nt ulong 4
+    b = add 48 mul nt 4
+    sblas_fsub b b 26
+    sblas_fmul b b add 96 nt
+    sblas_fsub add b 1 add b 1 26
+    sblas_fmul add b 1 add b 1 add 96 nt
+    sblas_fsub add b 2 add b 2 26
+    sblas_fmul add b 2 add b 2 add 96 nt
+    sblas_fsub add b 3 add b 3 26
+    sblas_fmul add b 3 add b 3 add 96 nt
+  end
+  sblas_f2fp_bf16 104 49 48
+  sblas_f2fp_bf16 105 51 50
+  sblas_f2fp_bf16 106 53 52
+  sblas_f2fp_bf16 107 55 54
+end
+
+fn sdnn_bwd_store_dq_partial hd ulong to void
+  sblas_ldc64 38 add SDNN_PARAM_BASE 64
+  sblas_imad 37 14 10 23
+  sblas_imadi 37 37 hd SBLAS_RZ
+  sblas_iadd3 37 37 22 SBLAS_RZ
+  sblas_imadi 36 13 64 SBLAS_RZ
+  sblas_imadi 36 36 hd 37
+  sblas_imadw 38 36 4 38
+  sblas_stg_pol 38 48 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_stg_pol 38 52 16 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_stg_pol 38 56 32 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_stg_pol 38 60 48 SBLAS_SZ_128 SBLAS_L2_EL
+end
+
+fn sdnn_bwd_store_dkv hd ulong to void
+  sblas_imadi 37 17 hd 19
+  sblas_iadd3 37 37 22 SBLAS_RZ
+  sblas_imadi 37 15 16 37
+  sblas_andi 36 16 3
+  sblas_imadi 37 36 8 37
+  sblas_ldc64 38 add SDNN_PARAM_BASE 48
+  sblas_imadw 38 37 2 38
+  sblas_f2fp_bf16 32 81 80
+  sblas_f2fp_bf16 33 85 84
+  sblas_f2fp_bf16 34 89 88
+  sblas_f2fp_bf16 35 93 92
+  sblas_stg_pol 38 32 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_ldc64 38 add SDNN_PARAM_BASE 56
+  sblas_imadw 38 37 2 38
+  sblas_f2fp_bf16 32 65 64
+  sblas_f2fp_bf16 33 69 68
+  sblas_f2fp_bf16 34 73 72
+  sblas_f2fp_bf16 35 77 76
+  sblas_stg_pol 38 32 0 SBLAS_SZ_128 SBLAS_L2_NORM
+end
+
+fn sdnn_emit_fa2_bwd slot ulong head_dim ulong to ulong
+  if not sdnn_valid_hd head_dim
+    ret 0
+  end
+  tb = sdnn_tile_bytes head_dim
+  sblas_begin slot SDNN_THREADS sdnn_smem_bytes head_dim
+  sblas_ldcu64 SDNN_UR_DESC SDNN_DESC_OFF
+  sblas_ldc64 0 SDNN_PARAM_BASE
+  sblas_ldc64 2 add SDNN_PARAM_BASE 8
+  sblas_ldc64 4 add SDNN_PARAM_BASE 16
+  sblas_ldc64 6 add SDNN_PARAM_BASE 24
+  sblas_ldc64 8 add SDNN_PARAM_BASE 32
+  sblas_ldc 10 add SDNN_PARAM_BASE 72
+  sblas_ldc 11 add SDNN_PARAM_BASE 76
+  sblas_s2r 12 SDNN_SR_TIDX
+  sblas_s2r 13 SDNN_SR_CTAX
+  sblas_s2r 14 SDNN_SR_CTAY
+  sblas_shr 15 12 5
+  sblas_andi 16 12 31
+  sblas_imadi 17 13 64 SBLAS_RZ
+  sblas_imad 19 14 10 SBLAS_RZ
+  sblas_imadi 19 19 head_dim SBLAS_RZ
+  sblas_movi 28 sdnn_scale_l2e head_dim
+  sblas_movi 29 SDNN_NEG_INF
+  sblas_movz 22
+  dh_lp = sblas_pc
+  sdnn_load_tile_d 2 17 22 0 sdnn_hd_pol head_dim SBLAS_L2_EL
+  sdnn_load_tile_d 4 17 22 tb sdnn_hd_pol head_dim SBLAS_L2_EL
+  sblas_bar
+  sdnn_zero_regs 64 32
+  sblas_iadd3 20 17 SBLAS_RZ SBLAS_RZ
+  q_lp = sblas_pc
+  sblas_shr 23 16 2
+  sblas_imadi 23 15 16 23
+  sblas_iadd3 23 20 23 SBLAS_RZ
+  sdnn_bwd_compute_di head_dim
+  sblas_movz 21
+  bsub_lp = sblas_pc
+  sdnn_load_tile_d 0 20 22 mul 2 tb sdnn_hd_pol head_dim SBLAS_L2_NORM
+  sblas_bar
+  sdnn_hmma_s_subtile mul 2 tb 0 head_dim 21
+  sdnn_bwd_recompute_p 21
+  sblas_iadd3 96 48 SBLAS_RZ SBLAS_RZ
+  sblas_iadd3 97 52 SBLAS_RZ SBLAS_RZ
+  sblas_iadd3 98 56 SBLAS_RZ SBLAS_RZ
+  sblas_iadd3 99 60 SBLAS_RZ SBLAS_RZ
+  sdnn_load_tile_d 8 20 22 mul 2 tb sdnn_hd_pol head_dim SBLAS_L2_NORM
+  sblas_bar
+  sdnn_bwd_hmma_acc 64 104 mul 2 tb head_dim
+  sdnn_hmma_s_subtile mul 2 tb tb head_dim 21
+  sdnn_bwd_ds_pack
+  sdnn_load_tile_d 0 20 22 mul 2 tb sdnn_hd_pol head_dim SBLAS_L2_NORM
+  sblas_bar
+  sdnn_bwd_hmma_acc 80 104 mul 2 tb head_dim
+  sdnn_zero_regs 48 16
+  sdnn_bwd_hmma_acc 48 104 0 head_dim
+  sdnn_bwd_store_dq_partial head_dim
+  sblas_movi 37 1
+  sblas_iadd3 21 21 37 SBLAS_RZ
+  sblas_movi 38 2
+  sblas_isetp 0 21 38 SBLAS_CMP_LT
+  sblas_bra_to 0 bsub_lp
+  sblas_movi 37 64
+  sblas_iadd3 20 20 37 SBLAS_RZ
+  sblas_isetp 0 20 10 SBLAS_CMP_LT
+  sblas_bra_to 0 q_lp
+  sdnn_bwd_store_dkv head_dim
+  sblas_movi 37 32
+  sblas_iadd3 22 22 37 SBLAS_RZ
+  sblas_movi 38 head_dim
+  sblas_isetp 0 22 38 SBLAS_CMP_LT
+  sblas_bra_to 0 dh_lp
+  sblas_exit
+  ret sblas_end 0
+end
+
+fn sdnn_emit_fa2_dq_reduce slot ulong head_dim ulong to ulong
+  if not sdnn_valid_hd head_dim
+    ret 0
+  end
+  sblas_begin slot SDNN_THREADS 16384
+  sblas_ldcu64 SDNN_UR_DESC SDNN_DESC_OFF
+  sblas_ldc64 0 SDNN_PARAM_BASE
+  sblas_ldc64 2 add SDNN_PARAM_BASE 8
+  sblas_ldc 4 add SDNN_PARAM_BASE 16
+  sblas_ldc 5 add SDNN_PARAM_BASE 20
+  sblas_s2r 12 SDNN_SR_TIDX
+  sblas_s2r 13 SDNN_SR_CTAX
+  sblas_s2r 14 SDNN_SR_CTAY
+  sblas_shr 15 12 5
+  sblas_andi 16 12 31
+  sblas_shr 17 12 1
+  sblas_imadi 17 13 64 17
+  sblas_imadi 18 4 head_dim SBLAS_RZ
+  sblas_imad 19 14 18 SBLAS_RZ
+  sblas_imadi 20 17 head_dim SBLAS_RZ
+  sblas_iadd3 19 19 20 SBLAS_RZ
+  sdnn_zero_regs 48 4
+  sblas_movz 21
+  j_lp = sblas_pc
+  sblas_imad 22 21 18 19
+  sblas_imadw 38 22 4 0
+  sblas_ldg_pol 32 38 0 SBLAS_SZ_128 SBLAS_L2_LU
+  sblas_fadd 48 48 32
+  sblas_fadd 49 49 33
+  sblas_fadd 50 50 34
+  sblas_fadd 51 51 35
+  sblas_movi 37 1
+  sblas_iadd3 21 21 37 SBLAS_RZ
+  sblas_isetp 0 21 5 SBLAS_CMP_LT
+  sblas_bra_to 0 j_lp
+  sblas_imadi 40 12 16 SBLAS_RZ
+  sblas_sts 40 48 0 SBLAS_SZ_128
+  sblas_bar
+  sblas_movi 24 2
+  tree_lp = sblas_pc
+  sblas_iadd3 25 15 24 SBLAS_RZ
+  sblas_movi 26 4
+  sblas_isetp 0 25 26 SBLAS_CMP_LT
+  sblas_imadi 41 25 512 SBLAS_RZ
+  sblas_imadi 41 16 16 41
+  sblas_set_guard 1
+  sblas_lds 32 41 0 SBLAS_SZ_128
+  sblas_set_guard 1
+  sblas_fadd 48 48 32
+  sblas_set_guard 1
+  sblas_fadd 49 49 33
+  sblas_set_guard 1
+  sblas_fadd 50 50 34
+  sblas_set_guard 1
+  sblas_fadd 51 51 35
+  sblas_sts 40 48 0 SBLAS_SZ_128
+  sblas_bar
+  sblas_shr 24 24 1
+  sblas_isetp 0 24 SBLAS_RZ SBLAS_CMP_GT
+  sblas_bra_to 0 tree_lp
+  sblas_movi 28 sdnn_inv_sqrt head_dim
+  sblas_fmul 48 48 28
+  sblas_fmul 49 49 28
+  sblas_fmul 50 50 28
+  sblas_fmul 51 51 28
+  sblas_f2fp_bf16 32 49 48
+  sblas_f2fp_bf16 33 51 50
+  sblas_f2fp_bf16 34 49 48
+  sblas_f2fp_bf16 35 51 50
+  sblas_movi 29 SDNN_ONE
+  sblas_f2fp_bf16 36 29 29
+  sblas_f2fp_bf16 37 29 29
+  sdnn_zero_regs 52 4
+  sblas_hmma_bf16 52 32 36 52 4
+  sblas_f2fp_bf16 32 53 52
+  sblas_f2fp_bf16 33 55 54
+  sblas_imadw 38 19 2 2
+  sblas_stg_pol 38 32 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_exit
+  ret sblas_end 0
+end
+
+note ---- Fused RMSNorm + MLP / QKV Reversible Block Helpers ----
+
+fn sdnn_quant4_to_smem src ulong smem_dst ulong use_nvfp4 ulong to void
+  if eq use_nvfp4 0
+    sblas_f2fp_bf16 40 add src 1 src
+    sblas_f2fp_bf16 41 add src 3 add src 2
+    sblas_imadi 44 12 8 SBLAS_RZ
+    if ne smem_dst 0
+      sblas_movi 45 smem_dst
+      sblas_iadd3 44 44 45 SBLAS_RZ
+    end
+    sblas_sts 44 40 0 SBLAS_SZ_64
+    sblas_bar
+    ret
+  end
+  sblas_andi 42 src SDNN_ABS_MASK
+  sblas_andi 43 add src 1 SDNN_ABS_MASK
+  sblas_fmax 42 42 43
+  sblas_andi 43 add src 2 SDNN_ABS_MASK
+  sblas_fmax 42 42 43
+  sblas_andi 43 add src 3 SDNN_ABS_MASK
+  sblas_fmax 42 42 43
+  sdnn_warp_max16 42 43
+  sblas_movi 43 SDNN_INV6
+  sblas_fmul 42 42 43
+  sblas_movi 43 SDNN_E4M3_MIN
+  sblas_fmax 42 42 43
+  sblas_movi 43 SDNN_E4M3_MAX
+  sblas_fsetp 0 42 43 SBLAS_CMP_GT
+  sblas_fsel 42 43 42 0
+  sblas_f2fp_e4m3 46 42 42 SBLAS_RZ
+  sblas_mufu 43 42 SBLAS_MUFU_RCP
+  sblas_fmul 44 src 43
+  sblas_fmul 45 add src 1 43
+  sblas_f2fp_e2m1 40 45 44 SBLAS_RZ
+  sblas_fmul 44 add src 2 43
+  sblas_fmul 45 add src 3 43
+  sblas_f2fp_e2m1 40 45 44 40
+  sblas_shfl SBLAS_SHFL_BFLY 41 40 1 31
+  sblas_imadi 40 41 65536 40
+  sblas_imadi 44 12 4 SBLAS_RZ
+  if ne smem_dst 0
+    sblas_movi 45 smem_dst
+    sblas_iadd3 44 44 45 SBLAS_RZ
+  end
+  sblas_sts 44 40 0 SBLAS_SZ_32
+  sblas_shr 45 12 2
+  sblas_imadi 45 45 4 SBLAS_RZ
+  sblas_movi 47 add smem_dst 1024
+  sblas_iadd3 45 45 47 SBLAS_RZ
+  sblas_sts 45 46 0 SBLAS_SZ_32
+  sblas_bar
+end
+
+fn sdnn_rmsnorm_to_smem x_ptr ulong g_ptr ulong smem_x ulong smem_q ulong use_nvfp4 ulong to void
+  sblas_imad 20 13 10 SBLAS_RZ
+  sblas_imadi 21 12 4 SBLAS_RZ
+  sblas_iadd3 20 20 21 SBLAS_RZ
+  sblas_imadw 38 20 4 x_ptr
+  sblas_ldg_pol 32 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_imadi 44 12 16 SBLAS_RZ
+  if ne smem_x 0
+    sblas_movi 45 smem_x
+    sblas_iadd3 44 44 45 SBLAS_RZ
+  end
+  sblas_sts 44 32 0 SBLAS_SZ_128
+  sblas_movz 22
+  sblas_ffma 22 32 32 22
+  sblas_ffma 22 33 33 22
+  sblas_ffma 22 34 34 22
+  sblas_ffma 22 35 35 22
+  sdnn_warp_sum 22 42
+  sblas_movi 44 sub smem_q 64
+  sblas_imadi 45 15 4 44
+  sblas_isetp 0 16 SBLAS_RZ SBLAS_CMP_EQ
+  sblas_set_guard 1
+  sblas_sts 45 22 0 SBLAS_SZ_32
+  sblas_bar
+  sblas_lds 40 44 0 SBLAS_SZ_32
+  sblas_lds 41 44 4 SBLAS_SZ_32
+  sblas_fadd 22 40 41
+  sblas_lds 40 44 8 SBLAS_SZ_32
+  sblas_lds 41 44 12 SBLAS_SZ_32
+  sblas_fadd 40 40 41
+  sblas_fadd 22 22 40
+  sblas_fmul 22 22 18
+  sblas_fadd 22 22 19
+  sblas_mufu 22 22 SBLAS_MUFU_RSQ
+  sblas_imadw 48 21 4 g_ptr
+  sblas_ldg_pol 36 48 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_fmul 32 32 22
+  sblas_fmul 32 32 36
+  sblas_fmul 33 33 22
+  sblas_fmul 33 33 37
+  sblas_fmul 34 34 22
+  sblas_fmul 34 34 38
+  sblas_fmul 35 35 22
+  sblas_fmul 35 35 39
+  sdnn_quant4_to_smem 32 smem_q use_nvfp4
+end
+
+fn sdnn_gemm_pinned w_off ulong s_off ulong smem_q ulong acc_base ulong use_nvfp4 ulong to void
+  sdnn_zero_regs acc_base 16
+  sblas_ldc64 52 add SDNN_PARAM_BASE w_off
+  if ne use_nvfp4 0
+    sblas_ldc64 54 add SDNN_PARAM_BASE s_off
+  end
+  sblas_movz 24
+  if eq use_nvfp4 0
+    sblas_shr 25 10 4
+  else
+    sblas_shr 25 10 6
+  end
+  sblas_imadi 44 15 64 SBLAS_RZ
+  sblas_imadi 44 16 4 44
+  if ne smem_q 0
+    sblas_movi 45 smem_q
+    sblas_iadd3 44 44 45 SBLAS_RZ
+  end
+  klp = sblas_pc
+  sblas_lds 32 44 0 SBLAS_SZ_128
+  if ne use_nvfp4 0
+    sblas_movi 45 add smem_q 1024
+    sblas_imadi 45 24 4 45
+    sblas_lds 46 45 0 SBLAS_SZ_32
+  end
+  sblas_imadi 37 24 32 16
+  sblas_imadw 38 37 8 52
+  for nt ulong 4
+    sblas_ldg_pol 36 38 mul nt 256 SBLAS_SZ_64 SBLAS_L2_EL
+    if eq use_nvfp4 0
+      sblas_hmma_bf16 add acc_base mul nt 4 32 36 add acc_base mul nt 4 4
+    else
+      sblas_imadw 56 37 4 54
+      sblas_ldg_pol 47 56 mul nt 128 SBLAS_SZ_32 SBLAS_L2_EL
+      sblas_omma_nvfp4 add acc_base mul nt 4 32 36 sblas_rs2 46 47 8
+    end
+  end
+  sblas_movi 37 16
+  sblas_iadd3 44 44 37 SBLAS_RZ
+  sblas_movi 37 1
+  sblas_iadd3 24 24 37 SBLAS_RZ
+  sblas_isetp 0 24 25 SBLAS_CMP_LT
+  sblas_bra_to 0 klp
+end
+
+fn sdnn_relu_mask_smem acc_base ulong smem_mask ulong to void
+  sblas_imadi 44 15 64 SBLAS_RZ
+  if ne smem_mask 0
+    sblas_movi 45 smem_mask
+    sblas_iadd3 44 44 45 SBLAS_RZ
+  end
+  for idx ulong 16
+    r = add acc_base idx
+    sblas_fsetp 0 r SBLAS_RZ SBLAS_CMP_GT
+    sblas_vote 40 7 0 0
+    sblas_sts 44 40 mul idx 4 SBLAS_SZ_32
+    sblas_fmax r r SBLAS_RZ
+  end
+  sblas_bar
+end
+
+fn sdnn_q32_add4 dst ulong x_reg ulong g_reg ulong to void
+  sblas_movi 42 SDNN_Q32_SCALE
+  for k ulong 4
+    sblas_fmul 43 add g_reg k 42
+    sblas_iadd3 add dst k add x_reg k 43 SBLAS_RZ
+  end
+end
+
+fn sdnn_q32_sub4 dst ulong y_reg ulong g_reg ulong to void
+  sblas_movi 42 SDNN_Q32_SCALE
+  sblas_movi 44 1
+  for k ulong 4
+    sblas_fmul 43 add g_reg k 42
+    sblas_lop3 43 43 SBLAS_RZ SBLAS_RZ SDNN_LUT_NOT_A
+    sblas_iadd3 43 43 44 SBLAS_RZ
+    sblas_iadd3 add dst k add y_reg k 43 SBLAS_RZ
+  end
+end
+
+fn sdnn_emit_rmsnorm_qkv slot ulong use_nvfp4 ulong to ulong
+  sblas_begin slot SDNN_THREADS 16384
+  sblas_ldcu64 SDNN_UR_DESC SDNN_DESC_OFF
+  sblas_ldc64 0 SDNN_PARAM_BASE
+  sblas_ldc64 2 add SDNN_PARAM_BASE 8
+  sblas_ldc64 8 add SDNN_PARAM_BASE 32
+  sblas_ldc 10 add SDNN_PARAM_BASE 40
+  sblas_ldc 11 add SDNN_PARAM_BASE 44
+  sblas_ldc 18 add SDNN_PARAM_BASE 48
+  sblas_ldc 19 add SDNN_PARAM_BASE 52
+  sblas_s2r 12 SDNN_SR_TIDX
+  sblas_s2r 13 SDNN_SR_CTAX
+  sblas_s2r 14 SDNN_SR_CTAY
+  sblas_shr 15 12 5
+  sblas_andi 16 12 31
+  sdnn_rmsnorm_to_smem 0 2 0 8192 use_nvfp4
+  sdnn_gemm_pinned 16 24 8192 64 use_nvfp4
+  sblas_imad 37 13 11 SBLAS_RZ
+  sblas_imadi 36 14 32 SBLAS_RZ
+  sblas_iadd3 37 37 36 SBLAS_RZ
+  sblas_imadi 37 12 4 37
+  sblas_imadw 38 37 2 8
+  sblas_f2fp_bf16 32 65 64
+  sblas_f2fp_bf16 33 67 66
+  sblas_f2fp_bf16 34 69 68
+  sblas_f2fp_bf16 35 71 70
+  sblas_stg_pol 38 32 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_f2fp_bf16 32 73 72
+  sblas_f2fp_bf16 33 75 74
+  sblas_f2fp_bf16 34 77 76
+  sblas_f2fp_bf16 35 79 78
+  sblas_stg_pol 38 32 16 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_exit
+  ret sblas_end 0
+end
+
+fn sdnn_emit_mlp_rev_fwd slot ulong use_nvfp4 ulong q32_lock4 ulong to ulong
+  sblas_begin slot SDNN_THREADS 24576
+  sblas_ldcu64 SDNN_UR_DESC SDNN_DESC_OFF
+  sblas_ldc64 0 SDNN_PARAM_BASE
+  sblas_ldc64 2 add SDNN_PARAM_BASE 8
+  sblas_ldc64 4 add SDNN_PARAM_BASE 16
+  sblas_ldc64 8 add SDNN_PARAM_BASE 24
+  sblas_ldc 10 add SDNN_PARAM_BASE 64
+  sblas_ldc 11 add SDNN_PARAM_BASE 68
+  sblas_ldc 18 add SDNN_PARAM_BASE 72
+  sblas_ldc 19 add SDNN_PARAM_BASE 76
+  sblas_s2r 12 SDNN_SR_TIDX
+  sblas_s2r 13 SDNN_SR_CTAX
+  sblas_s2r 14 SDNN_SR_CTAY
+  sblas_shr 15 12 5
+  sblas_andi 16 12 31
+  sdnn_rmsnorm_to_smem 0 2 0 8192 use_nvfp4
+  sdnn_gemm_pinned 32 40 8192 64 use_nvfp4
+  sdnn_relu_mask_smem 64 16384
+  sdnn_quant4_to_smem 64 17408 use_nvfp4
+  sdnn_gemm_pinned 48 56 17408 80 use_nvfp4
+  sblas_imad 20 13 10 SBLAS_RZ
+  sblas_imadi 21 12 4 SBLAS_RZ
+  sblas_iadd3 20 20 21 SBLAS_RZ
+  sblas_imadw 38 20 4 4
+  sblas_ldg_pol 96 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_imadw 38 20 4 8
+  if ne q32_lock4 0
+    sdnn_q32_add4 96 96 80
+    sblas_stg_pol 38 96 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  else
+    sblas_fadd 96 96 80
+    sblas_fadd 97 97 81
+    sblas_fadd 98 98 82
+    sblas_fadd 99 99 83
+    sblas_f2fp_bf16 32 97 96
+    sblas_f2fp_bf16 33 99 98
+    sblas_f2fp_bf16 34 85 84
+    sblas_f2fp_bf16 35 87 86
+    sblas_stg_pol 38 32 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  end
+  sblas_exit
+  ret sblas_end 0
+end
+
+fn sdnn_apply_relu_mask smem_mask ulong to void
+  sblas_imadi 44 15 64 SBLAS_RZ
+  if ne smem_mask 0
+    sblas_movi 45 smem_mask
+    sblas_iadd3 44 44 45 SBLAS_RZ
+  end
+  for idx ulong 16
+    sblas_lds 40 44 mul idx 4 SBLAS_SZ_32
+    sblas_andi 41 40 shl 1 and idx 15
+    sblas_isetp 0 41 SBLAS_RZ SBLAS_CMP_NE
+    r = add 64 idx
+    sblas_fsel r r SBLAS_RZ 0
+  end
+end
+
+fn sdnn_rev_reconstruct q32_lock4 ulong to void
+  sblas_imad 20 13 10 SBLAS_RZ
+  sblas_imadi 21 12 4 SBLAS_RZ
+  sblas_iadd3 20 20 21 SBLAS_RZ
+  sblas_imadw 38 20 4 4
+  sblas_ldg_pol 96 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  if ne q32_lock4 0
+    sdnn_q32_sub4 96 96 80
+  else
+    sblas_fsub 96 96 80
+    sblas_fsub 97 97 81
+    sblas_fsub 98 98 82
+    sblas_fsub 99 99 83
+  end
+  sblas_ldc64 52 add SDNN_PARAM_BASE 80
+  sblas_imadw 38 20 4 52
+  sblas_stg_pol 38 96 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_ldc64 52 add SDNN_PARAM_BASE 88
+  sblas_imadw 38 20 4 52
+  sblas_ldg_pol 100 38 0 SBLAS_SZ_128 SBLAS_L2_LU
+  sblas_imadw 38 20 4 0
+  sblas_ldg_pol 96 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  if ne q32_lock4 0
+    sdnn_q32_sub4 96 96 100
+  else
+    sblas_fsub 96 96 100
+    sblas_fsub 97 97 101
+    sblas_fsub 98 98 102
+    sblas_fsub 99 99 103
+  end
+  sblas_ldc64 52 add SDNN_PARAM_BASE 96
+  sblas_imadw 38 20 4 52
+  sblas_stg_pol 38 96 0 SBLAS_SZ_128 SBLAS_L2_NORM
+end
+
+fn sdnn_rmsnorm_vjp_couple to void
+  sblas_imadi 44 12 16 SBLAS_RZ
+  sblas_lds 96 44 0 SBLAS_SZ_128
+  sblas_fmul 96 96 22
+  sblas_fmul 97 97 22
+  sblas_fmul 98 98 22
+  sblas_fmul 99 99 22
+  sblas_imadi 21 12 4 SBLAS_RZ
+  sblas_imadw 38 21 4 2
+  sblas_ldg_pol 100 38 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_movz 26
+  for k ulong 4
+    sblas_fmul 43 add 80 k add 100 k
+    sblas_ffma 26 43 add 96 k 26
+  end
+  sdnn_warp_sum 26 42
+  sblas_fmul 26 26 18
+  for k ulong 4
+    sblas_fmul 43 add 80 k add 100 k
+    sblas_fmul 44 add 96 k 26
+    sblas_fsub 43 43 44
+    sblas_fmul add 80 k 43 22
+  end
+  sblas_imad 20 13 10 SBLAS_RZ
+  sblas_iadd3 20 20 21 SBLAS_RZ
+  sblas_imadw 38 20 4 6
+  sblas_ldg_pol 96 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sblas_fadd 96 96 80
+  sblas_fadd 97 97 81
+  sblas_fadd 98 98 82
+  sblas_fadd 99 99 83
+  sblas_ldc64 52 add SDNN_PARAM_BASE 104
+  sblas_imadw 38 20 4 52
+  sblas_stg_pol 38 96 0 SBLAS_SZ_128 SBLAS_L2_NORM
+end
+
+fn sdnn_det_dw_accum dw_off ulong to void
+  sblas_ldc64 52 add SDNN_PARAM_BASE dw_off
+  sblas_imad 20 13 11 SBLAS_RZ
+  sblas_imadi 21 12 4 SBLAS_RZ
+  sblas_iadd3 20 20 21 SBLAS_RZ
+  sblas_imadw 38 20 4 52
+  sblas_ldg_pol 96 38 0 SBLAS_SZ_128 SBLAS_L2_EL
+  sblas_fadd 96 96 64
+  sblas_fadd 97 97 65
+  sblas_fadd 98 98 66
+  sblas_fadd 99 99 67
+  sblas_stg_pol 38 96 0 SBLAS_SZ_128 SBLAS_L2_EL
+end
+
+fn sdnn_emit_rev_bwd_step slot ulong use_nvfp4 ulong q32_lock4 ulong to ulong
+  sblas_begin slot SDNN_THREADS 24576
+  sblas_ldcu64 SDNN_UR_DESC SDNN_DESC_OFF
+  sblas_ldc64 0 SDNN_PARAM_BASE
+  sblas_ldc64 2 add SDNN_PARAM_BASE 8
+  sblas_ldc64 4 add SDNN_PARAM_BASE 16
+  sblas_ldc64 6 add SDNN_PARAM_BASE 24
+  sblas_ldc64 8 add SDNN_PARAM_BASE 32
+  sblas_ldc 10 add SDNN_PARAM_BASE 112
+  sblas_ldc 11 add SDNN_PARAM_BASE 116
+  sblas_ldc 18 add SDNN_PARAM_BASE 120
+  sblas_ldc 19 add SDNN_PARAM_BASE 124
+  sblas_s2r 12 SDNN_SR_TIDX
+  sblas_s2r 13 SDNN_SR_CTAX
+  sblas_s2r 14 SDNN_SR_CTAY
+  sblas_shr 15 12 5
+  sblas_andi 16 12 31
+  sdnn_rmsnorm_to_smem 0 2 0 8192 use_nvfp4
+  sdnn_gemm_pinned 40 48 8192 64 use_nvfp4
+  sdnn_relu_mask_smem 64 16384
+  sdnn_quant4_to_smem 64 17408 use_nvfp4
+  sdnn_gemm_pinned 56 64 17408 80 use_nvfp4
+  sdnn_rev_reconstruct q32_lock4
+  sblas_imad 20 13 10 SBLAS_RZ
+  sblas_imadi 21 12 4 SBLAS_RZ
+  sblas_iadd3 20 20 21 SBLAS_RZ
+  sblas_imadw 38 20 4 8
+  sblas_ldg_pol 32 38 0 SBLAS_SZ_128 SBLAS_L2_NORM
+  sdnn_quant4_to_smem 32 8192 use_nvfp4
+  sdnn_gemm_pinned 56 64 8192 64 use_nvfp4
+  sdnn_apply_relu_mask 16384
+  sdnn_quant4_to_smem 64 17408 use_nvfp4
+  sdnn_gemm_pinned 40 48 17408 80 use_nvfp4
+  sdnn_rmsnorm_vjp_couple
+  sdnn_gemm_pinned 56 64 17408 64 use_nvfp4
+  sdnn_det_dw_accum 72
+  sblas_exit
+  ret sblas_end 0
+end
+
+note ---- Public Spark DNN Kernel Helpers ----
+
+note Emit audited Blackwell SM121 FlashAttention-2 HMMA.16816 (head_dim=64) SASS into dst.
+note Returns emitted byte count (>0, 16-byte aligned), or 0 fail-closed if dst is too small or audit fails.
+fn spark_dnn_emit_fa2 dst edit uchar * to ulong
+  nb = sdnn_emit_fa2_fwd 2 64
+  if eq nb 0
+    ret 0
+  end
+  if ne sblas_audit_slot 2 1 0
+    ret 0
+  end
+  if eq get sblas_aud 5 0
+    ret 0
+  end
+  ret sblas_copy_slot 2 dst
+end
+
+note Emit audited Blackwell SM121 fused RMSNorm+MLP BF16 HMMA.16816 SASS into dst.
+note Returns emitted byte count (>0, 16-byte aligned), or 0 fail-closed if dst is too small or audit fails.
+fn spark_dnn_emit_norm_mlp dst edit uchar * to ulong
+  nb = sdnn_emit_mlp_rev_fwd 3 0 0
+  if eq nb 0
+    ret 0
+  end
+  if ne sblas_audit_slot 3 1 0
+    ret 0
+  end
+  if eq get sblas_aud 5 0
+    ret 0
+  end
+  ret sblas_copy_slot 3 dst
+end

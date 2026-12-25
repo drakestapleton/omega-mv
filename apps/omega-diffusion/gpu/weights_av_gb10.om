@@ -1,0 +1,891 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/weights_av_gb10.om: Pure Seeded-OM-2 Multi-File Safetensors Parser,
+note 32 GiB Reusable GB10 Weight Arena Uploader (F8_E4M3 + scalar weight_scale, BF16, F32, 5D),
+note Dynamic Key Builder, and Unified Mixed-Precision Linear Dispatcher (avLinear).
+note Composes after apps/omega-diffusion/gpu/runtime_av_gb10.om.
+
+const AV_ST_FNV_OFF ulong 14695981039346656037
+const AV_ST_FNV_PRM ulong 1099511628211
+const AV_WT_OOM ulong 18446744073709551615
+
+global avStFd int 1
+global avKeyBuf uchar 256
+global avKeyLen ulong 1
+global avScaleKeyBuf uchar 256
+global avScaleKeyLen ulong 1
+global avReadF32Tmp uchar 16
+global avSavedVa ulong 16384
+global avSavedDtype ulong 16384
+global avSavedScale f32 16384
+global avSavedCount ulong 1
+global avSavedWtPos ulong 4
+global avSavedWtSlab ulong 1
+
+text avTxtStFail "FAIL_AV_ST_OPEN\n"
+text avTxtKeyMiss "FAIL_AV_TENSOR_MISS: "
+text avTxtArenaFull "FAIL_AV_WT_ARENA_FULL\n"
+text avTxtWScale ".weight_scale"
+text avTxtWeight ".weight"
+
+note =========================================================================
+note Dynamic Tensor Key Builder (avKeyBuf[0..avKeyLen])
+note =========================================================================
+fn avKeyReset to void
+  put avKeyLen 0 0
+end
+
+fn avKeyS s view uchar * to void
+  n = len s
+  p = get avKeyLen 0
+  for i ulong n bound 256
+    if lt add p i 256
+      put avKeyBuf add p i get s i
+    end
+  end
+  if le add p n 256
+    put avKeyLen 0 add p n
+  end
+end
+
+fn avKeyU v ulong to void
+  tmp = new uchar 24 0
+  k = ulong 0
+  if eq v 0
+    put tmp 0 48
+    k = 1
+  else
+    x = v
+    while gt x 0 bound 24
+      put tmp k uchar add 48 rem x 10
+      x = div x 10
+      k = add k 1
+    end
+  end
+  p = get avKeyLen 0
+  for i ulong k bound 24
+    if lt add p i 256
+      put avKeyBuf add p i get tmp sub sub k 1 i
+    end
+  end
+  if le add p k 256
+    put avKeyLen 0 add p k
+  end
+end
+
+note =========================================================================
+note Extended Safetensors Header Parser (F8_E4M3, BF16, F32, F16, U8, 5D)
+note =========================================================================
+fn avStFnvHdr off ulong n ulong to ulong
+  h = AV_ST_FNV_OFF
+  for i ulong n bound 256
+    h = mul xor h ulong get avStHdr add off i AV_ST_FNV_PRM
+  end
+  ret h
+end
+
+fn avStFnvBuf b view uchar * n ulong to ulong
+  h = AV_ST_FNV_OFF
+  for i ulong n bound 256
+    h = mul xor h ulong get b i AV_ST_FNV_PRM
+  end
+  ret h
+end
+
+fn avStEqLit off ulong n ulong lit view uchar * to bool
+  if ne n len lit
+    ret false
+  end
+  for i ulong n bound 64
+    if ne get avStHdr add off i get lit i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn avStSkipWs to void
+  p = get avStPos 0
+  hl = get avStHdrLen 0
+  while lt p hl bound 2097152
+    c = get avStHdr p
+    if or or eq c 32 eq c 9 or eq c 10 eq c 13
+      p = add p 1
+    else
+      put avStPos 0 p
+      ret
+    end
+  end
+  put avStPos 0 p
+end
+
+fn avStByte p ulong hl ulong to uchar
+  if ge p hl
+    ret 0
+  end
+  ret get avStHdr p
+end
+
+fn avStReadStr outOff edit ulong 1 outLen edit ulong 1 to bool
+  avStSkipWs
+  p = get avStPos 0
+  hl = get avStHdrLen 0
+  if ne avStByte p hl 34
+    ret false
+  end
+  p = add p 1
+  st = p
+  while lt p hl bound 16384
+    c = get avStHdr p
+    if eq c 92
+      p = add p 2
+    else
+      if eq c 34
+        put outOff 0 st
+        put outLen 0 sub p st
+        put avStPos 0 add p 1
+        ret true
+      end
+      p = add p 1
+    end
+  end
+  ret false
+end
+
+fn avStReadU64 to bool
+  avStSkipWs
+  p = get avStPos 0
+  hl = get avStHdrLen 0
+  if ge p hl
+    ret false
+  end
+  c = get avStHdr p
+  if or lt c 48 gt c 57
+    ret false
+  end
+  v = ulong 0
+  while lt p hl bound 32
+    d = get avStHdr p
+    if and ge d 48 le d 57
+      v = add mul v 10 ulong sub d 48
+      p = add p 1
+    else
+      put avStNum 0 v
+      put avStPos 0 p
+      ret true
+    end
+  end
+  put avStNum 0 v
+  put avStPos 0 p
+  ret true
+end
+
+fn avStSkipVal to bool
+  o = new ulong 1 0
+  l = new ulong 1 0
+  avStSkipWs
+  p = get avStPos 0
+  hl = get avStHdrLen 0
+  if ge p hl
+    ret false
+  end
+  c = get avStHdr p
+  if eq c 34
+    ret avStReadStr o l
+  end
+  if or eq c 123 eq c 91
+    depth = ulong 0
+    inStr = false
+    while lt p hl bound 2097152
+      ch = get avStHdr p
+      if inStr
+        if eq ch 92
+          p = add p 2
+        else
+          if eq ch 34
+            inStr = false
+          end
+          p = add p 1
+        end
+      else
+        if eq ch 34
+          inStr = true
+          p = add p 1
+        else
+          if or eq ch 123 eq ch 91
+            depth = add depth 1
+          else
+            if or eq ch 125 eq ch 93
+              depth = sub depth 1
+              if eq depth 0
+                put avStPos 0 add p 1
+                ret true
+              end
+            end
+          end
+          p = add p 1
+        end
+      end
+    end
+    ret false
+  end
+  while lt p hl bound 256
+    ch = get avStHdr p
+    if or or eq ch 44 eq ch 125 or eq ch 93 or eq ch 32 eq ch 10
+      put avStPos 0 p
+      ret true
+    end
+    p = add p 1
+  end
+  put avStPos 0 p
+  ret true
+end
+
+fn avStParseDtype off ulong n ulong to ulong
+  if avStEqLit off n avDtF8
+    ret AV_DT_F8_E4M3
+  end
+  if avStEqLit off n avDtBf16
+    ret AV_DT_BF16
+  end
+  if avStEqLit off n avDtF32
+    ret AV_DT_F32
+  end
+  if avStEqLit off n avDtF16
+    ret AV_DT_F16
+  end
+  if avStEqLit off n avDtI64
+    ret AV_DT_I64
+  end
+  if avStEqLit off n avDtI32
+    ret AV_DT_I32
+  end
+  if avStEqLit off n avDtU8
+    ret AV_DT_U8
+  end
+  if avStEqLit off n avDtF64
+    ret AV_DT_F64
+  end
+  ret AV_DT_UNKNOWN
+end
+
+fn avStParseTensorEntry tid ulong to bool
+  ko = new ulong 1 0
+  kl = new ulong 1 0
+  vo = new ulong 1 0
+  vl = new ulong 1 0
+  avStSkipWs
+  p = get avStPos 0
+  hl = get avStHdrLen 0
+  if ne avStByte p hl 123
+    ret false
+  end
+  put avStPos 0 add p 1
+  put avStDtype tid AV_DT_UNKNOWN
+  put avStNdim tid 0
+  put avStS0 tid 0
+  put avStS1 tid 0
+  put avStS2 tid 0
+  put avStS3 tid 0
+  put avStS4 tid 0
+  put avStOff0 tid 0
+  put avStOff1 tid 0
+  done = false
+  while not done bound 32
+    avStSkipWs
+    p = get avStPos 0
+    if ge p hl
+      ret false
+    end
+    if eq get avStHdr p 125
+      put avStPos 0 add p 1
+      ret true
+    end
+    if not avStReadStr ko kl
+      ret false
+    end
+    avStSkipWs
+    p = get avStPos 0
+    if ne avStByte p hl 58
+      ret false
+    end
+    put avStPos 0 add p 1
+    if avStEqLit get ko 0 get kl 0 avStKDtype
+      if not avStReadStr vo vl
+        ret false
+      end
+      put avStDtype tid avStParseDtype get vo 0 get vl 0
+    else
+      if avStEqLit get ko 0 get kl 0 avStKShape
+        avStSkipWs
+        p = get avStPos 0
+        if ne avStByte p hl 91
+          ret false
+        end
+        put avStPos 0 add p 1
+        nd = ulong 0
+        sdone = false
+        while not sdone bound 16
+          avStSkipWs
+          p = get avStPos 0
+          if ge p hl
+            ret false
+          end
+          if eq get avStHdr p 93
+            put avStPos 0 add p 1
+            sdone = true
+          else
+            if not avStReadU64
+              ret false
+            end
+            v = get avStNum 0
+            if eq nd 0
+              put avStS0 tid v
+            end
+            if eq nd 1
+              put avStS1 tid v
+            end
+            if eq nd 2
+              put avStS2 tid v
+            end
+            if eq nd 3
+              put avStS3 tid v
+            end
+            if eq nd 4
+              put avStS4 tid v
+            end
+            nd = add nd 1
+            avStSkipWs
+            p = get avStPos 0
+            if eq avStByte p hl 44
+              put avStPos 0 add p 1
+            end
+          end
+        end
+        put avStNdim tid nd
+      else
+        if avStEqLit get ko 0 get kl 0 avStKOff
+          avStSkipWs
+          p = get avStPos 0
+          if ne avStByte p hl 91
+            ret false
+          end
+          put avStPos 0 add p 1
+          if not avStReadU64
+            ret false
+          end
+          put avStOff0 tid get avStNum 0
+          avStSkipWs
+          p = get avStPos 0
+          if ne avStByte p hl 44
+            ret false
+          end
+          put avStPos 0 add p 1
+          if not avStReadU64
+            ret false
+          end
+          put avStOff1 tid get avStNum 0
+          avStSkipWs
+          p = get avStPos 0
+          if ne avStByte p hl 93
+            ret false
+          end
+          put avStPos 0 add p 1
+        else
+          if not avStSkipVal
+            ret false
+          end
+        end
+      end
+    end
+    avStSkipWs
+    p = get avStPos 0
+    if eq avStByte p hl 44
+      put avStPos 0 add p 1
+    end
+  end
+  ret false
+end
+
+fn avStHtInsert tid ulong to void
+  off = get avStNameOff tid
+  n = get avStNameLen tid
+  h = avStFnvHdr off n
+  slot = and h AV_ST_HT_MASK
+  for probe ulong AV_ST_HT_SIZE
+    if lt get avStHtIdx slot 0
+      put avStHtIdx slot long tid
+      put avStHtHash slot h
+      ret
+    end
+    slot = and add slot 1 AV_ST_HT_MASK
+  end
+end
+
+fn avStFindBuf b view uchar * n ulong to long
+  h = avStFnvBuf b n
+  slot = and h AV_ST_HT_MASK
+  for probe ulong 1024
+    idx = get avStHtIdx slot
+    if lt idx 0
+      ret -1
+    end
+    if eq get avStHtHash slot h
+      tid = ulong idx
+      if eq get avStNameLen tid n
+        off = get avStNameOff tid
+        ok = true
+        for i ulong n bound 256
+          if ne get avStHdr add off i get b i
+            ok = false
+          end
+        end
+        if ok
+          ret idx
+        end
+      end
+    end
+    slot = and add slot 1 AV_ST_HT_MASK
+  end
+  ret -1
+end
+
+fn avStFindLit s view uchar * to long
+  ret avStFindBuf s len s
+end
+
+fn avStFindKey to long
+  ret avStFindBuf avKeyBuf get avKeyLen 0
+end
+
+fn avStClose to void
+  fd = get avStFd 0
+  if ge fd 0
+    ign = fclose fd
+    put avStFd 0 -1
+  end
+end
+
+fn avCStrLen path view uchar * to ulong
+  mx = len path
+  i = ulong 0
+  while lt i mx bound 4096
+    if eq get path i 0
+      ret i
+    end
+    i = add i 1
+  end
+  ret mx
+end
+
+fn avStOpen path view uchar * to bool
+  avStClose
+  fdl = fopen path 0 avCStrLen path 0 0
+  if lt fdl 0
+    avPrint avTxtStFail
+    ret false
+  end
+  fd = int fdl
+  if ne read fd avStLen8 0 8 8
+    ign = fclose fd
+    ret false
+  end
+  hl = ulong 0
+  for i ulong 8
+    hl = or hl shl ulong get avStLen8 i mul i 8
+  end
+  if or eq hl 0 gt hl 16777216
+    ign = fclose fd
+    ret false
+  end
+  enr = enlarge avStHdr hl
+  if ne enr 0
+    ign = fclose fd
+    ret false
+  end
+  got = ulong 0
+  while lt got hl bound 256
+    want = sub hl got
+    if gt want 1048576
+      want = 1048576
+    end
+    rd = read fd avStHdr got want
+    if le rd 0
+      ign = fclose fd
+      ret false
+    end
+    got = add got ulong rd
+  end
+  put avStFd 0 fd
+  put avStHdrLen 0 hl
+  put avStDataBase 0 add 8 hl
+  put avStPos 0 0
+  put avStCount 0 0
+  for i ulong AV_ST_HT_SIZE
+    put avStHtIdx i -1
+    put avStHtHash i 0
+  end
+  for i ulong AV_ST_MAX_TENSORS
+    put avTensorVa i 0
+    put avTensorBytes i 0
+    put avTensorDtype i 0
+    put avTensorScale i 1.0f32
+  end
+  ko = new ulong 1 0
+  kl = new ulong 1 0
+  avStSkipWs
+  p = get avStPos 0
+  if ne avStByte p hl 123
+    avStClose
+    ret false
+  end
+  put avStPos 0 add p 1
+  done = false
+  while not done bound 20000
+    avStSkipWs
+    p = get avStPos 0
+    if ge p hl
+      avStClose
+      ret false
+    end
+    if eq get avStHdr p 125
+      put avStPos 0 add p 1
+      done = true
+    else
+      if not avStReadStr ko kl
+        avStClose
+        ret false
+      end
+      avStSkipWs
+      p = get avStPos 0
+      if ne avStByte p hl 58
+        avStClose
+        ret false
+      end
+      put avStPos 0 add p 1
+      if avStEqLit get ko 0 get kl 0 avStKMeta
+        if not avStSkipVal
+          avStClose
+          ret false
+        end
+      else
+        tid = get avStCount 0
+        if ge tid AV_ST_MAX_TENSORS
+          avStClose
+          ret false
+        end
+        put avStNameOff tid get ko 0
+        put avStNameLen tid get kl 0
+        if not avStParseTensorEntry tid
+          avStClose
+          ret false
+        end
+        avStHtInsert tid
+        put avStCount 0 add tid 1
+      end
+      avStSkipWs
+      p = get avStPos 0
+      if eq avStByte p hl 44
+        put avStPos 0 add p 1
+      end
+    end
+  end
+  ret gt get avStCount 0 0
+end
+
+note =========================================================================
+note Weight Arena Allocation & Streaming GPU Upload (32 GiB Reusable Arena)
+note =========================================================================
+fn avWtReset to void
+  for s ulong 4
+    put avWtPos s 0
+  end
+  put avWtLastSlab 0 0
+  for i ulong get avStCount 0 bound 16384
+    put avTensorVa i 0
+    put avTensorBytes i 0
+  end
+end
+
+fn avWtTotalUsed to ulong
+  tot = ulong 0
+  ns = get avWtNSlabs 0
+  for s ulong ns bound 4
+    tot = add tot get avWtPos s
+  end
+  ret tot
+end
+
+fn avSaveTensorTable to void
+  n = get avStCount 0
+  put avSavedCount 0 n
+  for s ulong 4
+    put avSavedWtPos s get avWtPos s
+  end
+  put avSavedWtSlab 0 get avWtLastSlab 0
+  for i ulong n bound 16384
+    put avSavedVa i get avTensorVa i
+    put avSavedDtype i get avTensorDtype i
+    put avSavedScale i get avTensorScale i
+  end
+end
+
+fn avRestoreTensorTable to void
+  n = get avSavedCount 0
+  put avStCount 0 n
+  for s ulong 4
+    put avWtPos s get avSavedWtPos s
+  end
+  put avWtLastSlab 0 get avSavedWtSlab 0
+  for i ulong n bound 16384
+    put avTensorVa i get avSavedVa i
+    put avTensorDtype i get avSavedDtype i
+    put avTensorScale i get avSavedScale i
+  end
+end
+
+fn avWtAlloc nbytes ulong to ulong
+  need = avAlign256 nbytes
+  ns = get avWtNSlabs 0
+  for s ulong ns bound 4
+    pos = avAlign256 get avWtPos s
+    if le add pos need get avWtCap s
+      put avWtPos s add pos need
+      put avWtLastSlab 0 s
+      ret pos
+    end
+  end
+  avPrint avTxtArenaFull
+  ret AV_WT_OOM
+end
+
+fn avStPreadLoadBuf fd int nbytes ulong off ulong to bool
+  done = ulong 0
+  while lt done nbytes bound 1024
+    rd = pread fd avLoadBuf done sub nbytes done long add off done
+    if le rd 0
+      ret false
+    end
+    done = add done ulong rd
+  end
+  ret true
+end
+
+fn avStReadScalarF32 tid ulong to f32
+  fd = get avStFd 0
+  base = add get avStDataBase 0 get avStOff0 tid
+  done = ulong 0
+  while lt done 4 bound 8
+    rd = pread fd avReadF32Tmp done sub 4 done long add base done
+    if le rd 0
+      ret 1.0f32
+    end
+    done = add done ulong rd
+  end
+  b0 = uint get avReadF32Tmp 0
+  b1 = uint get avReadF32Tmp 1
+  b2 = uint get avReadF32Tmp 2
+  b3 = uint get avReadF32Tmp 3
+  u = or or b0 shl b1 8 or shl b2 16 shl b3 24
+  ret bitcast f32 u
+end
+
+fn avStLookupWeightScale tid ulong to f32
+  off = get avStNameOff tid
+  n = get avStNameLen tid
+  if lt n 7
+    ret 1.0f32
+  end
+  note Replace trailing ".weight" with ".weight_scale"
+  pref = sub n 7
+  for i ulong pref bound 240
+    put avScaleKeyBuf i get avStHdr add off i
+  end
+  for i ulong 13
+    put avScaleKeyBuf add pref i get avTxtWScale i
+  end
+  sl = add pref 13
+  put avScaleKeyLen 0 sl
+  sid = avStFindBuf avScaleKeyBuf sl
+  if lt sid 0
+    ret 1.0f32
+  end
+  ret avStReadScalarF32 ulong sid
+end
+
+fn avWtUploadRawTid tid ulong to ulong
+  curVa = get avTensorVa tid
+  if ne curVa 0
+    ret curVa
+  end
+  off0 = get avStOff0 tid
+  off1 = get avStOff1 tid
+  nb = sub off1 off0
+  if eq nb 0
+    ret 0
+  end
+  arenaOff = avWtAlloc nb
+  if eq arenaOff AV_WT_OOM
+    ret 0
+  end
+  fd = get avStFd 0
+  sl = get avWtLastSlab 0
+  wm = get avWtMap sl
+  fbase = add get avStDataBase 0 off0
+  done = ulong 0
+  while lt done nb bound 1024
+    chunk = sub nb done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    if not avStPreadLoadBuf fd chunk add fbase done
+      ret 0
+    end
+    if ne mapwrite wm add arenaOff done avLoadBuf 0 chunk long chunk
+      ret 0
+    end
+    done = add done chunk
+  end
+  va = add get avWtVa sl arenaOff
+  dt = get avStDtype tid
+  put avTensorVa tid va
+  put avTensorBytes tid nb
+  put avTensorDtype tid dt
+  if eq dt AV_DT_F8_E4M3
+    put avTensorScale tid avStLookupWeightScale tid
+  else
+    put avTensorScale tid 1.0f32
+  end
+  put avDirty 0 1
+  ret va
+end
+
+fn avWtUploadF32Tid tid ulong to ulong
+  curVa = get avTensorVa tid
+  if ne curVa 0
+    ret curVa
+  end
+  dt = get avStDtype tid
+  if eq dt AV_DT_F32
+    ret avWtUploadRawTid tid
+  end
+  if ne dt AV_DT_BF16
+    ret 0
+  end
+  off0 = get avStOff0 tid
+  off1 = get avStOff1 tid
+  srcNb = sub off1 off0
+  nElem = shr srcNb 1
+  dstNb = shl nElem 2
+  arenaOff = avWtAlloc dstNb
+  if eq arenaOff AV_WT_OOM
+    ret 0
+  end
+  fd = get avStFd 0
+  sl = get avWtLastSlab 0
+  wm = get avWtMap sl
+  fbase = add get avStDataBase 0 off0
+  done = ulong 0
+  while lt done nElem bound 1024
+    chunk = sub nElem done
+    if gt chunk 1048576
+      chunk = 1048576
+    end
+    snb = shl chunk 1
+    if not avStPreadLoadBuf fd snb add fbase shl done 1
+      ret 0
+    end
+    for i ulong chunk bound 1048576
+      lo = get avLoadBuf shl i 1
+      hi = get avLoadBuf add shl i 1 1
+      p4 = shl i 2
+      put avConvTmp p4 0
+      put avConvTmp add p4 1 0
+      put avConvTmp add p4 2 lo
+      put avConvTmp add p4 3 hi
+    end
+    dnb = shl chunk 2
+    if ne mapwrite wm add arenaOff shl done 2 avConvTmp 0 dnb long dnb
+      ret 0
+    end
+    done = add done chunk
+  end
+  va = add get avWtVa sl arenaOff
+  put avTensorVa tid va
+  put avTensorBytes tid dstNb
+  put avTensorDtype tid AV_DT_F32
+  put avTensorScale tid 1.0f32
+  put avDirty 0 1
+  ret va
+end
+
+fn avWtLoadKeyRaw to long
+  id = avStFindKey
+  if lt id 0
+    avPrint avTxtKeyMiss
+    ign = write avOutFd avKeyBuf 0 get avKeyLen 0
+    avPrint avTxtNl
+    ret -1
+  end
+  va = avWtUploadRawTid ulong id
+  if eq va 0
+    ret -1
+  end
+  ret id
+end
+
+fn avWtLoadKeyF32 to long
+  id = avStFindKey
+  if lt id 0
+    avPrint avTxtKeyMiss
+    ign = write avOutFd avKeyBuf 0 get avKeyLen 0
+    avPrint avTxtNl
+    ret -1
+  end
+  va = avWtUploadF32Tid ulong id
+  if eq va 0
+    ret -1
+  end
+  ret id
+end
+
+fn avWtLoadKeyF32Opt to ulong
+  id = avStFindKey
+  if lt id 0
+    ret 0
+  end
+  ret avWtUploadF32Tid ulong id
+end
+
+note =========================================================================
+note Unified Mixed-Precision Linear Layer (BF16 or F8_E4M3 + scalar scale)
+note Casts X_f32[m, k] -> BF16 in AV_W_IM2COL, dispatches k0 (BF16) or k1 (FP8)
+note =========================================================================
+fn avLinearTid xVa ulong wTid ulong bVa ulong resVa ulong yVa ulong m ulong n ulong k ulong to bool
+  if not avDispatchCastF32Bf16 xVa avW AV_W_IM2COL shr mul m k 1
+    ret false
+  end
+  wVa = get avTensorVa wTid
+  dt = get avTensorDtype wTid
+  if eq dt AV_DT_F8_E4M3
+    put avGemmAlpha 0 get avTensorScale wTid
+    ret avDispatchFp8Gemm avW AV_W_IM2COL wVa yVa bVa resVa m n k
+  end
+  put avGemmAlpha 0 1.0f32
+  ret avDispatchBf16Gemm avW AV_W_IM2COL wVa yVa bVa resVa m n k
+end
+
+fn avLinearScaledTid xVa ulong wTid ulong bVa ulong yVa ulong m ulong n ulong k ulong alpha f32 to bool
+  if not avDispatchCastF32Bf16 xVa avW AV_W_IM2COL shr mul m k 1
+    ret false
+  end
+  wVa = get avTensorVa wTid
+  dt = get avTensorDtype wTid
+  if eq dt AV_DT_F8_E4M3
+    put avGemmAlpha 0 mul get avTensorScale wTid alpha
+    ret avDispatchFp8Gemm avW AV_W_IM2COL wVa yVa bVa 0 m n k
+  end
+  put avGemmAlpha 0 alpha
+  ret avDispatchBf16Gemm avW AV_W_IM2COL wVa yVa bVa 0 m n k
+end

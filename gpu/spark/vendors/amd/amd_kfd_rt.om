@@ -1,0 +1,1708 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/vendors/amd/amd_kfd_rt.om: Pure Seeded OM-2 AMD Instinct (gfx942 / KFD) driver runtime.
+note Source-embeddable library unit for `driver amd-kfd` in Unified Rung-6 omc (no om2 header, no fn main).
+note All top-level symbols are prefixed akfd_ / AKFD_ for collision-free composition with omc-uni.units.
+note Combines KFD ABI record encoding, 64-byte HSA AQL dispatch packet validation/encoding,
+note 28-byte and general kernarg packing, 16-slot AQL ring publication checks, in-memory ELF64 HSA v5
+note code-object parsing (supporting `kernel <name> target gfx942 ... end` buffers), and direct Linux
+note `/dev/kfd` device discovery, GPU memory management, AQL user-mode queue creation, and dispatch.
+
+const AKFD_IOCTL_GET_VERSION ulong 2148027137
+const AKFD_IOCTL_ACQUIRE_VM ulong 1074285333
+const AKFD_IOCTL_GET_APERTURES ulong 3222293268
+const AKFD_IOCTL_CREATE_QUEUE ulong 3227011842
+const AKFD_IOCTL_DESTROY_QUEUE ulong 3221768963
+const AKFD_IOCTL_ALLOC_MEM ulong 3223866134
+const AKFD_IOCTL_FREE_MEM ulong 1074285335
+const AKFD_IOCTL_MAP_MEM ulong 3222817560
+const AKFD_IOCTL_UNMAP_MEM ulong 3222817561
+const AKFD_IOCTL_CREATE_EVENT ulong 3223341832
+const AKFD_IOCTL_DESTROY_EVENT ulong 1074285321
+const AKFD_IOCTL_WAIT_EVENTS ulong 3222817548
+
+const AKFD_PKT_INVALID ulong 1
+const AKFD_PKT_DISPATCH ulong 2
+const AKFD_FENCE_NONE ulong 0
+const AKFD_FENCE_AGENT ulong 1
+const AKFD_FENCE_SYSTEM ulong 2
+const AKFD_RING_SLOTS ulong 16
+const AKFD_RING_BYTES ulong 1024
+
+const AKFD_MACH_GFX90A ulong 0x3f
+const AKFD_MACH_GFX942 ulong 0x4c
+const AKFD_MACH_GFX950 ulong 0x4f
+const AKFD_MACH_GFX1100 ulong 0x41
+const AKFD_MACH_GFX1151 ulong 0x4a
+const AKFD_MACH_GFX1200 ulong 0x48
+const AKFD_MACH_GFX1201 ulong 0x4e
+
+const AKFD_MEM_VRAM ulong 0xa0000001
+const AKFD_MEM_VRAM_EXEC ulong 0xe0000001
+const AKFD_MEM_GTT ulong 0xa4000002
+const AKFD_MEM_GTT_COH ulong 0xa6000002
+const AKFD_MEM_RING_EXEC ulong 0xe6000002
+const AKFD_MEM_CWSR ulong 0xe4000002
+
+const AKFD_MAX_SLOTS ulong 32
+const AKFD_MAX_KERNARG ulong 4096
+
+text akfd_kfdpath "/dev/kfd"
+text akfd_nodes "/sys/class/kfd/kfd/topology/nodes/"
+text akfd_props "/properties"
+text akfd_gpufile "/gpu_id"
+text akfd_render "/dev/dri/renderD"
+text akfd_gfxkey "gfx_target_version"
+text akfd_drmkey "drm_render_minor"
+text akfd_simdkey "simd_count"
+text akfd_cukey "simd_per_cu"
+text akfd_arrkey "array_count"
+text akfd_engkey "simd_arrays_per_engine"
+text akfd_xcckey "num_xcc"
+text akfd_wavekey "max_waves_per_simd"
+
+global akfd_hdr uchar 88
+global akfd_ids uchar 4
+global akfd_one uchar 1
+global akfd_pathbuf uchar 4096
+global akfd_dirbuf uchar 4096
+global akfd_nodepath uchar 4096
+global akfd_noden ulong 1
+global akfd_nodenum ulong 1
+global akfd_nodeerr long 1
+
+note akfd_err: 0 last_errno, 1 last_stage, 2 last_elf_field
+global akfd_err long 4
+
+note akfd_av: 0 dims, 1..3 wg xyz, 4..6 grid xyz, 7 priv, 8 group, 9 kobj, 10 karg, 11 sig, 12 bar, 13 acq, 14 rel
+global akfd_av ulong 15
+
+note akfd_karg: generic kernarg staging buffer + length
+global akfd_karg uchar 4096
+global akfd_karg_len ulong 1
+
+note akfd_ringbuf / akfd_rs: SPSC AQL ring model (phase, wp, rp, doorbell_id)
+global akfd_ringbuf uchar 1024
+global akfd_rs ulong 4
+
+note akfd_el: 0 img_len, 1 phoff, 2 phnum, 3 shoff, 4 shnum, 5 kd_va, 6 img_bytes, 7 kernarg, 8 group, 9 priv, 10 kd_off, 11 expect_mach
+global akfd_el ulong 12
+
+note akfd_dev: 0 kfd_fd, 1 render_fd, 2 gpu_id, 3 simds, 4 simdpercu, 5 arrays, 6 arrpereng, 7 xcc, 8 ctxperxcc, 9 ctl, 10 debug, 11 maxwaves, 12 ldshi, 13 scratchhi, 14 is_open
+global akfd_dev ulong 16
+
+note akfd_slot_*: 0..31 managed KFD GPU allocations (h=CPU map handle, kh=KFD handle, sz=bytes, va=mapaddr, used=0/1)
+global akfd_slot_h long 32
+global akfd_slot_kh ulong 32
+global akfd_slot_sz ulong 32
+global akfd_slot_va ulong 32
+global akfd_slot_used uchar 32
+
+note akfd_q: 0 active, 1 ringslots, 2 queue_id, 3 bell_map, 4 bell_off, 5 slot_ring, 6 slot_inact, 7 slot_qhdr, 8 slot_cwsr, 9 slot_sig, 10 slot_code, 11 slot_karg
+global akfd_q ulong 12
+
+note ---- Error state and little-endian byte helpers ----
+
+fn akfd_fail stage ulong code long to long
+  put akfd_err 0 code
+  put akfd_err 1 long stage
+  ret code
+end
+
+fn akfd_last_err to long
+  ret get akfd_err 0
+end
+
+fn akfd_last_stage to ulong
+  ret ulong get akfd_err 1
+end
+
+fn akfd_last_elf_field to ulong
+  ret ulong get akfd_err 2
+end
+
+fn akfd_roundup n ulong a ulong to ulong
+  if or eq a 0 gt n sub 9223372036854775807 sub a 1
+    ret 0
+  end
+  ret mul div add n sub a 1 a a
+end
+
+fn akfd_zerohdr to void
+  for i ulong 88
+    put akfd_hdr i 0
+  end
+end
+
+fn akfd_hput off ulong width ulong v ulong to void
+  for i ulong width bound 8
+    put akfd_hdr add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn akfd_hget off ulong width ulong to ulong
+  v = ulong 0
+  for i ulong width bound 8
+    v = or v shl ulong get akfd_hdr add off i mul i 8
+  end
+  ret v
+end
+
+note ---- 1. KFD ABI wire record helpers ----
+
+fn akfd_rec_req_size req ulong to ulong
+  if or eq req AKFD_IOCTL_GET_VERSION or eq req AKFD_IOCTL_ACQUIRE_VM or eq req AKFD_IOCTL_DESTROY_QUEUE or eq req AKFD_IOCTL_FREE_MEM eq req AKFD_IOCTL_DESTROY_EVENT
+    ret 8
+  end
+  if eq req AKFD_IOCTL_GET_APERTURES
+    ret 16
+  end
+  if or eq req AKFD_IOCTL_MAP_MEM or eq req AKFD_IOCTL_UNMAP_MEM eq req AKFD_IOCTL_WAIT_EVENTS
+    ret 24
+  end
+  if eq req AKFD_IOCTL_CREATE_EVENT
+    ret 32
+  end
+  if eq req AKFD_IOCTL_ALLOC_MEM
+    ret 40
+  end
+  if eq req AKFD_IOCTL_CREATE_QUEUE
+    ret 88
+  end
+  ret 0
+end
+
+fn akfd_rec_clear buf edit uchar * sz ulong to int
+  if or eq sz 0 or gt sz 88 gt sz len buf
+    ret 3
+  end
+  for i ulong sz bound 88
+    put buf i 0
+  end
+  ret 0
+end
+
+fn akfd_rec_put buf edit uchar * off ulong wid ulong val ulong to int
+  if and ne wid 4 ne wid 8
+    ret 3
+  end
+  if or gt off len buf gt wid sub len buf off
+    ret 3
+  end
+  if and eq wid 4 gt val 4294967295
+    ret 3
+  end
+  for i ulong wid bound 8
+    put buf add off i uchar and shr val mul i 8 255
+  end
+  ret 0
+end
+
+fn akfd_rec_get buf view uchar * off ulong wid ulong to ulong
+  if or eq wid 0 or gt wid 8 or gt off len buf gt wid sub len buf off
+    ret 0
+  end
+  v = ulong 0
+  for i ulong wid bound 8
+    v = or v shl ulong get buf add off i mul i 8
+  end
+  ret v
+end
+
+note ---- 2. HSA AQL 64-byte kernel dispatch packet builder and validator ----
+
+fn akfd_aql_reset to void
+  for i ulong 15
+    put akfd_av i 0
+  end
+  put akfd_av 0 1
+  put akfd_av 1 64
+  put akfd_av 2 1
+  put akfd_av 3 1
+  put akfd_av 4 64
+  put akfd_av 5 1
+  put akfd_av 6 1
+  put akfd_av 12 1
+  put akfd_av 13 AKFD_FENCE_SYSTEM
+  put akfd_av 14 AKFD_FENCE_SYSTEM
+end
+
+fn akfd_aql_set_grid dims ulong wgx ulong wgy ulong wgz ulong to void
+  put akfd_av 0 dims
+  put akfd_av 1 wgx
+  put akfd_av 2 wgy
+  put akfd_av 3 wgz
+end
+
+fn akfd_aql_set_size gx ulong gy ulong gz ulong to void
+  put akfd_av 4 gx
+  put akfd_av 5 gy
+  put akfd_av 6 gz
+end
+
+fn akfd_aql_set_seg priv ulong grp ulong to void
+  put akfd_av 7 priv
+  put akfd_av 8 grp
+end
+
+fn akfd_aql_set_ptrs kobj ulong karg ulong sig ulong to void
+  put akfd_av 9 kobj
+  put akfd_av 10 karg
+  put akfd_av 11 sig
+end
+
+fn akfd_aql_set_fence barrier ulong acq ulong rel ulong to void
+  put akfd_av 12 barrier
+  put akfd_av 13 acq
+  put akfd_av 14 rel
+end
+
+fn akfd_aql_header barrier ulong acq ulong rel ulong to ulong
+  ret or or or AKFD_PKT_DISPATCH shl barrier 8 shl acq 9 shl rel 11
+end
+
+fn akfd_aql_dimok d ulong dims ulong to int
+  w = get akfd_av add 1 d
+  g = get akfd_av add 4 d
+  if or eq w 0 eq g 0
+    ret 3
+  end
+  if or gt w 65535 gt g 4294967295
+    ret 3
+  end
+  if ge d dims
+    if or ne w 1 ne g 1
+      ret 3
+    end
+  end
+  if lt g w
+    ret 3
+  end
+  ret 0
+end
+
+fn akfd_aql_validate to int
+  dims = get akfd_av 0
+  if or lt dims 1 gt dims 3
+    ret 3
+  end
+  for d ulong 3
+    e = akfd_aql_dimok d dims
+    if ne e 0
+      ret e
+    end
+  end
+  if or gt get akfd_av 7 4294967295 gt get akfd_av 8 4294967295
+    ret 3
+  end
+  if or gt get akfd_av 12 1 or gt get akfd_av 13 2 gt get akfd_av 14 2
+    ret 3
+  end
+  ret 0
+end
+
+fn akfd_put_le dst edit uchar * off ulong wid ulong val ulong to void
+  for i ulong wid bound 8
+    put dst add off i uchar and shr val mul i 8 255
+  end
+end
+
+fn akfd_aql_encode dst edit uchar * to int
+  if lt len dst 64
+    ret 3
+  end
+  e = akfd_aql_validate
+  if ne e 0
+    ret e
+  end
+  for i ulong 64
+    put dst i 0
+  end
+  h = akfd_aql_header get akfd_av 12 get akfd_av 13 get akfd_av 14
+  akfd_put_le dst 0 2 h
+  akfd_put_le dst 2 2 get akfd_av 0
+  akfd_put_le dst 4 2 get akfd_av 1
+  akfd_put_le dst 6 2 get akfd_av 2
+  akfd_put_le dst 8 2 get akfd_av 3
+  akfd_put_le dst 12 4 get akfd_av 4
+  akfd_put_le dst 16 4 get akfd_av 5
+  akfd_put_le dst 20 4 get akfd_av 6
+  akfd_put_le dst 24 4 get akfd_av 7
+  akfd_put_le dst 28 4 get akfd_av 8
+  akfd_put_le dst 32 8 get akfd_av 9
+  akfd_put_le dst 40 8 get akfd_av 10
+  akfd_put_le dst 56 8 get akfd_av 11
+  ret 0
+end
+
+note ---- 3. Kernarg ABI encoder (28-byte vadd ABI + generic kernarg staging) ----
+
+fn akfd_kernarg_vadd dst edit uchar * a ulong b ulong c ulong n ulong to int
+  if ne len dst 28
+    ret 3
+  end
+  if gt n 4294967295
+    ret 3
+  end
+  akfd_put_le dst 0 8 a
+  akfd_put_le dst 8 8 b
+  akfd_put_le dst 16 8 c
+  akfd_put_le dst 24 4 n
+  ret 0
+end
+
+fn akfd_kernarg_reset to void
+  put akfd_karg_len 0 0
+end
+
+fn akfd_kernarg_len to ulong
+  ret get akfd_karg_len 0
+end
+
+fn akfd_kernarg_push_u64 v ulong to int
+  p = get akfd_karg_len 0
+  if gt add p 8 AKFD_MAX_KERNARG
+    ret 3
+  end
+  for i ulong 8
+    put akfd_karg add p i uchar and shr v mul i 8 255
+  end
+  put akfd_karg_len 0 add p 8
+  ret 0
+end
+
+fn akfd_kernarg_push_u32 v ulong to int
+  if gt v 4294967295
+    ret 3
+  end
+  p = get akfd_karg_len 0
+  if gt add p 4 AKFD_MAX_KERNARG
+    ret 3
+  end
+  for i ulong 4
+    put akfd_karg add p i uchar and shr v mul i 8 255
+  end
+  put akfd_karg_len 0 add p 4
+  ret 0
+end
+
+fn akfd_kernarg_copy dst edit uchar * to int
+  n = get akfd_karg_len 0
+  if gt n len dst
+    ret 3
+  end
+  for i ulong n bound 4096
+    put dst i get akfd_karg i
+  end
+  ret 0
+end
+
+note ---- 4. SPSC AQL ring publication order model (body < header < write-index < doorbell < consume) ----
+
+fn akfd_ring_bodyval id ulong k ulong to uchar
+  ret uchar and add id k 255
+end
+
+fn akfd_ring_init to void
+  for i ulong 16
+    put akfd_ringbuf mul i 64 1
+  end
+  put akfd_rs 0 0
+  put akfd_rs 1 0
+  put akfd_rs 2 0
+  put akfd_rs 3 0
+end
+
+fn akfd_ring_inspect id ulong to int
+  slot = mul rem id 16 64
+  if eq get akfd_ringbuf slot 2
+    for k ulong 60
+      p = add k 4
+      if ne get akfd_ringbuf add slot p akfd_ring_bodyval id p
+        ret 3
+      end
+    end
+  end
+  ret 0
+end
+
+fn akfd_ring_step action ulong to int
+  if or lt action 1 gt action 5
+    ret 3
+  end
+  id = get akfd_rs 2
+  slot = mul rem id 16 64
+  phase = get akfd_rs 0
+  if eq action 1
+    if or ne phase 0 ne get akfd_ringbuf slot 1
+      ret 3
+    end
+    for k ulong 60
+      p = add k 4
+      put akfd_ringbuf add slot p akfd_ring_bodyval id p
+    end
+    put akfd_rs 0 1
+  end
+  if eq action 2
+    if ne phase 1
+      ret 3
+    end
+    put akfd_ringbuf slot 2
+    put akfd_ringbuf add slot 1 21
+    put akfd_ringbuf add slot 2 1
+    put akfd_ringbuf add slot 3 0
+    put akfd_rs 0 2
+  end
+  if eq action 3
+    if ne phase 2
+      ret 3
+    end
+    put akfd_rs 1 add id 1
+    put akfd_rs 0 3
+  end
+  if eq action 4
+    if ne phase 3
+      ret 3
+    end
+    put akfd_rs 3 sub get akfd_rs 1 1
+    put akfd_rs 0 4
+  end
+  if eq action 5
+    if ne phase 4
+      ret 3
+    end
+    if or ne get akfd_rs 1 add id 1 ne get akfd_rs 3 id
+      ret 3
+    end
+    if or ne get akfd_ringbuf slot 2 ne get akfd_ringbuf add slot 1 21
+      ret 3
+    end
+    if ne akfd_ring_inspect id 0
+      ret 3
+    end
+    put akfd_ringbuf slot 1
+    put akfd_rs 2 add id 1
+    put akfd_rs 0 0
+  end
+  ret akfd_ring_inspect get akfd_rs 2
+end
+
+fn akfd_ring_done to bool
+  ret eq get akfd_rs 0 0
+end
+
+fn akfd_ring_rp to ulong
+  ret get akfd_rs 2
+end
+
+fn akfd_ring_wp to ulong
+  ret get akfd_rs 1
+end
+
+note ---- 5. In-memory ELF64 HSA v5 code-object parser ----
+
+fn akfd_elf_valid_mach m ulong to bool
+  if or eq m AKFD_MACH_GFX90A or eq m AKFD_MACH_GFX942 eq m AKFD_MACH_GFX950
+    ret true
+  end
+  if or eq m AKFD_MACH_GFX1100 or eq m AKFD_MACH_GFX1151 or eq m AKFD_MACH_GFX1200 eq m AKFD_MACH_GFX1201
+    ret true
+  end
+  ret false
+end
+
+fn akfd_elf_set_mach m ulong to int
+  if not akfd_elf_valid_mach m
+    put akfd_err 2 20
+    ret 65
+  end
+  put akfd_el 11 m
+  ret 0
+end
+
+fn akfd_elf_mach to ulong
+  m = get akfd_el 11
+  if eq m 0
+    ret AKFD_MACH_GFX942
+  end
+  ret m
+end
+
+fn akfd_span_ok off ulong n ulong total ulong to bool
+  if gt off total
+    ret false
+  end
+  if gt n sub total off
+    ret false
+  end
+  ret true
+end
+
+fn akfd_mword img view uchar * ilen ulong off ulong width ulong to ulong
+  if not akfd_span_ok off width ilen
+    ret 0
+  end
+  v = ulong 0
+  for i ulong width bound 8
+    v = or v shl ulong get img add off i mul i 8
+  end
+  ret v
+end
+
+fn akfd_elf_vaoff img view uchar * ilen ulong va ulong n ulong to long
+  phoff = get akfd_el 1
+  phnum = get akfd_el 2
+  for i ulong phnum bound 65535
+    p = add phoff mul i 56
+    if eq akfd_mword img ilen p 4 1
+      base = akfd_mword img ilen add p 16 8
+      if ge va base
+        d = sub va base
+        sz = akfd_mword img ilen add p 32 8
+        if le d sz
+          if le n sub sz d
+            ret long add akfd_mword img ilen add p 8 8 d
+          end
+        end
+      end
+    end
+  end
+  put akfd_err 2 6
+  ret -65
+end
+
+fn akfd_sym_match img view uchar * off ulong sz ulong kn view uchar * to bool
+  klen = len kn
+  if lt sz add klen 4
+    ret false
+  end
+  for i ulong klen bound 256
+    if ne get img add off i get kn i
+      ret false
+    end
+  end
+  if ne get img add off klen 46
+    ret false
+  end
+  if ne get img add add off klen 1 107
+    ret false
+  end
+  if ne get img add add off klen 2 100
+    ret false
+  end
+  ret eq get img add add off klen 3 0
+end
+
+fn akfd_elf_findsym img view uchar * ilen ulong sec ulong kn view uchar * to int
+  linkidx = akfd_mword img ilen add sec 40 4
+  if ge linkidx get akfd_el 4
+    put akfd_err 2 10
+    ret 65
+  end
+  strsec = add get akfd_el 3 mul linkidx 64
+  if ne akfd_mword img ilen add strsec 4 4 3
+    put akfd_err 2 11
+    ret 65
+  end
+  strbase = akfd_mword img ilen add strsec 24 8
+  strsize = akfd_mword img ilen add strsec 32 8
+  if not akfd_span_ok strbase strsize ilen
+    put akfd_err 2 4
+    ret 65
+  end
+  base = akfd_mword img ilen add sec 24 8
+  size = akfd_mword img ilen add sec 32 8
+  if not akfd_span_ok base size ilen
+    put akfd_err 2 5
+    ret 65
+  end
+  if or ne akfd_mword img ilen add sec 56 8 24 ne rem size 24 0
+    put akfd_err 2 12
+    ret 65
+  end
+  for i ulong div size 24 bound 65535
+    s = add base mul i 24
+    noff = akfd_mword img ilen s 4
+    if ge noff strsize
+      put akfd_err 2 13
+      ret 65
+    end
+    if akfd_sym_match img add strbase noff sub strsize noff kn
+      if or ne akfd_mword img ilen add s 4 1 17 ne akfd_mword img ilen add s 16 8 64
+        put akfd_err 2 7
+        ret 65
+      end
+      if ne get akfd_el 5 0
+        if ne get akfd_el 5 akfd_mword img ilen add s 8 8
+          put akfd_err 2 8
+          ret 65
+        end
+      end
+      if ne rem akfd_mword img ilen add s 8 8 64 0
+        put akfd_err 2 9
+        ret 65
+      end
+      put akfd_el 5 akfd_mword img ilen add s 8 8
+    end
+  end
+  ret 0
+end
+
+fn akfd_elf_seg img view uchar * ilen ulong i ulong to int
+  p = add get akfd_el 1 mul i 56
+  if ne akfd_mword img ilen p 4 1
+    ret 0
+  end
+  base = akfd_mword img ilen add p 16 8
+  sz = akfd_mword img ilen add p 32 8
+  memsz = akfd_mword img ilen add p 40 8
+  if not akfd_span_ok akfd_mword img ilen add p 8 8 sz ilen
+    put akfd_err 2 4
+    ret 65
+  end
+  if gt sz memsz
+    put akfd_err 2 14
+    ret 65
+  end
+  if not akfd_span_ok base memsz 9223372036854775807
+    put akfd_err 2 5
+    ret 65
+  end
+  if gt add base memsz get akfd_el 6
+    put akfd_el 6 add base memsz
+  end
+  for j ulong i bound 65535
+    q = add get akfd_el 1 mul j 56
+    if eq akfd_mword img ilen q 4 1
+      if and lt base add akfd_mword img ilen add q 16 8 akfd_mword img ilen add q 40 8 lt akfd_mword img ilen add q 16 8 add base memsz
+        put akfd_err 2 15
+        ret 65
+      end
+    end
+  end
+  ret 0
+end
+
+fn akfd_elf_hdr_ok img view uchar * ilen ulong to int
+  if lt ilen 64
+    put akfd_err 2 16
+    ret 65
+  end
+  if or ne akfd_mword img ilen 0 4 1179403647 ne akfd_mword img ilen 4 4 1073807618
+    put akfd_err 2 16
+    ret 65
+  end
+  if or ne akfd_mword img ilen 8 1 3 ne akfd_mword img ilen 16 4 14680067
+    put akfd_err 2 17
+    ret 65
+  end
+  if or ne akfd_mword img ilen 20 4 1 ne akfd_mword img ilen 52 2 64
+    put akfd_err 2 18
+    ret 65
+  end
+  if or ne akfd_mword img ilen 54 2 56 ne akfd_mword img ilen 58 2 64
+    put akfd_err 2 19
+    ret 65
+  end
+  exp = akfd_elf_mach
+  if not akfd_elf_valid_mach exp
+    put akfd_err 2 20
+    ret 65
+  end
+  if ne and akfd_mword img ilen 48 4 255 exp
+    put akfd_err 2 20
+    ret 65
+  end
+  ret 0
+end
+
+fn akfd_elf_chk_kd img view uchar * ilen ulong d ulong to int
+  put akfd_el 10 d
+  put akfd_el 7 akfd_mword img ilen add d 8 4
+  put akfd_el 8 akfd_mword img ilen d 4
+  put akfd_el 9 akfd_mword img ilen add d 4 4
+  if or ne get akfd_el 9 0 gt get akfd_el 8 65536
+    put akfd_err 2 24
+    ret 65
+  end
+  if ne and akfd_mword img ilen add d 56 2 1024 0
+    put akfd_err 2 25
+    ret 65
+  end
+  if or ne and akfd_mword img ilen add d 52 4 1 0 ne and akfd_mword img ilen add d 56 2 2145 0
+    put akfd_err 2 26
+    ret 65
+  end
+  if ne and akfd_mword img ilen add d 56 2 4 0
+    put akfd_err 2 27
+    ret 65
+  end
+  entry = bitcast long akfd_mword img ilen add d 16 8
+  if lt entry 0
+    put akfd_err 2 28
+    ret 65
+  end
+  v = add get akfd_el 5 ulong entry
+  q = akfd_elf_vaoff img ilen v 4
+  if lt q 0
+    ret 65
+  end
+  ret 0
+end
+
+fn akfd_elf_parse_mem img view uchar * ilen ulong kn view uchar * to int
+  mach_save = get akfd_el 11
+  for i ulong 11
+    put akfd_el i 0
+  end
+  put akfd_el 11 mach_save
+  put akfd_err 2 0
+  if gt ilen len img
+    put akfd_err 2 4
+    ret 65
+  end
+  put akfd_el 0 ilen
+  hc = akfd_elf_hdr_ok img ilen
+  if ne hc 0
+    ret hc
+  end
+  put akfd_el 1 akfd_mword img ilen 32 8
+  put akfd_el 2 akfd_mword img ilen 56 2
+  put akfd_el 3 akfd_mword img ilen 40 8
+  put akfd_el 4 akfd_mword img ilen 60 2
+  if not akfd_span_ok get akfd_el 1 mul get akfd_el 2 56 ilen
+    put akfd_err 2 4
+    ret 65
+  end
+  if not akfd_span_ok get akfd_el 3 mul get akfd_el 4 64 ilen
+    put akfd_err 2 5
+    ret 65
+  end
+  for i ulong get akfd_el 2 bound 65535
+    sc = akfd_elf_seg img ilen i
+    if ne sc 0
+      ret sc
+    end
+  end
+  if eq get akfd_el 6 0
+    put akfd_err 2 21
+    ret 65
+  end
+  for i ulong get akfd_el 4 bound 65535
+    s = add get akfd_el 3 mul i 64
+    t = akfd_mword img ilen add s 4 4
+    if or eq t 4 eq t 9
+      if ne akfd_mword img ilen add s 32 8 0
+        put akfd_err 2 22
+        ret 65
+      end
+    end
+    if or eq t 2 eq t 11
+      fc = akfd_elf_findsym img ilen s kn
+      if ne fc 0
+        ret fc
+      end
+    end
+  end
+  if eq get akfd_el 5 0
+    put akfd_err 2 23
+    ret 65
+  end
+  dr = akfd_elf_vaoff img ilen get akfd_el 5 64
+  if lt dr 0
+    ret 65
+  end
+  ret akfd_elf_chk_kd img ilen ulong dr
+end
+
+fn akfd_elf_image_bytes to ulong
+  ret get akfd_el 6
+end
+
+fn akfd_elf_kd_va to ulong
+  ret get akfd_el 5
+end
+
+fn akfd_elf_kernarg_size to ulong
+  ret get akfd_el 7
+end
+
+fn akfd_elf_group_size to ulong
+  ret get akfd_el 8
+end
+
+fn akfd_elf_private_size to ulong
+  ret get akfd_el 9
+end
+
+fn akfd_elf_kd_off to ulong
+  ret get akfd_el 10
+end
+
+note ---- 6. Direct Linux /dev/kfd device, memory, queue, and AQL dispatch runtime ----
+
+fn akfd_addpath b view uchar * p ulong to ulong
+  if gt len b sub len akfd_pathbuf p
+    ret 0
+  end
+  for i ulong len b bound 4096
+    put akfd_pathbuf add p i get b i
+  end
+  ret add p len b
+end
+
+fn akfd_nodefile suffix view uchar * to long
+  n = get akfd_noden 0
+  for i ulong n bound 4096
+    put akfd_pathbuf i get akfd_nodepath i
+  end
+  n2 = akfd_addpath suffix n
+  if eq n2 0
+    ret -36
+  end
+  ret fopen akfd_pathbuf 0 n2 0 0
+end
+
+fn akfd_propval fd int key view uchar * to ulong
+  r = fseek fd 0 0
+  if lt r 0
+    put akfd_nodeerr 0 r
+    ret 0
+  end
+  idx = ulong 0
+  match = true
+  value = ulong 0
+  number = false
+  while true bound 262144
+    r = read fd akfd_one 0 1
+    if le r 0
+      put akfd_nodeerr 0 r
+      if eq r 0
+        put akfd_nodeerr 0 -22
+      end
+      ret 0
+    end
+    c = get akfd_one 0
+    if eq c 10
+      if and match number
+        ret value
+      end
+      idx = ulong 0
+      match = true
+      number = false
+      value = ulong 0
+      continue
+    end
+    if number
+      if match
+        if or lt c 48 gt c 57
+          put akfd_nodeerr 0 -22
+          ret 0
+        end
+        if gt value div sub ulong 18446744073709551615 ulong sub c 48 10
+          put akfd_nodeerr 0 -22
+          ret 0
+        end
+        value = add mul value 10 ulong sub c 48
+      end
+    else
+      if eq c 32
+        if ne idx len key
+          match = false
+        end
+        number = true
+      else
+        if lt idx len key
+          if ne c get key idx
+            match = false
+          end
+        else
+          match = false
+        end
+        idx = add idx 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn akfd_nodecheck to bool
+  put akfd_nodeerr 0 0
+  fd = akfd_nodefile akfd_gpufile
+  if lt fd 0
+    ret false
+  end
+  v = ulong 0
+  while true bound 32
+    r = read int fd akfd_one 0 1
+    if lt r 0
+      put akfd_nodeerr 0 r
+      break
+    end
+    if eq r 0
+      break
+    end
+    c = get akfd_one 0
+    if eq c 10
+      break
+    end
+    if or lt c 48 gt c 57
+      put akfd_nodeerr 0 -22
+      break
+    end
+    if gt v 429496729
+      put akfd_nodeerr 0 -22
+      break
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  rc = fclose int fd
+  if or lt get akfd_nodeerr 0 0 or eq v 0 gt v 4294967295
+    ret false
+  end
+  fd2 = akfd_nodefile akfd_props
+  if lt fd2 0
+    ret false
+  end
+  gfx = akfd_propval int fd2 akfd_gfxkey
+  if or ne gfx 90402 lt get akfd_nodeerr 0 0
+    rc2 = fclose int fd2
+    ret false
+  end
+  put akfd_dev 1 akfd_propval int fd2 akfd_drmkey
+  put akfd_dev 3 akfd_propval int fd2 akfd_simdkey
+  put akfd_dev 4 akfd_propval int fd2 akfd_cukey
+  put akfd_dev 5 akfd_propval int fd2 akfd_arrkey
+  put akfd_dev 6 akfd_propval int fd2 akfd_engkey
+  put akfd_dev 7 akfd_propval int fd2 akfd_xcckey
+  put akfd_dev 11 akfd_propval int fd2 akfd_wavekey
+  rc3 = fclose int fd2
+  if lt get akfd_nodeerr 0 0
+    ret false
+  end
+  put akfd_dev 2 v
+  ret true
+end
+
+fn akfd_open_render to long
+  b = new uchar 10 0
+  n = akfd_addpath akfd_render 0
+  minor = get akfd_dev 1
+  if gt minor 4294967295
+    ret akfd_fail 5 -22
+  end
+  bp = ulong 10
+  while gt minor 9 bound 10
+    bp = sub bp 1
+    put b bp uchar add rem minor 10 48
+    minor = div minor 10
+  end
+  bp = sub bp 1
+  put b bp uchar add minor 48
+  n = akfd_addpath part b bp sub 10 bp n
+  r = fopen akfd_pathbuf 0 n 2 0
+  if lt r 0
+    ret akfd_fail 6 r
+  end
+  put akfd_dev 1 ulong r
+  ret 0
+end
+
+fn akfd_topology_entry p ulong sz ulong to bool
+  if or lt get akfd_dirbuf add p 19 48 gt get akfd_dirbuf add p 19 57
+    ret false
+  end
+  n = len akfd_nodes
+  for i ulong n bound 4096
+    put akfd_nodepath i get akfd_nodes i
+  end
+  j = add p 19
+  put akfd_nodenum 0 0
+  while lt j add p sz bound 64
+    if eq get akfd_dirbuf j 0
+      break
+    end
+    if or ge n len akfd_nodepath or lt get akfd_dirbuf j 48 gt get akfd_dirbuf j 57
+      ret false
+    end
+    put akfd_nodenum 0 add mul get akfd_nodenum 0 10 ulong sub get akfd_dirbuf j 48
+    put akfd_nodepath n get akfd_dirbuf j
+    n = add n 1
+    j = add j 1
+  end
+  put akfd_noden 0 n
+  ret akfd_nodecheck
+end
+
+fn akfd_topology to long
+  dfd = fopen akfd_nodes 0 len akfd_nodes 0 0
+  if lt dfd 0
+    ret akfd_fail 3 dfd
+  end
+  found = false
+  while not found bound 1024
+    r = getdnts int dfd akfd_dirbuf 0 len akfd_dirbuf
+    if le r 0
+      break
+    end
+    p = ulong 0
+    while lt p ulong r bound 4096
+      if gt add p 20 ulong r
+        break
+      end
+      sz = add ulong get akfd_dirbuf add p 16 shl ulong get akfd_dirbuf add p 17 8
+      if or lt sz 20 gt add p sz ulong r
+        break
+      end
+      if akfd_topology_entry p sz
+        found = true
+        break
+      end
+      p = add p sz
+    end
+  end
+  r = fclose int dfd
+  if not found
+    ret akfd_fail 4 -19
+  end
+  ret akfd_open_render
+end
+
+fn akfd_read_ap_dev h long count ulong to bool
+  found = ulong 0
+  for i ulong count bound 65535
+    r = mapread h mul i 56 akfd_hdr 0 56
+    if ne r 56
+      ret false
+    end
+    gid = akfd_hget 48 4
+    if eq gid 0
+      ret false
+    end
+    if eq gid get akfd_dev 2
+      found = add found 1
+      if or lt akfd_hget 8 8 akfd_hget 0 8 lt akfd_hget 24 8 akfd_hget 16 8
+        ret false
+      end
+      put akfd_dev 12 shr akfd_hget 0 8 32
+      put akfd_dev 13 shr akfd_hget 16 8 32
+    end
+  end
+  ret and eq found 1 and ne get akfd_dev 12 0 ne get akfd_dev 13 0
+end
+
+fn akfd_read_apertures to long
+  akfd_zerohdr
+  r = kfdctl int get akfd_dev 0 3222293268 akfd_hdr 0 16 akfd_ids 0 0
+  if lt r 0
+    ret akfd_fail 8 r
+  end
+  cap = akfd_hget 8 4
+  if eq cap 0
+    ret akfd_fail 8 -75
+  end
+  if lt cap 4294967295
+    cap = add cap 1
+  end
+  bytes = mul cap 56
+  h = mapnew -1 0 bytes 3 34
+  if lt h 0
+    ret akfd_fail 8 h
+  end
+  akfd_zerohdr
+  akfd_hput 8 4 cap
+  r2 = kfdctl int get akfd_dev 0 3222293268 akfd_hdr 0 16 h 0 bytes
+  if lt r2 0
+    d0 = mapdrop h
+    ret akfd_fail 8 r2
+  end
+  cnt = akfd_hget 8 4
+  ok = false
+  if and ne cnt 0 le cnt cap
+    ok = akfd_read_ap_dev h cnt
+  end
+  d1 = mapdrop h
+  if not ok
+    ret akfd_fail 8 -22
+  end
+  ret 0
+end
+
+fn akfd_ctxsizes to long
+  if or eq get akfd_dev 4 0 or eq get akfd_dev 7 0 eq get akfd_dev 6 0
+    ret akfd_fail 9 -22
+  end
+  cu = div div get akfd_dev 3 get akfd_dev 4 get akfd_dev 7
+  if eq cu 0
+    ret akfd_fail 9 -22
+  end
+  waves = mul cu 40
+  maxw = mul div div get akfd_dev 5 get akfd_dev 6 get akfd_dev 6 512
+  if lt maxw waves
+    waves = maxw
+  end
+  if eq waves 0
+    ret akfd_fail 9 -22
+  end
+  ctl = akfd_roundup add 40 add mul waves 8 8 4096
+  wg = akfd_roundup mul cu add add ulong 0x80000 0x4000 add ulong 0x10000 0x1000 4096
+  put akfd_dev 8 add ctl wg
+  put akfd_dev 9 ctl
+  put akfd_dev 10 akfd_roundup mul waves 32 64
+  if gt get akfd_dev 8 4294967295
+    ret akfd_fail 9 -22
+  end
+  ret 0
+end
+
+fn akfd_open to long
+  for i ulong 16
+    put akfd_dev i 0
+  end
+  for i ulong AKFD_MAX_SLOTS
+    put akfd_slot_used i 0
+  end
+  for i ulong 12
+    put akfd_q i 0
+  end
+  fd = fopen akfd_kfdpath 0 len akfd_kfdpath 2 0
+  if lt fd 0
+    ret akfd_fail 1 fd
+  end
+  put akfd_dev 0 ulong fd
+  akfd_zerohdr
+  r = kfdctl int fd 2148027137 akfd_hdr 0 8
+  if lt r 0
+    cl = fclose int fd
+    ret akfd_fail 2 r
+  end
+  if or ne akfd_hget 0 4 1 lt akfd_hget 4 4 14
+    cl = fclose int fd
+    ret akfd_fail 2 -22
+  end
+  r = akfd_topology
+  if lt r 0
+    cl = fclose int fd
+    ret r
+  end
+  akfd_zerohdr
+  akfd_hput 0 4 get akfd_dev 1
+  akfd_hput 4 4 get akfd_dev 2
+  r = kfdctl int fd 1074285333 akfd_hdr 0 8
+  if lt r 0
+    cl = fclose int get akfd_dev 1
+    cl = fclose int fd
+    ret akfd_fail 7 r
+  end
+  for i ulong 4
+    put akfd_ids i uchar and shr get akfd_dev 2 mul i 8 255
+  end
+  r = akfd_read_apertures
+  if lt r 0
+    cl = fclose int get akfd_dev 1
+    cl = fclose int fd
+    ret r
+  end
+  r = akfd_ctxsizes
+  if lt r 0
+    cl = fclose int get akfd_dev 1
+    cl = fclose int fd
+    ret r
+  end
+  put akfd_dev 14 1
+  ret 0
+end
+
+fn akfd_find_free_slot to long
+  for i ulong AKFD_MAX_SLOTS
+    if eq get akfd_slot_used i 0
+      ret long i
+    end
+  end
+  ret -12
+end
+
+fn akfd_alloc_cleanup h long kh ulong unmap bool to void
+  r = long 0
+  if unmap
+    akfd_zerohdr
+    akfd_hput 0 8 kh
+    akfd_hput 16 4 1
+    r = kfdctl int get akfd_dev 0 3222817561 akfd_hdr 0 24 akfd_ids 0 4
+  end
+  r = mapdrop h
+  if ne kh 0
+    akfd_zerohdr
+    akfd_hput 0 8 kh
+    r = kfdctl int get akfd_dev 0 1074285335 akfd_hdr 0 8
+  end
+end
+
+fn akfd_alloc n ulong flags ulong to long
+  if eq get akfd_dev 14 0
+    ret akfd_fail 10 -9
+  end
+  slot = akfd_find_free_slot
+  if lt slot 0
+    ret akfd_fail 10 slot
+  end
+  sz = akfd_roundup n 4096
+  if eq sz 0
+    ret akfd_fail 10 -22
+  end
+  h = kfdres sz
+  if lt h 0
+    ret akfd_fail 11 h
+  end
+  akfd_zerohdr
+  akfd_hput 8 8 sz
+  akfd_hput 32 4 get akfd_dev 2
+  akfd_hput 36 4 flags
+  r = kfdctl int get akfd_dev 0 3223866134 akfd_hdr 0 40 h
+  if lt r 0
+    akfd_alloc_cleanup h 0 false
+    ret akfd_fail 12 r
+  end
+  kh = akfd_hget 16 8
+  moff = akfd_hget 24 8
+  akfd_zerohdr
+  akfd_hput 0 8 kh
+  akfd_hput 16 4 1
+  r = kfdctl int get akfd_dev 0 3222817560 akfd_hdr 0 24 akfd_ids 0 4
+  if or lt r 0 ne akfd_hget 20 4 1
+    akfd_alloc_cleanup h kh false
+    ret akfd_fail 13 -5
+  end
+  r = mapbind h int get akfd_dev 1 moff 3
+  if lt r 0
+    akfd_alloc_cleanup h kh true
+    ret akfd_fail 14 r
+  end
+  put akfd_slot_h ulong slot h
+  put akfd_slot_kh ulong slot kh
+  put akfd_slot_sz ulong slot sz
+  put akfd_slot_va ulong slot mapaddr h
+  put akfd_slot_used ulong slot 1
+  ret slot
+end
+
+fn akfd_slot_handle slot ulong to long
+  if or ge slot AKFD_MAX_SLOTS eq get akfd_slot_used slot 0
+    ret -9
+  end
+  ret get akfd_slot_h slot
+end
+
+fn akfd_slot_addr slot ulong to ulong
+  if or ge slot AKFD_MAX_SLOTS eq get akfd_slot_used slot 0
+    ret 0
+  end
+  ret get akfd_slot_va slot
+end
+
+fn akfd_free slot ulong to long
+  if or ge slot AKFD_MAX_SLOTS eq get akfd_slot_used slot 0
+    ret -9
+  end
+  kh = get akfd_slot_kh slot
+  h = get akfd_slot_h slot
+  err = long 0
+  akfd_zerohdr
+  akfd_hput 0 8 kh
+  akfd_hput 16 4 1
+  r = kfdctl int get akfd_dev 0 3222817561 akfd_hdr 0 24 akfd_ids 0 4
+  if or lt r 0 ne akfd_hget 20 4 1
+    err = long -5
+  end
+  r = mapdrop h
+  if and eq err 0 lt r 0
+    err = r
+  end
+  akfd_zerohdr
+  akfd_hput 0 8 kh
+  r = kfdctl int get akfd_dev 0 1074285335 akfd_hdr 0 8
+  if and eq err 0 lt r 0
+    err = r
+  end
+  put akfd_slot_used slot 0
+  ret err
+end
+
+fn akfd_zero_map h long off ulong n ulong to long
+  zb = new uchar 256 0
+  p = ulong 0
+  while lt p n bound 1000000
+    k = sub n p
+    if gt k 256
+      k = ulong 256
+    end
+    r = mapwrite h add off p zb 0 k
+    if lt r 0
+      ret r
+    end
+    p = add p k
+  end
+  ret 0
+end
+
+fn akfd_load_seg img view uchar * ilen ulong h long p ulong to long
+  foff = akfd_mword img ilen add p 8 8
+  va = akfd_mword img ilen add p 16 8
+  fsz = akfd_mword img ilen add p 32 8
+  msz = akfd_mword img ilen add p 40 8
+  if gt fsz 0
+    r = mapwrite h va img foff fsz
+    if lt r 0
+      ret r
+    end
+  end
+  if gt msz fsz
+    ret akfd_zero_map h add va fsz sub msz fsz
+  end
+  ret 0
+end
+
+fn akfd_load_code_mem img view uchar * ilen ulong kn view uchar * to long
+  pc = akfd_elf_parse_mem img ilen kn
+  if ne pc 0
+    ret akfd_fail 15 -22
+  end
+  slot = akfd_alloc get akfd_el 6 AKFD_MEM_VRAM_EXEC
+  if lt slot 0
+    ret slot
+  end
+  h = get akfd_slot_h ulong slot
+  phoff = get akfd_el 1
+  for i ulong get akfd_el 2 bound 65535
+    p = add phoff mul i 56
+    if eq akfd_mword img ilen p 4 1
+      r = akfd_load_seg img ilen h p
+      if lt r 0
+        ret akfd_fail 16 r
+      end
+    end
+  end
+  put akfd_q 10 ulong slot
+  ret slot
+end
+
+fn akfd_queue_hdr_init h_ring long h_inact long h_q long slots ulong to long
+  r = akfd_zero_map h_inact 0 4096
+  if lt r 0
+    ret r
+  end
+  r = mapset h_inact 0 8 1
+  if lt r 0
+    ret r
+  end
+  r = akfd_zero_map h_q 0 4096
+  if lt r 0
+    ret r
+  end
+  r = mapset h_q 4 4 1
+  if lt r 0
+    ret r
+  end
+  r = mapset h_q 8 8 mapaddr h_ring
+  if lt r 0
+    ret r
+  end
+  r = mapset h_q 24 4 slots
+  r = mapset h_q 32 8 18446744073709551615
+  r = mapset h_q 64 4 get akfd_dev 12
+  r = mapset h_q 68 4 get akfd_dev 13
+  cu = div get akfd_dev 3 get akfd_dev 4
+  waves = mul get akfd_dev 11 get akfd_dev 4
+  r = mapset h_q 72 4 sub cu 1
+  r = mapset h_q 76 4 sub waves 1
+  r = mapset h_q 136 4 128
+  r = mapset h_q 180 4 2
+  if lt r 0
+    ret r
+  end
+  ret mapset h_q 192 8 mapaddr h_inact
+end
+
+fn akfd_queue_prep ns ulong cwsr_n ulong to long
+  hr = get akfd_slot_h get akfd_q 5
+  hi = get akfd_slot_h get akfd_q 6
+  hq = get akfd_slot_h get akfd_q 7
+  hc = get akfd_slot_h get akfd_q 8
+  hs = get akfd_slot_h get akfd_q 9
+  r = akfd_zero_map hr 0 mul ns 64
+  if lt r 0
+    ret r
+  end
+  r = akfd_queue_hdr_init hr hi hq ns
+  if lt r 0
+    ret r
+  end
+  r = akfd_zero_map hc 0 cwsr_n
+  if lt r 0
+    ret r
+  end
+  r = akfd_zero_map hs 0 64
+  if lt r 0
+    ret r
+  end
+  r = mapset hs 0 8 1
+  for i ulong get akfd_dev 7 bound 256
+    p = mul i get akfd_dev 8
+    r = mapset hc add p 16 4 mul sub get akfd_dev 7 i get akfd_dev 8
+    r = mapset hc add p 20 4 mul get akfd_dev 10 get akfd_dev 7
+  end
+  for i ulong ns bound 65535
+    r = mapset hr mul i 64 4 1
+  end
+  ret 0
+end
+
+fn akfd_queue_create slots ulong to long
+  if eq get akfd_dev 14 0
+    ret akfd_fail 20 -9
+  end
+  ns = slots
+  if lt ns 16
+    ns = ulong 16
+  end
+  cwsr_n = akfd_roundup mul add get akfd_dev 8 get akfd_dev 10 get akfd_dev 7 4096
+  s = akfd_alloc mul ns 64 AKFD_MEM_RING_EXEC
+  if lt s 0
+    ret akfd_fail 21 -12
+  end
+  put akfd_q 5 ulong s
+  s = akfd_alloc 4096 AKFD_MEM_GTT_COH
+  if lt s 0
+    ret akfd_fail 21 -12
+  end
+  put akfd_q 6 ulong s
+  s = akfd_alloc 4096 AKFD_MEM_GTT_COH
+  if lt s 0
+    ret akfd_fail 21 -12
+  end
+  put akfd_q 7 ulong s
+  s = akfd_alloc cwsr_n AKFD_MEM_CWSR
+  if lt s 0
+    ret akfd_fail 21 -12
+  end
+  put akfd_q 8 ulong s
+  s = akfd_alloc 4096 AKFD_MEM_GTT_COH
+  if lt s 0
+    ret akfd_fail 21 -12
+  end
+  put akfd_q 9 ulong s
+  r = akfd_queue_prep ns cwsr_n
+  if lt r 0
+    ret akfd_fail 22 r
+  end
+  hr = get akfd_slot_h get akfd_q 5
+  hq = get akfd_slot_h get akfd_q 7
+  hc = get akfd_slot_h get akfd_q 8
+  akfd_zerohdr
+  akfd_hput 32 4 mul ns 64
+  akfd_hput 36 4 get akfd_dev 2
+  akfd_hput 40 4 2
+  akfd_hput 44 4 100
+  akfd_hput 48 4 7
+  akfd_hput 80 4 get akfd_dev 8
+  akfd_hput 84 4 get akfd_dev 9
+  r = kfdctl int get akfd_dev 0 3227011842 akfd_hdr 0 88 hr hq hq long 0 hc
+  if lt r 0
+    ret akfd_fail 23 r
+  end
+  qid = akfd_hget 52 4
+  r = mapset hq 32 8 qid
+  belloff = akfd_hget 24 8
+  r = kfdmap int get akfd_dev 0 sub belloff rem belloff 8192 8192
+  if lt r 0
+    ret akfd_fail 24 r
+  end
+  put akfd_q 0 1
+  put akfd_q 1 ns
+  put akfd_q 2 qid
+  put akfd_q 3 ulong r
+  put akfd_q 4 rem belloff 8192
+  ret 0
+end
+
+fn akfd_dispatch gx ulong gy ulong karg_slot ulong timeout_ns ulong to long
+  if or eq get akfd_dev 14 0 eq get akfd_q 0 0
+    ret akfd_fail 25 -9
+  end
+  if eq akfd_slot_addr karg_slot 0
+    ret akfd_fail 25 -22
+  end
+  r = mapset get akfd_slot_h get akfd_q 9 8 8 1
+  akfd_zerohdr
+  akfd_hput 0 2 1
+  akfd_hput 2 2 2
+  akfd_hput 4 2 64
+  akfd_hput 6 2 1
+  akfd_hput 8 2 1
+  akfd_hput 12 4 mul gx 64
+  akfd_hput 16 4 gy
+  akfd_hput 20 4 1
+  akfd_hput 24 4 get akfd_el 9
+  akfd_hput 28 4 get akfd_el 8
+  akfd_hput 32 8 add mapaddr get akfd_slot_h get akfd_q 10 get akfd_el 5
+  akfd_hput 40 8 akfd_slot_addr karg_slot
+  akfd_hput 56 8 mapaddr get akfd_slot_h get akfd_q 9
+  id = mapget get akfd_slot_h get akfd_q 7 56 8
+  slot = mul rem id get akfd_q 1 64
+  r = mapset get akfd_slot_h get akfd_q 5 slot 4 1
+  r = mapwrite get akfd_slot_h get akfd_q 5 add slot 4 akfd_hdr 4 60
+  cpufence
+  r = mapset get akfd_slot_h get akfd_q 5 slot 4 0x00021502
+  cpufence
+  r = mapset get akfd_slot_h get akfd_q 7 56 8 add id 1
+  cpufence
+  r = mapset long get akfd_q 3 get akfd_q 4 8 id
+  start = monons
+  while ne mapget get akfd_slot_h get akfd_q 9 8 8 0 bound 9223372036854775807
+    if and ne timeout_ns 0 gt ulong sub monons start timeout_ns
+      ret akfd_fail 26 -110
+    end
+    cpurelax
+  end
+  cpufence
+  ret 0
+end
+
+fn akfd_close to long
+  err = long 0
+  r = long 0
+  if ne get akfd_q 0 0
+    akfd_zerohdr
+    akfd_hput 0 4 get akfd_q 2
+    r = kfdctl int get akfd_dev 0 3221768963 akfd_hdr 0 8
+    if lt r 0
+      err = r
+    end
+    r = mapdrop long get akfd_q 3
+    if and eq err 0 lt r 0
+      err = r
+    end
+    put akfd_q 0 0
+  end
+  for i ulong AKFD_MAX_SLOTS
+    if ne get akfd_slot_used i 0
+      r = akfd_free i
+      if and eq err 0 lt r 0
+        err = r
+      end
+    end
+  end
+  if ne get akfd_dev 14 0
+    r = fclose int get akfd_dev 1
+    if and eq err 0 lt r 0
+      err = r
+    end
+    r = fclose int get akfd_dev 0
+    if and eq err 0 lt r 0
+      err = r
+    end
+    put akfd_dev 14 0
+  end
+  ret err
+end
+
+note ---- 7. Offline host selftest (0 hardware opens) ----
+
+fn akfd_ok_ebadf r long to bool
+  if eq r -9
+    ret true
+  end
+  ret eq r -25
+end
+
+fn akfd_selftest_ioctls to int
+  ev = new uchar 48 0
+  akfd_zerohdr
+  if not akfd_ok_ebadf kfdctl -1 2148027137 akfd_hdr 0 8
+    ret 11
+  end
+  akfd_zerohdr
+  if not akfd_ok_ebadf kfdctl -1 3222293268 akfd_hdr 0 16 akfd_ids 0 0
+    ret 12
+  end
+  akfd_zerohdr
+  if not akfd_ok_ebadf kfdctl -1 3221768963 akfd_hdr 0 8
+    ret 13
+  end
+  akfd_zerohdr
+  if not akfd_ok_ebadf kfdctl -1 1074285335 akfd_hdr 0 8
+    ret 14
+  end
+  akfd_zerohdr
+  akfd_hput 16 4 1
+  if not akfd_ok_ebadf kfdctl -1 3222817560 akfd_hdr 0 24 akfd_ids 0 4
+    ret 15
+  end
+  akfd_zerohdr
+  akfd_hput 16 4 1
+  if not akfd_ok_ebadf kfdctl -1 3222817561 akfd_hdr 0 24 akfd_ids 0 4
+    ret 16
+  end
+  akfd_zerohdr
+  if not akfd_ok_ebadf kfdctl -1 3223341832 akfd_hdr 0 32
+    ret 17
+  end
+  akfd_zerohdr
+  if not akfd_ok_ebadf kfdctl -1 1074285321 akfd_hdr 0 8
+    ret 18
+  end
+  akfd_zerohdr
+  akfd_hput 8 4 1
+  if not akfd_ok_ebadf kfdctl -1 3222817548 akfd_hdr 0 24 ev 0 48
+    ret 19
+  end
+  ret 0
+end
+
+fn akfd_selftest to int
+  pkt = new uchar 64 0
+  ka = new uchar 28 0
+  bad = new uchar 64 0
+  kn = new uchar 4 118
+  rc = akfd_selftest_ioctls
+  if ne rc 0
+    ret rc
+  end
+  if or ne akfd_rec_req_size AKFD_IOCTL_CREATE_QUEUE 88 ne akfd_rec_req_size AKFD_IOCTL_ALLOC_MEM 40
+    ret 20
+  end
+  akfd_aql_reset
+  akfd_aql_set_ptrs 0x1000 0x2000 0x3000
+  if ne akfd_aql_encode edit pkt 0
+    ret 21
+  end
+  if or ne get pkt 0 2 ne get pkt 2 1
+    ret 22
+  end
+  akfd_aql_set_grid 0 1 1 1
+  akfd_aql_set_size 1 1 1
+  if eq akfd_aql_validate 0
+    ret 23
+  end
+  if ne akfd_kernarg_vadd edit ka 0x100 0x200 0x300 256 0
+    ret 24
+  end
+  if ne akfd_rec_get view ka 24 4 256
+    ret 25
+  end
+  akfd_ring_init
+  for round ulong 40
+    for st ulong 5
+      if ne akfd_ring_step add st 1 0
+        ret 26
+      end
+    end
+  end
+  if or not akfd_ring_done ne akfd_ring_rp 40
+    ret 27
+  end
+  if eq akfd_elf_parse_mem view bad 64 view kn 0
+    ret 28
+  end
+  ret 0
+end

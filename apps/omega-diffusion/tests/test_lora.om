@@ -1,0 +1,993 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/tests/test_lora.om: Comprehensive Pure-OM-2 HyperLoRA test suite.
+note Verifies:
+note   1. Real-world SDXL LoRA loading & 100% key-match audit across 4 community checkpoints
+note      (Kohya-LDM pixel_art_xl, Kohya-Diffusers BF16 sliders w/ Conv3x3, F16 watercolor)
+note   2. Exact LoRA + Tucker Conv3x3 + DoRA + LyCORIS LoHa (Khatri-Rao & high-rank) + Matrix-Free LoKr math
+note   3. Modified Gram-Schmidt subspace orthogonalization (orth): proves cross-adapter overlap < 1e-6
+note   4. TIES-LoRA sign consensus & exact O(r^2) Frobenius spectral energy guard (spectral)
+note   5. Continuous timestep envelopes (flat/early/late/bell/window) & semantic SDXL block presets
+note   6. Smooth C1 Hermite spatial regional masks (left/right/center/border partition & feathering)
+note   7. Inline <lora:...> + <lora-mode:...> prompt parsing, tag stripping, and 0-ms cache hit
+note   8. Pure-OM-2 Randomized SVD --extract-lora round-trip (RealVisXL - SDXL Turbo -> F16 .safetensors -> reload)
+
+text tl_def_root "models"
+text tl_suf_sdxl "/sdxl-turbo/sd_xl_turbo_1.0_fp16.safetensors"
+text tl_suf_rvis "/realvisxl-v5-lightning/RealVisXL_V5.0_Lightning_fp16.safetensors"
+text tl_suf_water "/sdxl-loras/watercolor_v1_sdxl.safetensors"
+text tl_suf_cin "/sdxl-loras/cinematic_lighting_slider.safetensors"
+text tl_suf_det "/sdxl-loras/extremely_detailed_slider.safetensors"
+text tl_suf_pix "/sdxl-loras/pixel_art_xl.safetensors"
+text tl_suf_dora "/sdxl-loras/lego_sdxl_dora.safetensors"
+text tl_suf_ikea "/sdxl-loras/ikea_instructions_xl.safetensors"
+text tl_l_ext "/tmp/od_test_extracted_lora.safetensors"
+text tl_pexec_pre "a fox <lora:"
+text tl_pexec_post ":1.0:flat:all:full> <lora-mode:omega> <lora-exec:bake>"
+text tl_prompt_exec_exp "a fox"
+text tl_prompt_plain "plain zero lora prompt"
+
+text tl_peft_k1 "base_model.model.unet.down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_q"
+text tl_te1_k "lora_te1_text_model_encoder_layers_5_self_attn_q_proj"
+text tl_te2_q "lora_te2_text_model_encoder_layers_12_self_attn_q_proj"
+text tl_te2_k "lora_te2_text_model_encoder_layers_12_self_attn_k_proj"
+text tl_te2_v "lora_te2_text_model_encoder_layers_12_self_attn_v_proj"
+text tl_te2_tp "lora_te2_text_projection"
+text tl_ptag_pre "a fox in snow <lora:"
+text tl_ptag_post ":0.8:late:style:left> <lora-mode:orth> dramatic"
+text tl_prompt_exp "a fox in snow dramatic"
+
+global tl_root uchar 384
+global tl_root_len ulong 1
+global tl_tmp uchar 512
+global tl_sdxl uchar 512
+global tl_sdxl_len ulong 1
+global tl_rvis uchar 512
+global tl_rvis_len ulong 1
+global tl_l_water uchar 512
+global tl_l_water_len ulong 1
+global tl_l_cin uchar 512
+global tl_l_cin_len ulong 1
+global tl_l_det uchar 512
+global tl_l_det_len ulong 1
+global tl_l_pix uchar 512
+global tl_l_pix_len ulong 1
+global tl_l_dora uchar 512
+global tl_l_dora_len ulong 1
+global tl_l_ikea uchar 512
+global tl_l_ikea_len ulong 1
+global tl_prompt_exec uchar 1024
+global tl_prompt_exec_len ulong 1
+global tl_prompt_tag uchar 1024
+global tl_prompt_tag_len ulong 1
+
+text tl_ok "PASS: test_lora ALL 14/14 HyperLoRA checks passed!\n"
+text tl_fail "FAIL: test_lora code="
+text tl_nl "\n"
+text tl_png_ok "/tmp/od_lora_omga_ok.png"
+text tl_png_bad "/tmp/od_lora_omga_bad.png"
+text tl_omga_pfx "omega-diffusion/1.7.1 lora_n=1 lora_mode=1 lora_hash="
+text tl_omga_rf " rgb_fnv="
+text tl_rms_msg "  max_rms_frob_x1000="
+
+fn tl_abs f f32 to f32
+if lt f 0.0f32
+ret sub 0.0f32 f
+end
+ret f
+end
+
+fn tl_map_str s view uchar * to long
+n = len s
+rce = enlarge lr_hdr_buf add n 16
+if ne rce 0
+ret -1
+end
+i = ulong 0
+while lt i n bound 512
+put lr_hdr_buf i get s i
+i = add i 1
+end
+ret lr_map_stem 0 n
+end
+
+fn tl_test_key_mappers to int
+note Check Diffusers PEFT + Dual CLIP TE1/TE2 (incl. OpenCLIP-G in_proj_weight row slices!)
+idx = tl_map_str tl_peft_k1
+if lt idx 0
+ret 1
+end
+if ne get lr_map_zone 0 LR_ZONE_IN_MID
+ret 2
+end
+if ne get lr_map_sub 0 LR_SUB_CROSS
+ret 3
+end
+idx1 = tl_map_str tl_te1_k
+if or lt idx1 0 ne get lr_map_zone 0 LR_ZONE_TE1
+ret 4
+end
+iq = tl_map_str tl_te2_q
+if or lt iq 0 ne get lr_map_row_off 0 0
+ret 5
+end
+ik = tl_map_str tl_te2_k
+if or ne ik iq ne get lr_map_row_off 0 1280
+ret 6
+end
+iv = tl_map_str tl_te2_v
+if or ne iv iq ne get lr_map_row_off 0 2560
+ret 7
+end
+itp = tl_map_str tl_te2_tp
+if or lt itp 0 ne get lr_map_tproj 0 1
+ret 8
+end
+ret 0
+end
+
+fn tl_print_max_rms to void
+mx = 0.0f64
+nl = get lr_layer_count 0
+i = ulong 0
+while lt i nl bound 8192
+aw = lr_abs_f32 mul get lr_a_weight get lr_l_adapter i get lr_l_scale i
+fr = f64 get lr_l_frob i
+od = f64 get lr_l_out_dim i
+if lt od 1.0f64
+od = 1.0f64
+end
+e = mul f64 aw div fr fsqrt od
+if gt e mx
+mx = e
+end
+i = add i 1
+end
+lr_wstr 1 tl_rms_msg
+lr_wnum 1 ulong add mul mx 1000.0f64 0.5f64
+lr_wstr 1 tl_nl
+end
+
+fn tl_join_tmp suf view uchar * to ulong
+rl = get tl_root_len 0
+sl = len suf
+for i ulong rl bound 384
+put tl_tmp i get tl_root i
+end
+for j ulong sl bound 128
+put tl_tmp add rl j get suf j
+end
+tot = add rl sl
+put tl_tmp tot 0
+ret tot
+end
+
+fn tl_store_slot slot ulong n ulong to ulong
+for i ulong add n 1 bound 512
+c = get tl_tmp i
+if eq slot 0
+put tl_sdxl i c
+end
+if eq slot 1
+put tl_rvis i c
+end
+if eq slot 2
+put tl_l_water i c
+end
+if eq slot 3
+put tl_l_cin i c
+end
+if eq slot 4
+put tl_l_det i c
+end
+if eq slot 5
+put tl_l_pix i c
+end
+if eq slot 6
+put tl_l_dora i c
+end
+if eq slot 7
+put tl_l_ikea i c
+end
+end
+ret n
+end
+
+fn tl_build_water_prompt pslot ulong pre view uchar * post view uchar * to ulong
+pos = ulong 0
+for i ulong len pre bound 128
+c = get pre i
+if eq pslot 0
+put tl_prompt_exec pos c
+else
+put tl_prompt_tag pos c
+end
+pos = add pos 1
+end
+mlen = get tl_l_water_len 0
+for i ulong mlen bound 512
+c = get tl_l_water i
+if eq pslot 0
+put tl_prompt_exec pos c
+else
+put tl_prompt_tag pos c
+end
+pos = add pos 1
+end
+for i ulong len post bound 128
+c = get post i
+if eq pslot 0
+put tl_prompt_exec pos c
+else
+put tl_prompt_tag pos c
+end
+pos = add pos 1
+end
+if eq pslot 0
+put tl_prompt_exec pos 0
+else
+put tl_prompt_tag pos 0
+end
+ret pos
+end
+
+fn tl_init_paths to int
+rl = ulong 0
+if ge ulong argcnt 2
+r = argread 1 tl_root 0 380
+if le r 0
+ret 1
+end
+rl = ulong r
+while and gt rl 1 eq get tl_root sub rl 1 47 bound 384
+rl = sub rl 1
+end
+else
+rl = len tl_def_root
+for i ulong rl bound 384
+put tl_root i get tl_def_root i
+end
+end
+put tl_root_len 0 rl
+put tl_sdxl_len 0 tl_store_slot 0 tl_join_tmp tl_suf_sdxl
+put tl_rvis_len 0 tl_store_slot 1 tl_join_tmp tl_suf_rvis
+put tl_l_water_len 0 tl_store_slot 2 tl_join_tmp tl_suf_water
+put tl_l_cin_len 0 tl_store_slot 3 tl_join_tmp tl_suf_cin
+put tl_l_det_len 0 tl_store_slot 4 tl_join_tmp tl_suf_det
+put tl_l_pix_len 0 tl_store_slot 5 tl_join_tmp tl_suf_pix
+put tl_l_dora_len 0 tl_store_slot 6 tl_join_tmp tl_suf_dora
+put tl_l_ikea_len 0 tl_store_slot 7 tl_join_tmp tl_suf_ikea
+put tl_prompt_exec_len 0 tl_build_water_prompt 0 tl_pexec_pre tl_pexec_post
+put tl_prompt_tag_len 0 tl_build_water_prompt 1 tl_ptag_pre tl_ptag_post
+ret 0
+end
+
+fn tl_test_real_sdxl_loras to int
+note Inspect all 4 real community SDXL LoRAs: require 0 unmatched keys on every single one!
+if ne lora_inspect_file tl_l_water get tl_l_water_len 0 0
+ret 10
+end
+tl_print_max_rms
+if or ne get lr_a_matched 0 560 ne get lr_a_unmatched 0 0
+ret 11
+end
+if ne lora_inspect_file tl_l_cin get tl_l_cin_len 0 0
+ret 12
+end
+tl_print_max_rms
+if or ne get lr_a_matched 0 346 or ne get lr_a_unmatched 0 0 eq get lr_a_n_conv3 0 0
+ret 13
+end
+if ne lora_inspect_file tl_l_det get tl_l_det_len 0 0
+ret 14
+end
+tl_print_max_rms
+if or ne get lr_a_matched 0 346 ne get lr_a_unmatched 0 0
+ret 15
+end
+if ne lora_inspect_file tl_l_pix get tl_l_pix_len 0 0
+ret 16
+end
+tl_print_max_rms
+if or ne get lr_a_matched 0 722 or ne get lr_a_unmatched 0 0 ne get lr_a_max_rank 0 32
+ret 17
+end
+ret 0
+end
+
+note Helper to register a synthetic layer in slot ai targeting base_idx=0
+fn tl_add_synth_lora ai ulong r ulong in_d ulong out_d ulong kind ulong to ulong
+li = get lr_layer_count 0
+put lr_l_adapter li ai
+put lr_l_base_idx li 0
+put lr_l_kind li kind
+put lr_l_row_off li 0
+put lr_l_out_dim li out_d
+put lr_l_in_dim li in_d
+put lr_l_rank li r
+put lr_l_r2 li 0
+put lr_l_kh li 1
+put lr_l_kw li 1
+put lr_l_scale li 1.0f32
+put lr_l_orth_scale li 1.0f32
+put lr_l_zone li LR_ZONE_OUT_HI
+put lr_l_subkind li LR_SUB_CROSS
+put lr_l_dora_off li 0
+put lr_l_dora_mult_off li 0
+put lr_l_is_tproj li 0
+lr_link_layer li 0
+put lr_layer_count 0 add li 1
+ret li
+end
+
+fn tl_test_algebra_and_orth to int
+lx = new f32 16 0.0f32
+ly = new f32 16 0.0f32
+note Test exact LoRA + Orthogonalization (orth) + Frobenius O(r^2) + Spectral Cap + TIES
+lora_reset
+put lr_count 0 2
+put lr_a_weight 0 1.0f32
+put lr_a_weight 1 1.0f32
+put lr_a_sched 0 LR_SCHED_FLAT
+put lr_a_sched 1 LR_SCHED_FLAT
+lr_set_blk_preset 0 LR_BLK_ALL
+lr_set_blk_preset 1 LR_BLK_ALL
+lr_set_region_preset 0 LR_REG_FULL
+lr_set_region_preset 1 LR_REG_FULL
+
+note Adapter 0: rank-1, B0 = [1, 0, 0, 0]^T, A0 = [2, 0, 0, 0] -> Frob = 2.0
+a0 = ulong lr_pool_alloc 4
+b0 = ulong lr_pool_alloc 4
+for i ulong 4
+put lr_pool add a0 i 0.0f32
+put lr_pool add b0 i 0.0f32
+end
+put lr_pool a0 2.0f32
+put lr_pool b0 1.0f32
+l0 = tl_add_synth_lora 0 1 4 4 LR_KIND_LORA
+put lr_l_a_off l0 a0
+put lr_l_b_off l0 b0
+f0 = lr_compute_frob a0 b0 4 4 1
+put lr_l_frob l0 f0
+if gt tl_abs sub f0 2.0f32 0.0001f32
+ret 20
+end
+
+note Adapter 1: rank-1, B1 = [0.6, 0.8, 0, 0]^T (overlaps 60% with B0!), A1 = [0, 3, 0, 0]
+a1 = ulong lr_pool_alloc 4
+b1 = ulong lr_pool_alloc 4
+for i ulong 4
+put lr_pool add a1 i 0.0f32
+put lr_pool add b1 i 0.0f32
+end
+put lr_pool add a1 1 3.0f32
+put lr_pool b1 0.6f32
+put lr_pool add b1 1 0.8f32
+l1 = tl_add_synth_lora 1 1 4 4 LR_KIND_LORA
+put lr_l_a_off l1 a1
+put lr_l_b_off l1 b1
+put lr_l_frob l1 lr_compute_frob a1 b1 4 4 1
+
+note Run Modified Gram-Schmidt orthogonalization: B1[0] MUST become 0.0 while B1[1] stays 0.8!
+put lr_comp_mode 0 LR_COMP_ORTH
+if ne lora_finalize -1 0
+ret 21
+end
+if gt tl_abs get lr_pool b1 0.0001f32
+ret 22
+end
+if gt tl_abs sub get lr_pool add b1 1 0.8f32 0.0001f32
+ret 23
+end
+if or lt get lr_orth_ov_before 0 0.35f64 gt get lr_orth_ov_after 0 1.0e-8f64
+ret 24
+end
+
+note Dimension-invariant RMS Spectral cap check:
+note out_dim=4 -> sqrt(4)=2.0; total RMS frob = (2.0 + 2.4)/2.0 = 2.2; cap=1.1 -> orth_scale = 0.5!
+put lr_comp_mode 0 LR_COMP_SPECTRAL
+put lr_energy_cap 0 1.1f32
+if ne lora_finalize -1 0
+ret 25
+end
+if gt tl_abs sub get lr_l_orth_scale l0 0.5f32 0.001f32
+ret 26
+end
+if eq get lr_spec_clamped 0 0
+ret 27
+end
+
+note TIES sign-consensus check: adapter 0 pushes +4.0, adapter 1 pushes -1.0 -> consensus = +4.0 (not +3.0)!
+put lr_comp_mode 0 LR_COMP_TIES
+put lr_energy_cap 0 0.0f32
+put lr_pool b1 1.0f32
+put lr_pool add b1 1 0.0f32
+put lr_pool add a1 1 -1.0f32
+if ne lora_finalize -1 0
+ret 28
+end
+put lx 0 2.0f32
+put lx 1 1.0f32
+put lx 2 0.0f32
+put lx 3 0.0f32
+for i ulong 4
+put ly i 0.0f32
+end
+lora_cpu_set_shape 0 1 4 4 0 0
+lora_cpu_apply_linear 0 lx ly
+note With TIES: pos=4.0, neg=1.0 -> winner is +4.0!
+if gt tl_abs sub get ly 0 4.0f32 0.001f32
+ret 29
+end
+ret 0
+end
+
+fn tl_test_dora_loha_lokr to int
+lx = new f32 16 0.0f32
+ly = new f32 16 0.0f32
+note 1. DoRA exact row-norm check: W_base=[3,0], dW=[0,4] -> ||W+dW||=5, m=10 -> mult=2.0
+lora_reset
+put lr_count 0 1
+put lr_a_weight 0 1.0f32
+put lr_a_sched 0 LR_SCHED_FLAT
+lr_set_blk_preset 0 LR_BLK_ALL
+lr_set_region_preset 0 LR_REG_FULL
+put lr_comp_mode 0 LR_COMP_ADD
+a0 = ulong lr_pool_alloc 2
+b0 = ulong lr_pool_alloc 1
+m0 = ulong lr_pool_alloc 1
+put lr_pool a0 0.0f32
+put lr_pool add a0 1 4.0f32
+put lr_pool b0 1.0f32
+put lr_pool m0 10.0f32
+put lr_dora_wbase 0 3.0f32
+put lr_dora_wbase 1 0.0f32
+l0 = tl_add_synth_lora 0 1 2 1 LR_KIND_DORA
+put lr_l_a_off l0 a0
+put lr_l_b_off l0 b0
+put lr_l_dora_off l0 m0
+if ne lora_finalize -1 0
+ret 30
+end
+mult0 = get lr_pool get lr_l_dora_mult_off l0
+if gt tl_abs sub mult0 2.0f32 0.0005f32
+ret 31
+end
+
+note 2. LyCORIS LoHa Khatri-Rao check: (W1a @ W1b) * (W2a @ W2b) exact vs elementwise product
+h1a = ulong lr_pool_alloc 4
+h1b = ulong lr_pool_alloc 4
+h2a = ulong lr_pool_alloc 4
+h2b = ulong lr_pool_alloc 4
+put lr_pool h1a 1.0f32
+put lr_pool add h1a 1 2.0f32
+put lr_pool add h1a 2 3.0f32
+put lr_pool add h1a 3 -1.0f32
+put lr_pool h1b 2.0f32
+put lr_pool add h1b 1 -1.0f32
+put lr_pool add h1b 2 0.5f32
+put lr_pool add h1b 3 4.0f32
+put lr_pool h2a -1.0f32
+put lr_pool add h2a 1 3.0f32
+put lr_pool add h2a 2 2.0f32
+put lr_pool add h2a 3 1.0f32
+put lr_pool h2b 1.0f32
+put lr_pool add h2b 1 2.0f32
+put lr_pool add h2b 2 -3.0f32
+put lr_pool add h2b 3 0.5f32
+put lr_call_h1a 0 h1a
+put lr_call_h1b 0 h1b
+put lr_call_h2a 0 h2a
+put lr_call_h2b 0 h2b
+if ne lr_loha_khatri_rao 2 2 2 2 0
+ret 32
+end
+ka = get lr_kr_out_a 0
+kb = get lr_kr_out_b 0
+for o ulong 2
+for c ulong 2
+m1 = add mul get lr_pool add h1a mul o 2 get lr_pool add h1b c mul get lr_pool add h1a add mul o 2 1 get lr_pool add h1b add 2 c
+m2 = add mul get lr_pool add h2a mul o 2 get lr_pool add h2b c mul get lr_pool add h2a add mul o 2 1 get lr_pool add h2b add 2 c
+want = mul m1 m2
+got = 0.0f32
+for k ulong 4
+got = add got mul get lr_pool add kb add mul o 4 k get lr_pool add ka add mul k 2 c
+end
+if gt tl_abs sub got want 0.0005f32
+ret 33
+end
+end
+end
+
+note 3. Matrix-Free LyCORIS LoKr (W1 (x) W2) x == dense Kronecker product x
+lora_reset
+put lr_count 0 1
+put lr_a_weight 0 1.0f32
+put lr_a_sched 0 LR_SCHED_FLAT
+lr_set_blk_preset 0 LR_BLK_ALL
+lr_set_region_preset 0 LR_REG_FULL
+w1 = ulong lr_pool_alloc 4
+w2 = ulong lr_pool_alloc 4
+put lr_pool w1 2.0f32
+put lr_pool add w1 1 -1.0f32
+put lr_pool add w1 2 0.5f32
+put lr_pool add w1 3 3.0f32
+put lr_pool w2 1.0f32
+put lr_pool add w2 1 4.0f32
+put lr_pool add w2 2 -2.0f32
+put lr_pool add w2 3 0.5f32
+lk = tl_add_synth_lora 0 2 4 4 LR_KIND_LOKR
+put lr_l_a_off lk w1
+put lr_l_b_off lk w2
+put lr_l_km1 lk 2
+put lr_l_kn1 lk 2
+put lx 0 1.0f32
+put lx 1 -2.0f32
+put lx 2 3.0f32
+put lx 3 0.5f32
+for i ulong 4
+put ly i 0.0f32
+end
+lora_cpu_set_shape 0 1 4 4 0 0
+lora_cpu_apply_linear 0 lx ly
+note Check against explicit dense (W1 (x) W2) @ x
+for o1 ulong 2
+for o2 ulong 2
+want = 0.0f32
+for i1 ulong 2
+for i2 ulong 2
+kv = mul get lr_pool add w1 add mul o1 2 i1 get lr_pool add w2 add mul o2 2 i2
+want = add want mul kv get lx add mul i1 2 i2
+end
+end
+got = get ly add mul o1 2 o2
+if gt tl_abs sub got want 0.0005f32
+ret 34
+end
+end
+end
+ret 0
+end
+
+fn tl_test_sched_blk_spatial to int
+lora_reset
+put lr_count 0 4
+put lr_a_sched 0 LR_SCHED_EARLY
+put lr_a_sched 1 LR_SCHED_LATE
+put lr_a_sched 2 LR_SCHED_BELL
+put lr_a_sched 3 LR_SCHED_WINDOW
+put lr_a_t0 3 0.3f32
+put lr_a_t1 3 0.7f32
+note Early: 1.0 at t=999, 0.0 at t=100
+if lt lora_sched_gain 0 999.0f32 0.99f32
+ret 40
+end
+if gt lora_sched_gain 0 100.0f32 0.001f32
+ret 41
+end
+note Late: 0.0 at t=999, 1.0 at t=0
+if gt lora_sched_gain 1 999.0f32 0.001f32
+ret 42
+end
+if lt lora_sched_gain 1 0.0f32 0.99f32
+ret 43
+end
+note Bell: ~0 at extremes, ~1.0 at t=500
+if gt lora_sched_gain 2 999.0f32 0.01f32
+ret 44
+end
+if lt lora_sched_gain 2 500.0f32 0.99f32
+ret 45
+end
+note Window [0.3, 0.7]: 0 at t=100, 1 at t=500, 0 at t=900
+if gt lora_sched_gain 3 100.0f32 0.001f32
+ret 46
+end
+if lt lora_sched_gain 3 500.0f32 0.99f32
+ret 47
+end
+if gt lora_sched_gain 3 900.0f32 0.001f32
+ret 48
+end
+
+note Spatial left/right/center/border checks on 16x16 grid
+lr_set_region_preset 0 LR_REG_LEFT
+lr_set_region_preset 1 LR_REG_RIGHT
+lr_set_region_preset 2 LR_REG_CENTER
+lr_set_region_preset 3 LR_REG_BORDER
+if lt lora_spatial_mask 0 1 8 16 16 0.99f32
+ret 49
+end
+if gt lora_spatial_mask 0 14 8 16 16 0.01f32
+ret 50
+end
+if gt lora_spatial_mask 1 1 8 16 16 0.01f32
+ret 51
+end
+if lt lora_spatial_mask 1 14 8 16 16 0.99f32
+ret 52
+end
+mc = lora_spatial_mask 2 8 8 16 16
+mb = lora_spatial_mask 3 8 8 16 16
+if or lt mc 0.99f32 gt tl_abs sub add mc mb 1.0f32 0.001f32
+ret 53
+end
+
+note Semantic block preset check: style suppresses IN_LO (0.0), boosts OUT_HI (1.25)
+lr_set_blk_preset 0 LR_BLK_STYLE
+if gt get lr_a_blk_w LR_ZONE_IN_LO 0.001f32
+ret 54
+end
+if lt get lr_a_blk_w LR_ZONE_OUT_HI 1.20f32
+ret 55
+end
+ret 0
+end
+
+fn tl_test_prompt_tags to int
+cln = new uchar 4096 0
+lora_reset
+clen = lora_parse_prompt tl_prompt_tag get tl_prompt_tag_len 0 cln -1
+if ne clen len tl_prompt_exp
+ret 60
+end
+i = ulong 0
+while lt i clen bound 256
+if ne get cln i get tl_prompt_exp i
+ret 61
+end
+i = add i 1
+end
+if ne get lr_count 0 1
+ret 62
+end
+if ne get lr_comp_mode 0 LR_COMP_ORTH
+ret 63
+end
+if ne get lr_a_sched 0 LR_SCHED_LATE
+ret 64
+end
+if ne get lr_a_blk_preset 0 LR_BLK_STYLE
+ret 65
+end
+if ne get lr_a_region 0 LR_REG_LEFT
+ret 66
+end
+if gt tl_abs sub get lr_a_weight 0 0.8f32 0.001f32
+ret 67
+end
+note Re-parsing identical prompt must hit 0-ms cache (lr_stack_hash unchanged, lr_gpu_dirty stays 0)
+put lr_gpu_dirty 0 0
+clen2 = lora_parse_prompt tl_prompt_tag get tl_prompt_tag_len 0 cln -1
+if or ne clen2 clen ne get lr_gpu_dirty 0 0
+ret 68
+end
+ret 0
+end
+
+fn tl_test_svd_extract to int
+note Extract rank-4 LoRA on 4 UNet transformer layers from (RealVisXL - SDXL Turbo) -> reload & verify 100% match!
+sl = get tl_sdxl_len 0
+i = ulong 0
+while lt i sl bound 4096
+put lxe_path_base i get tl_sdxl i
+i = add i 1
+end
+put lxe_path_base_len 0 sl
+rl = get tl_rvis_len 0
+i = ulong 0
+while lt i rl bound 4096
+put lxe_path_tuned i get tl_rvis i
+i = add i 1
+end
+put lxe_path_tuned_len 0 rl
+i = ulong 0
+while lt i len tl_l_ext bound 4096
+put lxe_path_out i get tl_l_ext i
+i = add i 1
+end
+put lxe_path_out_len 0 len tl_l_ext
+
+rc = lora_extract_checkpoint 4 4.0f32 4
+if ne rc 0
+ret add 70 rc
+end
+note Reload extracted LoRA against SDXL Turbo base and verify 4/4 matched, 0 unmatched, rank 4!
+if ne lora_inspect_file tl_l_ext len tl_l_ext 0
+ret 90
+end
+if or ne get lr_a_matched 0 4 or ne get lr_a_unmatched 0 0 ne get lr_a_max_rank 0 4
+ret 91
+end
+ret 0
+end
+
+fn tl_test_conv3_tucker to int
+note Test 11: Exact 3x3 Conv LoRA (stride-1 + stride-2 + spatial mask) & Tucker mid folding!
+lora_reset
+put lr_count 0 1
+put lr_a_weight 0 1.0f32
+put lr_a_sched 0 LR_SCHED_FLAT
+lr_set_blk_preset 0 LR_BLK_ALL
+lr_set_region_preset 0 LR_REG_FULL
+note 1x1x2->2 Tucker fold: A[r_in=1, cin=2] = [2, 3], mid[r_out=1, r_in=1, 3, 3] has center tap (tap=4) = 5, rest 0
+a0 = ulong lr_pool_alloc 2
+m0 = ulong lr_pool_alloc 9
+put lr_pool a0 2.0f32
+put lr_pool add a0 1 3.0f32
+for j ulong 9
+put lr_pool add m0 j 0.0f32
+end
+put lr_pool add m0 4 5.0f32
+fl = lr_fold_tucker a0 m0 1 1 2 3 3
+if lt fl 0
+ret 92
+end
+fo = ulong fl
+note Expect A_eff[0, ic=0, tap=4] = 10.0, A_eff[0, ic=1, tap=4] = 15.0, all other taps 0.0
+if gt tl_abs sub get lr_pool add fo 4 10.0f32 0.0005f32
+ret 93
+end
+if gt tl_abs sub get lr_pool add fo 13 15.0f32 0.0005f32
+ret 94
+end
+if gt tl_abs get lr_pool fo 0.0005f32
+ret 95
+end
+
+note Now run lora_cpu_apply_conv3x3 on 4x4x2 input -> 2x2x1 stride-2 output with B=[1.0]
+b0 = ulong lr_pool_alloc 1
+put lr_pool b0 1.0f32
+li = tl_add_synth_lora 0 1 18 1 LR_KIND_LORA
+put lr_l_kh li 3
+put lr_l_kw li 3
+put lr_l_a_off li fo
+put lr_l_b_off li b0
+if ne lr_act_ensure 32 4 0
+ret 96
+end
+for p ulong 16
+put lr_act_x mul p 2 f32 add p 1
+put lr_act_x add mul p 2 1 f32 mul add p 1 2
+end
+for p ulong 4
+put lr_act_y p 0.0f32
+end
+put lr_call_h 0 4
+put lr_call_w 0 4
+put lr_call_cin 0 2
+put lr_call_cout 0 1
+put lr_call_stride 0 2
+lora_buf_apply_conv3x3 0
+note For stride=2 at (oy=0,ox=0)->(iy=0,ix=0) p=0: x=[1,2] -> 10*1 + 15*2 = 40.0
+note For stride=2 at (oy=1,ox=1)->(iy=2,ix=2) p=10: x=[11,22] -> 10*11 + 15*22 = 440.0
+if gt tl_abs sub get lr_act_y 0 40.0f32 0.001f32
+ret 97
+end
+if gt tl_abs sub get lr_act_y 3 440.0f32 0.001f32
+ret 98
+end
+ret 0
+end
+
+fn tl_meta_app s view uchar * to void
+p = get png_meta_len 0
+i = ulong 0
+while lt i len s bound 256
+if lt p 1024
+put png_meta p get s i
+p = add p 1
+end
+i = add i 1
+end
+put png_meta_len 0 p
+end
+
+fn tl_meta_app_u v ulong to void
+if eq v 0
+p = get png_meta_len 0
+if lt p 1024
+put png_meta p 48
+put png_meta_len 0 add p 1
+end
+ret
+end
+k = ulong 0
+x = v
+while gt x 0 bound 32
+put lr_dbuf k uchar add 48 rem x 10
+x = div x 10
+k = add k 1
+end
+while gt k 0 bound 32
+k = sub k 1
+p = get png_meta_len 0
+if lt p 1024
+put png_meta p get lr_dbuf k
+put png_meta_len 0 add p 1
+end
+end
+end
+
+fn tl_test_omga_lora_provenance to int
+note Test 13: Seal lora_hash inside oMGa PNG receipt, verify PASS, then flip 1 byte of lora_hash & reject!
+lora_reset
+put lr_comp_mode 0 LR_COMP_ORTH
+if ne lora_load_file tl_l_water get tl_l_water_len 0 1.0f32 LR_SCHED_FLAT LR_BLK_ALL LR_REG_FULL 0
+ret 100
+end
+if ne lora_finalize -1 0
+ret 101
+end
+sh = get lr_stack_hash 0
+if eq sh 0
+ret 102
+end
+note Build 16x16 raw RGB buffer and compute exact FNV-64 matching png_verify_omga
+w = ulong 16
+h = ulong 16
+row_b = add mul w 3 1
+raw_n = mul h row_b
+hv = ulong 14695981039346656037
+y = ulong 0
+while lt y h bound 32
+rd = mul y row_b
+put png_raw rd 0
+hv = mul xor hv 0 1099511628211
+x = ulong 0
+while lt x mul w 3 bound 64
+b = uchar and add mul y 17 x 255
+put png_raw add add rd 1 x b
+hv = mul xor hv ulong b 1099511628211
+x = add x 1
+end
+y = add y 1
+end
+put png_meta_len 0 0
+tl_meta_app tl_omga_pfx
+tl_meta_app_u sh
+tl_meta_app tl_omga_rf
+tl_meta_app_u hv
+if ne png_write_from_raw tl_png_ok len tl_png_ok w h 0
+ret 103
+end
+if ne png_verify_omga tl_png_ok len tl_png_ok 0
+ret 104
+end
+note Tamper 1 byte inside the oMGa chunk (lora_hash digit) and verify CRC-32 rejects with code 4!
+fdr = fopen tl_png_ok 0 len tl_png_ok 0 0
+if lt fdr 0
+ret 105
+end
+nread = read int fdr lr_io_buf 0 65536
+ign = fclose int fdr
+if le nread 80
+ret 106
+end
+note Byte 60 lies inside the oMGa payload (8 sig + 25 IHDR + 8 oMGa len/type = 41..41+mlen)
+put lr_io_buf 60 xor get lr_io_buf 60 1
+fdw = fopen tl_png_bad 0 len tl_png_bad 577 420
+if lt fdw 0
+ret 107
+end
+ign2 = write int fdw lr_io_buf 0 ulong nread
+ign3 = fclose int fdw
+if ne png_verify_omga tl_png_bad len tl_png_bad 4
+ret 108
+end
+ret 0
+end
+
+fn tl_test_exec_and_peft_dora to int
+note Test 14: Real PEFT DoRA (I64 alpha + .lora_magnitude_vector), LDM op downsampler, & auto/dynamic/bake policy
+if ne lora_inspect_file tl_l_dora get tl_l_dora_len 0 0
+ret 110
+end
+if or ne get lr_a_matched 0 560 or ne get lr_a_unmatched 0 0 ne get lr_a_n_dora 0 560
+ret 111
+end
+if gt tl_abs sub get lr_l_scale 0 1.0f32 0.001f32
+ret 112
+end
+if ne lora_inspect_file tl_l_ikea get tl_l_ikea_len 0 0
+ret 113
+end
+if or ne get lr_a_matched 0 788 or ne get lr_a_unmatched 0 0 ne get lr_a_n_conv3 0 38
+ret 114
+end
+note Test auto/dynamic/bake routing policy
+put lr_comp_mode 0 LR_COMP_OMEGA
+put lr_exec_mode 0 LR_EXEC_AUTO
+if ne lora_want_bake 1
+ret 115
+end
+put lr_exec_mode 0 LR_EXEC_DYNAMIC
+if ne lora_want_bake 0
+ret 116
+end
+put lr_exec_mode 0 LR_EXEC_AUTO
+put lr_a_sched 0 LR_SCHED_LATE
+if ne lora_want_bake 0
+ret 117
+end
+put lr_a_sched 0 LR_SCHED_FLAT
+put lr_a_region 0 LR_REG_LEFT
+if ne lora_want_bake 0
+ret 118
+end
+put lr_a_region 0 LR_REG_FULL
+put lr_comp_mode 0 LR_COMP_TIES
+if ne lora_want_bake 0
+ret 119
+end
+put lr_comp_mode 0 LR_COMP_ADD
+put lr_exec_mode 0 LR_EXEC_DYNAMIC
+cln = new uchar 4096 0
+clen = lora_parse_prompt tl_prompt_exec get tl_prompt_exec_len 0 cln -1
+if or ne clen len tl_prompt_exec_exp ne get lr_exec_mode 0 LR_EXEC_BAKE
+ret 120
+end
+if ne lora_want_bake 1
+ret 121
+end
+note Verify subsequent tag-free prompt resets inline LoRA stack, comp mode, and exec mode cleanly
+put lr_gpu_dirty 0 0
+clen2 = lora_parse_prompt tl_prompt_plain len tl_prompt_plain cln -1
+if or ne clen2 len tl_prompt_plain or ne get lr_count 0 0 or ne get lr_comp_mode 0 LR_COMP_ADD or ne get lr_exec_mode 0 LR_EXEC_AUTO ne get lr_gpu_dirty 0 1
+ret 122
+end
+put lr_exec_mode 0 LR_EXEC_AUTO
+ret 0
+end
+
+fn main to int
+if ne tl_init_paths 0
+lr_wstr 1 tl_fail
+lr_wnum 1 98
+lr_wstr 1 tl_nl
+ret 98
+end
+if ne st_open tl_sdxl get tl_sdxl_len 0 0
+lr_wstr 1 tl_fail
+lr_wnum 1 99
+lr_wstr 1 tl_nl
+ret 99
+end
+rc = tl_test_key_mappers
+if eq rc 0
+rc = tl_test_real_sdxl_loras
+end
+if eq rc 0
+rc = tl_test_algebra_and_orth
+end
+if eq rc 0
+rc = tl_test_dora_loha_lokr
+end
+if eq rc 0
+rc = tl_test_sched_blk_spatial
+end
+if eq rc 0
+rc = tl_test_prompt_tags
+end
+if eq rc 0
+rc = tl_test_svd_extract
+end
+if eq rc 0
+rc = tl_test_conv3_tucker
+end
+if eq rc 0
+rc = tl_test_omga_lora_provenance
+end
+if eq rc 0
+rc = tl_test_exec_and_peft_dora
+end
+if ne rc 0
+lr_wstr 1 tl_fail
+lr_wnum 1 ulong rc
+lr_wstr 1 tl_nl
+ret rc
+end
+lr_wstr 1 tl_ok
+ret 0
+end

@@ -157,6 +157,8 @@ global un_skip_c ulong 9
 global un_skip_h ulong 9
 global un_skip_w ulong 9
 global un_skip_top ulong 1
+global un_cur_h ulong 1
+global un_cur_w ulong 1
 global un_namebuf uchar 256
 global un_namelen ulong 1
 global un_m0 ulong 1
@@ -2856,11 +2858,18 @@ end
 n_tasks = div sub add oc8_tot g_step 1 g_step
 r = mapset ctl UN_CTL_GSTEP 8 g_step
 un_dispatch_q UN_OP_WINO_OC n_tasks
+if eq lora_has_base w_idx 1
+put lr_call_h 0 h
+put lr_call_w 0 w
+put lr_call_cin 0 cin
+put lr_call_cout 0 cout
+put lr_call_stride 0 1
+lora_shm_apply_conv3x3 un_buf_shm src_id un_buf_base src_id un_buf_shm dst_id un_buf_base dst_id w_idx
+end
 put un_ms_wino 0 add get un_ms_wino 0 un_elapsed_ms t0_op
 end
 
-fn un_run_lin ntok ulong cin ulong cout ulong src_id ulong dst_id ulong w_idx ulong b_idx ulong flags ulong to void
-t0_op = monons
+fn un_run_lin_raw ntok ulong cin ulong cout ulong src_id ulong dst_id ulong w_idx ulong b_idx ulong flags ulong to void
 ctl = get un_shm_ctl 0
 r = mapset ctl UN_CTL_H 8 ntok
 r = mapset ctl UN_CTL_CIN 8 cin
@@ -2913,6 +2922,54 @@ r = mapset ctl UN_CTL_TN 8 tn
 un_dispatch_q UN_OP_LINEAR n_tasks
 t0 = add t0 tn
 end
+end
+
+fn un_run_lin ntok ulong cin ulong cout ulong src_id ulong dst_id ulong w_idx ulong b_idx ulong flags ulong to void
+t0_op = monons
+has_lr = lora_has_base w_idx
+is_geglu = and shr flags 1 1
+if and eq has_lr 1 eq is_geglu 1
+note Exact GEGLU with LoRA: compute full [ntok, 2*cout] linear, add LoRA delta, then apply GEGLU!
+cout2 = mul cout 2
+un_run_lin_raw ntok cin cout2 src_id dst_id w_idx b_idx 1
+sh = get un_cur_h 0
+sw = get un_cur_w 0
+if ne mul sh sw ntok
+sh = 0
+sw = 0
+end
+lora_cpu_set_shape 0 ntok cin cout2 sh sw
+lora_shm_apply_linear un_buf_shm src_id un_buf_base src_id un_buf_shm dst_id un_buf_base dst_id w_idx
+dshm = un_buf_shm dst_id
+db = un_buf_base dst_id
+t = ulong 0
+while lt t ntok bound 32768
+sb = mul t cout2
+db2 = mul t cout
+j = ulong 0
+while lt j cout bound 8192
+xv = get lr_act_y add sb j
+gv = get lr_act_y add add sb cout j
+put lr_act_y add db2 j mul xv cl_gelu gv
+j = add j 1
+end
+t = add t 1
+end
+lr_shm_write_act_y dshm db mul ntok cout
+put un_ms_lin 0 add get un_ms_lin 0 un_elapsed_ms t0_op
+ret
+end
+un_run_lin_raw ntok cin cout src_id dst_id w_idx b_idx flags
+if eq has_lr 1
+sh = get un_cur_h 0
+sw = get un_cur_w 0
+if ne mul sh sw ntok
+sh = 0
+sw = 0
+end
+lora_cpu_set_shape 0 ntok cin cout sh sw
+lora_shm_apply_linear un_buf_shm src_id un_buf_base src_id un_buf_shm dst_id un_buf_base dst_id w_idx
+end
 put un_ms_lin 0 add get un_ms_lin 0 un_elapsed_ms t0_op
 end
 
@@ -2954,6 +3011,24 @@ r = mapset ctl UN_CTL_TN 8 tn
 un_dispatch_q UN_OP_QKV mul sub_tasks 3
 t0 = add t0 tn
 end
+if or eq lora_has_base wq_idx 1 or eq lora_has_base wk_idx 1 eq lora_has_base wv_idx 1
+sh = get un_cur_h 0
+sw = get un_cur_w 0
+if ne mul sh sw ntok
+sh = 0
+sw = 0
+end
+lora_cpu_set_shape 0 ntok c c sh sw
+if eq lora_has_base wq_idx 1
+lora_shm_apply_linear un_buf_shm src_id un_buf_base src_id get un_shm_qkv 0 UN_QKV_Q wq_idx
+end
+if eq lora_has_base wk_idx 1
+lora_shm_apply_linear un_buf_shm src_id un_buf_base src_id get un_shm_qkv 0 UN_QKV_K wk_idx
+end
+if eq lora_has_base wv_idx 1
+lora_shm_apply_linear un_buf_shm src_id un_buf_base src_id get un_shm_qkv 0 UN_QKV_V wv_idx
+end
+end
 put un_ms_lin 0 add get un_ms_lin 0 un_elapsed_ms t0_op
 end
 
@@ -2975,6 +3050,15 @@ r = mapset ctl UN_CTL_GSTEP 8 g_step
 r = mapset ctl UN_CTL_T0 8 0
 r = mapset ctl UN_CTL_TN 8 UN_CTX_SEQ
 un_dispatch_q UN_OP_KV mul sub_tasks 2
+if or eq lora_has_base wk_idx 1 eq lora_has_base wv_idx 1
+lora_cpu_set_shape 0 UN_CTX_SEQ UN_CTX_DIM c 0 0
+if eq lora_has_base wk_idx 1
+lora_shm_apply_linear get un_shm_ctx 0 0 get un_shm_kvc 0 koff wk_idx
+end
+if eq lora_has_base wv_idx 1
+lora_shm_apply_linear get un_shm_ctx 0 0 get un_shm_kvc 0 voff wv_idx
+end
+end
 put un_ms_lin 0 add get un_ms_lin 0 un_elapsed_ms t0_op
 end
 
@@ -3014,6 +3098,27 @@ end
 put un_emb oc acc
 oc = add oc 1
 end
+if eq lora_has_base w_idx 1
+if eq lr_act_ensure 1280 cout 0
+i = ulong 0
+while lt i 1280 bound 2048
+put lr_act_x i get un_x i
+i = add i 1
+end
+i = ulong 0
+while lt i cout bound 2048
+put lr_act_y i get un_emb i
+i = add i 1
+end
+lora_cpu_set_shape 0 1 1280 cout 0 0
+lora_buf_apply_linear w_idx
+i = ulong 0
+while lt i cout bound 2048
+put un_emb i get lr_act_y i
+i = add i 1
+end
+end
+end
 un_shm_write_f32 ctx UN_CTX_EPROJ_OFF 5 0 cout
 end
 
@@ -3044,6 +3149,27 @@ i = add i 1
 end
 put un_y oc acc
 oc = add oc 1
+end
+if eq lora_has_base w_idx 1
+if eq lr_act_ensure cin cout 0
+i = ulong 0
+while lt i cin bound 4096
+put lr_act_x i get un_x i
+i = add i 1
+end
+i = ulong 0
+while lt i cout bound 2048
+put lr_act_y i get un_y i
+i = add i 1
+end
+lora_cpu_set_shape 0 1 cin cout 0 0
+lora_buf_apply_linear w_idx
+i = ulong 0
+while lt i cout bound 2048
+put un_y i get lr_act_y i
+i = add i 1
+end
+end
 end
 i = ulong 0
 while lt i cout bound 2048
@@ -3339,6 +3465,8 @@ end
 note ---- ResBlock (in: shm_a [H,W,cin], out: shm_a [H,W,cout]) ----
 
 fn un_run_resblock pfx view uchar * blk ulong is_mid ulong h ulong w ulong cin ulong cout ulong to void
+put un_cur_h 0 h
+put un_cur_w 0 w
 sd = ulong 1
 if eq is_mid 1
 sd = 0
@@ -3377,6 +3505,8 @@ put un_ms_attn 0 add get un_ms_attn 0 un_elapsed_ms t0_op
 end
 
 fn un_run_st pfx view uchar * blk ulong is_mid ulong h ulong w ulong c ulong depth ulong to void
+put un_cur_h 0 h
+put un_cur_w 0 w
 nh = div c 64
 sd = ulong 2
 if eq is_mid 1
@@ -3428,6 +3558,7 @@ end
 note ---- Downsample & Upsample ----
 
 fn un_run_downsample blk ulong h ulong w ulong c ulong to ulong
+w_idx = un_name_blk unt_in_pfx blk 0 unt_ds_w
 ctl = get un_shm_ctl 0
 r = mapset ctl UN_CTL_H 8 h
 r = mapset ctl UN_CTL_W 8 w
@@ -3435,9 +3566,17 @@ r = mapset ctl UN_CTL_CIN 8 c
 r = mapset ctl UN_CTL_COUT 8 c
 r = mapset ctl UN_CTL_SRC 8 0
 r = mapset ctl UN_CTL_DST 8 1
-r = mapset ctl UN_CTL_WOFF 8 un_t_off un_name_blk unt_in_pfx blk 0 unt_ds_w
+r = mapset ctl UN_CTL_WOFF 8 un_t_off w_idx
 r = mapset ctl UN_CTL_BOFF 8 un_t_off un_name_blk unt_in_pfx blk 0 unt_ds_b
 un_dispatch_q UN_OP_DOWNSAMPLE shr c 3
+if eq lora_has_base w_idx 1
+put lr_call_h 0 h
+put lr_call_w 0 w
+put lr_call_cin 0 c
+put lr_call_cout 0 c
+put lr_call_stride 0 2
+lora_shm_apply_conv3x3 un_buf_shm 0 0 un_buf_shm 1 0 w_idx
+end
 sw = xor mapget ctl UN_CTL_SWAP 8 1
 r = mapset ctl UN_CTL_SWAP 8 sw
 ret shr h 1
@@ -3487,6 +3626,7 @@ ch = xor ch ulong bitcast uint get cl_context ci
 ch = mul ch 1099511628211
 ci = add ci 1
 end
+ch = xor ch lora_step_sig
 if and eq get un_kv_valid 0 1 eq ch get un_kv_hash 0
 put un_kv_use 0 1
 else
@@ -3690,6 +3830,7 @@ un_run_resblock unt_out_pfx 8 0 h w 640 320
 
 note === Final norm + direct 3x3 (320 -> 4) ===
 un_run_gn h w 320 0 1 1 un_must_find unt_out0w un_must_find unt_out0b
+w_out2 = un_must_find unt_out2w
 ctl = get un_shm_ctl 0
 r = mapset ctl UN_CTL_H 8 h
 r = mapset ctl UN_CTL_W 8 w
@@ -3697,7 +3838,15 @@ r = mapset ctl UN_CTL_CIN 8 320
 r = mapset ctl UN_CTL_COUT 8 4
 r = mapset ctl UN_CTL_SRC 8 1
 r = mapset ctl UN_CTL_DST 8 0
-r = mapset ctl UN_CTL_WOFF 8 un_t_off un_must_find unt_out2w
+r = mapset ctl UN_CTL_WOFF 8 un_t_off w_out2
 r = mapset ctl UN_CTL_BOFF 8 un_t_off un_must_find unt_out2b
 un_dispatch UN_OP_DIR3X3
+if eq lora_has_base w_out2 1
+put lr_call_h 0 h
+put lr_call_w 0 w
+put lr_call_cin 0 320
+put lr_call_cout 0 4
+put lr_call_stride 0 1
+lora_shm_apply_conv3x3 un_buf_shm 1 0 un_buf_shm 0 0 w_out2
+end
 end

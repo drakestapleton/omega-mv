@@ -1,0 +1,461 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Bare-metal-ready Dory 2.0 4B causal LM engine (52 layers, GDP M=3, NoPE GQA, ReLU2 MLP, loop seam).
+note Zero host words, zero dit.
+
+fn d2_init_slot_maps to void
+d2_init_luts
+gb = ulong 0
+ab = ulong 0
+for lyr ulong 52
+put d2_gdp_slot_base lyr gb
+put d2_attn_slot_base lyr ab
+slots = ulong 1
+if and ge lyr 14 lt lyr 38
+slots = 4
+end
+ltp = get d2_layer_type lyr
+if eq ltp D2_TYPE_LIN
+gb = add gb slots
+else
+if eq ltp D2_TYPE_ATTN
+ab = add ab slots
+end
+end
+end
+end
+
+fn d2_reset_state to void
+d2_init_slot_maps
+i = ulong 0
+while lt i 11010048 bound 11010050
+put d2_gdp_s i f32 0.0
+i = add i 1
+end
+i = ulong 0
+while lt i 1892352 bound 1892354
+put d2_gdp_conv i f32 0.0
+i = add i 1
+end
+i = ulong 0
+while lt i 16777216 bound 16777218
+put d2_kv_k0 i 0
+put d2_kv_v0 i 0
+i = add i 1
+end
+i = ulong 0
+while lt i 14680064 bound 14680066
+put d2_kv_k1 i 0
+put d2_kv_v1 i 0
+i = add i 1
+end
+end
+
+fn d2_load_sub_cond lyr ulong row ulong to void
+li = sub lyr 14
+off = add get d2_cond_off 0 mul add mul li 14 row 37888
+if ne d2_read_cond off 37888 0
+trap 8
+end
+for i ulong 9472
+o = mul i 4
+u = or or uint get d2_cond_raw o shl uint get d2_cond_raw add o 1 8 or shl uint get d2_cond_raw add o 2 16 shl uint get d2_cond_raw add o 3 24
+put d2_sub_c i bitcast f32 u
+end
+end
+
+fn d2_load_seam_cond row ulong to void
+off = add add get d2_cond_off 0 D2_SUB_TABLE_BYTES mul row 49152
+if ne d2_read_cond off 49152 0
+trap 8
+end
+for i ulong 12288
+o = mul i 4
+u = or or uint get d2_cond_raw o shl uint get d2_cond_raw add o 1 8 or shl uint get d2_cond_raw add o 2 16 shl uint get d2_cond_raw add o 3 24
+put d2_seam_c i bitcast f32 u
+end
+end
+
+fn d2_rmsnorm_x_to_normed to void
+ss = f32 0.0
+for i ulong 3072
+v = get d2_x i
+ss = fma v v ss
+end
+rstd = div f32 1.0 fsqrt add div ss f32 3072.0 D2_RMS_EPS
+for i ulong 3072
+put d2_normed i mul mul get d2_x i rstd get d2_wvec i
+end
+end
+
+fn d2_rmsnorm_li_to_y to void
+ss = f32 0.0
+for i ulong 3072
+v = get d2_loop_in i
+ss = fma v v ss
+end
+rstd = div f32 1.0 fsqrt add div ss f32 3072.0 D2_RMS_EPS
+for i ulong 3072
+put d2_y i mul mul get d2_loop_in i rstd get d2_enorm i
+end
+end
+
+fn d2_rmsnorm_h_inplace to void
+ss = f32 0.0
+for i ulong 3072
+v = get d2_h i
+ss = fma v v ss
+end
+rstd = div f32 1.0 fsqrt add div ss f32 3072.0 D2_RMS_EPS
+for i ulong 3072
+put d2_h i mul mul get d2_h i rstd get d2_wvec i
+end
+end
+
+fn d2_gdp_conv_silu slot_id ulong lyr ulong to void
+base = add 16 mul lyr 16
+d2_load_bf16_vec add base 9 6 45056
+cbase = mul slot_id 33792
+c1 = add cbase 11264
+c2 = add cbase 22528
+for ch ulong 11264
+w0 = get d2_cv_w mul ch 4
+w1 = get d2_cv_w add mul ch 4 1
+w2 = get d2_cv_w add mul ch 4 2
+w3 = get d2_cv_w add mul ch 4 3
+x0 = get d2_gdp_conv add cbase ch
+x1 = get d2_gdp_conv add c1 ch
+x2 = get d2_gdp_conv add c2 ch
+x3 = get d2_cv_in ch
+acc = fma x0 w0 fma x1 w1 fma x2 w2 mul x3 w3
+put d2_gdp_conv add cbase ch x1
+put d2_gdp_conv add c1 ch x2
+put d2_gdp_conv add c2 ch x3
+put d2_cv_out ch d2_silu_f32 acc
+end
+end
+
+fn d2_gdp_head slot_base ulong hv ulong to void
+h = div hv 12
+neg_a = sub f32 0.0 d2_exp_f32 get d2_alog hv
+sp = d2_softplus_f32 add get d2_a hv get d2_dt_b hv
+g = d2_exp_f32 mul neg_a sp
+sh = add slot_base mul hv 2048
+for vi ulong 32
+vr = add sh mul vi 64
+for ki ulong 64
+put d2_gdp_s add vr ki mul get d2_gdp_s add vr ki g
+end
+end
+for s ulong 3
+kb = add 9216 add mul s 512 mul h 64
+kn = f32 0.0
+for ki ulong 64
+kv = get d2_cv_out add kb ki
+kn = fma kv kv kn
+end
+kinv = div f32 1.0 fsqrt add kn D2_L2_EPS
+beta = d2_sigmoid_f32 get d2_b add mul s 96 hv
+vb = add mul s 3072 mul hv 32
+for vi ulong 32
+vr = add sh mul vi 64
+pred = f32 0.0
+for ki ulong 64
+kk = mul get d2_cv_out add kb ki kinv
+pred = fma get d2_gdp_s add vr ki kk pred
+end
+dv = mul sub get d2_cv_out add vb vi pred beta
+for ki ulong 64
+kk = mul get d2_cv_out add kb ki kinv
+put d2_gdp_s add vr ki fma dv kk get d2_gdp_s add vr ki
+end
+end
+end
+qb = add 10752 mul h 64
+qn = f32 0.0
+for ki ulong 64
+qv = get d2_cv_out add qb ki
+qn = fma qv qv qn
+end
+qinv = mul div f32 1.0 fsqrt add qn D2_L2_EPS D2_GDP_SCALE
+ob = mul hv 32
+for vi ulong 32
+vr = add sh mul vi 64
+acc = f32 0.0
+for ki ulong 64
+qq = mul get d2_cv_out add qb ki qinv
+acc = fma get d2_gdp_s add vr ki qq acc
+end
+put d2_gdp_o add ob vi acc
+end
+end
+
+fn d2_gdp_gated_norm to void
+for g ulong 8
+gb = mul g 384
+ss = f32 0.0
+for j ulong 384
+idx = add gb j
+yv = mul get d2_gdp_o idx d2_silu_f32 get d2_z idx
+put d2_gdp_y idx yv
+ss = fma yv yv ss
+end
+rstd = div f32 1.0 fsqrt add div ss f32 384.0 D2_RMS_EPS
+for j ulong 384
+idx = add gb j
+put d2_gdp_nw idx mul mul get d2_gdp_y idx rstd get d2_gdp_nw idx
+end
+end
+end
+
+fn d2_mixer_gdp lyr ulong slot ulong to void
+base = add 16 mul lyr 16
+d2_linear add base 3 D2_X_Y 4 0
+d2_linear add base 4 D2_X_Y 5 0
+d2_linear add base 5 D2_X_Y 5 9216
+d2_linear add base 6 D2_X_Y 5 10752
+d2_linear add base 7 D2_X_Y 6 0
+d2_linear add base 8 D2_X_Y 7 0
+sid = add get d2_gdp_slot_base lyr slot
+d2_gdp_conv_silu sid lyr
+d2_load_bf16_vec add base 10 3 96
+d2_load_bf16_vec add base 11 4 96
+sbase = mul sid 196608
+for hv ulong 96
+d2_gdp_head sbase hv
+end
+d2_load_bf16_vec add base 12 5 3072
+d2_gdp_gated_norm
+d2_linear add base 13 D2_X_OUT 0 0
+end
+
+fn d2_kv_put_k sid ulong pos ulong i ulong v ushort to void
+if lt sid 8
+off = add add mul sid 2097152 mul pos 1024 i
+put d2_kv_k0 off v
+else
+off = add add mul sub sid 8 2097152 mul pos 1024 i
+put d2_kv_k1 off v
+end
+end
+
+fn d2_kv_put_v sid ulong pos ulong i ulong v ushort to void
+if lt sid 8
+off = add add mul sid 2097152 mul pos 1024 i
+put d2_kv_v0 off v
+else
+off = add add mul sub sid 8 2097152 mul pos 1024 i
+put d2_kv_v1 off v
+end
+end
+
+fn d2_kv_get_k sid ulong pos ulong i ulong to f32
+hv = uint 0
+if lt sid 8
+off = add add mul sid 2097152 mul pos 1024 i
+hv = uint get d2_kv_k0 off
+else
+off = add add mul sub sid 8 2097152 mul pos 1024 i
+hv = uint get d2_kv_k1 off
+end
+ret bitcast f32 shl hv 16
+end
+
+fn d2_kv_get_v sid ulong pos ulong i ulong to f32
+hv = uint 0
+if lt sid 8
+off = add add mul sid 2097152 mul pos 1024 i
+hv = uint get d2_kv_v0 off
+else
+off = add add mul sub sid 8 2097152 mul pos 1024 i
+hv = uint get d2_kv_v1 off
+end
+ret bitcast f32 shl hv 16
+end
+
+fn d2_mixer_attn lyr ulong slot ulong pos ulong to void
+base = add 16 mul lyr 16
+d2_linear add base 3 D2_X_Y 8 0
+d2_linear add base 4 D2_X_Y 9 0
+d2_linear add base 5 D2_X_Y 10 0
+sid = add get d2_attn_slot_base lyr slot
+for i ulong 1024
+d2_kv_put_k sid pos i d2_f32_to_bf16 get d2_k i
+d2_kv_put_v sid pos i d2_f32_to_bf16 get d2_v i
+end
+tlen = add pos 1
+for qh ulong 24
+kvh = div qh 3
+qb = mul qh 128
+kb = mul kvh 128
+mx = f32 -1.0e30
+t = ulong 0
+while lt t tlen bound 2048
+dot = f32 0.0
+for d ulong 128
+dot = fma get d2_q add qb d d2_kv_get_k sid t add kb d dot
+end
+sc = mul dot D2_ATTN_SCALE
+put d2_attn_sc t sc
+if gt sc mx
+mx = sc
+end
+t = add t 1
+end
+sm = f32 0.0
+t = ulong 0
+while lt t tlen bound 2048
+ev = d2_exp_f32 sub get d2_attn_sc t mx
+put d2_attn_sc t ev
+sm = add sm ev
+t = add t 1
+end
+invs = div f32 1.0 sm
+for d ulong 128
+acc = f32 0.0
+t = ulong 0
+while lt t tlen bound 2048
+wt = mul get d2_attn_sc t invs
+acc = fma wt d2_kv_get_v sid t add kb d acc
+t = add t 1
+end
+put d2_attn_o add qb d acc
+end
+end
+d2_linear add base 6 D2_X_ATTNO 0 0
+end
+
+fn d2_mixer_mlp lyr ulong to void
+base = add 16 mul lyr 16
+d2_linear add base 3 D2_X_Y 3 0
+for i ulong 12288
+v = get d2_up i
+if lt v f32 0.0
+v = f32 0.0
+end
+put d2_up i mul v v
+end
+d2_linear add base 4 D2_X_UP 0 0
+end
+
+fn d2_run_layer lyr ulong slot ulong pos ulong cond_row long to void
+base = add 16 mul lyr 16
+d2_load_bf16_vec base 0 3072
+d2_rmsnorm_x_to_normed
+if ge cond_row 0
+d2_load_sub_cond lyr ulong cond_row
+for i ulong 3072
+put d2_y i fma get d2_sub_c i get d2_normed i get d2_sub_c add 3072 i
+end
+d2_linear add base 1 D2_X_Y 1 0
+for i ulong 256
+put d2_ad_h i mul get d2_ad_h i get d2_sub_c add 9216 i
+end
+d2_linear add base 2 D2_X_AD 2 0
+for i ulong 3072
+put d2_y i add get d2_y i get d2_ad_o i
+end
+else
+for i ulong 3072
+put d2_y i get d2_normed i
+end
+end
+ltp = get d2_layer_type lyr
+if eq ltp D2_TYPE_LIN
+d2_mixer_gdp lyr slot
+else
+if eq ltp D2_TYPE_ATTN
+d2_mixer_attn lyr slot pos
+else
+d2_mixer_mlp lyr
+end
+end
+if ge cond_row 0
+for i ulong 3072
+put d2_x i fma get d2_m_out i get d2_sub_c add 6144 i get d2_x i
+end
+else
+for i ulong 3072
+put d2_x i add get d2_x i get d2_m_out i
+end
+end
+end
+
+fn d2_forward_token tok ulong pos ulong num_loops ulong do_logits int to int
+if or lt num_loops 1 gt num_loops 4
+ret 1
+end
+if ge pos D2_MAX_CTX
+ret 2
+end
+if ge tok D2_VOCAB
+ret 3
+end
+d2_load_embed tok
+for i ulong 3072
+put d2_x i get d2_h i
+end
+for lyr ulong 14
+d2_run_layer lyr 0 pos -1
+end
+for i ulong 3072
+put d2_input_h i get d2_x i
+put d2_state i get d2_x i
+end
+d2_load_bf16_vec D2_GLB_ENTRYNORM 1 3072
+d2_load_bf16_vec D2_GLB_BASEALPHA 2 3072
+for i ulong 3072
+put d2_su_alpha i d2_softplus_f32 get d2_su_alpha i
+end
+d2_load_bf16_vec D2_GLB_SUPROJ_B 7 3072
+for i ulong 3072
+put d2_wvec i get d2_row_tmp i
+end
+lp = ulong 0
+while lt lp num_loops bound 8
+row = d2_loop_row num_loops lp
+d2_load_seam_cond row
+for i ulong 3072
+put d2_loop_in i add get d2_state i get d2_input_h i
+end
+if eq lp 0
+for i ulong 3072
+put d2_x i get d2_loop_in i
+end
+else
+d2_rmsnorm_li_to_y
+for i ulong 3072
+v = fma get d2_seam_c i get d2_y i get d2_seam_c add 3072 i
+put d2_x i fma get d2_seam_c add 9216 i get d2_input_h i v
+end
+end
+for li ulong 24
+d2_run_layer add 14 li lp pos long row
+end
+d2_linear D2_GLB_SUPROJ_W D2_X_LI 11 0
+d2_load_bf16_vec D2_GLB_SUPROJ_B 0 3072
+for i ulong 3072
+st_v = get d2_state i
+su = mul d2_sigmoid_f32 add get d2_su_log i get d2_wvec i get d2_su_alpha i
+nst = fma su sub get d2_x i st_v st_v
+put d2_state i fma get d2_seam_c add 6144 i sub nst st_v st_v
+end
+lp = add lp 1
+end
+out_row = d2_loop_row num_loops num_loops
+for i ulong 3072
+put d2_x i get d2_state i
+end
+for li ulong 14
+d2_run_layer add 38 li 0 pos long out_row
+end
+for i ulong 3072
+put d2_h i get d2_x i
+end
+d2_load_bf16_vec D2_GLB_NORMF 0 3072
+d2_rmsnorm_h_inplace
+if ne do_logits 0
+d2_linear D2_GLB_LMHEAD D2_X_H 12 0
+end
+ret 0
+end

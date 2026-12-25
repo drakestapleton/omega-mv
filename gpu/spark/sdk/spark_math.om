@@ -1,0 +1,660 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/sdk/spark_math.om: Pure Seeded OM-2 Blackwell GB10 math, PRNG, scan, GPU Graph, and TMA library.
+note Source-embeddable library unit for `driver spark-math` (no om2 header, no fn main).
+note Composes cleanly after gpu/spark/spark_nvrm_rt.om (and alongside spark_blas.om + spark_dnn.om).
+note Exposes:
+note   1. Marsaglia XORWOW PRNG with bijection fold mix (o ^ (o >> 16))
+note   2. Parallel Blelloch tree & deterministic exclusive/inclusive prefix-scan helpers
+note   3. Replayable multi-kernel GPU Graph helpers (spark_graph_begin / add / replay wrapping spark_batch_*)
+note   4. 128-byte Blackwell CUtensorMap TMA descriptor encoder
+
+const SMATH_MASK32 ulong 4294967295
+const SMATH_SCAN_MAX ulong 65536
+const SMATH_MAX_NODES ulong 64
+const SMATH_MAX_NARGS ulong 32
+const SMATH_TMA_BYTES ulong 128
+const SMATH_TMA_IN_BYTES ulong 136
+const SMATH_TMA_MAX_DTYPE ulong 15
+const SMATH_TMA_MAX_SWIZZLE ulong 3
+const SMATH_TMA_MAX_INTERLEAVE ulong 2
+
+note XORWOW 5-word LFSR + Weyl counter
+global smath_xw_st ulong 6
+note Last math/scan/graph/TMA error code (0 = ok)
+global smath_err ulong 1
+
+note Replayable multi-kernel GPU Graph tables:
+note smath_g_st: 0=state(0=idle,1=capturing,2=sealed), 1=node_count, 2=replay_count, 3=last_err
+global smath_g_st ulong 8
+global smath_g_id ulong 64
+global smath_g_off ulong 64
+global smath_g_cfg uint 384
+global smath_g_nargs ulong 64
+global smath_g_args uint 2048
+note Staging configuration for next spark_graph_add node
+global smath_n_cfg uint 6
+global smath_n_args uint 32
+global smath_n_nargs ulong 1
+
+note Blackwell 128-byte CUtensorMap TMA staging config:
+note smath_tma_hdr: 0=gaddr, 1=dtype, 2=rank, 3=swizzle, 4=interleave
+global smath_tma_hdr ulong 8
+global smath_tma_gdim ulong 5
+global smath_tma_bdim ulong 5
+global smath_tma_estr ulong 5
+global smath_tma_gstr ulong 4
+
+note ---- 1. XORWOW PRNG + Fold Mix ----
+
+fn smath_xw_mask x ulong to ulong
+  ret and x SMATH_MASK32
+end
+
+fn smath_xorwow_init to void
+  put smath_xw_st 0 ulong 123456789
+  put smath_xw_st 1 ulong 362436069
+  put smath_xw_st 2 ulong 521288629
+  put smath_xw_st 3 ulong 88675123
+  put smath_xw_st 4 ulong 5783321
+  put smath_xw_st 5 ulong 6615241
+end
+
+fn smath_xorwow_seed seed ulong to void
+  smath_xorwow_init
+  if eq seed 0
+    ret
+  end
+  s0 = smath_xw_mask xor get smath_xw_st 0 seed
+  s1 = smath_xw_mask xor get smath_xw_st 1 shr seed 32
+  s2 = smath_xw_mask xor get smath_xw_st 2 mul seed 2654435761
+  s3 = smath_xw_mask xor get smath_xw_st 3 mul add seed 1 2246822519
+  s4 = smath_xw_mask xor get smath_xw_st 4 mul add seed 2 3266489917
+  if and eq s0 0 and eq s1 0 and eq s2 0 and eq s3 0 eq s4 0
+    s0 = ulong 123456789
+  end
+  put smath_xw_st 0 s0
+  put smath_xw_st 1 s1
+  put smath_xw_st 2 s2
+  put smath_xw_st 3 s3
+  put smath_xw_st 4 s4
+  put smath_xw_st 5 smath_xw_mask add get smath_xw_st 5 seed
+end
+
+fn smath_xorwow_step to ulong
+  x0 = get smath_xw_st 0
+  t = smath_xw_mask xor x0 shr x0 2
+  old4 = get smath_xw_st 4
+  put smath_xw_st 0 get smath_xw_st 1
+  put smath_xw_st 1 get smath_xw_st 2
+  put smath_xw_st 2 get smath_xw_st 3
+  put smath_xw_st 3 old4
+  n4 = smath_xw_mask xor xor old4 shl old4 4 xor t shl t 1
+  put smath_xw_st 4 n4
+  d = smath_xw_mask add get smath_xw_st 5 362437
+  put smath_xw_st 5 d
+  ret smath_xw_mask add n4 d
+end
+
+fn smath_xorwow_fold v ulong to ulong
+  w = smath_xw_mask v
+  ret xor w shr w 16
+end
+
+fn smath_xorwow_next to ulong
+  ret smath_xorwow_fold smath_xorwow_step
+end
+
+fn smath_xorwow_fill_u32 dst edit uint * count ulong to ulong
+  if or eq count 0 gt count len dst
+    put smath_err 0 1
+    ret 0
+  end
+  put smath_err 0 0
+  i = ulong 0
+  while lt i count bound 1048576
+    put dst i uint smath_xorwow_next
+    i = add i 1
+  end
+  ret count
+end
+
+note ---- 2. Parallel Prefix-Scan & Reduction Helpers ----
+
+fn smath_last_err to ulong
+  ret get smath_err 0
+end
+
+fn smath_is_pow2 n ulong to bool
+  if eq n 0
+    ret false
+  end
+  ret eq and n sub n 1 0
+end
+
+fn smath_scan_excl_u64 src view ulong * dst edit ulong * n ulong to ulong
+  if or gt n len src or gt n len dst gt n SMATH_SCAN_MAX
+    put smath_err 0 1
+    ret 0
+  end
+  put smath_err 0 0
+  acc = ulong 0
+  i = ulong 0
+  while lt i n bound 65536
+    v = get src i
+    put dst i acc
+    acc = add acc v
+    i = add i 1
+  end
+  ret acc
+end
+
+fn smath_scan_incl_u64 src view ulong * dst edit ulong * n ulong to ulong
+  if or gt n len src or gt n len dst gt n SMATH_SCAN_MAX
+    put smath_err 0 1
+    ret 0
+  end
+  put smath_err 0 0
+  acc = ulong 0
+  i = ulong 0
+  while lt i n bound 65536
+    acc = add acc get src i
+    put dst i acc
+    i = add i 1
+  end
+  ret acc
+end
+
+fn smath_blelloch_up buf edit ulong * n ulong to void
+  step = ulong 1
+  while lt step n bound 17
+    stride = shl step 1
+    i = ulong 0
+    while lt i n bound 65536
+      left = sub add i step 1
+      right = sub add i stride 1
+      put buf right add get buf left get buf right
+      i = add i stride
+    end
+    step = stride
+  end
+end
+
+fn smath_blelloch_down buf edit ulong * n ulong to void
+  step = shr n 1
+  while gt step 0 bound 17
+    stride = shl step 1
+    i = ulong 0
+    while lt i n bound 65536
+      left = sub add i step 1
+      right = sub add i stride 1
+      t = get buf left
+      rv = get buf right
+      put buf left rv
+      put buf right add t rv
+      i = add i stride
+    end
+    step = shr step 1
+  end
+end
+
+note Work-efficient in-place Blelloch parallel tree exclusive scan (power-of-2 n <= 65536).
+note Returns total reduction sum; fails closed setting smath_err=1 if n is not power-of-2 or out of range.
+fn smath_scan_blelloch_u64 buf edit ulong * n ulong to ulong
+  if or not smath_is_pow2 n or gt n len buf gt n SMATH_SCAN_MAX
+    put smath_err 0 1
+    ret 0
+  end
+  put smath_err 0 0
+  if eq n 1
+    tot0 = get buf 0
+    put buf 0 0
+    ret tot0
+  end
+  smath_blelloch_up buf n
+  tot = get buf sub n 1
+  put buf sub n 1 0
+  smath_blelloch_down buf n
+  ret tot
+end
+
+fn smath_scan_excl_u32 src view uint * dst edit uint * n ulong to uint
+  if or gt n len src or gt n len dst gt n SMATH_SCAN_MAX
+    put smath_err 0 1
+    ret 0
+  end
+  put smath_err 0 0
+  acc = uint 0
+  i = ulong 0
+  while lt i n bound 65536
+    v = get src i
+    put dst i acc
+    acc = add acc v
+    i = add i 1
+  end
+  ret acc
+end
+
+fn smath_scan_incl_u32 src view uint * dst edit uint * n ulong to uint
+  if or gt n len src or gt n len dst gt n SMATH_SCAN_MAX
+    put smath_err 0 1
+    ret 0
+  end
+  put smath_err 0 0
+  acc = uint 0
+  i = ulong 0
+  while lt i n bound 65536
+    acc = add acc get src i
+    put dst i acc
+    i = add i 1
+  end
+  ret acc
+end
+
+fn smath_reduce_sum_u64 src view ulong * n ulong to ulong
+  if or gt n len src gt n SMATH_SCAN_MAX
+    put smath_err 0 1
+    ret 0
+  end
+  put smath_err 0 0
+  acc = ulong 0
+  i = ulong 0
+  while lt i n bound 65536
+    acc = add acc get src i
+    i = add i 1
+  end
+  ret acc
+end
+
+note ---- 3. Replayable Multi-Kernel GPU Graph Helpers (wraps spark_batch_*) ----
+
+fn spark_graph_node_grid gx uint gy uint gz uint bx uint to void
+  put smath_n_cfg 0 gx
+  put smath_n_cfg 1 gy
+  put smath_n_cfg 2 gz
+  put smath_n_cfg 3 bx
+end
+
+fn spark_graph_node_cfg regs uint smem uint to void
+  put smath_n_cfg 4 regs
+  put smath_n_cfg 5 smem
+end
+
+fn spark_graph_node_arg_reset to void
+  put smath_n_nargs 0 0
+end
+
+fn spark_graph_node_arg u uint to bool
+  n = get smath_n_nargs 0
+  if ge n SMATH_MAX_NARGS
+    put smath_g_st 3 22
+    ret false
+  end
+  put smath_n_args n u
+  put smath_n_nargs 0 add n 1
+  ret true
+end
+
+fn spark_graph_node_arg_ptr va ulong to bool
+  n = get smath_n_nargs 0
+  if gt add n 2 SMATH_MAX_NARGS
+    put smath_g_st 3 22
+    ret false
+  end
+  put smath_n_args n uint and va SMATH_MASK32
+  put smath_n_args add n 1 uint shr va 32
+  put smath_n_nargs 0 add n 2
+  ret true
+end
+
+fn spark_graph_begin to bool
+  for i ulong 8
+    put smath_g_st i 0
+  end
+  put smath_g_st 0 1
+  put smath_n_cfg 0 1
+  put smath_n_cfg 1 1
+  put smath_n_cfg 2 1
+  put smath_n_cfg 3 32
+  put smath_n_cfg 4 32
+  put smath_n_cfg 5 0
+  put smath_n_nargs 0 0
+  ret true
+end
+
+fn smath_node_cfg_valid to bool
+  gx = get smath_n_cfg 0
+  gy = get smath_n_cfg 1
+  gz = get smath_n_cfg 2
+  bx = get smath_n_cfg 3
+  regs = get smath_n_cfg 4
+  smem = get smath_n_cfg 5
+  if or eq gx 0 gt gx SPK_MAX_GX
+    ret false
+  end
+  if or eq gy 0 gt gy SPK_MAX_GYZ
+    ret false
+  end
+  if or eq gz 0 gt gz SPK_MAX_GYZ
+    ret false
+  end
+  if or eq bx 0 gt bx SPK_MAX_BX
+    ret false
+  end
+  if or gt regs SPK_MAX_REGS gt smem SPK_MAX_SMEM
+    ret false
+  end
+  ret true
+end
+
+fn spark_graph_add id ulong code_off ulong to bool
+  if ne get smath_g_st 0 1
+    put smath_g_st 3 22
+    ret false
+  end
+  cnt = get smath_g_st 1
+  if ge cnt SMATH_MAX_NODES
+    put smath_g_st 3 75
+    ret false
+  end
+  if ne rem code_off 16 0
+    put smath_g_st 3 22
+    ret false
+  end
+  if not smath_node_cfg_valid
+    put smath_g_st 3 22
+    ret false
+  end
+  na = get smath_n_nargs 0
+  if gt na SMATH_MAX_NARGS
+    put smath_g_st 3 22
+    ret false
+  end
+  put smath_g_id cnt id
+  put smath_g_off cnt code_off
+  cbase = mul cnt 6
+  for k ulong 6
+    put smath_g_cfg add cbase k get smath_n_cfg k
+  end
+  put smath_g_nargs cnt na
+  abase = mul cnt SMATH_MAX_NARGS
+  for a ulong na bound 32
+    put smath_g_args add abase a get smath_n_args a
+  end
+  put smath_n_nargs 0 0
+  put smath_g_st 1 add cnt 1
+  put smath_g_st 3 0
+  ret true
+end
+
+fn spark_graph_end to bool
+  if ne get smath_g_st 0 1
+    put smath_g_st 3 22
+    ret false
+  end
+  if eq get smath_g_st 1 0
+    put smath_g_st 3 22
+    ret false
+  end
+  put smath_g_st 0 2
+  put smath_g_st 3 0
+  ret true
+end
+
+fn spark_graph_count to ulong
+  ret get smath_g_st 1
+end
+
+fn spark_graph_replays to ulong
+  ret get smath_g_st 2
+end
+
+fn smath_replay_node idx ulong to bool
+  cbase = mul idx 6
+  spark_set_grid get smath_g_cfg cbase get smath_g_cfg add cbase 1 get smath_g_cfg add cbase 2 get smath_g_cfg add cbase 3
+  spark_set_cfg get smath_g_cfg add cbase 4 get smath_g_cfg add cbase 5
+  spark_arg_reset
+  na = get smath_g_nargs idx
+  abase = mul idx SMATH_MAX_NARGS
+  for a ulong na bound 32
+    spark_arg get smath_g_args add abase a
+  end
+  ret spark_batch_record get smath_g_id idx get smath_g_off idx
+end
+
+fn spark_graph_replay budget_ns ulong to bool
+  st = get smath_g_st 0
+  cnt = get smath_g_st 1
+  if or eq cnt 0 and ne st 1 ne st 2
+    put smath_g_st 3 22
+    ret false
+  end
+  if or eq budget_ns 0 gt budget_ns SPK_MAX_BUDGET
+    put smath_g_st 3 22
+    ret false
+  end
+  put smath_g_st 0 2
+  if not spark_batch_begin cnt
+    put smath_g_st 3 5
+    ret false
+  end
+  for i ulong cnt bound 64
+    if not smath_replay_node i
+      put smath_g_st 3 5
+      ret false
+    end
+  end
+  if not spark_batch_submit budget_ns
+    put smath_g_st 3 5
+    ret false
+  end
+  put smath_g_st 2 add get smath_g_st 2 1
+  put smath_g_st 3 0
+  ret true
+end
+
+note ---- 4. 128-Byte Blackwell CUtensorMap TMA Descriptor Encoder ----
+
+fn smath_p32 dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v 255
+  put dst add off 1 uchar and shr v 8 255
+  put dst add off 2 uchar and shr v 16 255
+  put dst add off 3 uchar and shr v 24 255
+end
+
+fn smath_p64 dst edit uchar * off ulong v ulong to void
+  smath_p32 dst off v
+  smath_p32 dst add off 4 shr v 32
+end
+
+fn smath_r32 src view uchar * off ulong to ulong
+  b0 = ulong get src off
+  b1 = shl ulong get src add off 1 8
+  b2 = shl ulong get src add off 2 16
+  b3 = shl ulong get src add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn smath_r64 src view uchar * off ulong to ulong
+  lo = smath_r32 src off
+  hi = smath_r32 src add off 4
+  ret or lo shl hi 32
+end
+
+fn smath_tma_reset to void
+  for i ulong 8
+    put smath_tma_hdr i 0
+  end
+  for d ulong 5
+    put smath_tma_gdim d 1
+    put smath_tma_bdim d 1
+    put smath_tma_estr d 1
+  end
+  for s ulong 4
+    put smath_tma_gstr s 0
+  end
+end
+
+fn smath_tma_set_hdr gaddr ulong dtype ulong rank ulong swizzle ulong interleave ulong to void
+  put smath_tma_hdr 0 gaddr
+  put smath_tma_hdr 1 dtype
+  put smath_tma_hdr 2 rank
+  put smath_tma_hdr 3 swizzle
+  put smath_tma_hdr 4 interleave
+end
+
+fn smath_tma_set_dim dim ulong gdim ulong bdim ulong estride ulong to void
+  if ge dim 5
+    put smath_err 0 1
+    ret
+  end
+  put smath_tma_gdim dim gdim
+  put smath_tma_bdim dim bdim
+  put smath_tma_estr dim estride
+end
+
+fn smath_tma_set_stride sidx ulong gstride ulong to void
+  if ge sidx 4
+    put smath_err 0 1
+    ret
+  end
+  put smath_tma_gstr sidx gstride
+end
+
+fn smath_tma_hdr_valid rank ulong to bool
+  gaddr = get smath_tma_hdr 0
+  if or eq gaddr 0 ne and gaddr 15 0
+    ret false
+  end
+  if or lt rank 1 gt rank 5
+    ret false
+  end
+  if gt get smath_tma_hdr 1 SMATH_TMA_MAX_DTYPE
+    ret false
+  end
+  if gt get smath_tma_hdr 3 SMATH_TMA_MAX_SWIZZLE
+    ret false
+  end
+  if gt get smath_tma_hdr 4 SMATH_TMA_MAX_INTERLEAVE
+    ret false
+  end
+  ret true
+end
+
+fn smath_tma_validate rank ulong to bool
+  if not smath_tma_hdr_valid rank
+    ret false
+  end
+  for d ulong rank bound 5
+    gd = get smath_tma_gdim d
+    bd = get smath_tma_bdim d
+    es = get smath_tma_estr d
+    if or eq gd 0 gt gd SMATH_MASK32
+      ret false
+    end
+    if or eq bd 0 gt bd 256
+      ret false
+    end
+    if or eq es 0 gt es 8
+      ret false
+    end
+  end
+  for s ulong 4
+    if lt add s 1 rank
+      st = get smath_tma_gstr s
+      if ne and st 15 0
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn smath_tma_encode_hdr dst edit uchar * rank ulong to void
+  h_dt = and get smath_tma_hdr 1 15
+  h_sw = shl and get smath_tma_hdr 3 3 8
+  h_in = shl and get smath_tma_hdr 4 3 12
+  hdr = or or or shl sub rank 1 4 h_dt h_sw h_in
+  smath_p64 dst 0 hdr
+  smath_p64 dst 8 get smath_tma_hdr 0
+end
+
+fn smath_tma_encode_dims dst edit uchar * rank ulong to void
+  for d ulong 5
+    gd = ulong 1
+    bd = ulong 1
+    es = ulong 1
+    if lt d rank
+      gd = get smath_tma_gdim d
+      bd = get smath_tma_bdim d
+      es = get smath_tma_estr d
+    end
+    smath_p32 dst add 16 mul d 4 gd
+    bx_w = or shl and sub es 1 7 24 and sub bd 1 255
+    smath_p32 dst add 40 mul d 4 bx_w
+  end
+  for s ulong 4
+    st = ulong 0
+    if lt add s 1 rank
+      st = shr get smath_tma_gstr s 4
+    end
+    smath_p64 dst add 64 mul s 8 st
+  end
+end
+
+note Encode 128-byte Blackwell CUtensorMap TMA descriptor from smath_tma_* staging config into dst[0..127].
+note Returns 0 on success, or 1 fail-closed on invalid alignment/rank/dims/strides/buffer length.
+fn smath_tma_encode dst edit uchar * to int
+  if lt len dst SMATH_TMA_BYTES
+    put smath_err 0 1
+    ret 1
+  end
+  rank = get smath_tma_hdr 2
+  if not smath_tma_validate rank
+    put smath_err 0 1
+    ret 1
+  end
+  for z ulong SMATH_TMA_BYTES
+    put dst z uchar 0
+  end
+  smath_tma_encode_hdr dst rank
+  smath_tma_encode_dims dst rank
+  put smath_err 0 0
+  ret 0
+end
+
+fn smath_tma_load_raw_dims in_cfg view uchar * rank ulong to void
+  for d ulong rank bound 5
+    gd = smath_r64 in_cfg add 16 mul d 8
+    bd = smath_r32 in_cfg add 88 mul d 4
+    es = smath_r32 in_cfg add 108 mul d 4
+    smath_tma_set_dim d gd bd es
+  end
+  for s ulong 4
+    if lt add s 1 rank
+      st = smath_r64 in_cfg add 56 mul s 8
+      smath_tma_set_stride s st
+    end
+  end
+end
+
+note Encode 128-byte Blackwell CUtensorMap directly from a 136-byte packed raw config matching synapse_qmd.om.
+fn smath_tma_encode_raw in_cfg view uchar * dst edit uchar * to int
+  if or lt len in_cfg SMATH_TMA_IN_BYTES lt len dst SMATH_TMA_BYTES
+    put smath_err 0 1
+    ret 1
+  end
+  smath_tma_reset
+  gaddr = smath_r64 in_cfg 0
+  dtype = smath_r32 in_cfg 8
+  rank = smath_r32 in_cfg 12
+  swizzle = smath_r32 in_cfg 128
+  interleave = smath_r32 in_cfg 132
+  smath_tma_set_hdr gaddr dtype rank swizzle interleave
+  if or lt rank 1 gt rank 5
+    put smath_err 0 1
+    ret 1
+  end
+  smath_tma_load_raw_dims in_cfg rank
+  ret smath_tma_encode dst
+end

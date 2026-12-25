@@ -11,6 +11,7 @@ note   apps/omega-diffusion/gpu/emit_diff_sm121.om.
 
 const DF_WORK_SZ ulong 9663676416
 const DF_WT_ARENA_SZ ulong 8053063680
+const DF_LORA_ARENA_SZ ulong 1610612736
 const DF_BATCH_MAX ulong 160
 const DF_IM2COL_CAP ulong 536870912
 
@@ -34,12 +35,18 @@ const DF_W_GN_STAT ulong 0x23ff00000
 
 global dfCodeMap long 1
 global dfCodePos ulong 1
-global dfEntry ulong 16
+global dfEntry ulong 20
 global dfWorkMap long 1
 global dfWorkVa ulong 1
 global dfWtMap long 1
 global dfWtVa ulong 1
 global dfWtPos ulong 1
+global dfLoraMap long 1
+global dfLoraVa ulong 1
+global dfLoraPos ulong 1
+global dfBaseFd int 1
+global dfCurSpatialH ulong 1
+global dfCurSpatialW ulong 1
 global dfArg uint 32
 global dfArgN ulong 1
 global dfP ulong 16
@@ -83,20 +90,20 @@ global dfHostU32 uint 131072
 text dfTxtNl "\n"
 text dfTxtDot "."
 text dfTxtMinus "-"
-text dfTxtAudHdr "=== OMEGA-DIFFUSION STATIC SM121 SASS AUDIT (16 KERNELS) ===\n"
+text dfTxtAudHdr "=== OMEGA-DIFFUSION STATIC SM121 SASS AUDIT (19 KERNELS) ===\n"
 text dfTxtAudK "  kernel["
 text dfTxtAudIns "] insns="
 text dfTxtAudGpr " max_gpr=R"
 text dfTxtAudReg " reg_slot="
 text dfTxtAudTa " taCheck="
-text dfTxtAudOk "PASS: 16/16 SM121 kernels 0 address hazards, GPR ceilings & 6-cycle ALU floor verified.\n"
+text dfTxtAudOk "PASS: 19/19 SM121 kernels 0 address hazards, GPR ceilings & 6-cycle ALU floor verified.\n"
 text dfTxtAudBad "FAIL: SM121 static audit failed!\n"
-text dfTxtParHdr "=== OMEGA-DIFFUSION LIVE GB10 CPU-VS-GPU PARITY (16 KERNELS + CAUSAL ATTN) ===\n"
+text dfTxtParHdr "=== OMEGA-DIFFUSION LIVE GB10 CPU-VS-GPU PARITY (19 KERNELS + CAUSAL ATTN) ===\n"
 text dfTxtParItem "  parity["
 text dfTxtParMax "] max_abs_err="
 text dfTxtParPass " PASS\n"
 text dfTxtParFail " FAIL\n"
-text dfTxtParOk "PASS: live GB10 16/16 diffusion kernel parity checks (XID_DELTA checked by runner).\n"
+text dfTxtParOk "PASS: live GB10 19/19 diffusion + HyperLoRA kernel parity checks (XID_DELTA checked by runner).\n"
 text dfTxtParBad "FAIL: live GB10 parity check failed at test_id="
 text dfTxtWtPreUnet "model.diffusion_model."
 text dfTxtWtPreVae "first_stage_model.decoder."
@@ -379,6 +386,10 @@ a0 = get dfWtVa 0
 if and ne a0 0 and ge va a0 lt va add a0 DF_WT_ARENA_SZ
 ret true
 end
+l0 = get dfLoraVa 0
+if and ne l0 0 and ge va l0 lt va add l0 DF_LORA_ARENA_SZ
+ret true
+end
 ret false
 end
 
@@ -389,7 +400,7 @@ end
 if or eq id 1 or eq id 2 or eq id 3 or eq id 5 or eq id 11 or eq id 12 or eq id 13 eq id 14
 ret 2
 end
-if or eq id 4 or eq id 6 eq id 7
+if or eq id 4 or eq id 6 or eq id 7 eq id 17
 ret 4
 end
 ret 3
@@ -977,6 +988,42 @@ gx = uint div add n 255 256
 ret dfBatchEmit 12 gx 1 1 256
 end
 
+fn dfOpLoraSpatialAdd m ulong n ulong scaleBits uint useMask ulong to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuArg uint m
+dfGpuArg uint n
+dfGpuArg scaleBits
+dfGpuArg uint useMask
+gy = uint div add n 255 256
+ret dfBatchEmit 16 uint m gy 1 256
+end
+
+fn dfOpLoraDoraScale m ulong n ulong flags ulong to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuPtr get dfP 3
+dfGpuArg uint m
+dfGpuArg uint n
+dfGpuArg uint flags
+gy = uint div add n 255 256
+ret dfBatchEmit 17 uint m gy 1 256
+end
+
+fn dfOpLoraBakeBf16 rows ulong colsPairs ulong scaleBits uint flags ulong to bool
+dfGpuPtr get dfP 0
+dfGpuPtr get dfP 1
+dfGpuPtr get dfP 2
+dfGpuArg uint rows
+dfGpuArg uint colsPairs
+dfGpuArg scaleBits
+dfGpuArg uint flags
+gy = uint div add colsPairs 255 256
+ret dfBatchEmit 18 uint rows gy 1 256
+end
+
 note Composite GPU helpers: dfRunLinear & auto-striped dfRunConv3x3
 fn dfRunLinear m ulong k ulong n ulong flags ulong to bool
 note Caller set dfP[0]=srcVa, dfP[1]=wVa, dfP[2]=dstVa, dfP[3]=bVa, dfP[4]=resVa
@@ -1257,7 +1304,32 @@ put dfWtPos 0 add pos dstBytes
 ret true
 end
 
+fn dfRestoreBaseTensor fd int idx ulong to bool
+va = get dfTensorVa idx
+kind = get dfTensorKind idx
+if or eq va 0 or lt fd 0 lt kind 2
+ret true
+end
+savedPos = get dfWtPos 0
+put dfWtPos 0 sub va get dfWtVa 0
+ok = false
+if eq kind 2
+ok = dfLoadTensorBf16Flat fd idx
+else
+if eq kind 3
+ok = dfLoadTensorConv3x3Bf16 fd idx get st_s0 idx get st_s1 idx
+else
+if eq kind 4
+ok = dfLoadTensorBf16Transpose fd idx get st_s0 idx get st_s1 idx
+end
+end
+end
+put dfWtPos 0 savedPos
+ret ok
+end
+
 fn dfLoadSdxlWeights fd int loadUnet bool loadClip bool to bool
+put dfBaseFd 0 fd
 t0 = monons
 nt = get st_count 0
 loaded = ulong 0
@@ -2097,6 +2169,155 @@ end
 ret dfParityReport 14 maxErr 0.0001f32
 end
 
+fn dfParityK16LoraSpatial to bool
+M = ulong 12
+N = ulong 300
+wm = get dfWorkMap 0
+for i ulong mul M N bound 4096
+put dfHostA i mul f32 sub long rem mul i 7 31 15 0.1f32
+put dfHostB i mul f32 sub long rem mul i 11 29 14 0.1f32
+end
+for p ulong M bound 32
+put dfHostC p div f32 add p 1 f32 M
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul M N
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB mul M N
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC M
+ret false
+end
+sc = 0.75f32
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C 0
+if not dfOpLoraSpatialAdd M N bitcast uint sc 1
+ret false
+end
+if not dfReadHostOut wm DF_W_A mul M N
+ret false
+end
+m16 = 0.0f32
+for p ulong M bound 32
+mp = get dfHostC p
+for c ulong N bound 512
+idx = add mul p N c
+y = add get dfHostA idx mul mul sc mp get dfHostB idx
+e = dfAbsF32 sub get dfHostOut idx y
+if gt e m16
+m16 = e
+end
+end
+end
+ret dfParityReport 16 m16 0.00001f32
+end
+
+fn dfParityK17LoraDora to bool
+M = ulong 8
+N = ulong 300
+wm = get dfWorkMap 0
+for i ulong mul M N bound 4096
+put dfHostA i mul f32 sub long rem mul i 13 37 18 0.1f32
+put dfHostD i mul f32 sub long rem mul i 5 23 11 0.08f32
+end
+for c ulong N bound 512
+put dfHostB c add 0.5f32 mul f32 rem c 9 0.15f32
+put dfHostC c mul f32 sub long rem c 11 5 0.05f32
+end
+if not dfWriteF32 wm DF_W_A dfHostA mul M N
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB N
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC N
+ret false
+end
+if not dfWriteF32 wm DF_W_D dfHostD mul M N
+ret false
+end
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C dfW DF_W_D
+if not dfOpLoraDoraScale M N 3
+ret false
+end
+if not dfReadHostOut wm DF_W_A mul M N
+ret false
+end
+m17 = 0.0f32
+for p ulong M bound 16
+for c ulong N bound 512
+idx = add mul p N c
+y = add add mul get dfHostA idx get dfHostB c get dfHostC c get dfHostD idx
+e = dfAbsF32 sub get dfHostOut idx y
+if gt e m17
+m17 = e
+end
+end
+end
+ret dfParityReport 17 m17 0.00001f32
+end
+
+fn dfParityK18LoraBake to bool
+R = ulong 8
+C = ulong 64
+CP = div C 2
+wm = get dfWorkMap 0
+for i ulong mul R C bound 2048
+w0 = mul f32 sub long rem mul i 13 31 15 0.08f32
+bf = dfF32ToBf16Bits w0
+put dfHostA i dfBf16ToF32 bf
+put dfHostB i mul f32 sub long rem mul i 7 29 14 0.05f32
+end
+for r ulong R bound 16
+put dfHostC r add 0.75f32 mul f32 rem r 5 0.1f32
+end
+for i ulong mul R CP bound 1024
+lo = dfF32ToBf16Bits get dfHostA mul i 2
+hi = dfF32ToBf16Bits get dfHostA add mul i 2 1
+put dfHostU32 i or lo shl hi 16
+end
+if not dfWriteU32 wm DF_W_A dfHostU32 mul R CP
+ret false
+end
+if not dfWriteF32 wm DF_W_B dfHostB mul R C
+ret false
+end
+if not dfWriteF32 wm DF_W_C dfHostC R
+ret false
+end
+sc = 0.6f32
+dfSet4Ptr dfW DF_W_A dfW DF_W_B dfW DF_W_C 0
+if not dfOpLoraBakeBf16 R CP bitcast uint sc 3
+ret false
+end
+if not dfReadHostU32 wm DF_W_A mul R CP
+ret false
+end
+m18 = 0.0f32
+for r ulong R bound 16
+mv = get dfHostC r
+for p ulong CP bound 64
+idxp = add mul r CP p
+u = get dfHostU32 idxp
+got0 = dfBf16ToF32 and u 65535
+got1 = dfBf16ToF32 shr u 16
+i0 = mul idxp 2
+i1 = add i0 1
+ref0 = dfBf16ToF32 dfF32ToBf16Bits mul add get dfHostA i0 mul sc get dfHostB i0 mv
+ref1 = dfBf16ToF32 dfF32ToBf16Bits mul add get dfHostA i1 mul sc get dfHostB i1 mv
+e0 = dfAbsF32 sub got0 ref0
+e1 = dfAbsF32 sub got1 ref1
+if gt e0 m18
+m18 = e0
+end
+if gt e1 m18
+m18 = e1
+end
+end
+end
+ret dfParityReport 18 m18 0.01f32
+end
+
 fn dfParityK8ToK12 to bool
 if not dfParityK8EmbAdd
 ret false
@@ -2116,7 +2337,16 @@ end
 if not dfParityK13ClipAct
 ret false
 end
-ret dfParityK14CausalAttn
+if not dfParityK14CausalAttn
+ret false
+end
+if not dfParityK16LoraSpatial
+ret false
+end
+if not dfParityK17LoraDora
+ret false
+end
+ret dfParityK18LoraBake
 end
 
 fn dfParityAll to bool

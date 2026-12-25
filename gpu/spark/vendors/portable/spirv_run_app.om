@@ -1,0 +1,1220 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/vendors/portable/spirv_run_app.om: Pure Seeded OM-2 SPIR-V compute executor and OpenCL ICD linker.
+note Embedded directly inside Omega 2.0 omc for `omc --build-app spirv-run`.
+note Unifies:
+note   - Direct SPIR-V 1.3 Shader (GLCompute) and SPIR-V 1.0 OpenCL Kernel binary execution (exact IEEE binary32)
+note   - Private OpenCL 2.1 ICD import slot contract (0x4f4d494344303031) and ELF64 libOpenCL.so.1 linker
+note   - Offline `--selftest` exercising in-memory SPIR-V vadd execution, bad-magic rejection, and ICD ELF rejection
+note Usage:
+note   spirv-run [--help | --selftest | --icd-info | --icd-link | MODULE.spv N_WORK N_OUT OUT.bin IN0.bin [IN1.bin]]
+note Exit: 0 ok; 1 icd-link refused; 2 usage; 3 I/O error; 4 invalid/unsupported SPIR-V module.
+
+const MAXBUF ulong 1048576
+const MAXIDS ulong 1024
+const MAXINST ulong 1024
+const POISON uint 4290838510
+
+const ICDL_BASE ulong 0x3e0000
+const ICDL_ORIG ulong 0x20000
+const ICDL_GATE ulong 0x2000
+const ICDL_GOT ulong 0x10000
+const ICDL_DYN ulong 0x11000
+const ICDL_STRINGS ulong 0x400
+const ICDL_SYMBOLS ulong 0x800
+const ICDL_RELOCS ulong 0x1000
+const ICDL_HTABLE ulong 0x1800
+const ICDL_IMPORTS ulong 21
+const ICD_SLOT_MAGIC ulong 0x4f4d494344303031
+
+text tuse "usage: spirv-run [--help | --selftest | --icd-info | --icd-link | MODULE.spv N_WORK N_OUT OUT.bin IN0.bin [IN1.bin]]\n"
+text thelp "--help"
+text thelp2 "-h"
+text tself "--selftest"
+text tself2 "selftest"
+text ticdinfo "--icd-info"
+text ticdlink "--icd-link"
+text tio "spirv-run: I/O error or size limit exceeded\n"
+text tbad "spirv-run: invalid or unsupported SPIR-V module\n"
+text tocls "OpenCL.std"
+text tglsl "GLSL.std.450"
+text ticd_dep "libOpenCL.so.1"
+text ticd_apis "clGetPlatformIDs clGetPlatformInfo clGetDeviceIDs clGetDeviceInfo clCreateContext clCreateCommandQueue clCreateBuffer clCreateProgramWithIL clBuildProgram clGetProgramBuildInfo clCreateKernel clGetKernelSubGroupInfo clSetKernelArg clEnqueueWriteBuffer clEnqueueNDRangeKernel clEnqueueReadBuffer clReleaseKernel clReleaseProgram clReleaseMemObject clReleaseCommandQueue clReleaseContext "
+text ticd_ald "/lib/ld-linux-aarch64.so.1"
+text ticd_xld "/lib64/ld-linux-x86-64.so.2"
+text ticd_ref "spirv-run: incompatible OM-2 Linux input or OpenCL import slot\n"
+text ticd_info_txt "SPIRV_ICD_CONTRACT slot_magic=0x4f4d494344303031 imports=21 dep=libOpenCL.so.1 arch=a64linux,x86linux\n"
+text tok_self "SPIRV_RUN_SELFTEST PASS vadd=16 bad_magic_rejected=1 icd_reject=1\n"
+text tfail_self "SPIRV_RUN_SELFTEST FAIL\n"
+
+global gspv uchar 65536
+global gw uint 16384
+global gio uchar 4194304
+global gbuf0 uint 1048576
+global gbuf1 uint 1048576
+global gbuf2 uint 1048576
+global gblen ulong 4
+global gval ulong 1024
+global gbind uint 1024
+global glabel uint 1024
+global giop uint 1024
+global gia1 uint 1024
+global gia2 uint 1024
+global gia3 uint 1024
+global gia4 uint 1024
+global gpath uchar 4096
+global garg uchar 64
+global gst ulong 16
+global icdl_bin uchar 4325376
+global icdl_pos ulong 4
+
+fn fail code int msg view uchar * to void
+  n = write 2 msg 0 len msg
+  exit code
+end
+
+fn argis i ulong t view uchar * to bool
+  n = argread i garg 0 len garg
+  if ne n long len t
+    ret false
+  end
+  for k ulong len t bound 64
+    if ne get garg k get t k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parseu ai ulong to ulong
+  n = argread ai garg 0 len garg
+  if or le n 0 gt n 20
+    fail 2 tuse
+  end
+  v = ulong 0
+  for i ulong ulong n bound 20
+    c = get garg i
+    if or lt c 48 gt c 57
+      fail 2 tuse
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn spvu32 i ulong to uint
+  o = mul i 4
+  v = uint 0
+  for k ulong 4
+    v = or v shl uint get gspv add o k mul uint k 8
+  end
+  ret v
+end
+
+fn giou32 i ulong to uint
+  o = mul i 4
+  v = uint 0
+  for k ulong 4
+    v = or v shl uint get gio add o k mul uint k 8
+  end
+  ret v
+end
+
+fn putgio32 i ulong v uint to void
+  o = mul i 4
+  for k ulong 4
+    put gio add o k uchar and shr v mul uint k 8 255
+  end
+end
+
+fn readspv ai ulong to void
+  n = argread ai gpath 0 len gpath
+  if le n 0
+    fail 2 tuse
+  end
+  fd = fopen gpath 0 ulong n 0 0
+  if lt fd 0
+    fail 3 tio
+  end
+  sz = fseek int fd 0 2
+  if or lt sz 20 gt sz 65536
+    c = fclose int fd
+    fail 4 tbad
+  end
+  if ne rem ulong sz 4 0
+    c = fclose int fd
+    fail 4 tbad
+  end
+  r = pread int fd gspv 0 ulong sz 0
+  c = fclose int fd
+  if ne r sz
+    fail 3 tio
+  end
+  nw = div ulong sz 4
+  put gst 0 nw
+  for i ulong nw bound 16384
+    put gw i spvu32 i
+  end
+end
+
+fn loadbuf ai ulong slot ulong to void
+  n = argread ai gpath 0 len gpath
+  if le n 0
+    fail 2 tuse
+  end
+  fd = fopen gpath 0 ulong n 0 0
+  if lt fd 0
+    fail 3 tio
+  end
+  sz = fseek int fd 0 2
+  if or lt sz 0 gt sz 4194304
+    c = fclose int fd
+    fail 3 tio
+  end
+  if ne rem ulong sz 4 0
+    c = fclose int fd
+    fail 3 tio
+  end
+  r = pread int fd gio 0 ulong sz 0
+  c = fclose int fd
+  if ne r sz
+    fail 3 tio
+  end
+  nelem = div ulong sz 4
+  put gblen slot nelem
+  pos = ulong 0
+  while lt pos nelem bound 260
+    step = sub nelem pos
+    if gt step 4096
+      step = ulong 4096
+    end
+    for l ulong step bound 4096
+      idx = add pos l
+      v = giou32 idx
+      if eq slot 0
+        put gbuf0 idx v
+      end
+      if eq slot 1
+        put gbuf1 idx v
+      end
+    end
+    pos = add pos step
+  end
+end
+
+fn saveout ai ulong nelem ulong to void
+  n = argread ai gpath 0 len gpath
+  if le n 0
+    fail 2 tuse
+  end
+  pos = ulong 0
+  while lt pos nelem bound 260
+    step = sub nelem pos
+    if gt step 4096
+      step = ulong 4096
+    end
+    for l ulong step bound 4096
+      idx = add pos l
+      putgio32 idx get gbuf2 idx
+    end
+    pos = add pos step
+  end
+  nb = mul nelem 4
+  fd = fopen gpath 0 ulong n 577 420
+  if lt fd 0
+    fail 3 tio
+  end
+  r = write int fd gio 0 nb
+  c = fclose int fd
+  if ne r long nb
+    fail 3 tio
+  end
+end
+
+fn initout nelem ulong to void
+  put gblen get gst 14 nelem
+  pos = ulong 0
+  while lt pos nelem bound 260
+    step = sub nelem pos
+    if gt step 4096
+      step = ulong 4096
+    end
+    for l ulong step bound 4096
+      put gbuf2 add pos l POISON
+    end
+    pos = add pos step
+  end
+end
+
+fn wbyte woff ulong i ulong to uchar
+  w = get gw add woff div i 4
+  sh = mul uint rem i 4 8
+  ret uchar and shr w sh 255
+end
+
+fn stris woff ulong wc ulong t view uchar * to bool
+  for i ulong len t bound 32
+    if ge div i 4 wc
+      ret false
+    end
+    if ne wbyte woff i get t i
+      ret false
+    end
+  end
+  if ge div len t 4 wc
+    ret false
+  end
+  ret eq wbyte woff len t 0
+end
+
+fn chk_id id uint to bool
+  ret lt ulong id MAXIDS
+end
+
+fn addinst op uint a1 uint a2 uint a3 uint a4 uint to bool
+  k = get gst 10
+  if ge k MAXINST
+    ret false
+  end
+  put giop k op
+  put gia1 k a1
+  put gia2 k a2
+  put gia3 k a3
+  put gia4 k a4
+  put gst 10 add k 1
+  ret true
+end
+
+fn parse_meta op uint p ulong wc ulong to bool
+  if eq op 11
+    if lt wc 3
+      ret false
+    end
+    eid = get gw add p 1
+    if not chk_id eid
+      ret false
+    end
+    if stris add p 2 sub wc 2 tglsl
+      put gst 5 ulong eid
+      put gst 6 1
+    end
+    if stris add p 2 sub wc 2 tocls
+      put gst 5 ulong eid
+      put gst 6 2
+    end
+    ret true
+  end
+  if eq op 15
+    if lt wc 4
+      ret false
+    end
+    put gst 2 ulong get gw add p 1
+    put gst 3 ulong get gw add p 2
+    ret true
+  end
+  if eq op 71
+    if lt wc 3
+      ret false
+    end
+    tid = get gw add p 1
+    dec = get gw add p 2
+    if not chk_id tid
+      ret false
+    end
+    if and eq dec 11 ge wc 4
+      if eq get gw add p 3 28
+        put gst 4 ulong tid
+      end
+    end
+    if and eq dec 33 ge wc 4
+      slot = get gw add p 3
+      if gt slot 2
+        ret false
+      end
+      put gbind ulong tid add slot 1
+    end
+    ret true
+  end
+  if eq op 32
+    if lt wc 4
+      ret false
+    end
+    if eq get gw add p 2 5
+      put gst 15 ulong get gw add p 1
+    end
+    ret true
+  end
+  if eq op 43
+    if lt wc 4
+      ret false
+    end
+    rid = get gw add p 2
+    if not chk_id rid
+      ret false
+    end
+    v = ulong get gw add p 3
+    if ge wc 5
+      v = or v shl ulong get gw add p 4 32
+    end
+    put gval ulong rid v
+    ret true
+  end
+  ret true
+end
+
+fn is_binop op uint to bool
+  if or eq op 128 or eq op 129 or eq op 131 eq op 132
+    ret true
+  end
+  if or eq op 133 or eq op 134 or eq op 136 eq op 137
+    ret true
+  end
+  if or eq op 176 eq op 186
+    ret true
+  end
+  ret eq op 194
+end
+
+fn parse_body op uint p ulong wc ulong to bool
+  if eq op 55
+    if lt wc 3
+      ret false
+    end
+    ty = get gw add p 1
+    pid = get gw add p 2
+    if not chk_id pid
+      ret false
+    end
+    if eq ulong ty get gst 15
+      ps = get gst 11
+      if gt ps 2
+        ret false
+      end
+      put gbind ulong pid uint add ps 1
+      put gst 11 add ps 1
+      ret true
+    end
+    put gst 12 ulong pid
+    put gval ulong pid get gst 8
+    ret true
+  end
+  if eq op 248
+    if lt wc 2
+      ret false
+    end
+    lid = get gw add p 1
+    if not chk_id lid
+      ret false
+    end
+    put glabel ulong lid uint add get gst 10 1
+    ret true
+  end
+  if eq op 247
+    ret true
+  end
+  if eq op 249
+    if lt wc 2
+      ret false
+    end
+    ret addinst op get gw add p 1 0 0 0
+  end
+  if eq op 250
+    if lt wc 4
+      ret false
+    end
+    ret addinst op get gw add p 1 get gw add p 2 get gw add p 3 0
+  end
+  if eq op 253
+    ret addinst op 0 0 0 0
+  end
+  if eq op 61
+    if or lt wc 4 not chk_id get gw add p 2
+      ret false
+    end
+    ret addinst op get gw add p 2 get gw add p 3 0 0
+  end
+  if eq op 62
+    if lt wc 3
+      ret false
+    end
+    ret addinst op get gw add p 1 get gw add p 2 0 0
+  end
+  if eq op 81
+    if or lt wc 5 not chk_id get gw add p 2
+      ret false
+    end
+    ret addinst op get gw add p 2 get gw add p 3 get gw add p 4 0
+  end
+  if eq op 68
+    if or lt wc 5 not chk_id get gw add p 2
+      ret false
+    end
+    ret addinst op get gw add p 2 get gw add p 3 0 0
+  end
+  if eq op 113
+    if or lt wc 4 not chk_id get gw add p 2
+      ret false
+    end
+    ret addinst op get gw add p 2 get gw add p 3 0 0
+  end
+  if eq op 65
+    if or lt wc 6 not chk_id get gw add p 2
+      ret false
+    end
+    ret addinst op get gw add p 2 get gw add p 3 get gw add p 5 0
+  end
+  if eq op 70
+    if or lt wc 5 not chk_id get gw add p 2
+      ret false
+    end
+    ret addinst op get gw add p 2 get gw add p 3 get gw add p 4 0
+  end
+  if or eq op 12 eq op 169
+    if or lt wc 6 not chk_id get gw add p 2
+      ret false
+    end
+    ret addinst op get gw add p 2 get gw add p 3 get gw add p 4 get gw add p 5
+  end
+  if or not is_binop op or lt wc 5 not chk_id get gw add p 2
+    ret false
+  end
+  ret addinst op get gw add p 2 get gw add p 3 get gw add p 4 0
+end
+
+fn decode_ok to bool
+  put gst 10 0
+  put gst 11 0
+  put gst 13 0
+  nw = get gst 0
+  if lt nw 5
+    ret false
+  end
+  if ne get gw 0 0x07230203
+    ret false
+  end
+  bnd = ulong get gw 3
+  if or eq bnd 0 gt bnd MAXIDS
+    ret false
+  end
+  put gst 1 bnd
+  p = ulong 5
+  while lt p nw bound 16384
+    hd = get gw p
+    wc = ulong shr hd 16
+    op = and hd 65535
+    if or eq wc 0 gt add p wc nw
+      ret false
+    end
+    if eq op 54
+      if lt wc 5
+        ret false
+      end
+      if eq ulong get gw add p 2 get gst 3
+        put gst 13 1
+      end
+    end
+    if eq op 56
+      put gst 13 0
+    end
+    if and eq get gst 13 1 and ne op 54 ne op 56
+      if not parse_body op p wc
+        ret false
+      end
+    end
+    if eq get gst 13 0
+      if not parse_meta op p wc
+        ret false
+      end
+    end
+    p = add p wc
+  end
+  ret gt get gst 10 0
+end
+
+fn bufget slot ulong idx ulong to uint
+  if ge idx get gblen slot
+    fail 4 tbad
+  end
+  if eq slot 0
+    ret get gbuf0 idx
+  end
+  if eq slot 1
+    if eq get gst 14 1
+      ret get gbuf2 idx
+    end
+    ret get gbuf1 idx
+  end
+  if eq slot 2
+    ret get gbuf2 idx
+  end
+  fail 4 tbad
+  ret 0
+end
+
+fn bufput slot ulong idx ulong v uint to void
+  if ge idx get gblen slot
+    fail 4 tbad
+  end
+  if eq slot get gst 14
+    put gbuf2 idx v
+    ret
+  end
+  fail 4 tbad
+end
+
+fn exec_alu op uint a1 ulong a2 ulong a3 ulong a4 ulong to void
+  if eq op 128
+    put gval a1 add get gval a2 get gval a3
+    ret
+  end
+  if eq op 132
+    put gval a1 mul get gval a2 get gval a3
+    ret
+  end
+  if eq op 134
+    put gval a1 div get gval a2 get gval a3
+    ret
+  end
+  if eq op 137
+    put gval a1 rem get gval a2 get gval a3
+    ret
+  end
+  if eq op 194
+    put gval a1 shr get gval a2 get gval a3
+    ret
+  end
+  if eq op 176
+    if lt get gval a2 get gval a3
+      put gval a1 1
+      ret
+    end
+    put gval a1 0
+    ret
+  end
+  if eq op 129
+    fa = bitcast f32 uint get gval a2
+    fb = bitcast f32 uint get gval a3
+    put gval a1 ulong bitcast uint add fa fb
+    ret
+  end
+  if eq op 131
+    fa = bitcast f32 uint get gval a2
+    fb = bitcast f32 uint get gval a3
+    put gval a1 ulong bitcast uint sub fa fb
+    ret
+  end
+  if eq op 133
+    fa = bitcast f32 uint get gval a2
+    fb = bitcast f32 uint get gval a3
+    put gval a1 ulong bitcast uint mul fa fb
+    ret
+  end
+  if eq op 136
+    fa = bitcast f32 uint get gval a2
+    fb = bitcast f32 uint get gval a3
+    put gval a1 ulong bitcast uint div fa fb
+    ret
+  end
+  if eq op 186
+    fa = bitcast f32 uint get gval a2
+    fb = bitcast f32 uint get gval a3
+    if gt fa fb
+      put gval a1 1
+      ret
+    end
+    put gval a1 0
+    ret
+  end
+  if eq op 169
+    if ne get gval a2 0
+      put gval a1 get gval a3
+      ret
+    end
+    put gval a1 get gval a4
+    ret
+  end
+  if eq op 12
+    if ne a2 get gst 5
+      fail 4 tbad
+    end
+    ok = false
+    if and eq get gst 6 1 eq a3 31
+      ok = true
+    end
+    if and eq get gst 6 2 eq a3 61
+      ok = true
+    end
+    if not ok
+      fail 4 tbad
+    end
+    fa = bitcast f32 uint get gval a4
+    put gval a1 ulong bitcast uint fsqrt fa
+    ret
+  end
+  fail 4 tbad
+end
+
+fn exec_step op uint a1 ulong a2 ulong a3 ulong a4 ulong to void
+  if eq op 61
+    pv = get gval a2
+    put gval a1 ulong bufget shr pv 32 and pv 4294967295
+    ret
+  end
+  if eq op 62
+    pv = get gval a1
+    bufput shr pv 32 and pv 4294967295 uint get gval a2
+    ret
+  end
+  if eq op 81
+    if eq a3 0
+      put gval a1 get gval a2
+    else
+      put gval a1 0
+    end
+    ret
+  end
+  if eq op 68
+    b = get gbind a2
+    if eq b 0
+      fail 4 tbad
+    end
+    put gval a1 get gblen ulong sub b 1
+    ret
+  end
+  if eq op 113
+    put gval a1 and get gval a2 4294967295
+    ret
+  end
+  if or eq op 65 eq op 70
+    b = get gbind a2
+    if eq b 0
+      fail 4 tbad
+    end
+    put gval a1 or shl ulong sub b 1 32 and get gval a3 4294967295
+    ret
+  end
+  exec_alu op a1 a2 a3 a4
+end
+
+fn jump_pc lbl ulong to ulong
+  t = get glabel lbl
+  if eq t 0
+    fail 4 tbad
+  end
+  ret ulong sub t 1
+end
+
+fn run_one gid ulong to void
+  ninst = get gst 10
+  gvar = get gst 4
+  pc = ulong 0
+  while lt pc ninst bound 4096
+    op = get giop pc
+    a1 = ulong get gia1 pc
+    a2 = ulong get gia2 pc
+    if eq op 253
+      ret
+    end
+    if eq op 249
+      pc = jump_pc a1
+      continue
+    end
+    if eq op 250
+      if ne get gval a1 0
+        pc = jump_pc a2
+      else
+        pc = jump_pc ulong get gia3 pc
+      end
+      continue
+    end
+    if and eq op 61 eq a2 gvar
+      put gval a1 gid
+      pc = add pc 1
+      continue
+    end
+    exec_step op a1 a2 ulong get gia3 pc ulong get gia4 pc
+    pc = add pc 1
+  end
+end
+
+note ---- OpenCL 2.1 ICD slot contract (icd_slot.om) and ELF64 linker (icd_link.om) ----
+
+fn icd_slot_check slot ulong to ulong
+  if ne slot ICD_SLOT_MAGIC
+    ret 1
+  end
+  ret 0
+end
+
+fn icdl_demand ok bool to void
+  if not ok
+    w = write 2 ticd_ref 0 len ticd_ref
+    exit 1
+  end
+end
+
+fn icdl_srcword p ulong n ulong to ulong
+  r = ulong 0
+  for i ulong n bound 8
+    r = or r shl ulong get icdl_bin add ICDL_ORIG add p i mul i 8
+  end
+  ret r
+end
+
+fn icdl_ufield p ulong n ulong x ulong to void
+  for i ulong n bound 8
+    put icdl_bin add p i uchar and shr x mul i 8 255
+  end
+end
+
+fn icdl_quad p ulong x ulong to void
+  icdl_ufield p 8 x
+end
+
+fn icdl_copyz p ulong s view uchar * to void
+  for j ulong len s bound 128
+    put icdl_bin add p j get s j
+  end
+  put icdl_bin add p len s 0
+end
+
+fn icdl_seg idx ulong ty ulong flags ulong off ulong va ulong size ulong to void
+  alignment = ulong 8
+  if eq ty 1
+    alignment = ulong 65536
+  end
+  if or eq ty 3 eq ty 0x6474e552
+    alignment = ulong 1
+  end
+  if eq ty 0x6474e551
+    alignment = ulong 16
+  end
+  p = add 64 mul idx 56
+  icdl_ufield p 4 ty
+  icdl_ufield add p 4 4 flags
+  icdl_quad add p 8 off
+  icdl_quad add p 16 va
+  icdl_quad add p 24 va
+  icdl_quad add p 32 size
+  icdl_quad add p 40 size
+  icdl_quad add p 48 alignment
+end
+
+fn icdl_tag i ulong k ulong v ulong to void
+  p = add ICDL_DYN mul i 16
+  icdl_quad p k
+  icdl_quad add p 8 v
+end
+
+fn icdl_hdr_valid n ulong to bool
+  if or ne icdl_srcword 0 8 0x10102464c457f ne icdl_srcword 16 2 2
+    ret false
+  end
+  if or ne icdl_srcword 20 4 1 ne icdl_srcword 32 8 64
+    ret false
+  end
+  if or ne icdl_srcword 52 4 0x380040 ne icdl_srcword 56 8 2
+    ret false
+  end
+  if or ne icdl_srcword 64 8 0x500000001 ne icdl_srcword 72 8 0
+    ret false
+  end
+  if or ne icdl_srcword 80 8 0x400000 or ne icdl_srcword 96 8 n ne icdl_srcword 104 8 n
+    ret false
+  end
+  if or ne icdl_srcword 120 8 0x600000001 or ne icdl_srcword 128 8 0 ne icdl_srcword 136 8 0x10000000
+    ret false
+  end
+  if ne icdl_srcword 152 8 0
+    ret false
+  end
+  bz = icdl_srcword 160 8
+  if or lt bz 8388608 gt bz 0x40800000
+    ret false
+  end
+  entry = icdl_srcword 24 8
+  ret and ge entry 0x4000b0 lt entry add 0x400000 n
+end
+
+fn icdl_header n ulong x bool to void
+  icdl_demand icdl_hdr_valid n
+  bz = icdl_srcword 160 8
+  for i ulong 64
+    put icdl_bin i get icdl_bin add ICDL_ORIG i
+  end
+  icdl_ufield 56 2 9
+  icdl_seg 0 6 4 64 add ICDL_BASE 64 504
+  il = add len ticd_ald 1
+  if x
+    icdl_copyz 640 ticd_xld
+    il = add len ticd_xld 1
+  else
+    icdl_copyz 640 ticd_ald
+  end
+  icdl_seg 1 3 4 640 add ICDL_BASE 640 il
+  icdl_seg 2 1 5 0 ICDL_BASE ICDL_GOT
+  icdl_seg 3 1 6 ICDL_GOT add ICDL_BASE ICDL_GOT ICDL_GOT
+  icdl_seg 4 1 5 ICDL_ORIG 0x400000 n
+  icdl_seg 5 1 6 0 0x10000000 0
+  icdl_quad add 104 mul ulong 5 56 bz
+  icdl_seg 6 2 6 ICDL_DYN add ICDL_BASE ICDL_DYN 176
+  icdl_seg 7 0x6474e551 6 0 0 0
+  icdl_seg 8 0x6474e552 4 ICDL_GOT add ICDL_BASE ICDL_GOT ICDL_GOT
+end
+
+fn icdl_bindings x bool to void
+  kind = ulong 1025
+  if x
+    kind = ulong 6
+  end
+  icdl_copyz add ICDL_STRINGS 1 ticd_dep
+  p = add 2 len ticd_dep
+  j = ulong 0
+  icdl_ufield ICDL_HTABLE 4 1
+  icdl_ufield add ICDL_HTABLE 4 4 add ICDL_IMPORTS 1
+  for i ulong ICDL_IMPORTS
+    id = add i 1
+    s = add ICDL_SYMBOLS mul id 24
+    icdl_ufield s 4 p
+    put icdl_bin add s 4 18
+    r = add ICDL_RELOCS mul i 24
+    icdl_quad r add add ICDL_BASE ICDL_GOT mul id 8
+    icdl_quad add r 8 or shl id 32 kind
+    start = j
+    while lt j len ticd_apis bound 64
+      b = get ticd_apis j
+      j = add j 1
+      if eq b 32
+        break
+      end
+      put icdl_bin add ICDL_STRINGS p b
+      p = add p 1
+    end
+    icdl_demand gt j add start 1
+    p = add p 1
+  end
+  icdl_demand eq j len ticd_apis
+  icdl_demand lt add ICDL_STRINGS p ICDL_SYMBOLS
+  icdl_tag 0 1 1
+  icdl_tag 1 4 add ICDL_BASE ICDL_HTABLE
+  icdl_tag 2 5 add ICDL_BASE ICDL_STRINGS
+  icdl_tag 3 6 add ICDL_BASE ICDL_SYMBOLS
+  icdl_tag 4 7 add ICDL_BASE ICDL_RELOCS
+  icdl_tag 5 8 mul ICDL_IMPORTS 24
+  icdl_tag 6 9 24
+  icdl_tag 7 10 p
+  icdl_tag 8 11 24
+  icdl_tag 9 24 0
+  icdl_tag 10 0 0
+end
+
+fn icdl_emit n ulong v ulong to void
+  icdl_ufield get icdl_pos 0 n v
+  put icdl_pos 0 add get icdl_pos 0 n
+end
+
+fn icdl_ins w ulong to void
+  icdl_emit 4 w
+end
+
+fn icdl_arm to void
+  icdl_demand eq icdl_srcword 18 2 183
+  icdl_demand eq icdl_srcword 24 8 0x4000b0
+  icdl_demand eq icdl_srcword 180 8 0xf2a88604d2860624
+  icdl_demand eq icdl_srcword 188 8 0xf2e9e9a4f2c92864
+  icdl_demand eq icdl_srcword 196 8 0x54000040eb04001f
+  icdl_demand eq icdl_srcword 204 4 0x540000ce
+  icdl_demand eq icdl_srcword 208 8 0xd65f03c0d2800000
+  icdl_ufield add ICDL_ORIG 180 4 or 0x14000000 and shr sub ICDL_GATE add ICDL_ORIG 180 2 0x03ffffff
+  icdl_ins 0xb5000060
+  icdl_ins 0xaa0203e0
+  icdl_ins 0xd65f03c0
+  icdl_ins or 0xf100001f shl ICDL_IMPORTS 10
+  icdl_ins 0x54000069
+  icdl_ins 0x92800000
+  icdl_ins 0xd65f03c0
+  icdl_ins 0xd10083ff
+  icdl_ins 0xf9000bfe
+  icdl_ins 0xf9000ff2
+  icdl_ins 0xd2a007e9
+  icdl_ins 0xf8607930
+  icdl_ins 0xaa0103e9
+  for i ulong 9
+    icdl_ins or 0xf9400120 or shl i 10 i
+  end
+  icdl_ins 0xf90003e8
+  icdl_ins 0xd63f0200
+  icdl_ins 0xf9400bfe
+  icdl_ins 0xf9400ff2
+  icdl_ins 0x910083ff
+  icdl_ins 0xd65f03c0
+end
+
+fn icdl_x86 to void
+  icdl_demand gt icdl_srcword 96 8 654
+  icdl_demand eq icdl_srcword 18 2 62
+  icdl_demand eq icdl_srcword 512 8 0x48e5894855eb8949
+  icdl_demand eq icdl_srcword 520 6 0x100ec81
+  icdl_demand eq icdl_srcword 526 7 0xfffffff8838b49
+  icdl_demand eq icdl_srcword 582 2 0xb848
+  icdl_demand eq icdl_srcword 584 8 ICD_SLOT_MAGIC
+  icdl_demand eq icdl_srcword 652 2 0xc3c9
+  icdl_ufield add ICDL_ORIG 512 1 233
+  icdl_ufield add ICDL_ORIG 513 4 sub ICDL_GATE add ICDL_ORIG 517
+  icdl_emit 4 0xf8458b48
+  icdl_emit 3 0xc08548
+  icdl_emit 2 0x0575
+  icdl_emit 4 0xe8458b48
+  icdl_emit 1 0xc3
+  icdl_emit 3 0xf88348
+  icdl_emit 1 ICDL_IMPORTS
+  icdl_emit 2 0x0576
+  icdl_emit 4 0xffc88348
+  icdl_emit 1 0xc3
+  icdl_emit 4 0xc51c8b4c
+  icdl_ins add ICDL_BASE ICDL_GOT
+  icdl_emit 4 0xf0558b4c
+  icdl_emit 4 0xe5894855
+  icdl_emit 4 0xf0e48348
+  icdl_emit 4 0x08ec8348
+  icdl_emit 4 0x4072ff41
+  icdl_emit 4 0x3872ff41
+  icdl_emit 4 0x3072ff41
+  icdl_emit 4 0x007a8b49
+  icdl_emit 4 0x08728b49
+  icdl_emit 4 0x10528b49
+  icdl_emit 4 0x184a8b49
+  icdl_emit 4 0x20428b4d
+  icdl_emit 4 0x284a8b4d
+  icdl_emit 3 0xd3ff41
+  icdl_emit 2 0xc3c9
+end
+
+fn do_icd_link to int
+  k = ICDL_ORIG
+  while lt k len icdl_bin bound 4325376
+    z = read 0 icdl_bin k sub len icdl_bin k
+    icdl_demand ge z 0
+    if eq z 0
+      break
+    end
+    k = add k ulong z
+  end
+  icdl_demand and gt k add ICDL_ORIG 240 lt k len icdl_bin
+  x = eq icdl_srcword 18 2 62
+  nbytes = sub k ICDL_ORIG
+  icdl_header nbytes x
+  if x
+    icdl_demand eq icdl_srcword sub nbytes 15 4 0x48c78948
+    icdl_demand eq icdl_srcword sub nbytes 11 1 0xb8
+    icdl_demand eq icdl_srcword sub nbytes 10 8 60
+    icdl_demand eq icdl_srcword sub nbytes 2 2 0x050f
+    icdl_quad sub k 10 231
+  else
+    icdl_demand eq icdl_srcword sub nbytes 8 8 0xd4000001d2800ba8
+    icdl_ufield sub k 8 4 0xd2800bc8
+  end
+  icdl_bindings x
+  put icdl_pos 0 ICDL_GATE
+  if x
+    icdl_x86
+  else
+    icdl_arm
+  end
+  n = ulong 0
+  while lt n k bound 4325376
+    r = write 1 icdl_bin n sub k n
+    icdl_demand gt r 0
+    n = add n ulong r
+  end
+  ret 0
+end
+
+note ---- Offline selftest (in-memory SPIR-V vadd + bad-magic + ICD rejection) ----
+
+fn spw p ulong w uint to ulong
+  put gw p w
+  ret add p 1
+end
+
+fn load_selftest_vadd to void
+  p = ulong 0
+  p = spw p 0x07230203
+  p = spw p 0x00010200
+  p = spw p 0
+  p = spw p 32
+  p = spw p 0
+  p = spw p or shl uint 4 16 15
+  p = spw p 6
+  p = spw p 10
+  p = spw p 107
+  p = spw p or shl uint 4 16 71
+  p = spw p 5
+  p = spw p 11
+  p = spw p 28
+  p = spw p or shl uint 4 16 32
+  p = spw p 2
+  p = spw p 5
+  p = spw p 1
+  p = spw p or shl uint 5 16 54
+  p = spw p 1
+  p = spw p 10
+  p = spw p 0
+  p = spw p 3
+  p = spw p or shl uint 3 16 55
+  p = spw p 2
+  p = spw p 11
+  p = spw p or shl uint 3 16 55
+  p = spw p 2
+  p = spw p 12
+  p = spw p or shl uint 3 16 55
+  p = spw p 2
+  p = spw p 13
+  p = spw p or shl uint 2 16 248
+  p = spw p 14
+  p = spw p or shl uint 4 16 61
+  p = spw p 4
+  p = spw p 15
+  p = spw p 5
+  p = spw p or shl uint 5 16 70
+  p = spw p 2
+  p = spw p 16
+  p = spw p 11
+  p = spw p 15
+  p = spw p or shl uint 5 16 70
+  p = spw p 2
+  p = spw p 17
+  p = spw p 12
+  p = spw p 15
+  p = spw p or shl uint 5 16 70
+  p = spw p 2
+  p = spw p 18
+  p = spw p 13
+  p = spw p 15
+  p = spw p or shl uint 4 16 61
+  p = spw p 1
+  p = spw p 19
+  p = spw p 16
+  p = spw p or shl uint 4 16 61
+  p = spw p 1
+  p = spw p 20
+  p = spw p 17
+  p = spw p or shl uint 5 16 129
+  p = spw p 1
+  p = spw p 21
+  p = spw p 19
+  p = spw p 20
+  p = spw p or shl uint 3 16 62
+  p = spw p 18
+  p = spw p 21
+  p = spw p or shl uint 1 16 253
+  p = spw p or shl uint 1 16 56
+  put gst 0 p
+end
+
+fn do_selftest to int
+  for i ulong 16
+    put gst i 0
+  end
+  put gst 7 2
+  put gst 8 16
+  put gst 9 16
+  put gst 14 2
+  put gblen 0 16
+  put gblen 1 16
+  for i ulong 16
+    put gbuf0 i bitcast uint f32 add i 1
+    put gbuf1 i bitcast uint f32 add mul i 2 30
+  end
+  initout 16
+  load_selftest_vadd
+  if not decode_ok
+    w = write 2 tfail_self 0 len tfail_self
+    ret 1
+  end
+  for gid ulong 16
+    run_one gid
+  end
+  for i ulong 16
+    want = bitcast uint f32 add mul i 3 31
+    if ne get gbuf2 i want
+      w = write 2 tfail_self 0 len tfail_self
+      ret 1
+    end
+  end
+  put gw 0 0xbad00000
+  if decode_ok
+    w = write 2 tfail_self 0 len tfail_self
+    ret 1
+  end
+  if or ne icd_slot_check ICD_SLOT_MAGIC 0 eq icd_slot_check 0 0
+    w = write 2 tfail_self 0 len tfail_self
+    ret 1
+  end
+  for i ulong 256
+    put icdl_bin add ICDL_ORIG i 0
+  end
+  if icdl_hdr_valid 256
+    w = write 2 tfail_self 0 len tfail_self
+    ret 1
+  end
+  w = write 1 tok_self 0 len tok_self
+  ret 0
+end
+
+fn main to int
+  ac = argcnt
+  if eq ac 2
+    if or argis 1 thelp argis 1 thelp2
+      w = write 1 tuse 0 len tuse
+      ret 0
+    end
+    if or argis 1 tself argis 1 tself2
+      ret do_selftest
+    end
+    if argis 1 ticdinfo
+      w = write 1 ticd_info_txt 0 len ticd_info_txt
+      ret 0
+    end
+    if argis 1 ticdlink
+      ret do_icd_link
+    end
+    fail 2 tuse
+  end
+  if and ne ac 6 ne ac 7
+    fail 2 tuse
+  end
+  nin = ulong sub ac 5
+  put gst 7 nin
+  put gst 14 nin
+  nw = parseu 2
+  no = parseu 3
+  if or gt nw MAXBUF gt no MAXBUF
+    fail 3 tio
+  end
+  put gst 8 nw
+  put gst 9 no
+  readspv 1
+  loadbuf 5 0
+  if eq nin 2
+    loadbuf 6 1
+  end
+  initout no
+  if not decode_ok
+    fail 4 tbad
+  end
+  pos = ulong 0
+  while lt pos nw bound 260
+    step = sub nw pos
+    if gt step 4096
+      step = ulong 4096
+    end
+    for l ulong step bound 4096
+      run_one add pos l
+    end
+    pos = add pos step
+  end
+  saveout 4 no
+  ret 0
+end

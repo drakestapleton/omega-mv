@@ -1,0 +1,1133 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/vendors/intel/intel_xe_launch.om: Pure Seeded OM-2 Intel Xe2 (bmg/lnl) drm/xe launcher.
+note Embedded directly inside Omega 2.0 omc for `omc --build-app intel-xe-launch`.
+note Supports offline `--selftest` (14 drm/xe + syncobj ioctls returning -EBADF, 0 hardware access),
+note `--dry-run` (16-lane vadd + guards + 3 negative controls), `dump`, `plan`, `probe`, `fence-test`,
+note and `run-vadd`.
+
+const SLOT ulong 65536
+const FENCE_MAGIC ulong 0x12345678
+const XE_CLASS_COMPUTE ushort 4
+const PAT_SYSMEM_WB ushort 1
+const XE_CACHING_WB ushort 1
+const DISPATCH_ENABLED ulong 0
+
+text tvadd "vadd"
+text tfsum "fsum16"
+text tgemm "gemm16"
+text trms "rmsnorm"
+text tfp8 "fp8_gemv"
+text tdpas "dpas_bf16"
+text temit "emit"
+text tcheck "check"
+text tfenceonly "fence"
+text tself "selftest"
+text tself2 "--selftest"
+text tdry "dry-run"
+text tdry2 "--dry-run"
+text thelp "--help"
+text thelp2 "-h"
+text tdump "dump"
+text tplan_cmd "plan"
+text tprobe "probe"
+text tfence "fence-test"
+text trvadd "run-vadd"
+text tdef "/dev/dri/renderD128"
+text tuse "usage: intel-xe-launch [--help | --selftest | --dry-run | dump | plan | probe [PATH] | fence-test [PATH] | run-vadd [PATH]]\n"
+text tm "XE NOT_RUN device absent\n"
+text tb "XE BLOCKED_HARDWARE dispatch disabled pending physical bring-up\n"
+text tq "XE_PROBE PASS xe compute, main GT and WB system placement, PCI="
+text ts "XE_SELFTEST PASS invalid descriptor checks\n"
+text te "XE_DRY_RUN PASS vadd=16 guards=2 negative_controls=3 physical=NOT_RUN\n"
+text tplan "HOST_ONLY slot_bytes="
+text tva " va="
+text tbs " batch_bytes="
+text tk " kernel_bytes="
+text tst " SYS_WB pat=1 bind_signal_wait=each exec_signal_wait=1 fence=0x12345678\n"
+text topen "open"
+text tv "driver"
+text tquery "query"
+text tc "configuration"
+text tvm "vm"
+text tgem "gem"
+text tmap "mapping"
+text tw "transfer"
+text tbind "bind"
+text tex "exec"
+text tqueue "queue"
+text twait "syncobj-wait"
+text tsy "syncobj"
+text terr " FAIL errno="
+text nl "\n"
+text tf "fence/readback"
+text tok "XE_RUN_VADD PASS lanes=16 guards=2\n"
+text tfok "XE_FENCE_TEST PASS completion only\n"
+text eb "EBADF="
+text en "ENOTTY="
+
+global gpath uchar 4096
+global garg uchar 32
+global gkbin uchar 65536
+global gbatch uchar 320
+global size ulong 1
+global data uchar 65537
+global gqbuf uchar 2048
+global gdev ulong 24
+global gem ulong 6
+global maps long 6
+global stage uchar 192
+global errcounts ulong 2
+
+fn argis i ulong t view uchar * to bool
+  n = argread i garg 0 len garg
+  if ne n long len t
+    ret false
+  end
+  for k ulong len t bound 32
+    if ne get garg k get t k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn put16 a edit uchar * off ulong v ulong to void
+  put a off uchar and v 255
+  put a add off 1 uchar and shr v 8 255
+end
+
+fn put32 a edit uchar * off ulong v ulong to void
+  for k ulong 4
+    put a add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn put64 a edit uchar * off ulong v ulong to void
+  for k ulong 8
+    put a add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn get16 a view uchar * off ulong to ulong
+  ret or ulong get a off shl ulong get a add off 1 8
+end
+
+fn get32 a view uchar * off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get a add off k mul k 8
+  end
+  ret v
+end
+
+fn get64 a view uchar * off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get a add off k mul k 8
+  end
+  ret v
+end
+
+fn eu32 off ulong v ulong to void
+  for i ulong 4
+    put gkbin add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn inst a ulong b ulong c ulong d ulong to void
+  p = get size 0
+  eu32 p a
+  eu32 add p 4 b
+  eu32 add p 8 c
+  eu32 add p 12 d
+  put size 0 add p 16
+end
+
+fn lanes dst ulong src ulong bits ulong to void
+  inst 0x80100969 or shl dst 24 0x058270 or shl src 8 0x05100004 mul bits 65537
+end
+
+fn addr dst ulong ptr ulong idx ulong to void
+  inst 0x80100940 or shl dst 24 0x050770 or shl idx 8 0x07100004 add 0x104 mul ptr 32
+end
+
+fn broadcast dst ulong ptr ulong to void
+  inst 0x80100961 or shl dst 24 0x050770 add 0x104 mul ptr 32 0
+end
+
+fn stepaddr reg ulong inc ulong to void
+  inst 0x80100940 or shl reg 24 0x058770 or shl reg 8 0x06100004 inc
+end
+
+fn waitdst token ulong to void
+  inst add 0x8001 shl token 8 0x10000 0 0
+end
+
+fn fetch dst ulong a ulong to void
+  inst 0x80112031 or shl dst 24 0x0c0000 or shl a 8 0xfb000014 0
+  waitdst 0
+end
+
+fn storevec reg ulong to void
+  inst 0x80112231 0 0xfb080a14 or shl reg 8 12
+  inst 0xa201 0x10000 0 0
+end
+
+fn fp op ulong dst ulong x ulong y ulong to void
+  inst add 0x80100900 op or shl dst 24 0x050aa0 or shl x 8 0x0a100004 or shl y 8 0x00100004
+end
+
+fn zeroacc to void
+  inst 0x80100961 0x16054aa0 0 0
+end
+
+fn plusproduct to void
+  fp 0x41 23 20 21
+  fp 0x40 22 22 23
+end
+
+fn xe2_vadd to void
+  inst 0x80101969 0x04058270 0x05100204 0x00020002
+  inst 0x80101940 0x06050770 0x07100404 0x104
+  inst 0x80132031 0x140c0000 0xfb000614 0
+  inst 0x80101940 0x08050770 0x07100404 0x124
+  inst 0x80132131 0x150c0000 0xfb000814 0
+  inst 0x80101940 0x0a050770 0x07100404 0x144
+  waitdst 0
+  waitdst 1
+  fp 0x40 22 20 21
+  storevec 22
+end
+
+fn reduce rms bool to void
+  lanes 4 2 2
+  addr 6 0 4
+  addr 10 2 4
+  zeroacc
+  for k ulong 16
+    fetch 20 6
+    if rms
+      fp 0x41 20 20 20
+    end
+    fp 0x40 22 22 20
+    stepaddr 6 64
+  end
+  if not rms
+    storevec 22
+    ret
+  end
+  inst 0x80100941 0x16058aa0 0x0a101604 0x3d800000
+  inst 0x80100940 0x16058aa0 0x0a101604 0x3727c5ac
+  inst 0x901 0x10000 0 0
+  inst 0x8010c338 0x17050aa0 0x50101604 0
+  waitdst 3
+  addr 6 0 4
+  addr 8 1 4
+  for k ulong 16
+    fetch 20 6
+    fetch 21 8
+    fp 0x41 22 20 23
+    fp 0x41 22 22 21
+    storevec 22
+    stepaddr 6 64
+    stepaddr 8 64
+    stepaddr 10 64
+  end
+end
+
+fn gemm to void
+  lanes 4 2 2
+  broadcast 6 0
+  addr 10 2 4
+  for row ulong 16
+    addr 8 1 4
+    zeroacc
+    for k ulong 16
+      fetch 20 6
+      fetch 21 8
+      plusproduct
+      stepaddr 6 4
+      stepaddr 8 64
+    end
+    storevec 22
+    stepaddr 10 64
+  end
+end
+
+fn fp8 to void
+  lanes 4 2 0
+  addr 6 0 4
+  broadcast 8 1
+  zeroacc
+  for k ulong 16
+    inst 0x80112031 0x140c0000 0xf3000614 0x20000
+    waitdst 0
+    lanes 12 20 2
+    addr 14 0 12
+    stepaddr 14 256
+    fetch 20 14
+    fetch 21 8
+    plusproduct
+    stepaddr 6 16
+    stepaddr 8 4
+  end
+  lanes 4 2 2
+  addr 6 0 4
+  stepaddr 6 1280
+  fetch 20 6
+  fp 0x41 22 22 20
+  addr 10 2 4
+  storevec 22
+end
+
+fn matrix to void
+  lanes 4 2 2
+  addr 6 0 4
+  addr 8 1 4
+  addr 10 2 4
+  for i ulong 4
+    fetch add 24 i 6
+    stepaddr 6 64
+  end
+  for i ulong 8
+    fetch add 32 i 8
+    stepaddr 8 64
+    fetch add 40 i 10
+    stepaddr 10 64
+  end
+  inst 0x8010c359 0x38073aa0 0x05052804 0x18042004
+  waitdst 3
+  addr 10 2 4
+  for i ulong 8
+    storevec add 56 i
+    stepaddr 10 64
+  end
+end
+
+fn encode k ulong to ulong
+  put size 0 0
+  inst 0x800c0061 0x02054020 0 0x76543210
+  inst 0x800c1940 0x02858220 0x02100204 8
+  if eq k 1
+    xe2_vadd
+  end
+  if or eq k 2 eq k 4
+    reduce eq k 4
+  end
+  if eq k 3
+    gemm
+  end
+  if eq k 5
+    fp8
+  end
+  if eq k 6
+    matrix
+  end
+  inst 0x80100961 0x7f050220 0x00100004 0
+  inst 0x80012531 4 0x30207f0c 0
+  ret get size 0
+end
+
+fn va i ulong to ulong
+  ret add 4294967296 mul i SLOT
+end
+
+fn gb32 off ulong v ulong to void
+  for k ulong 4
+    put gbatch add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn gb64 off ulong v ulong to void
+  for k ulong 8
+    put gbatch add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn gbatch_u32 dw_idx ulong to uint
+  off = mul dw_idx 4
+  v = uint 0
+  for k ulong 4
+    v = or v shl uint get gbatch add off k mul uint k 8
+  end
+  ret v
+end
+
+fn build_batch walker bool to ulong
+  for i ulong 320
+    put gbatch i 0
+  end
+  p = ulong 0
+  if walker
+    gb32 0 0x69040302
+    gb32 4 0x61010014
+    gb64 44 or va 2 1
+    gb32 64 0x10001
+    gb32 92 0x61050001
+    gb32 96 0x80000000
+    gb32 100 0x00400040
+    gb32 104 0x72000004
+    gb32 116 0x00010000
+    gb32 128 0x72080026
+    gb32 144 0x42020000
+    gb32 148 65535
+    gb32 152 15
+    for i ulong 3
+      gb32 add 156 mul i 4 1
+      gb64 add 256 mul i 8 add va add i 3 64
+    end
+    gb32 280 16
+    gb32 224 1
+    p = ulong 288
+  end
+  gb32 p 0x7a000a04
+  gb32 add p 4 0x00104020
+  gb64 add p 8 va 1
+  gb64 add p 16 FENCE_MAGIC
+  gb32 add p 24 0x05000000
+  ret add p 32
+end
+
+fn putnum v ulong to void
+  buf = new uchar 20 48
+  p = ulong 20
+  if eq v 0
+    p = ulong 19
+  end
+  n = v
+  while gt n 0 bound 20
+    p = sub p 1
+    put buf p uchar add 48 rem n 10
+    n = div n 10
+  end
+  a = write 1 buf p sub 20 p
+end
+
+fn lognum v ulong to void
+  putnum v
+  b = write 1 nl 0 len nl
+end
+
+fn bad msg view uchar * rc long to bool
+  n = write 1 msg 0 len msg
+  z = write 1 terr 0 len terr
+  lognum ulong sub 0 rc
+  ret false
+end
+
+fn driver fd int to long
+  v = new uchar 64 0
+  name = new uchar 16 0
+  put64 edit v 16 16
+  rc = kfdctl fd 3225445376 v 0 64 name 0 16
+  if lt rc 0
+    ret rc
+  end
+  if or ne get64 view v 16 2 or ne get name 0 120 ne get name 1 101
+    ret -19
+  end
+  ret 0
+end
+
+fn xe_query fd int qkind ulong to long
+  q = new uchar 40 0
+  put32 edit q 8 qkind
+  put32 edit q 12 0
+  r = kfdctl fd 3223872576 q 0 40 gqbuf 0 2048
+  if lt r 0
+    ret r
+  end
+  need = get32 view q 12
+  if or eq need 0 gt need 2048
+    ret -22
+  end
+  rc = kfdctl fd 3223872576 q 0 40 gqbuf 0 2048
+  if lt rc 0
+    ret rc
+  end
+  if or lt need 8 ne get32 view q 12 need
+    ret -22
+  end
+  put gdev 15 need
+  ret 0
+end
+
+fn gq16 off ulong to ulong
+  ret or ulong get gqbuf off shl ulong get gqbuf add off 1 8
+end
+
+fn gq32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get gqbuf add off k mul k 8
+  end
+  ret v
+end
+
+fn gq64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get gqbuf add off k mul k 8
+  end
+  ret v
+end
+
+fn records_ok stride ulong to bool
+  n = gq32 0
+  ret and gt n 0 eq add 8 mul n stride get gdev 15
+end
+
+fn align_ok a ulong to bool
+  ret and ge a 4096 and le a SLOT eq and a sub a 1 0
+end
+
+fn parse_config to bool
+  if or not records_ok 8 lt gq32 0 4
+    ret false
+  end
+  if or not align_ok gq64 24 lt gq64 32 34
+    ret false
+  end
+  id = and gq64 8 65535
+  put gdev 11 id
+  if or eq id 0xe202 or eq id 0xe209 or eq id 0xe20b or eq id 0xe20c eq id 0xe20d
+    put gdev 14 20
+    ret true
+  end
+  if or and ge id 0xe210 le id 0xe212 eq id 0xe216
+    put gdev 14 20
+    ret true
+  end
+  if or eq id 0x6420 or eq id 0x64a0 eq id 0x64b0
+    put gdev 14 20
+    ret true
+  end
+  if or and ge id 0xb080 le id 0xb087 or eq id 0xb08f eq id 0xb090
+    put gdev 14 30
+    ret true
+  end
+  ret false
+end
+
+fn parse_mem_regions to bool
+  if not records_ok 88
+    ret false
+  end
+  for i ulong gq32 0 bound 24
+    b = add 8 mul i 88
+    if eq gq16 b 0
+      idx = gq16 add b 2
+      if or ge idx 32 not align_ok gq32 add b 4
+        ret false
+      end
+      put gdev 3 shl ulong 1 idx
+      ret true
+    end
+  end
+  ret false
+end
+
+fn parse_gt to bool
+  if not records_ok 96
+    ret false
+  end
+  for i ulong gq32 0 bound 22
+    b = add 8 mul i 96
+    if and eq gq16 b 0 eq gq16 add b 32 get gdev 14
+      mem = or gq64 add b 16 gq64 add b 24
+      if ne and mem get gdev 3 0
+        put gdev 2 gq16 add b 4
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn parse_engines to bool
+  neng = gq32 0
+  if not records_ok 32
+    ret false
+  end
+  for i ulong neng bound 64
+    base = add 8 mul i 32
+    ec = gq16 base
+    if and eq ec ulong XE_CLASS_COMPUTE eq get gdev 2 gq16 add base 4
+      put gdev 0 ec
+      put gdev 1 gq16 add base 2
+      put gdev 2 gq16 add base 4
+      ret true
+    end
+  end
+  ret false
+end
+
+fn query_dev fd int to bool
+  r = driver fd
+  if ne r 0
+    ret bad tv r
+  end
+  for i ulong 4
+    q = ulong 2
+    if eq i 1
+      q = ulong 1
+    end
+    if eq i 2
+      q = ulong 3
+    end
+    if eq i 3
+      q = ulong 0
+    end
+    rc = xe_query fd q
+    if ne rc 0
+      ret bad tquery rc
+    end
+    ok = false
+    if eq q 2
+      ok = parse_config
+    end
+    if eq q 1
+      ok = parse_mem_regions
+    end
+    if eq q 3
+      ok = parse_gt
+    end
+    if eq q 0
+      ok = parse_engines
+    end
+    if not ok
+      ret bad tc -22
+    end
+  end
+  ret true
+end
+
+fn xe_vm_create fd int to long
+  r = new uchar 32 0
+  rc = kfdctl fd 3223348291 r 0 32
+  if lt rc 0
+    ret rc
+  end
+  ret long get32 view r 12
+end
+
+fn xe_vm_destroy fd int vmid ulong to long
+  r = new uchar 24 0
+  put32 edit r 0 vmid
+  ret kfdctl fd 1075340356 r 0 24
+end
+
+fn xe_gem_create_ex fd int bytes ulong place ulong flags ulong caching ulong to long
+  r = new uchar 56 0
+  put64 edit r 8 bytes
+  put32 edit r 16 place
+  put32 edit r 20 flags
+  put16 edit r 32 caching
+  rc = kfdctl fd 3224921153 r 0 56
+  if lt rc 0
+    ret rc
+  end
+  ret long get32 view r 28
+end
+
+fn xe_gem_create fd int bytes ulong place ulong to long
+  ret xe_gem_create_ex fd bytes place 0 ulong XE_CACHING_WB
+end
+
+fn xe_gem_mmap_off fd int handle ulong to long
+  r = new uchar 40 0
+  put32 edit r 8 handle
+  rc = kfdctl fd 3223872578 r 0 40
+  if lt rc 0
+    ret rc
+  end
+  ret long get64 view r 16
+end
+
+fn sync_create fd int to long
+  r = new uchar 8 0
+  rc = kfdctl fd 3221775551 r 0 8
+  if lt rc 0
+    ret rc
+  end
+  ret long get32 view r 0
+end
+
+fn sync_wait fd int handle ulong to long
+  r = new uchar 40 0
+  h = new uchar 4 0
+  put32 edit h 0 handle
+  put64 edit r 8 add ulong monons 5000000000
+  put32 edit r 16 1
+  ret kfdctl fd 3223872707 r 0 40 h 0 4
+end
+
+fn sync_destroy fd int handle ulong to long
+  r = new uchar 8 0
+  put32 edit r 0 handle
+  ret kfdctl fd 3221775552 r 0 8
+end
+
+fn xe_bind fd int vmid ulong obj ulong addr0 ulong handle ulong to long
+  r = new uchar 136 0
+  s = new uchar 48 0
+  put32 edit r 8 vmid
+  put32 edit r 20 1
+  put32 edit r 32 obj
+  put16 edit r 36 ulong PAT_SYSMEM_WB
+  put64 edit r 48 SLOT
+  put64 edit r 56 addr0
+  put32 edit r 108 1
+  put32 edit s 12 1
+  put32 edit s 16 handle
+  ret kfdctl fd 1082680389 r 0 136 s 0 48
+end
+
+fn xe_queue_create fd int vmid ulong to long
+  r = new uchar 48 0
+  engine = new uchar 8 0
+  put16 edit r 8 1
+  put16 edit r 10 1
+  put32 edit r 12 vmid
+  put16 edit engine 0 get gdev 0
+  put16 edit engine 2 get gdev 1
+  put16 edit engine 4 get gdev 2
+  rc = kfdctl fd 3224396870 r 0 48 engine 0 8
+  if lt rc 0
+    ret rc
+  end
+  ret long get32 view r 20
+end
+
+fn xe_queue_destroy fd int qid ulong to long
+  r = new uchar 24 0
+  put32 edit r 0 qid
+  ret kfdctl fd 1075340359 r 0 24
+end
+
+fn xe_exec fd int qid ulong handle ulong to long
+  r = new uchar 56 0
+  s = new uchar 48 0
+  put32 edit r 8 qid
+  put32 edit r 12 1
+  put64 edit r 24 va 0
+  put16 edit r 32 1
+  put32 edit s 12 1
+  put32 edit s 16 handle
+  ret kfdctl fd 1077437513 r 0 56 s 0 48
+end
+
+fn xe_gem_close fd int handle ulong to long
+  r = new uchar 8 0
+  put32 edit r 0 handle
+  ret kfdctl fd 1074291721 r 0 8
+end
+
+fn open_drm to long
+  if ge argcnt 3
+    pn = argread 2 gpath 0 len gpath
+    if le pn 0
+      ret -22
+    end
+    ret fopen gpath 0 ulong pn 2 0
+  end
+  for i ulong len tdef
+    put gpath i get tdef i
+  end
+  ret fopen gpath 0 len tdef 2 0
+end
+
+fn ok_err r long to bool
+  if eq r -9
+    put errcounts 0 add get errcounts 0 1
+    ret true
+  end
+  if eq r -25
+    put errcounts 1 add get errcounts 1 1
+    ret true
+  end
+  ret false
+end
+
+fn selftest to int
+  put errcounts 0 0
+  put errcounts 1 0
+  if not ok_err driver -1
+    ret 1
+  end
+  if not ok_err xe_query -1 0
+    ret 1
+  end
+  if not ok_err xe_vm_create -1
+    ret 1
+  end
+  if not ok_err xe_vm_destroy -1 1
+    ret 1
+  end
+  if not ok_err xe_gem_create -1 SLOT 1
+    ret 1
+  end
+  if not ok_err xe_gem_mmap_off -1 1
+    ret 1
+  end
+  if not ok_err xe_bind -1 1 1 va 0 1
+    ret 1
+  end
+  if not ok_err xe_queue_create -1 1
+    ret 1
+  end
+  if not ok_err xe_queue_destroy -1 1
+    ret 1
+  end
+  if not ok_err xe_exec -1 1 1
+    ret 1
+  end
+  if not ok_err xe_gem_close -1 1
+    ret 1
+  end
+  if not ok_err sync_create -1
+    ret 1
+  end
+  if not ok_err sync_wait -1 1
+    ret 1
+  end
+  if not ok_err sync_destroy -1 1
+    ret 1
+  end
+  n = write 1 ts 0 len ts
+  a = write 1 eb 0 len eb
+  lognum get errcounts 0
+  b = write 1 en 0 len en
+  lognum get errcounts 1
+  ret 0
+end
+
+fn lane j ulong i ulong to uint
+  a = f32 add i 1
+  b = f32 add mul i 2 30
+  if eq j 3
+    ret bitcast uint a
+  end
+  if eq j 4
+    ret bitcast uint b
+  end
+  if eq j 5
+    ret 0x7fc0dead
+  end
+  if eq j 6
+    ret bitcast uint sub a b
+  end
+  ret bitcast uint f32 add mul i 3 31
+end
+
+fn init j ulong to void
+  for k ulong 192
+    put stage k 165
+  end
+  for i ulong 16
+    v = lane j i
+    for k ulong 4
+      put stage add 64 add mul i 4 k uchar and shr v mul uint k 8 255
+    end
+  end
+end
+
+fn matches to bool
+  for i ulong 64
+    if or ne get stage i 165 ne get stage add 128 i 165
+      ret false
+    end
+  end
+  for i ulong 16
+    v = lane 7 i
+    for k ulong 4
+      if ne get stage add 64 add mul i 4 k uchar and shr v mul uint k 8 255
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn dry to int
+  n = build_batch true
+  if or ne n 320 ne encode 1 240
+    ret 1
+  end
+  if or ne gbatch_u32 36 0x42020000 ne gbatch_u32 37 65535
+    ret 1
+  end
+  for i ulong 3
+    if ne gbatch_u32 add i 39 1
+      ret 1
+    end
+  end
+  init 5
+  if matches
+    ret 1
+  end
+  init 6
+  if matches
+    ret 1
+  end
+  init 7
+  if not matches
+    ret 1
+  end
+  put stage 128 0
+  if matches
+    ret 1
+  end
+  a = write 1 te 0 len te
+  ret 0
+end
+
+fn do_plan to int
+  w = write 1 tplan 0 len tplan
+  putnum SLOT
+  for i ulong 6
+    w = write 1 tva 0 len tva
+    putnum va i
+  end
+  w = write 1 tbs 0 len tbs
+  putnum build_batch true
+  w = write 1 tk 0 len tk
+  putnum encode 1
+  w = write 1 tst 0 len tst
+  ret 0
+end
+
+fn ordered fd int j ulong to bool
+  h = sync_create fd
+  if le h 0
+    ret bad tsy h
+  end
+  r = long 0
+  if eq j 6
+    r = xe_exec fd get gdev 9 ulong h
+  else
+    r = xe_bind fd get gdev 4 get gem j va j ulong h
+  end
+  w = long 0
+  if eq r 0
+    w = sync_wait fd ulong h
+  end
+  d = sync_destroy fd ulong h
+  if ne r 0
+    if eq j 6
+      ret bad tex r
+    end
+    ret bad tbind r
+  end
+  if ne w 0
+    ret bad twait w
+  end
+  if ne d 0
+    ret bad tsy d
+  end
+  ret true
+end
+
+fn prepare fd int j ulong walker bool to bool
+  obj = xe_gem_create fd SLOT get gdev 3
+  if le obj 0
+    ret bad tgem obj
+  end
+  put gem j ulong obj
+  off = xe_gem_mmap_off fd ulong obj
+  if lt off 0
+    ret bad tmap off
+  end
+  m = kfdmap fd ulong off SLOT
+  if lt m 0
+    ret bad tmap m
+  end
+  put maps j m
+  put gdev 16 add j 1
+  nb = ulong 192
+  w = long 0
+  if eq j 0
+    nb = build_batch walker
+    w = mapwrite m 0 gbatch 0 nb
+  end
+  if eq j 1
+    nb = ulong 8
+    for i ulong 8
+      put stage i 0
+    end
+    w = mapwrite m 0 stage 0 nb
+  end
+  if eq j 2
+    nb = encode 1
+    w = mapwrite m 0 gkbin 0 nb
+  end
+  if ge j 3
+    init j
+    w = mapwrite m 0 stage 0 nb
+  end
+  if ne w long nb
+    ret bad tw -5
+  end
+  cpufence
+  ret ordered fd j
+end
+
+fn submit fd int walker bool to bool
+  v = xe_vm_create fd
+  if le v 0
+    ret bad tvm v
+  end
+  put gdev 4 ulong v
+  n = ulong 2
+  if walker
+    n = ulong 6
+  end
+  for i ulong n bound 6
+    if not prepare fd i walker
+      ret false
+    end
+  end
+  q = xe_queue_create fd ulong v
+  if le q 0
+    ret bad tqueue q
+  end
+  put gdev 9 ulong q
+  if not ordered fd 6
+    ret false
+  end
+  cpufence
+  if ne mapread get maps 1 0 stage 0 8 8
+    ret bad tw -5
+  end
+  for i ulong 8
+    if ne get stage i uchar and shr FENCE_MAGIC mul i 8 255
+      ret bad tf -5
+    end
+  end
+  if walker
+    if ne mapread get maps 5 0 stage 0 192 192
+      ret bad tw -5
+    end
+    if not matches
+      ret bad tf -5
+    end
+  end
+  ret true
+end
+
+fn cleanup fd int to bool
+  ok = true
+  if ne get gdev 9 0
+    if ne xe_queue_destroy fd get gdev 9 0
+      ok = false
+    end
+  end
+  for i ulong get gdev 16 bound 6
+    if ne mapdrop get maps i 0
+      ok = false
+    end
+  end
+  if ne get gdev 4 0
+    if ne xe_vm_destroy fd get gdev 4 0
+      ok = false
+    end
+  end
+  for i ulong 6
+    if ne get gem i 0
+      if ne xe_gem_close fd get gem i 0
+        ok = false
+      end
+    end
+  end
+  ret ok
+end
+
+fn main to int
+  if or lt argcnt 2 gt argcnt 3
+    w = write 2 tuse 0 len tuse
+    ret 2
+  end
+  if or argis 1 thelp argis 1 thelp2
+    w = write 1 tuse 0 len tuse
+    ret 0
+  end
+  if or argis 1 tself argis 1 tself2
+    if ne argcnt 2
+      w = write 2 tuse 0 len tuse
+      ret 2
+    end
+    ret selftest
+  end
+  if or argis 1 tdry argis 1 tdry2
+    if ne argcnt 2
+      w = write 2 tuse 0 len tuse
+      ret 2
+    end
+    ret dry
+  end
+  if argis 1 tplan_cmd
+    if eq argcnt 3
+      if not argis 2 tvadd
+        w = write 2 tuse 0 len tuse
+        ret 2
+      end
+    end
+    ret do_plan
+  end
+  if argis 1 tdump
+    if ne argcnt 2
+      w = write 2 tuse 0 len tuse
+      ret 2
+    end
+    nb = build_batch true
+    if ne write 1 gbatch 0 nb long nb
+      ret 3
+    end
+    ret 0
+  end
+  probe = argis 1 tprobe
+  walker = argis 1 trvadd
+  if not probe
+    if not or walker argis 1 tfence
+      w = write 2 tuse 0 len tuse
+      ret 2
+    end
+    if eq DISPATCH_ENABLED 0
+      z = write 1 tb 0 len tb
+      ret 2
+    end
+  end
+  fd = open_drm
+  if or eq fd -2 eq fd -19
+    m = write 1 tm 0 len tm
+    ret 2
+  end
+  if lt fd 0
+    e = bad topen fd
+    ret 1
+  end
+  ok = query_dev int fd
+  if and ok not probe
+    ok = submit int fd walker
+    if not cleanup int fd
+      ok = false
+    end
+  end
+  c = fclose int fd
+  if or ne c 0 not ok
+    ret 1
+  end
+  if probe
+    a = write 1 tq 0 len tq
+    lognum get gdev 11
+  else
+    if walker
+      b = write 1 tok 0 len tok
+    else
+      f = write 1 tfok 0 len tfok
+    end
+  end
+  ret 0
+end

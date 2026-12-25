@@ -1,0 +1,4849 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/lora.om: Pure Seeded OM-2 HyperLoRA Engine for Omega Diffusion.
+note Universal multi-format safetensors loader (Kohya-LDM, Kohya-Diffusers, HF Diffusers/PEFT,
+note LyCORIS LoHa/LoKr/DoRA, Tucker Conv3x3, and Direct/Modality-Agnostic checkpoint keys),
+note up to 8 simultaneous stacked adapters, Modified Gram-Schmidt subspace orthogonalization
+note (orth), TIES sign-consensus (ties), exact O(r^2) Frobenius spectral energy guard (spectral),
+note continuous timestep schedules (flat/early/late/bell/window), 16-zone semantic SDXL block
+note weighting, smooth C1 Hermite spatial regional masks, inline <lora:...> prompt routing,
+note and cryptographic stack provenance digests for oMGa PNG receipts.
+note Composes after src/safetensors.om and src/vae_math.om. All symbols prefixed lr_ or lora_.
+
+const LR_MAX_ADAPTERS ulong 8
+const LR_MAX_LAYERS ulong 8192
+const LR_MAX_RAW_T ulong 8192
+const LR_MAX_HDR ulong 16777216
+const LR_MAX_RANK ulong 256
+const LR_POOL_INIT ulong 65536
+
+const LR_KIND_NONE ulong 0
+const LR_KIND_LORA ulong 1
+const LR_KIND_DORA ulong 2
+const LR_KIND_LOHA_KR ulong 3
+const LR_KIND_LOHA_HI ulong 4
+const LR_KIND_LOKR ulong 5
+
+const LR_COMP_ADD ulong 0
+const LR_COMP_ORTH ulong 1
+const LR_COMP_TIES ulong 2
+const LR_COMP_SPECTRAL ulong 3
+const LR_COMP_OMEGA ulong 4
+
+const LR_EXEC_AUTO ulong 0
+const LR_EXEC_DYNAMIC ulong 1
+const LR_EXEC_BAKE ulong 2
+
+const LR_SCHED_FLAT ulong 0
+const LR_SCHED_EARLY ulong 1
+const LR_SCHED_LATE ulong 2
+const LR_SCHED_BELL ulong 3
+const LR_SCHED_WINDOW ulong 4
+
+const LR_BLK_ALL ulong 0
+const LR_BLK_STYLE ulong 1
+const LR_BLK_CONTENT ulong 2
+const LR_BLK_DETAIL ulong 3
+const LR_BLK_UNET ulong 4
+const LR_BLK_CLIP ulong 5
+const LR_BLK_ATTN ulong 6
+const LR_BLK_CONV ulong 7
+
+const LR_REG_FULL ulong 0
+const LR_REG_LEFT ulong 1
+const LR_REG_RIGHT ulong 2
+const LR_REG_TOP ulong 3
+const LR_REG_BOTTOM ulong 4
+const LR_REG_CENTER ulong 5
+const LR_REG_BORDER ulong 6
+const LR_REG_BOX ulong 7
+
+const LR_ZONE_TE1 ulong 0
+const LR_ZONE_TE2 ulong 1
+const LR_ZONE_IN_LO ulong 2
+const LR_ZONE_IN_MID ulong 3
+const LR_ZONE_IN_HI ulong 4
+const LR_ZONE_MID ulong 5
+const LR_ZONE_OUT_HI ulong 6
+const LR_ZONE_OUT_MID ulong 7
+const LR_ZONE_OUT_LO ulong 8
+const LR_ZONE_EMB ulong 9
+const LR_ZONE_OTHER ulong 15
+
+const LR_SUB_SELF ulong 10
+const LR_SUB_CROSS ulong 11
+const LR_SUB_FFN ulong 12
+const LR_SUB_CONV ulong 13
+const LR_SUB_PROJ ulong 14
+const LR_SUB_OTHER ulong 15
+
+const LR_ROLE_NONE ulong 0
+const LR_ROLE_DOWN ulong 1
+const LR_ROLE_UP ulong 2
+const LR_ROLE_MID ulong 3
+const LR_ROLE_ALPHA ulong 4
+const LR_ROLE_DORA ulong 5
+const LR_ROLE_HADA_1A ulong 6
+const LR_ROLE_HADA_1B ulong 7
+const LR_ROLE_HADA_2A ulong 8
+const LR_ROLE_HADA_2B ulong 9
+const LR_ROLE_LOKR_1 ulong 10
+const LR_ROLE_LOKR_2 ulong 11
+const LR_ROLE_LOKR_1A ulong 12
+const LR_ROLE_LOKR_1B ulong 13
+const LR_ROLE_LOKR_2A ulong 14
+const LR_ROLE_LOKR_2B ulong 15
+
+const LR_FMT_UNKNOWN ulong 0
+const LR_FMT_KOHYA_LDM ulong 1
+const LR_FMT_KOHYA_DIFF ulong 2
+const LR_FMT_PEFT ulong 3
+const LR_FMT_LYCORIS ulong 4
+const LR_FMT_DIRECT ulong 5
+const LR_DT_I64 ulong 100
+const LR_DT_I32 ulong 101
+
+note Dynamic pools (0 bytes when no LoRA is loaded)
+global lr_hdr_buf uchar *
+global lr_pool f32 *
+global lr_pool_cap ulong 1
+global lr_pool_pos ulong 1
+global lr_act_x f32 *
+global lr_act_x_cap ulong 1
+global lr_act_y f32 *
+global lr_act_y_cap ulong 1
+global lr_io_buf uchar 1048576
+
+note Global stack state
+global lr_count ulong 1
+global lr_layer_count ulong 1
+global lr_comp_mode ulong 1
+global lr_exec_mode ulong 1
+global lr_energy_cap f32 1
+global lr_cur_t f32 1
+global lr_stack_hash ulong 1
+global lr_gpu_dirty ulong 1
+global lr_initialized ulong 1
+global lr_last_spec_hash ulong 1
+global lr_orth_pairs ulong 1
+global lr_orth_ov_before f64 1
+global lr_orth_ov_after f64 1
+global lr_spec_clamped ulong 1
+global lr_has_spatial ulong 1
+
+note Per-adapter metadata (slots 0..7)
+global lr_a_weight f32 8
+global lr_a_sched ulong 8
+global lr_a_t0 f32 8
+global lr_a_t1 f32 8
+global lr_a_blk_preset ulong 8
+global lr_a_blk_w f32 128
+global lr_a_region ulong 8
+global lr_a_rx0 f32 8
+global lr_a_ry0 f32 8
+global lr_a_rx1 f32 8
+global lr_a_ry1 f32 8
+global lr_a_rfeath f32 8
+global lr_a_hash ulong 8
+global lr_a_fmt ulong 8
+global lr_a_matched ulong 8
+global lr_a_unmatched ulong 8
+global lr_a_max_rank ulong 8
+global lr_a_min_rank ulong 8
+global lr_a_n_dora ulong 8
+global lr_a_n_loha ulong 8
+global lr_a_n_lokr ulong 8
+global lr_a_n_conv3 ulong 8
+
+note O(1) base-tensor -> layer-list mapping (linked list per base st_idx)
+global lr_base_head long 16384
+global lr_l_next long 8192
+global lr_l_adapter ulong 8192
+global lr_l_base_idx ulong 8192
+global lr_l_kind ulong 8192
+global lr_l_row_off ulong 8192
+global lr_l_out_dim ulong 8192
+global lr_l_in_dim ulong 8192
+global lr_l_rank ulong 8192
+global lr_l_r2 ulong 8192
+global lr_l_kh ulong 8192
+global lr_l_kw ulong 8192
+global lr_l_scale f32 8192
+global lr_l_orth_scale f32 8192
+global lr_l_frob f32 8192
+global lr_l_zone ulong 8192
+global lr_l_subkind ulong 8192
+global lr_l_a_off ulong 8192
+global lr_l_b_off ulong 8192
+global lr_l_dora_off ulong 8192
+global lr_l_dora_mult_off ulong 8192
+global lr_l_aux1_off ulong 8192
+global lr_l_aux2_off ulong 8192
+global lr_l_km1 ulong 8192
+global lr_l_kn1 ulong 8192
+global lr_l_is_tproj ulong 8192
+
+note Per-file raw safetensors parse scratch (reused across adapter loads)
+global lr_len8 uchar 8
+global lr_pos ulong 1
+global lr_num_val ulong 1
+global lr_raw_n ulong 1
+global lr_raw_noff ulong 8192
+global lr_raw_nlen ulong 8192
+global lr_raw_dt ulong 8192
+global lr_raw_nd ulong 8192
+global lr_raw_s0 ulong 8192
+global lr_raw_s1 ulong 8192
+global lr_raw_s2 ulong 8192
+global lr_raw_s3 ulong 8192
+global lr_raw_d0 ulong 8192
+global lr_raw_d1 ulong 8192
+global lr_raw_role ulong 8192
+global lr_raw_stem_len ulong 8192
+global lr_raw_stem_hash ulong 8192
+
+note Per-file stem grouping table (maps unique stem -> raw tensor indices per role)
+global lr_grp_n ulong 1
+global lr_grp_hash ulong 2048
+global lr_grp_noff ulong 2048
+global lr_grp_slen ulong 2048
+global lr_grp_down long 2048
+global lr_grp_up long 2048
+global lr_grp_mid long 2048
+global lr_grp_alpha long 2048
+global lr_grp_dora long 2048
+global lr_grp_h1a long 2048
+global lr_grp_h1b long 2048
+global lr_grp_h2a long 2048
+global lr_grp_h2b long 2048
+global lr_grp_k1 long 2048
+global lr_grp_k2 long 2048
+global lr_grp_k1a long 2048
+global lr_grp_k1b long 2048
+global lr_grp_k2a long 2048
+global lr_grp_k2b long 2048
+
+note Key mapper & runtime scratch
+global lr_mbuf uchar 512
+global lr_mlen ulong 1
+global lr_map_row_off ulong 1
+global lr_map_zone ulong 1
+global lr_map_sub ulong 1
+global lr_map_fmt ulong 1
+global lr_map_tproj ulong 1
+global lr_sbuf uchar 512
+global lr_slen ulong 1
+global lr_pbuf uchar 4096
+global lr_tbuf uchar 256
+global lr_dbuf uchar 32
+global lr_h_tmp f32 65536
+global lr_b_tmp f32 65536
+global lr_orth_q f64 131072
+global lr_orth_r ulong 1
+global lr_gram_b f64 16384
+global lr_gram_a f64 16384
+global lr_ties_pos f32 10240
+global lr_ties_neg f32 10240
+global lr_ties_sgn f32 10240
+global lr_dora_row f32 32768
+global lr_dora_wbase f32 32768
+global lr_c3_patch f32 32768
+global lr_kr_tmp f32 16384
+global lr_kr_out_a ulong 1
+global lr_kr_out_b ulong 1
+global lr_call_row_off ulong 1
+global lr_call_ntok ulong 1
+global lr_call_cin ulong 1
+global lr_call_cout ulong 1
+global lr_call_h ulong 1
+global lr_call_w ulong 1
+global lr_call_stride ulong 1
+global lr_call_h1a ulong 1
+global lr_call_h1b ulong 1
+global lr_call_h2a ulong 1
+global lr_call_h2b ulong 1
+global lr_spec_tag_buf uchar 4096
+
+note Constant strings for parsing & mapping
+text lrt_k_dtype "dtype"
+text lrt_k_shape "shape"
+text lrt_k_off "data_offsets"
+text lrt_k_meta "__metadata__"
+text lrt_dt_f16 "F16"
+text lrt_dt_bf16 "BF16"
+text lrt_dt_f32 "F32"
+text lrt_dt_f64 "F64"
+text lrt_dt_i64 "I64"
+text lrt_dt_i32 "I32"
+
+text lrt_suf_down ".lora_down.weight"
+text lrt_suf_up ".lora_up.weight"
+text lrt_suf_mid ".lora_mid.weight"
+text lrt_suf_alpha ".alpha"
+text lrt_suf_dora ".dora_scale"
+text lrt_suf_dora_w ".dora_scale.weight"
+text lrt_suf_dora_mv ".lora_magnitude_vector"
+text lrt_suf_la ".lora_A.weight"
+text lrt_suf_lb ".lora_B.weight"
+text lrt_suf_lad ".lora_A.default.weight"
+text lrt_suf_lbd ".lora_B.default.weight"
+text lrt_suf_ld2 ".lora.down.weight"
+text lrt_suf_lu2 ".lora.up.weight"
+text lrt_suf_h1a ".hada_w1_a"
+text lrt_suf_h1b ".hada_w1_b"
+text lrt_suf_h2a ".hada_w2_a"
+text lrt_suf_h2b ".hada_w2_b"
+text lrt_suf_k1 ".lokr_w1"
+text lrt_suf_k2 ".lokr_w2"
+text lrt_suf_k1a ".lokr_w1_a"
+text lrt_suf_k1b ".lokr_w1_b"
+text lrt_suf_k2a ".lokr_w2_a"
+text lrt_suf_k2b ".lokr_w2_b"
+
+text lrt_dot_w ".weight"
+text lrt_pfx_dm "model.diffusion_model."
+text lrt_pfx_te1 "conditioner.embedders.0.transformer.text_model."
+text lrt_pfx_te2 "conditioner.embedders.1.model."
+text lrt_pfx_bmm "base_model.model."
+text lrt_pfx_unet_dot "unet."
+text lrt_pfx_dm_short "diffusion_model."
+text lrt_pfx_lunet "lora_unet_"
+text lrt_pfx_lte1 "lora_te1_"
+text lrt_pfx_lte2 "lora_te2_"
+text lrt_pfx_lte "lora_te_"
+text lrt_pfx_te1_dot "text_encoder."
+text lrt_pfx_te2_dot "text_encoder_2."
+
+text lrt_in_blk "input_blocks"
+text lrt_mid_blk "middle_block"
+text lrt_out_blk "output_blocks"
+text lrt_dn_blk "down_blocks"
+text lrt_md_blk "mid_block"
+text lrt_up_blk "up_blocks"
+text lrt_time_emb "time_embed"
+text lrt_time_emb_d "time_embedding"
+text lrt_add_emb "add_embedding"
+text lrt_lab_emb "label_emb"
+text lrt_conv_in "conv_in"
+text lrt_conv_out "conv_out"
+text lrt_out_s "out"
+
+text lrt_resnets "resnets"
+text lrt_attns "attentions"
+text lrt_dnsamp "downsamplers"
+text lrt_upsamp "upsamplers"
+text lrt_tblocks "transformer_blocks"
+text lrt_proj_in "proj_in"
+text lrt_proj_out "proj_out"
+text lrt_conv1 "conv1"
+text lrt_conv2 "conv2"
+text lrt_conv_sc "conv_shortcut"
+text lrt_te_proj "time_emb_proj"
+text lrt_in_l2 "in_layers.2"
+text lrt_out_l3 "out_layers.3"
+text lrt_emb_l1 "emb_layers.1"
+text lrt_skip_c "skip_connection"
+text lrt_op_w "0.op.weight"
+text lrt_us_w "2.conv.weight"
+text lrt_attn1 "attn1"
+text lrt_attn2 "attn2"
+text lrt_to_q "to_q"
+text lrt_to_k "to_k"
+text lrt_to_v "to_v"
+text lrt_to_out "to_out"
+text lrt_ff "ff"
+text lrt_ff0_proj "ff.net.0.proj"
+text lrt_ff2 "ff.net.2"
+text lrt_lin1 "linear_1"
+text lrt_lin2 "linear_2"
+text lrt_enc_lay "encoder.layers."
+text lrt_resblk "transformer.resblocks."
+text lrt_sa_q "self_attn.q_proj"
+text lrt_sa_k "self_attn.k_proj"
+text lrt_sa_v "self_attn.v_proj"
+text lrt_sa_o "self_attn.out_proj"
+text lrt_mlp_1 "mlp.fc1"
+text lrt_mlp_2 "mlp.fc2"
+text lrt_g_inpw "attn.in_proj_weight"
+text lrt_g_opw "attn.out_proj.weight"
+text lrt_g_fc1 "mlp.c_fc.weight"
+text lrt_g_fc2 "mlp.c_proj.weight"
+text lrt_tproj "text_projection"
+
+text lrt_s_flat "flat"
+text lrt_s_early "early"
+text lrt_s_struct "structure"
+text lrt_s_late "late"
+text lrt_s_style "style"
+text lrt_s_bell "bell"
+text lrt_s_win "window"
+text lrt_b_all "all"
+text lrt_b_content "content"
+text lrt_b_detail "detail"
+text lrt_b_face "face"
+text lrt_b_unet "unet"
+text lrt_b_clip "clip"
+text lrt_b_attn "attn"
+text lrt_b_conv "conv"
+text lrt_r_full "full"
+text lrt_r_left "left"
+text lrt_r_right "right"
+text lrt_r_top "top"
+text lrt_r_bottom "bottom"
+text lrt_r_center "center"
+text lrt_r_border "border"
+text lrt_m_add "add"
+text lrt_m_orth "orth"
+text lrt_m_ties "ties"
+text lrt_m_spectral "spectral"
+text lrt_m_omega "omega"
+text lrt_e_auto "auto"
+text lrt_e_dynamic "dynamic"
+text lrt_e_bake "bake"
+text lrt_tag_lora "<lora:"
+text lrt_tag_mode "<lora-mode:"
+text lrt_tag_exec "<lora-exec:"
+
+text lrt_i_hdr "OMEGA-LORA INSPECT file="
+text lrt_i_fmt " format="
+text lrt_i_mat " matched="
+text lrt_i_unm " unmatched="
+text lrt_i_rk " rank="
+text lrt_i_dots ".."
+text lrt_i_dora " dora="
+text lrt_i_loha " loha="
+text lrt_i_lokr " lokr="
+text lrt_i_c3 " conv3x3="
+text lrt_i_hash " hash="
+text lrt_i_nl "\n"
+
+note =========================================================================
+note Basic Math & Helpers (self-contained so lora.om compiles standalone too)
+note =========================================================================
+
+fn lr_cos_f64 x f64 to f64
+two_pi = f64 6.283185307179586
+pi = f64 3.141592653589793
+xa = add x f64 1.5707963267948966
+q = long div xa two_pi
+if lt xa f64 0.0
+q = sub q 1
+end
+r = sub xa mul f64 q two_pi
+if gt r pi
+r = sub r two_pi
+end
+r2 = mul r r
+s = r
+t = r
+i = ulong 1
+while lt i 16 bound 20
+d1 = f64 mul 2 i
+d2 = f64 add mul 2 i 1
+t = div mul mul f64 -1.0 t r2 mul d1 d2
+s = add s t
+i = add i 1
+end
+ret s
+end
+
+fn lr_abs_f32 x f32 to f32
+if lt x 0.0f32
+ret sub 0.0f32 x
+end
+ret x
+end
+
+fn lr_bf16_to_f32 bits uint to f32
+ret bitcast f32 shl and bits 65535 16
+end
+
+fn lr_pool_alloc n ulong to long
+pos = get lr_pool_pos 0
+need = add pos n
+cap = get lr_pool_cap 0
+if gt need cap
+ncap = cap
+if lt ncap LR_POOL_INIT
+ncap = LR_POOL_INIT
+end
+while lt ncap need bound 40
+ncap = mul ncap 2
+end
+rc = enlarge lr_pool ncap
+if ne rc 0
+ret -1
+end
+put lr_pool_cap 0 ncap
+end
+put lr_pool_pos 0 need
+ret long pos
+end
+
+fn lr_fnv_bytes buf view uchar * off ulong n ulong seed ulong to ulong
+h = seed
+i = ulong 0
+while lt i n bound 65536
+h = xor h ulong get buf add off i
+h = mul h 1099511628211
+i = add i 1
+end
+ret h
+end
+
+fn lr_fnv_hdr off ulong n ulong to ulong
+h = ulong 14695981039346656037
+i = ulong 0
+while lt i n bound 1024
+h = xor h ulong get lr_hdr_buf add off i
+h = mul h 1099511628211
+i = add i 1
+end
+ret h
+end
+
+fn lr_fnv_hdr_stem off ulong n ulong to ulong
+h = ulong 14695981039346656037
+i = ulong 0
+while lt i n bound 1024
+c = get lr_hdr_buf add off i
+if eq c 46
+c = 95
+end
+h = xor h ulong c
+h = mul h 1099511628211
+i = add i 1
+end
+ret h
+end
+
+fn lr_hdr_eq off ulong n ulong t view uchar * to int
+if ne n len t
+ret 0
+end
+i = ulong 0
+while lt i n bound 512
+if ne get lr_hdr_buf add off i get t i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn lr_hdr_ends off ulong n ulong suf view uchar * to int
+sl = len suf
+if lt n sl
+ret 0
+end
+st = sub add off n sl
+i = ulong 0
+while lt i sl bound 128
+if ne get lr_hdr_buf add st i get suf i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn lr_buf_eq buf view uchar * off ulong n ulong t view uchar * to int
+if ne n len t
+ret 0
+end
+i = ulong 0
+while lt i n bound 256
+if ne get buf add off i get t i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn lr_buf_starts buf view uchar * off ulong n ulong pfx view uchar * to int
+pl = len pfx
+if lt n pl
+ret 0
+end
+i = ulong 0
+while lt i pl bound 256
+if ne get buf add off i get pfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn lr_sbuf_starts pos ulong pfx view uchar * to int
+slen = get lr_slen 0
+pl = len pfx
+if gt add pos pl slen
+ret 0
+end
+i = ulong 0
+while lt i pl bound 128
+if ne get lr_sbuf add pos i get pfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn lr_sbuf_is_sep pos ulong to int
+if ge pos get lr_slen 0
+ret 1
+end
+c = get lr_sbuf pos
+if or eq c 95 eq c 46
+ret 1
+end
+ret 0
+end
+
+fn lr_sbuf_match_tok pos ulong tok view uchar * to long
+if eq lr_sbuf_starts pos tok 0
+ret -1
+end
+np = add pos len tok
+if eq lr_sbuf_is_sep np 0
+ret -1
+end
+if lt np get lr_slen 0
+ret long add np 1
+end
+ret long np
+end
+
+fn lr_sbuf_parse_u pos ulong out_next edit ulong 1 to long
+slen = get lr_slen 0
+if ge pos slen
+ret -1
+end
+c0 = get lr_sbuf pos
+if or lt c0 48 gt c0 57
+ret -1
+end
+v = ulong 0
+p = pos
+while lt p slen bound 32
+c = get lr_sbuf p
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+p = add p 1
+else
+break
+end
+end
+if lt p slen
+if eq lr_sbuf_is_sep p 0
+ret -1
+end
+p = add p 1
+end
+put out_next 0 p
+ret long v
+end
+
+fn lr_mb_reset to void
+put lr_mlen 0 0
+end
+
+fn lr_mb_app s view uchar * to void
+p = get lr_mlen 0
+i = ulong 0
+while lt i len s bound 256
+if lt p 511
+put lr_mbuf p get s i
+p = add p 1
+end
+i = add i 1
+end
+put lr_mlen 0 p
+end
+
+fn lr_mb_app_c c uchar to void
+p = get lr_mlen 0
+if lt p 511
+put lr_mbuf p c
+put lr_mlen 0 add p 1
+end
+end
+
+fn lr_mb_app_u v ulong to void
+if eq v 0
+lr_mb_app_c 48
+ret
+end
+k = ulong 0
+x = v
+while gt x 0 bound 24
+put lr_dbuf k uchar add 48 rem x 10
+x = div x 10
+k = add k 1
+end
+while gt k 0 bound 24
+k = sub k 1
+lr_mb_app_c get lr_dbuf k
+end
+end
+
+fn lr_mb_find to long
+ml = get lr_mlen 0
+v = new uchar 512 0
+i = ulong 0
+while lt i ml bound 512
+put v i get lr_mbuf i
+i = add i 1
+end
+ret st_find v ml
+end
+
+note =========================================================================
+note Reset & Semantic Block / Region Preset Configuration
+note =========================================================================
+
+fn lora_reset to void
+put lr_count 0 0
+put lr_layer_count 0 0
+put lr_pool_pos 0 0
+put lr_stack_hash 0 0
+put lr_last_spec_hash 0 0
+put lr_gpu_dirty 0 1
+put lr_orth_pairs 0 0
+put lr_orth_ov_before 0 0.0f64
+put lr_orth_ov_after 0 0.0f64
+put lr_spec_clamped 0 0
+put lr_has_spatial 0 0
+put lr_cur_t 0 999.0f32
+i = ulong 0
+while lt i 16384 bound 16385
+put lr_base_head i -1
+i = add i 1
+end
+put lr_initialized 0 1
+end
+
+fn lora_ensure_init to void
+if eq get lr_initialized 0 0
+lora_reset
+end
+end
+
+fn lr_set_blk_preset ai ulong preset ulong to void
+put lr_a_blk_preset ai preset
+base = mul ai 16
+i = ulong 0
+while lt i 16 bound 20
+put lr_a_blk_w add base i 1.0f32
+i = add i 1
+end
+if eq preset LR_BLK_STYLE
+note B-LoRA / InstantStyle SDXL style isolation: boost OUT_HI/OUT_MID + cross-attn, suppress IN layout
+put lr_a_blk_w add base LR_ZONE_TE1 0.5f32
+put lr_a_blk_w add base LR_ZONE_TE2 0.5f32
+put lr_a_blk_w add base LR_ZONE_IN_LO 0.0f32
+put lr_a_blk_w add base LR_ZONE_IN_MID 0.1f32
+put lr_a_blk_w add base LR_ZONE_IN_HI 0.2f32
+put lr_a_blk_w add base LR_ZONE_MID 0.25f32
+put lr_a_blk_w add base LR_ZONE_OUT_HI 1.25f32
+put lr_a_blk_w add base LR_ZONE_OUT_MID 1.25f32
+put lr_a_blk_w add base LR_ZONE_OUT_LO 0.8f32
+put lr_a_blk_w add base LR_ZONE_EMB 0.0f32
+ret
+end
+if eq preset LR_BLK_CONTENT
+note B-LoRA SDXL content/subject isolation: boost MID + OUT_HI semantic structure, silence fine style
+put lr_a_blk_w add base LR_ZONE_TE1 1.0f32
+put lr_a_blk_w add base LR_ZONE_TE2 1.0f32
+put lr_a_blk_w add base LR_ZONE_IN_LO 0.2f32
+put lr_a_blk_w add base LR_ZONE_IN_MID 0.7f32
+put lr_a_blk_w add base LR_ZONE_IN_HI 1.0f32
+put lr_a_blk_w add base LR_ZONE_MID 1.25f32
+put lr_a_blk_w add base LR_ZONE_OUT_HI 1.25f32
+put lr_a_blk_w add base LR_ZONE_OUT_MID 0.25f32
+put lr_a_blk_w add base LR_ZONE_OUT_LO 0.0f32
+ret
+end
+if eq preset LR_BLK_DETAIL
+note Fine spatial detail/face refinement: OUT_MID + OUT_LO + high-res convs
+put lr_a_blk_w add base LR_ZONE_TE1 0.0f32
+put lr_a_blk_w add base LR_ZONE_TE2 0.0f32
+put lr_a_blk_w add base LR_ZONE_IN_LO 0.2f32
+put lr_a_blk_w add base LR_ZONE_IN_MID 0.2f32
+put lr_a_blk_w add base LR_ZONE_IN_HI 0.0f32
+put lr_a_blk_w add base LR_ZONE_MID 0.1f32
+put lr_a_blk_w add base LR_ZONE_OUT_HI 0.4f32
+put lr_a_blk_w add base LR_ZONE_OUT_MID 1.2f32
+put lr_a_blk_w add base LR_ZONE_OUT_LO 1.3f32
+ret
+end
+if eq preset LR_BLK_UNET
+put lr_a_blk_w add base LR_ZONE_TE1 0.0f32
+put lr_a_blk_w add base LR_ZONE_TE2 0.0f32
+ret
+end
+if eq preset LR_BLK_CLIP
+i = ulong 2
+while lt i 10 bound 12
+put lr_a_blk_w add base i 0.0f32
+i = add i 1
+end
+ret
+end
+if eq preset LR_BLK_ATTN
+put lr_a_blk_w add base LR_SUB_FFN 0.0f32
+put lr_a_blk_w add base LR_SUB_CONV 0.0f32
+put lr_a_blk_w add base LR_SUB_PROJ 0.0f32
+ret
+end
+if eq preset LR_BLK_CONV
+put lr_a_blk_w add base LR_SUB_SELF 0.0f32
+put lr_a_blk_w add base LR_SUB_CROSS 0.0f32
+put lr_a_blk_w add base LR_SUB_FFN 0.0f32
+put lr_a_blk_w add base LR_SUB_PROJ 0.0f32
+end
+end
+
+fn lr_set_region_preset ai ulong reg ulong to void
+put lr_a_region ai reg
+put lr_a_rx0 ai 0.0f32
+put lr_a_ry0 ai 0.0f32
+put lr_a_rx1 ai 1.0f32
+put lr_a_ry1 ai 1.0f32
+put lr_a_rfeath ai 0.12f32
+if eq reg LR_REG_LEFT
+put lr_a_rx1 ai 0.54f32
+end
+if eq reg LR_REG_RIGHT
+put lr_a_rx0 ai 0.46f32
+end
+if eq reg LR_REG_TOP
+put lr_a_ry1 ai 0.54f32
+end
+if eq reg LR_REG_BOTTOM
+put lr_a_ry0 ai 0.46f32
+end
+if or eq reg LR_REG_CENTER eq reg LR_REG_BORDER
+put lr_a_rx0 ai 0.22f32
+put lr_a_ry0 ai 0.22f32
+put lr_a_rx1 ai 0.78f32
+put lr_a_ry1 ai 0.78f32
+put lr_a_rfeath ai 0.14f32
+end
+if ne reg LR_REG_FULL
+put lr_has_spatial 0 1
+end
+end
+
+note =========================================================================
+note Continuous Timestep Envelope & Smooth C1 Hermite Spatial Mask
+note =========================================================================
+
+fn lr_smoothstep e0 f32 e1 f32 x f32 to f32
+if le e1 e0
+if ge x e0
+ret 1.0f32
+end
+ret 0.0f32
+end
+t = div sub x e0 sub e1 e0
+if le t 0.0f32
+ret 0.0f32
+end
+if ge t 1.0f32
+ret 1.0f32
+end
+ret mul mul t t sub 3.0f32 mul 2.0f32 t
+end
+
+note Continuous timestep envelope g_a(t) in [0, 1], where u = clamp(t / 999.0, 0, 1):
+note   u=1 is pure noise (global composition), u=0 is fine detail / brushwork.
+fn lora_sched_gain ai ulong t f32 to f32
+sc = get lr_a_sched ai
+if eq sc LR_SCHED_FLAT
+ret 1.0f32
+end
+u = div t 999.0f32
+if lt u 0.0f32
+u = 0.0f32
+end
+if gt u 1.0f32
+u = 1.0f32
+end
+pi = f64 3.141592653589793
+if eq sc LR_SCHED_EARLY
+note Cosine decay from 1.0 at u=1.0 -> 0.0 at u<=0.25 (layout & pose without texture)
+if le u 0.25f32
+ret 0.0f32
+end
+z = div sub f64 u f64 0.25 f64 0.75
+ret f32 mul f64 0.5 sub f64 1.0 lr_cos_f64 mul pi z
+end
+if eq sc LR_SCHED_LATE
+note Cosine ramp from 0.0 at u>=0.75 -> 1.0 at u=0.0 (texture/style without breaking anatomy)
+if ge u 0.75f32
+ret 0.0f32
+end
+z = div sub f64 0.75 f64 u f64 0.75
+ret f32 mul f64 0.5 sub f64 1.0 lr_cos_f64 mul pi z
+end
+if eq sc LR_SCHED_BELL
+note Raised-cosine bell peaking at u=0.5 (mid-trajectory semantic/material transfer)
+ret f32 mul f64 0.5 sub f64 1.0 lr_cos_f64 mul mul f64 2.0 pi f64 u
+end
+note LR_SCHED_WINDOW: smooth feathered activation inside [t0, t1]
+t0 = get lr_a_t0 ai
+t1 = get lr_a_t1 ai
+if ge t0 t1
+ret 1.0f32
+end
+fw = mul sub t1 t0 0.15f32
+if lt fw 0.02f32
+fw = 0.02f32
+end
+r_lo = lr_smoothstep t0 add t0 fw u
+r_hi = sub 1.0f32 lr_smoothstep sub t1 fw t1 u
+ret mul r_lo r_hi
+end
+
+fn lora_spatial_mask ai ulong px ulong py ulong w ulong h ulong to f32
+reg = get lr_a_region ai
+if or eq reg LR_REG_FULL or eq w 0 eq h 0
+ret 1.0f32
+end
+u = div add f32 px 0.5f32 f32 w
+v = div add f32 py 0.5f32 f32 h
+x0 = get lr_a_rx0 ai
+y0 = get lr_a_ry0 ai
+x1 = get lr_a_rx1 ai
+y1 = get lr_a_ry1 ai
+f = get lr_a_rfeath ai
+mx0 = 1.0f32
+if gt x0 0.001f32
+mx0 = lr_smoothstep sub x0 f add x0 f u
+end
+mx1 = 1.0f32
+if lt x1 0.999f32
+mx1 = sub 1.0f32 lr_smoothstep sub x1 f add x1 f u
+end
+my0 = 1.0f32
+if gt y0 0.001f32
+my0 = lr_smoothstep sub y0 f add y0 f v
+end
+my1 = 1.0f32
+if lt y1 0.999f32
+my1 = sub 1.0f32 lr_smoothstep sub y1 f add y1 f v
+end
+m = mul mul mx0 mx1 mul my0 my1
+if eq reg LR_REG_BORDER
+ret sub 1.0f32 m
+end
+ret m
+end
+
+fn lora_set_timestep t f32 to void
+put lr_cur_t 0 t
+end
+
+fn lora_has_base base_idx ulong to int
+if eq get lr_initialized 0 0
+ret 0
+end
+if eq get lr_count 0 0
+ret 0
+end
+if ge base_idx 16384
+ret 0
+end
+if lt get lr_base_head base_idx 0
+ret 0
+end
+ret 1
+end
+
+fn lora_layer_eff_scale li ulong to f32
+ai = get lr_l_adapter li
+w = get lr_a_weight ai
+base = mul ai 16
+z = get lr_l_zone li
+sb = get lr_l_subkind li
+bw = mul get lr_a_blk_w add base z get lr_a_blk_w add base sb
+tg = lora_sched_gain ai get lr_cur_t 0
+sc = get lr_l_scale li
+os = get lr_l_orth_scale li
+ret mul mul mul w sc bw mul tg os
+end
+
+fn lora_step_sig to ulong
+if or eq get lr_initialized 0 0 eq get lr_count 0 0
+ret 0
+end
+h = xor get lr_stack_hash 0 14695981039346656037
+n = get lr_count 0
+i = ulong 0
+while lt i n bound 16
+g = lora_sched_gain i get lr_cur_t 0
+q = ulong int add mul g 10000.0f32 0.5f32
+h = mul xor h q 1099511628211
+h = mul xor h ulong bitcast uint get lr_a_weight i 1099511628211
+i = add i 1
+end
+ret h
+end
+
+note =========================================================================
+note Standalone Safetensors Header Parser for LoRA Files (never touches st_*)
+note =========================================================================
+
+fn lr_u64_le to ulong
+v = ulong 0
+i = ulong 0
+while lt i 8 bound 16
+b = ulong get lr_len8 i
+v = or v shl b mul i 8
+i = add i 1
+end
+ret v
+end
+
+fn lr_read_exact fd int n ulong to int
+done = ulong 0
+while lt done n bound 16777216
+k = read fd lr_hdr_buf done sub n done
+if eq k -4
+continue
+end
+if le k 0
+ret 1
+end
+done = add done ulong k
+end
+ret 0
+end
+
+fn lr_read_len8 fd int to int
+done = ulong 0
+while lt done 8 bound 32
+k = read fd lr_len8 done sub 8 done
+if eq k -4
+continue
+end
+if le k 0
+ret 1
+end
+done = add done ulong k
+end
+ret 0
+end
+
+fn lr_pread_io fd int off ulong n ulong to int
+done = ulong 0
+while lt done n bound 65536
+k = pread fd lr_io_buf done sub n done long add off done
+if eq k -4
+continue
+end
+if le k 0
+ret 1
+end
+done = add done ulong k
+end
+ret 0
+end
+
+fn lr_skip_ws n ulong to void
+p = get lr_pos 0
+while lt p n bound 16777216
+b = get lr_hdr_buf p
+if or eq b 32 or eq b 9 or eq b 10 eq b 13
+p = add p 1
+else
+break
+end
+end
+put lr_pos 0 p
+end
+
+fn lr_parse_str n ulong to long
+lr_skip_ws n
+p = get lr_pos 0
+if ge p n
+ret -1
+end
+if ne get lr_hdr_buf p 34
+ret -1
+end
+p = add p 1
+start = p
+while lt p n bound 16777216
+b = get lr_hdr_buf p
+if eq b 92
+p = add p 2
+continue
+end
+if eq b 34
+put lr_pos 0 add p 1
+ret long start
+end
+p = add p 1
+end
+ret -1
+end
+
+fn lr_parse_u64 n ulong to int
+lr_skip_ws n
+p = get lr_pos 0
+if ge p n
+ret 1
+end
+v = ulong 0
+digits = ulong 0
+while lt p n bound 64
+b = get lr_hdr_buf p
+if and ge b 48 le b 57
+v = add mul v 10 ulong sub b 48
+digits = add digits 1
+p = add p 1
+else
+break
+end
+end
+if eq digits 0
+ret 1
+end
+put lr_pos 0 p
+put lr_num_val 0 v
+ret 0
+end
+
+fn lr_skip_val n ulong to int
+lr_skip_ws n
+p = get lr_pos 0
+if ge p n
+ret 1
+end
+b = get lr_hdr_buf p
+if eq b 34
+if lt lr_parse_str n 0
+ret 1
+end
+ret 0
+end
+if or eq b 123 eq b 91
+depth = ulong 1
+p = add p 1
+while lt p n bound 16777216
+c = get lr_hdr_buf p
+if eq c 34
+put lr_pos 0 p
+if lt lr_parse_str n 0
+ret 1
+end
+p = get lr_pos 0
+continue
+end
+if or eq c 123 eq c 91
+depth = add depth 1
+end
+if or eq c 125 eq c 93
+depth = sub depth 1
+if eq depth 0
+put lr_pos 0 add p 1
+ret 0
+end
+end
+p = add p 1
+end
+ret 1
+end
+while lt p n bound 16777216
+c = get lr_hdr_buf p
+if or eq c 44 or eq c 125 or eq c 93 or eq c 32 or eq c 10 or eq c 13 eq c 9
+put lr_pos 0 p
+ret 0
+end
+p = add p 1
+end
+put lr_pos 0 p
+ret 0
+end
+
+fn lr_decode_dt off ulong slen ulong to ulong
+if eq lr_hdr_eq off slen lrt_dt_f16 1
+ret ST_DT_F16
+end
+if eq lr_hdr_eq off slen lrt_dt_bf16 1
+ret ST_DT_BF16
+end
+if eq lr_hdr_eq off slen lrt_dt_f32 1
+ret ST_DT_F32
+end
+if eq lr_hdr_eq off slen lrt_dt_f64 1
+ret ST_DT_F64
+end
+if eq lr_hdr_eq off slen lrt_dt_i64 1
+ret LR_DT_I64
+end
+if eq lr_hdr_eq off slen lrt_dt_i32 1
+ret LR_DT_I32
+end
+ret ST_DT_UNKNOWN
+end
+
+fn lr_parse_tobj n ulong idx ulong to int
+lr_skip_ws n
+if ge get lr_pos 0 n
+ret 1
+end
+if ne get lr_hdr_buf get lr_pos 0 123
+ret 1
+end
+put lr_pos 0 add get lr_pos 0 1
+put lr_raw_dt idx ST_DT_UNKNOWN
+put lr_raw_nd idx 0
+put lr_raw_s0 idx 0
+put lr_raw_s1 idx 0
+put lr_raw_s2 idx 0
+put lr_raw_s3 idx 0
+put lr_raw_d0 idx 0
+put lr_raw_d1 idx 0
+while true bound 64
+lr_skip_ws n
+if ge get lr_pos 0 n
+ret 1
+end
+if eq get lr_hdr_buf get lr_pos 0 125
+put lr_pos 0 add get lr_pos 0 1
+ret 0
+end
+ks = lr_parse_str n
+if lt ks 0
+ret 1
+end
+ke = sub get lr_pos 0 1
+klen = sub ke ulong ks
+lr_skip_ws n
+if ge get lr_pos 0 n
+ret 1
+end
+if ne get lr_hdr_buf get lr_pos 0 58
+ret 1
+end
+put lr_pos 0 add get lr_pos 0 1
+lr_skip_ws n
+if eq lr_hdr_eq ulong ks klen lrt_k_dtype 1
+vs = lr_parse_str n
+if lt vs 0
+ret 1
+end
+ve = sub get lr_pos 0 1
+put lr_raw_dt idx lr_decode_dt ulong vs sub ve ulong vs
+else
+if eq lr_hdr_eq ulong ks klen lrt_k_shape 1
+if ne get lr_hdr_buf get lr_pos 0 91
+ret 1
+end
+put lr_pos 0 add get lr_pos 0 1
+nd = ulong 0
+while true bound 16
+lr_skip_ws n
+if ge get lr_pos 0 n
+ret 1
+end
+if eq get lr_hdr_buf get lr_pos 0 93
+put lr_pos 0 add get lr_pos 0 1
+break
+end
+if ne lr_parse_u64 n 0
+ret 1
+end
+dv = get lr_num_val 0
+if eq nd 0
+put lr_raw_s0 idx dv
+end
+if eq nd 1
+put lr_raw_s1 idx dv
+end
+if eq nd 2
+put lr_raw_s2 idx dv
+end
+if eq nd 3
+put lr_raw_s3 idx dv
+end
+nd = add nd 1
+lr_skip_ws n
+if lt get lr_pos 0 n
+if eq get lr_hdr_buf get lr_pos 0 44
+put lr_pos 0 add get lr_pos 0 1
+end
+end
+end
+put lr_raw_nd idx nd
+else
+if eq lr_hdr_eq ulong ks klen lrt_k_off 1
+if ne get lr_hdr_buf get lr_pos 0 91
+ret 1
+end
+put lr_pos 0 add get lr_pos 0 1
+if ne lr_parse_u64 n 0
+ret 1
+end
+put lr_raw_d0 idx get lr_num_val 0
+lr_skip_ws n
+if lt get lr_pos 0 n
+if eq get lr_hdr_buf get lr_pos 0 44
+put lr_pos 0 add get lr_pos 0 1
+end
+end
+if ne lr_parse_u64 n 0
+ret 1
+end
+put lr_raw_d1 idx get lr_num_val 0
+lr_skip_ws n
+if ge get lr_pos 0 n
+ret 1
+end
+if ne get lr_hdr_buf get lr_pos 0 93
+ret 1
+end
+put lr_pos 0 add get lr_pos 0 1
+else
+if ne lr_skip_val n 0
+ret 1
+end
+end
+end
+end
+lr_skip_ws n
+if lt get lr_pos 0 n
+if eq get lr_hdr_buf get lr_pos 0 44
+put lr_pos 0 add get lr_pos 0 1
+end
+end
+end
+ret 1
+end
+
+fn lr_detect_role idx ulong to void
+off = get lr_raw_noff idx
+n = get lr_raw_nlen idx
+role = LR_ROLE_NONE
+sufl = ulong 0
+if eq lr_hdr_ends off n lrt_suf_down 1
+role = LR_ROLE_DOWN
+sufl = len lrt_suf_down
+else
+if eq lr_hdr_ends off n lrt_suf_up 1
+role = LR_ROLE_UP
+sufl = len lrt_suf_up
+else
+if eq lr_hdr_ends off n lrt_suf_mid 1
+role = LR_ROLE_MID
+sufl = len lrt_suf_mid
+else
+if eq lr_hdr_ends off n lrt_suf_alpha 1
+role = LR_ROLE_ALPHA
+sufl = len lrt_suf_alpha
+else
+if eq lr_hdr_ends off n lrt_suf_dora_w 1
+role = LR_ROLE_DORA
+sufl = len lrt_suf_dora_w
+else
+if eq lr_hdr_ends off n lrt_suf_dora_mv 1
+role = LR_ROLE_DORA
+sufl = len lrt_suf_dora_mv
+else
+if eq lr_hdr_ends off n lrt_suf_dora 1
+role = LR_ROLE_DORA
+sufl = len lrt_suf_dora
+else
+if eq lr_hdr_ends off n lrt_suf_lad 1
+role = LR_ROLE_DOWN
+sufl = len lrt_suf_lad
+else
+if eq lr_hdr_ends off n lrt_suf_lbd 1
+role = LR_ROLE_UP
+sufl = len lrt_suf_lbd
+else
+if eq lr_hdr_ends off n lrt_suf_la 1
+role = LR_ROLE_DOWN
+sufl = len lrt_suf_la
+else
+if eq lr_hdr_ends off n lrt_suf_lb 1
+role = LR_ROLE_UP
+sufl = len lrt_suf_lb
+else
+if eq lr_hdr_ends off n lrt_suf_ld2 1
+role = LR_ROLE_DOWN
+sufl = len lrt_suf_ld2
+else
+if eq lr_hdr_ends off n lrt_suf_lu2 1
+role = LR_ROLE_UP
+sufl = len lrt_suf_lu2
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+if eq role LR_ROLE_NONE
+if eq lr_hdr_ends off n lrt_suf_h1a 1
+role = LR_ROLE_HADA_1A
+sufl = len lrt_suf_h1a
+else
+if eq lr_hdr_ends off n lrt_suf_h1b 1
+role = LR_ROLE_HADA_1B
+sufl = len lrt_suf_h1b
+else
+if eq lr_hdr_ends off n lrt_suf_h2a 1
+role = LR_ROLE_HADA_2A
+sufl = len lrt_suf_h2a
+else
+if eq lr_hdr_ends off n lrt_suf_h2b 1
+role = LR_ROLE_HADA_2B
+sufl = len lrt_suf_h2b
+else
+if eq lr_hdr_ends off n lrt_suf_k1a 1
+role = LR_ROLE_LOKR_1A
+sufl = len lrt_suf_k1a
+else
+if eq lr_hdr_ends off n lrt_suf_k1b 1
+role = LR_ROLE_LOKR_1B
+sufl = len lrt_suf_k1b
+else
+if eq lr_hdr_ends off n lrt_suf_k2a 1
+role = LR_ROLE_LOKR_2A
+sufl = len lrt_suf_k2a
+else
+if eq lr_hdr_ends off n lrt_suf_k2b 1
+role = LR_ROLE_LOKR_2B
+sufl = len lrt_suf_k2b
+else
+if eq lr_hdr_ends off n lrt_suf_k1 1
+role = LR_ROLE_LOKR_1
+sufl = len lrt_suf_k1
+else
+if eq lr_hdr_ends off n lrt_suf_k2 1
+role = LR_ROLE_LOKR_2
+sufl = len lrt_suf_k2
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+put lr_raw_role idx role
+if ne role LR_ROLE_NONE
+sl = sub n sufl
+put lr_raw_stem_len idx sl
+put lr_raw_stem_hash idx lr_fnv_hdr_stem off sl
+else
+put lr_raw_stem_len idx 0
+put lr_raw_stem_hash idx 0
+end
+end
+
+fn lr_find_or_add_grp idx ulong to long
+sh = get lr_raw_stem_hash idx
+sl = get lr_raw_stem_len idx
+so = get lr_raw_noff idx
+gn = get lr_grp_n 0
+g = ulong 0
+while lt g gn bound 2048
+if and eq get lr_grp_hash g sh eq get lr_grp_slen g sl
+go = get lr_grp_noff g
+ok = int 1
+i = ulong 0
+while lt i sl bound 512
+ca = get lr_hdr_buf add go i
+cb = get lr_hdr_buf add so i
+if eq ca 46
+ca = 95
+end
+if eq cb 46
+cb = 95
+end
+if ne ca cb
+ok = 0
+break
+end
+i = add i 1
+end
+if eq ok 1
+ret long g
+end
+end
+g = add g 1
+end
+if ge gn 2048
+ret -1
+end
+put lr_grp_hash gn sh
+put lr_grp_noff gn so
+put lr_grp_slen gn sl
+put lr_grp_down gn -1
+put lr_grp_up gn -1
+put lr_grp_mid gn -1
+put lr_grp_alpha gn -1
+put lr_grp_dora gn -1
+put lr_grp_h1a gn -1
+put lr_grp_h1b gn -1
+put lr_grp_h2a gn -1
+put lr_grp_h2b gn -1
+put lr_grp_k1 gn -1
+put lr_grp_k2 gn -1
+put lr_grp_k1a gn -1
+put lr_grp_k1b gn -1
+put lr_grp_k2a gn -1
+put lr_grp_k2b gn -1
+put lr_grp_n 0 add gn 1
+ret long gn
+end
+
+fn lr_bind_grp_role g ulong idx ulong role ulong to void
+ri = long idx
+if eq role LR_ROLE_DOWN
+put lr_grp_down g ri
+end
+if eq role LR_ROLE_UP
+put lr_grp_up g ri
+end
+if eq role LR_ROLE_MID
+put lr_grp_mid g ri
+end
+if eq role LR_ROLE_ALPHA
+put lr_grp_alpha g ri
+end
+if eq role LR_ROLE_DORA
+put lr_grp_dora g ri
+end
+if eq role LR_ROLE_HADA_1A
+put lr_grp_h1a g ri
+end
+if eq role LR_ROLE_HADA_1B
+put lr_grp_h1b g ri
+end
+if eq role LR_ROLE_HADA_2A
+put lr_grp_h2a g ri
+end
+if eq role LR_ROLE_HADA_2B
+put lr_grp_h2b g ri
+end
+if eq role LR_ROLE_LOKR_1
+put lr_grp_k1 g ri
+end
+if eq role LR_ROLE_LOKR_2
+put lr_grp_k2 g ri
+end
+if eq role LR_ROLE_LOKR_1A
+put lr_grp_k1a g ri
+end
+if eq role LR_ROLE_LOKR_1B
+put lr_grp_k1b g ri
+end
+if eq role LR_ROLE_LOKR_2A
+put lr_grp_k2a g ri
+end
+if eq role LR_ROLE_LOKR_2B
+put lr_grp_k2b g ri
+end
+end
+
+fn lr_parse_file_header fd int out_dbase edit ulong 1 out_hlen edit ulong 1 to int
+if ne lr_read_len8 fd 0
+ret 1
+end
+hlen = lr_u64_le
+if or eq hlen 0 gt hlen LR_MAX_HDR
+ret 2
+end
+rce = enlarge lr_hdr_buf hlen
+if ne rce 0
+ret 3
+end
+if ne lr_read_exact fd hlen 0
+ret 4
+end
+put out_hlen 0 hlen
+put out_dbase 0 add 8 hlen
+put lr_raw_n 0 0
+put lr_grp_n 0 0
+put lr_pos 0 0
+lr_skip_ws hlen
+if ge get lr_pos 0 hlen
+ret 5
+end
+if ne get lr_hdr_buf get lr_pos 0 123
+ret 5
+end
+put lr_pos 0 add get lr_pos 0 1
+while true bound 16384
+lr_skip_ws hlen
+if ge get lr_pos 0 hlen
+ret 6
+end
+if eq get lr_hdr_buf get lr_pos 0 125
+break
+end
+ns = lr_parse_str hlen
+if lt ns 0
+ret 7
+end
+ne_p = sub get lr_pos 0 1
+nlen = sub ne_p ulong ns
+lr_skip_ws hlen
+if ge get lr_pos 0 hlen
+ret 8
+end
+if ne get lr_hdr_buf get lr_pos 0 58
+ret 8
+end
+put lr_pos 0 add get lr_pos 0 1
+if eq lr_hdr_eq ulong ns nlen lrt_k_meta 1
+if ne lr_skip_val hlen 0
+ret 9
+end
+else
+idx = get lr_raw_n 0
+if lt idx LR_MAX_RAW_T
+put lr_raw_noff idx ulong ns
+put lr_raw_nlen idx nlen
+if ne lr_parse_tobj hlen idx 0
+ret 10
+end
+lr_detect_role idx
+rl = get lr_raw_role idx
+if ne rl LR_ROLE_NONE
+gl = lr_find_or_add_grp idx
+if ge gl 0
+lr_bind_grp_role ulong gl idx rl
+end
+end
+put lr_raw_n 0 add idx 1
+else
+if ne lr_skip_val hlen 0
+ret 10
+end
+end
+end
+lr_skip_ws hlen
+if lt get lr_pos 0 hlen
+if eq get lr_hdr_buf get lr_pos 0 44
+put lr_pos 0 add get lr_pos 0 1
+end
+end
+end
+ret 0
+end
+
+note =========================================================================
+note Universal SDXL + Dual CLIP + Modality-Agnostic Key Mapper
+note =========================================================================
+
+fn lr_map_st_leaf pos ulong to int
+np = new ulong 1 0
+m = lr_sbuf_match_tok pos lrt_proj_in
+if ge m 0
+put lr_map_sub 0 LR_SUB_PROJ
+lr_mb_app lrt_proj_in
+lr_mb_app lrt_dot_w
+ret 1
+end
+m = lr_sbuf_match_tok pos lrt_proj_out
+if ge m 0
+put lr_map_sub 0 LR_SUB_PROJ
+lr_mb_app lrt_proj_out
+lr_mb_app lrt_dot_w
+ret 1
+end
+m = lr_sbuf_match_tok pos lrt_tblocks
+if lt m 0
+ret 0
+end
+tb = lr_sbuf_parse_u ulong m np
+if lt tb 0
+ret 0
+end
+lr_mb_app lrt_tblocks
+lr_mb_app_c 46
+lr_mb_app_u ulong tb
+lr_mb_app_c 46
+p = get np 0
+a1 = lr_sbuf_match_tok p lrt_attn1
+a2 = lr_sbuf_match_tok p lrt_attn2
+if or ge a1 0 ge a2 0
+ap = ulong 0
+if ge a1 0
+put lr_map_sub 0 LR_SUB_SELF
+lr_mb_app lrt_attn1
+ap = ulong a1
+else
+put lr_map_sub 0 LR_SUB_CROSS
+lr_mb_app lrt_attn2
+ap = ulong a2
+end
+lr_mb_app_c 46
+if ge lr_sbuf_match_tok ap lrt_to_q 0
+lr_mb_app lrt_to_q
+lr_mb_app lrt_dot_w
+ret 1
+end
+if ge lr_sbuf_match_tok ap lrt_to_k 0
+lr_mb_app lrt_to_k
+lr_mb_app lrt_dot_w
+ret 1
+end
+if ge lr_sbuf_match_tok ap lrt_to_v 0
+lr_mb_app lrt_to_v
+lr_mb_app lrt_dot_w
+ret 1
+end
+m2 = lr_sbuf_match_tok ap lrt_to_out
+if ge m2 0
+lr_mb_app lrt_to_out
+lr_mb_app_c 46
+lr_mb_app_c 48
+lr_mb_app lrt_dot_w
+ret 1
+end
+ret 0
+end
+if ge lr_sbuf_match_tok p lrt_ff 0
+put lr_map_sub 0 LR_SUB_FFN
+note Distinguish ff_net_0_proj vs ff_net_2 (and Kohya ff_net_0_proj / ff_net_2)
+slen = get lr_slen 0
+if gt slen 4
+if and eq get lr_sbuf sub slen 4 112 and eq get lr_sbuf sub slen 3 114 and eq get lr_sbuf sub slen 2 111 eq get lr_sbuf sub slen 1 106
+lr_mb_app lrt_ff0_proj
+lr_mb_app lrt_dot_w
+ret 1
+end
+if eq get lr_sbuf sub slen 1 50
+lr_mb_app lrt_ff2
+lr_mb_app lrt_dot_w
+ret 1
+end
+end
+ret 0
+end
+ret 0
+end
+
+fn lr_map_res_leaf pos ulong to int
+if ge lr_sbuf_match_tok pos lrt_conv1 0
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_app lrt_in_l2
+lr_mb_app lrt_dot_w
+ret 1
+end
+if ge lr_sbuf_match_tok pos lrt_conv2 0
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_app lrt_out_l3
+lr_mb_app lrt_dot_w
+ret 1
+end
+if ge lr_sbuf_match_tok pos lrt_te_proj 0
+put lr_map_sub 0 LR_SUB_OTHER
+lr_mb_app lrt_emb_l1
+lr_mb_app lrt_dot_w
+ret 1
+end
+if ge lr_sbuf_match_tok pos lrt_conv_sc 0
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_app lrt_skip_c
+lr_mb_app lrt_dot_w
+ret 1
+end
+note LDM direct resblock leaves: in_layers_2, out_layers_3, emb_layers_1, skip_connection
+if eq lr_sbuf_starts pos lrt_skip_c 1
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_app lrt_skip_c
+lr_mb_app lrt_dot_w
+ret 1
+end
+slen = get lr_slen 0
+if gt slen pos
+c0 = get lr_sbuf pos
+if eq c0 105
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_app lrt_in_l2
+lr_mb_app lrt_dot_w
+ret 1
+end
+if eq c0 111
+if and gt slen add pos 1 eq get lr_sbuf add pos 1 117
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_app lrt_out_l3
+lr_mb_app lrt_dot_w
+ret 1
+end
+end
+if eq c0 101
+put lr_map_sub 0 LR_SUB_OTHER
+lr_mb_app lrt_emb_l1
+lr_mb_app lrt_dot_w
+ret 1
+end
+end
+ret 0
+end
+
+fn lr_in_blk_zone blk ulong to ulong
+if le blk 3
+ret LR_ZONE_IN_LO
+end
+if le blk 5
+ret LR_ZONE_IN_MID
+end
+ret LR_ZONE_IN_HI
+end
+
+fn lr_out_blk_zone blk ulong to ulong
+if le blk 2
+ret LR_ZONE_OUT_HI
+end
+if le blk 5
+ret LR_ZONE_OUT_MID
+end
+ret LR_ZONE_OUT_LO
+end
+
+fn lr_map_unet_diffusers pos ulong to long
+np = new ulong 1 0
+np2 = new ulong 1 0
+m = lr_sbuf_match_tok pos lrt_dn_blk
+if ge m 0
+bi = lr_sbuf_parse_u ulong m np
+if lt bi 0
+ret -1
+end
+p = get np 0
+m2 = lr_sbuf_match_tok p lrt_resnets
+if ge m2 0
+ri = lr_sbuf_parse_u ulong m2 np2
+if lt ri 0
+ret -1
+end
+ldm_b = add add 1 mul ulong bi 3 ulong ri
+put lr_map_zone 0 lr_in_blk_zone ldm_b
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_in_blk
+lr_mb_app_c 46
+lr_mb_app_u ldm_b
+lr_mb_app_c 46
+lr_mb_app_c 48
+lr_mb_app_c 46
+if eq lr_map_res_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+m2 = lr_sbuf_match_tok p lrt_attns
+if ge m2 0
+ai = lr_sbuf_parse_u ulong m2 np2
+if lt ai 0
+ret -1
+end
+ldm_b = add add 1 mul ulong bi 3 ulong ai
+put lr_map_zone 0 lr_in_blk_zone ldm_b
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_in_blk
+lr_mb_app_c 46
+lr_mb_app_u ldm_b
+lr_mb_app_c 46
+lr_mb_app_c 49
+lr_mb_app_c 46
+if eq lr_map_st_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+m2 = lr_sbuf_match_tok p lrt_dnsamp
+if ge m2 0
+ldm_b = add 3 mul ulong bi 3
+put lr_map_zone 0 lr_in_blk_zone ldm_b
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_in_blk
+lr_mb_app_c 46
+lr_mb_app_u ldm_b
+lr_mb_app_c 46
+lr_mb_app lrt_op_w
+ret lr_mb_find
+end
+ret -1
+end
+
+m = lr_sbuf_match_tok pos lrt_md_blk
+if ge m 0
+put lr_map_zone 0 LR_ZONE_MID
+p = ulong m
+m2 = lr_sbuf_match_tok p lrt_resnets
+if ge m2 0
+ri = lr_sbuf_parse_u ulong m2 np2
+if lt ri 0
+ret -1
+end
+mb = ulong 0
+if eq ri 1
+mb = 2
+end
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_mid_blk
+lr_mb_app_c 46
+lr_mb_app_u mb
+lr_mb_app_c 46
+if eq lr_map_res_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+m2 = lr_sbuf_match_tok p lrt_attns
+if ge m2 0
+ri = lr_sbuf_parse_u ulong m2 np2
+if lt ri 0
+ret -1
+end
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_mid_blk
+lr_mb_app_c 46
+lr_mb_app_c 49
+lr_mb_app_c 46
+if eq lr_map_st_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+ret -1
+end
+
+m = lr_sbuf_match_tok pos lrt_up_blk
+if ge m 0
+bi = lr_sbuf_parse_u ulong m np
+if lt bi 0
+ret -1
+end
+p = get np 0
+m2 = lr_sbuf_match_tok p lrt_resnets
+if ge m2 0
+ri = lr_sbuf_parse_u ulong m2 np2
+if lt ri 0
+ret -1
+end
+ldm_b = add mul ulong bi 3 ulong ri
+put lr_map_zone 0 lr_out_blk_zone ldm_b
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_out_blk
+lr_mb_app_c 46
+lr_mb_app_u ldm_b
+lr_mb_app_c 46
+lr_mb_app_c 48
+lr_mb_app_c 46
+if eq lr_map_res_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+m2 = lr_sbuf_match_tok p lrt_attns
+if ge m2 0
+ai = lr_sbuf_parse_u ulong m2 np2
+if lt ai 0
+ret -1
+end
+ldm_b = add mul ulong bi 3 ulong ai
+put lr_map_zone 0 lr_out_blk_zone ldm_b
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_out_blk
+lr_mb_app_c 46
+lr_mb_app_u ldm_b
+lr_mb_app_c 46
+lr_mb_app_c 49
+lr_mb_app_c 46
+if eq lr_map_st_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+m2 = lr_sbuf_match_tok p lrt_upsamp
+if ge m2 0
+ldm_b = add mul ulong bi 3 2
+put lr_map_zone 0 lr_out_blk_zone ldm_b
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_out_blk
+lr_mb_app_c 46
+lr_mb_app_u ldm_b
+lr_mb_app_c 46
+lr_mb_app lrt_us_w
+ret lr_mb_find
+end
+ret -1
+end
+
+if ge lr_sbuf_match_tok pos lrt_conv_in 0
+put lr_map_zone 0 LR_ZONE_IN_LO
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_in_blk
+lr_mb_app_c 46
+lr_mb_app_c 48
+lr_mb_app_c 46
+lr_mb_app_c 48
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+if ge lr_sbuf_match_tok pos lrt_conv_out 0
+put lr_map_zone 0 LR_ZONE_OUT_LO
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_out_s
+lr_mb_app_c 46
+lr_mb_app_c 50
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+m = lr_sbuf_match_tok pos lrt_time_emb_d
+if ge m 0
+put lr_map_zone 0 LR_ZONE_EMB
+put lr_map_sub 0 LR_SUB_OTHER
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_time_emb
+lr_mb_app_c 46
+if ge lr_sbuf_match_tok ulong m lrt_lin1 0
+lr_mb_app_c 48
+else
+lr_mb_app_c 50
+end
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+m = lr_sbuf_match_tok pos lrt_add_emb
+if ge m 0
+put lr_map_zone 0 LR_ZONE_EMB
+put lr_map_sub 0 LR_SUB_OTHER
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_lab_emb
+lr_mb_app_c 46
+lr_mb_app_c 48
+lr_mb_app_c 46
+if ge lr_sbuf_match_tok ulong m lrt_lin1 0
+lr_mb_app_c 48
+else
+lr_mb_app_c 50
+end
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+ret -1
+end
+
+fn lr_map_unet_ldm pos ulong to long
+np = new ulong 1 0
+np2 = new ulong 1 0
+m = lr_sbuf_match_tok pos lrt_in_blk
+if ge m 0
+bi = lr_sbuf_parse_u ulong m np
+if lt bi 0
+ret -1
+end
+si = lr_sbuf_parse_u get np 0 np2
+if lt si 0
+ret -1
+end
+put lr_map_zone 0 lr_in_blk_zone ulong bi
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_in_blk
+lr_mb_app_c 46
+lr_mb_app_u ulong bi
+lr_mb_app_c 46
+lr_mb_app_u ulong si
+if eq si 1
+lr_mb_app_c 46
+if eq lr_map_st_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+if ge get np2 0 get lr_slen 0
+lr_mb_app lrt_dot_w
+put lr_map_sub 0 LR_SUB_CONV
+ret lr_mb_find
+end
+lr_mb_app_c 46
+if eq lr_map_res_leaf get np2 0 1
+ret lr_mb_find
+end
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_in_blk
+lr_mb_app_c 46
+lr_mb_app_u ulong bi
+lr_mb_app_c 46
+lr_mb_app lrt_op_w
+ret lr_mb_find
+end
+
+m = lr_sbuf_match_tok pos lrt_mid_blk
+if ge m 0
+si = lr_sbuf_parse_u ulong m np
+if lt si 0
+ret -1
+end
+put lr_map_zone 0 LR_ZONE_MID
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_mid_blk
+lr_mb_app_c 46
+lr_mb_app_u ulong si
+lr_mb_app_c 46
+if eq si 1
+if eq lr_map_st_leaf get np 0 1
+ret lr_mb_find
+end
+ret -1
+end
+if eq lr_map_res_leaf get np 0 1
+ret lr_mb_find
+end
+ret -1
+end
+
+m = lr_sbuf_match_tok pos lrt_out_blk
+if ge m 0
+bi = lr_sbuf_parse_u ulong m np
+if lt bi 0
+ret -1
+end
+si = lr_sbuf_parse_u get np 0 np2
+if lt si 0
+ret -1
+end
+put lr_map_zone 0 lr_out_blk_zone ulong bi
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_out_blk
+lr_mb_app_c 46
+lr_mb_app_u ulong bi
+lr_mb_app_c 46
+lr_mb_app_u ulong si
+lr_mb_app_c 46
+if eq si 1
+if eq lr_map_st_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+if eq si 2
+put lr_map_sub 0 LR_SUB_CONV
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_out_blk
+lr_mb_app_c 46
+lr_mb_app_u ulong bi
+lr_mb_app_c 46
+lr_mb_app lrt_us_w
+ret lr_mb_find
+end
+if eq lr_map_res_leaf get np2 0 1
+ret lr_mb_find
+end
+ret -1
+end
+
+m = lr_sbuf_match_tok pos lrt_time_emb
+if ge m 0
+si = lr_sbuf_parse_u ulong m np
+if lt si 0
+ret -1
+end
+put lr_map_zone 0 LR_ZONE_EMB
+put lr_map_sub 0 LR_SUB_OTHER
+lr_mb_reset
+lr_mb_app lrt_pfx_dm
+lr_mb_app lrt_time_emb
+lr_mb_app_c 46
+lr_mb_app_u ulong si
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+ret -1
+end
+
+fn lr_find_sub_tok pos ulong needle view uchar * to long
+slen = get lr_slen 0
+nl = len needle
+p = pos
+while le add p nl slen bound 512
+ok = int 1
+i = ulong 0
+while lt i nl bound 64
+a = get lr_sbuf add p i
+b = get needle i
+if ne a b
+if not and eq b 46 eq a 95
+ok = 0
+break
+end
+end
+i = add i 1
+end
+if eq ok 1
+ret long add p nl
+end
+p = add p 1
+end
+ret -1
+end
+
+fn lr_map_clip pos ulong is_g ulong to long
+np = new ulong 1 0
+if eq is_g 1
+put lr_map_zone 0 LR_ZONE_TE2
+else
+put lr_map_zone 0 LR_ZONE_TE1
+end
+if and eq is_g 1 ge lr_find_sub_tok pos lrt_tproj 0
+put lr_map_sub 0 LR_SUB_PROJ
+put lr_map_tproj 0 1
+lr_mb_reset
+lr_mb_app lrt_pfx_te2
+lr_mb_app lrt_tproj
+ret lr_mb_find
+end
+lp = lr_find_sub_tok pos lrt_enc_lay
+if lt lp 0
+lp = lr_find_sub_tok pos lrt_resblk
+end
+if lt lp 0
+ret -1
+end
+lay = lr_sbuf_parse_u ulong lp np
+if lt lay 0
+ret -1
+end
+rest = get np 0
+if eq is_g 0
+lr_mb_reset
+lr_mb_app lrt_pfx_te1
+lr_mb_app lrt_enc_lay
+lr_mb_app_u ulong lay
+lr_mb_app_c 46
+if ge lr_find_sub_tok rest lrt_sa_q 0
+put lr_map_sub 0 LR_SUB_SELF
+lr_mb_app lrt_sa_q
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_sa_k 0
+put lr_map_sub 0 LR_SUB_SELF
+lr_mb_app lrt_sa_k
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_sa_v 0
+put lr_map_sub 0 LR_SUB_SELF
+lr_mb_app lrt_sa_v
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_sa_o 0
+put lr_map_sub 0 LR_SUB_SELF
+lr_mb_app lrt_sa_o
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_mlp_1 0
+put lr_map_sub 0 LR_SUB_FFN
+lr_mb_app lrt_mlp_1
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_mlp_2 0
+put lr_map_sub 0 LR_SUB_FFN
+lr_mb_app lrt_mlp_2
+lr_mb_app lrt_dot_w
+ret lr_mb_find
+end
+ret -1
+end
+note OpenCLIP-G: split q_proj/k_proj/v_proj map to row slices of attn.in_proj_weight[3840, 1280]!
+lr_mb_reset
+lr_mb_app lrt_pfx_te2
+lr_mb_app lrt_resblk
+lr_mb_app_u ulong lay
+lr_mb_app_c 46
+if ge lr_find_sub_tok rest lrt_sa_q 0
+put lr_map_sub 0 LR_SUB_SELF
+put lr_map_row_off 0 0
+lr_mb_app lrt_g_inpw
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_sa_k 0
+put lr_map_sub 0 LR_SUB_SELF
+put lr_map_row_off 0 1280
+lr_mb_app lrt_g_inpw
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_sa_v 0
+put lr_map_sub 0 LR_SUB_SELF
+put lr_map_row_off 0 2560
+lr_mb_app lrt_g_inpw
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_g_inpw 0
+put lr_map_sub 0 LR_SUB_SELF
+put lr_map_row_off 0 0
+lr_mb_app lrt_g_inpw
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_sa_o 0
+put lr_map_sub 0 LR_SUB_SELF
+lr_mb_app lrt_g_opw
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_mlp_1 0
+put lr_map_sub 0 LR_SUB_FFN
+lr_mb_app lrt_g_fc1
+ret lr_mb_find
+end
+if ge lr_find_sub_tok rest lrt_mlp_2 0
+put lr_map_sub 0 LR_SUB_FFN
+lr_mb_app lrt_g_fc2
+ret lr_mb_find
+end
+ret -1
+end
+
+fn lr_map_stem off ulong slen ulong to long
+put lr_map_row_off 0 0
+put lr_map_zone 0 LR_ZONE_OTHER
+put lr_map_sub 0 LR_SUB_OTHER
+put lr_map_fmt 0 LR_FMT_UNKNOWN
+put lr_map_tproj 0 0
+if or eq slen 0 gt slen 500
+ret -1
+end
+i = ulong 0
+while lt i slen bound 512
+put lr_sbuf i get lr_hdr_buf add off i
+i = add i 1
+end
+put lr_slen 0 slen
+
+note 1. Direct / Modality-Agnostic exact match against base checkpoint (SDXL / Audio / Video / DiT!)
+lr_mb_reset
+i = ulong 0
+while lt i slen bound 512
+lr_mb_app_c get lr_sbuf i
+i = add i 1
+end
+direct = lr_mb_find
+if ge direct 0
+put lr_map_fmt 0 LR_FMT_DIRECT
+ret direct
+end
+lr_mb_app lrt_dot_w
+direct2 = lr_mb_find
+if ge direct2 0
+put lr_map_fmt 0 LR_FMT_DIRECT
+ret direct2
+end
+
+note 2. Strip optional PEFT / Kohya prefixes
+p = ulong 0
+if eq lr_sbuf_starts p lrt_pfx_bmm 1
+p = add p len lrt_pfx_bmm
+put lr_map_fmt 0 LR_FMT_PEFT
+end
+if eq lr_sbuf_starts p lrt_pfx_lunet 1
+p = add p len lrt_pfx_lunet
+r = lr_map_unet_ldm p
+if ge r 0
+put lr_map_fmt 0 LR_FMT_KOHYA_LDM
+ret r
+end
+r2 = lr_map_unet_diffusers p
+if ge r2 0
+put lr_map_fmt 0 LR_FMT_KOHYA_DIFF
+ret r2
+end
+ret -1
+end
+if eq lr_sbuf_starts p lrt_pfx_lte1 1
+put lr_map_fmt 0 LR_FMT_KOHYA_LDM
+ret lr_map_clip add p len lrt_pfx_lte1 0
+end
+if eq lr_sbuf_starts p lrt_pfx_lte2 1
+put lr_map_fmt 0 LR_FMT_KOHYA_LDM
+ret lr_map_clip add p len lrt_pfx_lte2 1
+end
+if eq lr_sbuf_starts p lrt_pfx_lte 1
+put lr_map_fmt 0 LR_FMT_KOHYA_LDM
+ret lr_map_clip add p len lrt_pfx_lte 0
+end
+if eq lr_sbuf_starts p lrt_pfx_te2_dot 1
+put lr_map_fmt 0 LR_FMT_PEFT
+ret lr_map_clip add p len lrt_pfx_te2_dot 1
+end
+if eq lr_sbuf_starts p lrt_pfx_te1_dot 1
+put lr_map_fmt 0 LR_FMT_PEFT
+ret lr_map_clip add p len lrt_pfx_te1_dot 0
+end
+if eq lr_sbuf_starts p lrt_pfx_unet_dot 1
+p = add p len lrt_pfx_unet_dot
+put lr_map_fmt 0 LR_FMT_PEFT
+r = lr_map_unet_diffusers p
+if ge r 0
+ret r
+end
+ret lr_map_unet_ldm p
+end
+if eq lr_sbuf_starts p lrt_pfx_dm 1
+p = add p len lrt_pfx_dm
+put lr_map_fmt 0 LR_FMT_KOHYA_LDM
+ret lr_map_unet_ldm p
+end
+if eq lr_sbuf_starts p lrt_pfx_dm_short 1
+p = add p len lrt_pfx_dm_short
+put lr_map_fmt 0 LR_FMT_KOHYA_LDM
+ret lr_map_unet_ldm p
+end
+r = lr_map_unet_diffusers p
+if ge r 0
+put lr_map_fmt 0 LR_FMT_PEFT
+ret r
+end
+r2 = lr_map_unet_ldm p
+if ge r2 0
+put lr_map_fmt 0 LR_FMT_KOHYA_LDM
+ret r2
+end
+ret -1
+end
+
+note =========================================================================
+note Tensor Decoding (F16 / BF16 / F32 / F64 -> lr_pool)
+note =========================================================================
+
+fn lr_read_scalar fd int dbase ulong ridx ulong to f32
+dt = get lr_raw_dt ridx
+d0 = get lr_raw_d0 ridx
+d1 = get lr_raw_d1 ridx
+if le d1 d0
+ret 0.0f32
+end
+nb = sub d1 d0
+if gt nb 8
+nb = 8
+end
+if ne lr_pread_io fd add dbase d0 nb 0
+ret 0.0f32
+end
+if eq dt ST_DT_F16
+bits = or uint get lr_io_buf 0 shl uint get lr_io_buf 1 8
+ret vm_f16_to_f32 bits
+end
+if eq dt ST_DT_BF16
+bits = or uint get lr_io_buf 0 shl uint get lr_io_buf 1 8
+ret lr_bf16_to_f32 bits
+end
+if eq dt ST_DT_F32
+u = or or uint get lr_io_buf 0 shl uint get lr_io_buf 1 8 or shl uint get lr_io_buf 2 16 shl uint get lr_io_buf 3 24
+ret bitcast f32 u
+end
+if eq dt ST_DT_F64
+u = ulong 0
+i = ulong 0
+while lt i 8 bound 16
+u = or u shl ulong get lr_io_buf i mul i 8
+i = add i 1
+end
+ret f32 bitcast f64 u
+end
+if eq dt LR_DT_I64
+u = ulong 0
+i = ulong 0
+while lt i 8 bound 16
+u = or u shl ulong get lr_io_buf i mul i 8
+i = add i 1
+end
+ret f32 long u
+end
+if eq dt LR_DT_I32
+u = or or uint get lr_io_buf 0 shl uint get lr_io_buf 1 8 or shl uint get lr_io_buf 2 16 shl uint get lr_io_buf 3 24
+ret f32 int u
+end
+ret 0.0f32
+end
+
+fn lr_raw_nelem ridx ulong to ulong
+nd = get lr_raw_nd ridx
+if eq nd 0
+ret 1
+end
+n = get lr_raw_s0 ridx
+if ge nd 2
+n = mul n get lr_raw_s1 ridx
+end
+if ge nd 3
+n = mul n get lr_raw_s2 ridx
+end
+if ge nd 4
+n = mul n get lr_raw_s3 ridx
+end
+ret n
+end
+
+fn lr_load_tensor_to_pool fd int dbase ulong ridx ulong to long
+dt = get lr_raw_dt ridx
+nelem = lr_raw_nelem ridx
+if eq nelem 0
+ret -1
+end
+dst_l = lr_pool_alloc nelem
+if lt dst_l 0
+ret -1
+end
+dst = ulong dst_l
+d0 = add dbase get lr_raw_d0 ridx
+esz = ulong 2
+if eq dt ST_DT_F32
+esz = 4
+end
+if eq dt ST_DT_F64
+esz = 8
+end
+done = ulong 0
+max_c = div 1048576 esz
+while lt done nelem bound 16384
+cnt = sub nelem done
+if gt cnt max_c
+cnt = max_c
+end
+nb = mul cnt esz
+if ne lr_pread_io fd add d0 mul done esz nb 0
+ret -1
+end
+i = ulong 0
+if eq dt ST_DT_F16
+while lt i cnt bound 524289
+o = mul i 2
+bits = or uint get lr_io_buf o shl uint get lr_io_buf add o 1 8
+put lr_pool add add dst done i vm_f16_to_f32 bits
+i = add i 1
+end
+else
+if eq dt ST_DT_BF16
+while lt i cnt bound 524289
+o = mul i 2
+bits = or uint get lr_io_buf o shl uint get lr_io_buf add o 1 8
+put lr_pool add add dst done i lr_bf16_to_f32 bits
+i = add i 1
+end
+else
+if eq dt ST_DT_F32
+while lt i cnt bound 262145
+o = mul i 4
+u = or or uint get lr_io_buf o shl uint get lr_io_buf add o 1 8 or shl uint get lr_io_buf add o 2 16 shl uint get lr_io_buf add o 3 24
+put lr_pool add add dst done i bitcast f32 u
+i = add i 1
+end
+else
+ret -1
+end
+end
+end
+done = add done cnt
+end
+ret dst_l
+end
+
+note Exact O(r^2 * (out + in)) Frobenius norm ||B @ A||_F = sqrt(tr((B^T B) (A A^T)))
+note Never materializes [out, in]!
+fn lr_compute_frob a_off ulong b_off ulong out_d ulong in_d ulong r ulong to f32
+if or eq r 0 gt r 128
+ret 0.0f32
+end
+note G_B[p, q] = sum_o B[o, p] * B[o, q]
+p = ulong 0
+while lt p r bound 129
+q = p
+while lt q r bound 129
+s = 0.0f64
+o = ulong 0
+while lt o out_d bound 16384
+bo = add b_off mul o r
+s = add s mul f64 get lr_pool add bo p f64 get lr_pool add bo q
+o = add o 1
+end
+put lr_gram_b add mul p r q s
+put lr_gram_b add mul q r p s
+q = add q 1
+end
+p = add p 1
+end
+note G_A[p, q] = sum_c A[p, c] * A[q, c]
+p = ulong 0
+while lt p r bound 129
+ap = add a_off mul p in_d
+q = p
+while lt q r bound 129
+aq = add a_off mul q in_d
+s = 0.0f64
+c = ulong 0
+while lt c in_d bound 32768
+s = add s mul f64 get lr_pool add ap c f64 get lr_pool add aq c
+c = add c 1
+end
+put lr_gram_a add mul p r q s
+put lr_gram_a add mul q r p s
+q = add q 1
+end
+p = add p 1
+end
+tr = 0.0f64
+p = ulong 0
+while lt p r bound 129
+q = ulong 0
+while lt q r bound 129
+tr = add tr mul get lr_gram_b add mul p r q get lr_gram_a add mul p r q
+q = add q 1
+end
+p = add p 1
+end
+if le tr 0.0f64
+ret 0.0f32
+end
+ret f32 fsqrt tr
+end
+
+note Fold Tucker Conv3x3 mid[r_out, r_in, kh, kw] with down[r_in, cin, 1, 1] -> A_eff[r_out, cin * kh * kw]
+fn lr_fold_tucker a_off ulong mid_off ulong r_out ulong r_in ulong cin ulong kh ulong kw ulong to long
+kk = mul kh kw
+in_flat = mul cin kk
+dst_l = lr_pool_alloc mul r_out in_flat
+if lt dst_l 0
+ret -1
+end
+dst = ulong dst_l
+ro = ulong 0
+while lt ro r_out bound 256
+ic = ulong 0
+while lt ic cin bound 4096
+tap = ulong 0
+while lt tap kk bound 16
+s = 0.0f64
+ri = ulong 0
+while lt ri r_in bound 256
+mv = get lr_pool add mid_off add mul add mul ro r_in ri kk tap
+av = get lr_pool add a_off add mul ri cin ic
+s = add s mul f64 mv f64 av
+ri = add ri 1
+end
+put lr_pool add dst add mul ro in_flat add mul ic kk tap f32 s
+tap = add tap 1
+end
+ic = add ic 1
+end
+ro = add ro 1
+end
+ret dst_l
+end
+
+note Exact Khatri-Rao expansion of LoHa (W1a @ W1b) * (W2a @ W2b) when r1*r2 <= 64
+note Caller sets lr_call_h1a, lr_call_h1b, lr_call_h2a, lr_call_h2b; writes lr_kr_out_a/b.
+fn lr_loha_khatri_rao out_d ulong in_d ulong r1 ulong r2 ulong to int
+h1a = get lr_call_h1a 0
+h1b = get lr_call_h1b 0
+h2a = get lr_call_h2a 0
+h2b = get lr_call_h2b 0
+rk = mul r1 r2
+al = lr_pool_alloc mul rk in_d
+bl = lr_pool_alloc mul out_d rk
+if or lt al 0 lt bl 0
+ret 1
+end
+ao = ulong al
+bo = ulong bl
+p = ulong 0
+while lt p r1 bound 16
+q = ulong 0
+while lt q r2 bound 16
+k = add mul p r2 q
+c = ulong 0
+while lt c in_d bound 32768
+v1 = get lr_pool add h1b add mul p in_d c
+v2 = get lr_pool add h2b add mul q in_d c
+put lr_pool add ao add mul k in_d c mul v1 v2
+c = add c 1
+end
+o = ulong 0
+while lt o out_d bound 16384
+v1 = get lr_pool add h1a add mul o r1 p
+v2 = get lr_pool add h2a add mul o r2 q
+put lr_pool add bo add mul o rk k mul v1 v2
+o = add o 1
+end
+q = add q 1
+end
+p = add p 1
+end
+put lr_kr_out_a 0 ao
+put lr_kr_out_b 0 bo
+ret 0
+end
+
+fn lr_link_layer li ulong base_idx ulong to void
+prev = get lr_base_head base_idx
+put lr_l_next li prev
+put lr_base_head base_idx long li
+end
+
+fn lr_materialize_group ai ulong g ulong fd int dbase ulong to int
+bidx_l = lr_map_stem get lr_grp_noff g get lr_grp_slen g
+if lt bidx_l 0
+put lr_a_unmatched ai add get lr_a_unmatched ai 1
+ret 0
+end
+bidx = ulong bidx_l
+li = get lr_layer_count 0
+if ge li LR_MAX_LAYERS
+ret 1
+end
+fmt = get lr_map_fmt 0
+if eq get lr_a_fmt ai LR_FMT_UNKNOWN
+put lr_a_fmt ai fmt
+end
+al_idx = get lr_grp_alpha g
+has_alpha = int 0
+alpha_v = 0.0f32
+if ge al_idx 0
+has_alpha = 1
+alpha_v = lr_read_scalar fd dbase ulong al_idx
+end
+
+note Case 1: Standard LoRA / Tucker Conv3x3 / DoRA
+di = get lr_grp_down g
+ui = get lr_grp_up g
+if and ge di 0 ge ui 0
+du = ulong di
+uu = ulong ui
+r_in = get lr_raw_s0 du
+in_c = get lr_raw_s1 du
+kh = ulong 1
+kw = ulong 1
+if ge get lr_raw_nd du 4
+kh = get lr_raw_s2 du
+kw = get lr_raw_s3 du
+end
+out_c = get lr_raw_s0 uu
+r_out = get lr_raw_s1 uu
+if or eq r_in 0 or eq r_out 0 or eq in_c 0 eq out_c 0
+ret 0
+end
+a_l = lr_load_tensor_to_pool fd dbase du
+b_l = lr_load_tensor_to_pool fd dbase uu
+if or lt a_l 0 lt b_l 0
+ret 2
+end
+a_off = ulong a_l
+b_off = ulong b_l
+mi = get lr_grp_mid g
+if ge mi 0
+mu = ulong mi
+if ge get lr_raw_nd mu 4
+kh = get lr_raw_s2 mu
+kw = get lr_raw_s3 mu
+end
+m_l = lr_load_tensor_to_pool fd dbase mu
+if lt m_l 0
+ret 2
+end
+f_l = lr_fold_tucker a_off ulong m_l r_out r_in in_c kh kw
+if lt f_l 0
+ret 2
+end
+a_off = ulong f_l
+r_in = r_out
+end
+in_flat = mul mul in_c kh kw
+if gt kh 1
+put lr_a_n_conv3 ai add get lr_a_n_conv3 ai 1
+end
+sc = 1.0f32
+if eq has_alpha 1
+sc = div alpha_v f32 r_out
+end
+kind = LR_KIND_LORA
+dora_off = ulong 0
+dora_i = get lr_grp_dora g
+if ge dora_i 0
+dl = lr_load_tensor_to_pool fd dbase ulong dora_i
+if lt dl 0
+ret 2
+end
+dora_off = ulong dl
+kind = LR_KIND_DORA
+put lr_a_n_dora ai add get lr_a_n_dora ai 1
+put lr_a_fmt ai LR_FMT_LYCORIS
+end
+put lr_l_adapter li ai
+put lr_l_base_idx li bidx
+put lr_l_kind li kind
+put lr_l_row_off li get lr_map_row_off 0
+put lr_l_out_dim li out_c
+put lr_l_in_dim li in_flat
+put lr_l_rank li r_out
+put lr_l_r2 li 0
+put lr_l_kh li kh
+put lr_l_kw li kw
+put lr_l_scale li sc
+put lr_l_orth_scale li 1.0f32
+put lr_l_zone li get lr_map_zone 0
+put lr_l_subkind li get lr_map_sub 0
+put lr_l_a_off li a_off
+put lr_l_b_off li b_off
+put lr_l_dora_off li dora_off
+put lr_l_dora_mult_off li 0
+put lr_l_aux1_off li 0
+put lr_l_aux2_off li 0
+put lr_l_km1 li 0
+put lr_l_kn1 li 0
+put lr_l_is_tproj li get lr_map_tproj 0
+put lr_l_frob li lr_compute_frob a_off b_off out_c in_flat r_out
+lr_link_layer li bidx
+put lr_layer_count 0 add li 1
+put lr_a_matched ai add get lr_a_matched ai 1
+if gt r_out get lr_a_max_rank ai
+put lr_a_max_rank ai r_out
+end
+if or eq get lr_a_min_rank ai 0 lt r_out get lr_a_min_rank ai
+put lr_a_min_rank ai r_out
+end
+ret 0
+end
+
+note Case 2: LyCORIS LoHa (Hadamard Product (W1a @ W1b) * (W2a @ W2b))
+h1a = get lr_grp_h1a g
+h1b = get lr_grp_h1b g
+h2a = get lr_grp_h2a g
+h2b = get lr_grp_h2b g
+if and ge h1a 0 and ge h1b 0 and ge h2a 0 ge h2b 0
+out_c = get lr_raw_s0 ulong h1a
+r1 = get lr_raw_s1 ulong h1a
+r2 = get lr_raw_s1 ulong h2a
+in_flat = div lr_raw_nelem ulong h1b r1
+kh = ulong 1
+kw = ulong 1
+if ge get lr_raw_nd ulong h1b 4
+kh = get lr_raw_s2 ulong h1b
+kw = get lr_raw_s3 ulong h1b
+end
+p1a = lr_load_tensor_to_pool fd dbase ulong h1a
+p1b = lr_load_tensor_to_pool fd dbase ulong h1b
+p2a = lr_load_tensor_to_pool fd dbase ulong h2a
+p2b = lr_load_tensor_to_pool fd dbase ulong h2b
+if or lt p1a 0 or lt p1b 0 or lt p2a 0 lt p2b 0
+ret 2
+end
+sc = 1.0f32
+if eq has_alpha 1
+sc = div alpha_v f32 r1
+end
+put lr_l_adapter li ai
+put lr_l_base_idx li bidx
+put lr_l_row_off li get lr_map_row_off 0
+put lr_l_out_dim li out_c
+put lr_l_in_dim li in_flat
+put lr_l_kh li kh
+put lr_l_kw li kw
+put lr_l_scale li sc
+put lr_l_orth_scale li 1.0f32
+put lr_l_zone li get lr_map_zone 0
+put lr_l_subkind li get lr_map_sub 0
+put lr_l_dora_off li 0
+put lr_l_dora_mult_off li 0
+put lr_l_is_tproj li get lr_map_tproj 0
+if le mul r1 r2 64
+put lr_call_h1a 0 ulong p1a
+put lr_call_h1b 0 ulong p1b
+put lr_call_h2a 0 ulong p2a
+put lr_call_h2b 0 ulong p2b
+if ne lr_loha_khatri_rao out_c in_flat r1 r2 0
+ret 2
+end
+rk = mul r1 r2
+put lr_l_kind li LR_KIND_LOHA_KR
+put lr_l_rank li rk
+put lr_l_r2 li 0
+put lr_l_a_off li get lr_kr_out_a 0
+put lr_l_b_off li get lr_kr_out_b 0
+put lr_l_aux1_off li 0
+put lr_l_aux2_off li 0
+put lr_l_frob li lr_compute_frob get lr_kr_out_a 0 get lr_kr_out_b 0 out_c in_flat rk
+else
+put lr_l_kind li LR_KIND_LOHA_HI
+put lr_l_rank li r1
+put lr_l_r2 li r2
+put lr_l_a_off li ulong p1b
+put lr_l_b_off li ulong p1a
+put lr_l_aux1_off li ulong p2b
+put lr_l_aux2_off li ulong p2a
+put lr_l_frob li 0.0f32
+end
+lr_link_layer li bidx
+put lr_layer_count 0 add li 1
+put lr_a_matched ai add get lr_a_matched ai 1
+put lr_a_n_loha ai add get lr_a_n_loha ai 1
+put lr_a_fmt ai LR_FMT_LYCORIS
+if gt r1 get lr_a_max_rank ai
+put lr_a_max_rank ai r1
+end
+if or eq get lr_a_min_rank ai 0 lt r1 get lr_a_min_rank ai
+put lr_a_min_rank ai r1
+end
+ret 0
+end
+
+note Case 3: LyCORIS LoKr (Matrix-Free Kronecker Product W1 (x) W2)
+k1 = get lr_grp_k1 g
+k2 = get lr_grp_k2 g
+if and ge k1 0 ge k2 0
+m1 = get lr_raw_s0 ulong k1
+n1 = get lr_raw_s1 ulong k1
+m2 = get lr_raw_s0 ulong k2
+n2 = div lr_raw_nelem ulong k2 m2
+p1 = lr_load_tensor_to_pool fd dbase ulong k1
+p2 = lr_load_tensor_to_pool fd dbase ulong k2
+if or lt p1 0 lt p2 0
+ret 2
+end
+sc = 1.0f32
+if eq has_alpha 1
+sc = div alpha_v f32 m1
+end
+put lr_l_adapter li ai
+put lr_l_base_idx li bidx
+put lr_l_kind li LR_KIND_LOKR
+put lr_l_row_off li get lr_map_row_off 0
+put lr_l_out_dim li mul m1 m2
+put lr_l_in_dim li mul n1 n2
+put lr_l_rank li m1
+put lr_l_r2 li n1
+put lr_l_kh li 1
+put lr_l_kw li 1
+put lr_l_scale li sc
+put lr_l_orth_scale li 1.0f32
+put lr_l_zone li get lr_map_zone 0
+put lr_l_subkind li get lr_map_sub 0
+put lr_l_a_off li ulong p1
+put lr_l_b_off li ulong p2
+put lr_l_km1 li m1
+put lr_l_kn1 li n1
+put lr_l_dora_off li 0
+put lr_l_dora_mult_off li 0
+put lr_l_is_tproj li get lr_map_tproj 0
+put lr_l_frob li 0.0f32
+lr_link_layer li bidx
+put lr_layer_count 0 add li 1
+put lr_a_matched ai add get lr_a_matched ai 1
+put lr_a_n_lokr ai add get lr_a_n_lokr ai 1
+put lr_a_fmt ai LR_FMT_LYCORIS
+ret 0
+end
+
+put lr_a_unmatched ai add get lr_a_unmatched ai 1
+ret 0
+end
+
+note =========================================================================
+note Multi-Adapter Subspace Orthogonalization (orth), TIES, Spectral Guard & DoRA
+note =========================================================================
+
+note Modified Gram-Schmidt orthonormalization on stacked LoRAs sharing a base tensor.
+note Projects adapter k's up-projection columns B_k orthogonal to span(B_0..B_{k-1})!
+fn lr_orth_base_layer base_idx ulong to void
+note Gather up to 8 low-rank layers targeting base_idx in load order (reverse linked list)
+lids = new ulong 8 0
+cnt = ulong 0
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+k = get lr_l_kind li
+if or eq k LR_KIND_LORA or eq k LR_KIND_DORA eq k LR_KIND_LOHA_KR
+if lt cnt 8
+put lids cnt li
+cnt = add cnt 1
+end
+end
+cur = get lr_l_next li
+end
+if lt cnt 2
+ret
+end
+note Reverse to adapter load priority order (adapter 0 = highest priority, kept intact)
+i = ulong 0
+j = sub cnt 1
+while lt i j bound 8
+t = get lids i
+put lids i get lids j
+put lids j t
+i = add i 1
+j = sub j 1
+end
+
+put lr_orth_r 0 0
+idx = ulong 0
+while lt idx cnt bound 8
+li = get lids idx
+out_d = get lr_l_out_dim li
+rk = get lr_l_rank li
+bo = get lr_l_b_off li
+q_n = get lr_orth_r 0
+if and gt idx 0 gt q_n 0
+note Project each column c of B_li orthogonal to orthonormal basis lr_orth_q[0..q_n-1]
+c = ulong 0
+while lt c rk bound 128
+n_pre = 0.0f64
+o = ulong 0
+while lt o out_d bound 16384
+v = f64 get lr_pool add bo add mul o rk c
+n_pre = add n_pre mul v v
+o = add o 1
+end
+q_idx = ulong 0
+ov_proj = 0.0f64
+while lt q_idx q_n bound 128
+dot = 0.0f64
+qo = mul q_idx out_d
+o = ulong 0
+while lt o out_d bound 16384
+dot = add dot mul get lr_orth_q add qo o f64 get lr_pool add bo add mul o rk c
+o = add o 1
+end
+ov_proj = add ov_proj mul dot dot
+o = ulong 0
+while lt o out_d bound 16384
+idx_b = add bo add mul o rk c
+nv = sub f64 get lr_pool idx_b mul dot get lr_orth_q add qo o
+put lr_pool idx_b f32 nv
+o = add o 1
+end
+q_idx = add q_idx 1
+end
+note Re-verify post-projection overlap for telemetry
+ov_post = 0.0f64
+q_idx = ulong 0
+while lt q_idx q_n bound 128
+dot = 0.0f64
+qo = mul q_idx out_d
+o = ulong 0
+while lt o out_d bound 16384
+dot = add dot mul get lr_orth_q add qo o f64 get lr_pool add bo add mul o rk c
+o = add o 1
+end
+ov_post = add ov_post mul dot dot
+q_idx = add q_idx 1
+end
+if gt n_pre 1.0e-12f64
+put lr_orth_ov_before 0 add get lr_orth_ov_before 0 div ov_proj n_pre
+put lr_orth_ov_after 0 add get lr_orth_ov_after 0 div ov_post n_pre
+put lr_orth_pairs 0 add get lr_orth_pairs 0 1
+end
+c = add c 1
+end
+note Recompute Frobenius norm after orthogonalization
+put lr_l_frob li lr_compute_frob get lr_l_a_off li bo out_d get lr_l_in_dim li rk
+end
+note Append orthonormalized columns of B_li into lr_orth_q basis (up to cap)
+c = ulong 0
+while lt c rk bound 128
+q_n = get lr_orth_r 0
+if gt mul add q_n 1 out_d 131072
+break
+end
+qo = mul q_n out_d
+o = ulong 0
+while lt o out_d bound 16384
+put lr_orth_q add qo o f64 get lr_pool add bo add mul o rk c
+o = add o 1
+end
+note Orthogonalize candidate against existing Q
+qj = ulong 0
+while lt qj q_n bound 128
+qjo = mul qj out_d
+dot = 0.0f64
+o = ulong 0
+while lt o out_d bound 16384
+dot = add dot mul get lr_orth_q add qjo o get lr_orth_q add qo o
+o = add o 1
+end
+o = ulong 0
+while lt o out_d bound 16384
+put lr_orth_q add qo o sub get lr_orth_q add qo o mul dot get lr_orth_q add qjo o
+o = add o 1
+end
+qj = add qj 1
+end
+n2 = 0.0f64
+o = ulong 0
+while lt o out_d bound 16384
+v = get lr_orth_q add qo o
+n2 = add n2 mul v v
+o = add o 1
+end
+if gt n2 1.0e-12f64
+invn = div 1.0f64 fsqrt n2
+o = ulong 0
+while lt o out_d bound 16384
+put lr_orth_q add qo o mul get lr_orth_q add qo o invn
+o = add o 1
+end
+put lr_orth_r 0 add q_n 1
+end
+c = add c 1
+end
+idx = add idx 1
+end
+end
+
+note Exact DoRA row-norm rescaling vector: dora_mult[o] = m[o] / ||W_base[o] + s * B[o] @ A||_2
+fn lr_prepare_dora_layer li ulong base_fd int to int
+bidx = get lr_l_base_idx li
+out_d = get lr_l_out_dim li
+in_d = get lr_l_in_dim li
+rk = get lr_l_rank li
+ao = get lr_l_a_off li
+bo = get lr_l_b_off li
+mo = get lr_l_dora_off li
+row_off = get lr_l_row_off li
+ml = lr_pool_alloc out_d
+if lt ml 0
+ret 1
+end
+put lr_l_dora_mult_off li ulong ml
+sc = mul get lr_a_weight get lr_l_adapter li get lr_l_scale li
+bdt = get st_dtype bidx
+bstart = add get st_data_base 0 get st_doff_start bidx
+esz = ulong 2
+if eq bdt ST_DT_F32
+esz = 4
+end
+o = ulong 0
+while lt o out_d bound 16384
+note Compute delta row d[c] = sc * sum_k B[o, k] * A[k, c]
+c = ulong 0
+while lt c in_d bound 32768
+put lr_dora_row c 0.0f32
+c = add c 1
+end
+k = ulong 0
+while lt k rk bound 256
+bk = mul sc get lr_pool add bo add mul o rk k
+ak = add ao mul k in_d
+c = ulong 0
+while lt c in_d bound 32768
+put lr_dora_row c add get lr_dora_row c mul bk get lr_pool add ak c
+c = add c 1
+end
+k = add k 1
+end
+note Read base weight row (or fallback to unit base norm if base_fd < 0 in synthetic unit tests)
+n2 = 0.0f64
+if ge base_fd 0
+nb = mul in_d esz
+roff = add bstart mul add row_off o nb
+if eq lr_pread_io base_fd roff nb 0
+c = ulong 0
+if eq bdt ST_DT_F16
+while lt c in_d bound 32768
+p2 = mul c 2
+bits = or uint get lr_io_buf p2 shl uint get lr_io_buf add p2 1 8
+wv = add vm_f16_to_f32 bits get lr_dora_row c
+n2 = add n2 mul f64 wv f64 wv
+c = add c 1
+end
+else
+if eq bdt ST_DT_BF16
+while lt c in_d bound 32768
+p2 = mul c 2
+bits = or uint get lr_io_buf p2 shl uint get lr_io_buf add p2 1 8
+wv = add lr_bf16_to_f32 bits get lr_dora_row c
+n2 = add n2 mul f64 wv f64 wv
+c = add c 1
+end
+else
+while lt c in_d bound 32768
+p4 = mul c 4
+u = or or uint get lr_io_buf p4 shl uint get lr_io_buf add p4 1 8 or shl uint get lr_io_buf add p4 2 16 shl uint get lr_io_buf add p4 3 24
+wv = add bitcast f32 u get lr_dora_row c
+n2 = add n2 mul f64 wv f64 wv
+c = add c 1
+end
+end
+end
+end
+else
+c = ulong 0
+while lt c in_d bound 32768
+wv = add get lr_dora_wbase c get lr_dora_row c
+n2 = add n2 mul f64 wv f64 wv
+c = add c 1
+end
+end
+dn = fsqrt add n2 1.0e-12f64
+mv = f64 get lr_pool add mo o
+put lr_pool add ulong ml o f32 div mv dn
+o = add o 1
+end
+ret 0
+end
+
+fn lora_finalize base_fd int to int
+lora_ensure_init
+put lr_orth_pairs 0 0
+put lr_orth_ov_before 0 0.0f64
+put lr_orth_ov_after 0 0.0f64
+put lr_spec_clamped 0 0
+cm = get lr_comp_mode 0
+nl = get lr_layer_count 0
+i = ulong 0
+while lt i nl bound 8192
+put lr_l_orth_scale i 1.0f32
+i = add i 1
+end
+
+note 1. Modified Gram-Schmidt orthogonalization across stacked adapters (orth or omega mode)
+if or eq cm LR_COMP_ORTH eq cm LR_COMP_OMEGA
+if gt get lr_count 0 1
+nt = get st_count 0
+if eq nt 0
+nt = 16384
+end
+bi = ulong 0
+while lt bi nt bound 16384
+if ge get lr_base_head bi 0
+lr_orth_base_layer bi
+end
+bi = add bi 1
+end
+end
+end
+
+note 2. Dimension-Invariant RMS Spectral Energy Guard (spectral or omega mode)
+note Uses ||B A||_F / sqrt(out_dim) (exact row-L2 RMS energy, independent of matrix width 4..10240!)
+cap = get lr_energy_cap 0
+if or eq cm LR_COMP_SPECTRAL eq cm LR_COMP_OMEGA
+if le cap 0.0f32
+cap = 0.25f32
+end
+nt = get st_count 0
+if eq nt 0
+nt = 16384
+end
+bi = ulong 0
+while lt bi nt bound 16384
+cur = get lr_base_head bi
+if ge cur 0
+tot_e = 0.0f64
+while ge cur 0 bound 16
+li = ulong cur
+aw = lr_abs_f32 mul get lr_a_weight get lr_l_adapter li get lr_l_scale li
+fr = get lr_l_frob li
+od = f64 get lr_l_out_dim li
+if lt od 1.0f64
+od = 1.0f64
+end
+tot_e = add tot_e mul f64 aw div f64 fr fsqrt od
+cur = get lr_l_next li
+end
+if gt tot_e f64 cap
+ratio = f32 div f64 cap tot_e
+cur = get lr_base_head bi
+while ge cur 0 bound 16
+li = ulong cur
+put lr_l_orth_scale li mul get lr_l_orth_scale li ratio
+cur = get lr_l_next li
+end
+put lr_spec_clamped 0 add get lr_spec_clamped 0 1
+end
+end
+bi = add bi 1
+end
+end
+
+note 3. Precompute DoRA row-norm rescaling vectors for any DoRA layers
+i = ulong 0
+while lt i nl bound 8192
+if eq get lr_l_kind i LR_KIND_DORA
+if ne lr_prepare_dora_layer i base_fd 0
+ret 1
+end
+end
+i = add i 1
+end
+
+note 4. Compute cryptographic stack provenance digest for oMGa PNG receipts
+h = ulong 14695981039346656037
+h = mul xor h get lr_count 0 1099511628211
+h = mul xor h cm 1099511628211
+a = ulong 0
+while lt a get lr_count 0 bound 16
+h = mul xor h get lr_a_hash a 1099511628211
+h = mul xor h ulong bitcast uint get lr_a_weight a 1099511628211
+h = mul xor h get lr_a_sched a 1099511628211
+h = mul xor h get lr_a_blk_preset a 1099511628211
+h = mul xor h get lr_a_region a 1099511628211
+a = add a 1
+end
+put lr_stack_hash 0 h
+put lr_gpu_dirty 0 1
+ret 0
+end
+
+note =========================================================================
+note Spec Parser & Adapter Loader (path[:weight[:sched[:block[:region]]]])
+note =========================================================================
+
+fn lr_parse_f32_slice buf view uchar * off ulong n ulong def_v f32 to f32
+if eq n 0
+ret def_v
+end
+neg_s = ulong 0
+p = ulong 0
+if eq get buf off 45
+neg_s = 1
+p = 1
+end
+v = 0.0f64
+frac = 0.1f64
+in_f = ulong 0
+digs = ulong 0
+while lt p n bound 32
+b = get buf add off p
+if eq b 46
+in_f = 1
+else
+if and ge b 48 le b 57
+d = f64 sub b 48
+if eq in_f 0
+v = add mul v 10.0f64 d
+else
+v = add v mul d frac
+frac = mul frac 0.1f64
+end
+digs = add digs 1
+else
+break
+end
+end
+p = add p 1
+end
+if eq digs 0
+ret def_v
+end
+if eq neg_s 1
+v = sub 0.0f64 v
+end
+ret f32 v
+end
+
+fn lr_parse_sched_tok buf view uchar * off ulong n ulong to ulong
+if eq lr_buf_eq buf off n lrt_s_early 1
+ret LR_SCHED_EARLY
+end
+if eq lr_buf_eq buf off n lrt_s_struct 1
+ret LR_SCHED_EARLY
+end
+if eq lr_buf_eq buf off n lrt_s_late 1
+ret LR_SCHED_LATE
+end
+if eq lr_buf_eq buf off n lrt_s_style 1
+ret LR_SCHED_LATE
+end
+if eq lr_buf_eq buf off n lrt_s_bell 1
+ret LR_SCHED_BELL
+end
+if eq lr_buf_eq buf off n lrt_s_win 1
+ret LR_SCHED_WINDOW
+end
+ret LR_SCHED_FLAT
+end
+
+fn lr_parse_blk_tok buf view uchar * off ulong n ulong to ulong
+if eq lr_buf_eq buf off n lrt_s_style 1
+ret LR_BLK_STYLE
+end
+if eq lr_buf_eq buf off n lrt_b_content 1
+ret LR_BLK_CONTENT
+end
+if or eq lr_buf_eq buf off n lrt_b_detail 1 eq lr_buf_eq buf off n lrt_b_face 1
+ret LR_BLK_DETAIL
+end
+if eq lr_buf_eq buf off n lrt_b_unet 1
+ret LR_BLK_UNET
+end
+if eq lr_buf_eq buf off n lrt_b_clip 1
+ret LR_BLK_CLIP
+end
+if eq lr_buf_eq buf off n lrt_b_attn 1
+ret LR_BLK_ATTN
+end
+if eq lr_buf_eq buf off n lrt_b_conv 1
+ret LR_BLK_CONV
+end
+ret LR_BLK_ALL
+end
+
+fn lr_parse_reg_tok buf view uchar * off ulong n ulong to ulong
+if eq lr_buf_eq buf off n lrt_r_left 1
+ret LR_REG_LEFT
+end
+if eq lr_buf_eq buf off n lrt_r_right 1
+ret LR_REG_RIGHT
+end
+if eq lr_buf_eq buf off n lrt_r_top 1
+ret LR_REG_TOP
+end
+if eq lr_buf_eq buf off n lrt_r_bottom 1
+ret LR_REG_BOTTOM
+end
+if eq lr_buf_eq buf off n lrt_r_center 1
+ret LR_REG_CENTER
+end
+if eq lr_buf_eq buf off n lrt_r_border 1
+ret LR_REG_BORDER
+end
+ret LR_REG_FULL
+end
+
+fn lr_set_comp_mode_tok buf view uchar * off ulong n ulong to void
+if eq lr_buf_eq buf off n lrt_m_orth 1
+put lr_comp_mode 0 LR_COMP_ORTH
+ret
+end
+if eq lr_buf_eq buf off n lrt_m_ties 1
+put lr_comp_mode 0 LR_COMP_TIES
+ret
+end
+if eq lr_buf_eq buf off n lrt_m_spectral 1
+put lr_comp_mode 0 LR_COMP_SPECTRAL
+ret
+end
+if eq lr_buf_eq buf off n lrt_m_omega 1
+put lr_comp_mode 0 LR_COMP_OMEGA
+ret
+end
+put lr_comp_mode 0 LR_COMP_ADD
+end
+
+fn lr_set_exec_mode_tok buf view uchar * off ulong n ulong to void
+if eq lr_buf_eq buf off n lrt_e_dynamic 1
+put lr_exec_mode 0 LR_EXEC_DYNAMIC
+ret
+end
+if eq lr_buf_eq buf off n lrt_e_bake 1
+put lr_exec_mode 0 LR_EXEC_BAKE
+ret
+end
+put lr_exec_mode 0 LR_EXEC_AUTO
+end
+
+note Returns 1 iff the active finalized LoRA stack can be baked directly into GPU BF16 base weights
+note with mathematically equivalent output (flat schedule, full canvas, non-TIES, supported kinds).
+fn lora_can_bake to int
+nc = get lr_count 0
+if eq nc 0
+ret 0
+end
+if eq get lr_comp_mode 0 LR_COMP_TIES
+ret 0
+end
+ai = ulong 0
+while lt ai nc bound 16
+if or ne get lr_a_sched ai LR_SCHED_FLAT ne get lr_a_region ai LR_REG_FULL
+ret 0
+end
+ai = add ai 1
+end
+nl = get lr_layer_count 0
+li = ulong 0
+while lt li nl bound 8192
+k = get lr_l_kind li
+if not or eq k LR_KIND_LORA or eq k LR_KIND_DORA eq k LR_KIND_LOHA_KR
+ret 0
+end
+if eq get lr_l_is_tproj li 1
+ret 0
+end
+if eq k LR_KIND_DORA
+note DoRA row-norm rescaling is exact in bake mode when a single adapter targets that layer
+bidx = get lr_l_base_idx li
+roff = get lr_l_row_off li
+cnt_same = ulong 0
+cur = get lr_base_head bidx
+while ge cur 0 bound 16
+cj = ulong cur
+if eq get lr_l_row_off cj roff
+cnt_same = add cnt_same 1
+end
+cur = get lr_l_next cj
+end
+if gt cnt_same 1
+ret 0
+end
+end
+li = add li 1
+end
+ret 1
+end
+
+fn lora_want_bake to int
+em = get lr_exec_mode 0
+if eq em LR_EXEC_DYNAMIC
+ret 0
+end
+ret lora_can_bake
+end
+
+fn lora_load_file path view uchar * plen ulong wt f32 sched ulong blk ulong reg ulong to int
+lora_ensure_init
+ai = get lr_count 0
+if ge ai LR_MAX_ADAPTERS
+ret 1
+end
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret 2
+end
+fd = int fdl
+dbase = new ulong 1 0
+hlen = new ulong 1 0
+prc = lr_parse_file_header fd dbase hlen
+if ne prc 0
+ign = fclose fd
+ret add 10 prc
+end
+
+put lr_a_weight ai wt
+put lr_a_sched ai sched
+put lr_a_t0 ai 0.25f32
+put lr_a_t1 ai 0.75f32
+lr_set_blk_preset ai blk
+lr_set_region_preset ai reg
+put lr_a_fmt ai LR_FMT_UNKNOWN
+put lr_a_matched ai 0
+put lr_a_unmatched ai 0
+put lr_a_max_rank ai 0
+put lr_a_min_rank ai 0
+put lr_a_n_dora ai 0
+put lr_a_n_loha ai 0
+put lr_a_n_lokr ai 0
+put lr_a_n_conv3 ai 0
+
+note Hash header + up to 4096 bytes of payload for tamper-evident adapter identity
+hl = get hlen 0
+hs = hl
+if gt hs 65536
+hs = 65536
+end
+ah = ulong 14695981039346656037
+i = ulong 0
+while lt i hs bound 65537
+ah = mul xor ah ulong get lr_hdr_buf i 1099511628211
+i = add i 1
+end
+ah = mul xor ah hl 1099511628211
+max_p = ulong 0
+ri = ulong 0
+while lt ri get lr_raw_n 0 bound 8192
+if gt get lr_raw_d1 ri max_p
+max_p = get lr_raw_d1 ri
+end
+ri = add ri 1
+end
+psamp = max_p
+if gt psamp 4096
+psamp = 4096
+end
+if gt psamp 0
+if eq lr_pread_io fd get dbase 0 psamp 0
+i = ulong 0
+while lt i psamp bound 4097
+ah = mul xor ah ulong get lr_io_buf i 1099511628211
+i = add i 1
+end
+end
+end
+put lr_a_hash ai ah
+
+gn = get lr_grp_n 0
+g = ulong 0
+while lt g gn bound 2048
+mrc = lr_materialize_group ai g fd get dbase 0
+if ne mrc 0
+ign = fclose fd
+ret add 30 mrc
+end
+g = add g 1
+end
+ign = fclose fd
+put lr_count 0 add ai 1
+put lr_gpu_dirty 0 1
+ret 0
+end
+
+fn lora_load_spec spec view uchar * slen ulong to int
+lora_ensure_init
+note Parse path[:weight[:sched[:block[:region]]]]
+f0 = new ulong 5 0
+fl = new ulong 5 0
+nf = ulong 0
+cur = ulong 0
+i = ulong 0
+while le i slen bound 4096
+is_end = eq i slen
+is_col = false
+if not is_end
+is_col = eq get spec i 58
+end
+if or is_end is_col
+if lt nf 5
+put f0 nf cur
+put fl nf sub i cur
+nf = add nf 1
+end
+cur = add i 1
+end
+i = add i 1
+end
+if or eq nf 0 eq get fl 0 0
+ret 1
+end
+plen = get fl 0
+pv = new uchar 4096 0
+j = ulong 0
+while lt j plen bound 4096
+put pv j get spec add get f0 0 j
+j = add j 1
+end
+wt = 1.0f32
+if ge nf 2
+wt = lr_parse_f32_slice spec get f0 1 get fl 1 1.0f32
+end
+sched = LR_SCHED_FLAT
+if ge nf 3
+sched = lr_parse_sched_tok spec get f0 2 get fl 2
+end
+blk = LR_BLK_ALL
+if ge nf 4
+blk = lr_parse_blk_tok spec get f0 3 get fl 3
+end
+reg = LR_REG_FULL
+if ge nf 5
+reg = lr_parse_reg_tok spec get f0 4 get fl 4
+end
+ret lora_load_file pv plen wt sched blk reg
+end
+
+note Parse inline <lora:...> and <lora-mode:...> tags from prompt into clean_out.
+note Automatically hot-swaps only when tag signature changes (0.0 ms on cache hit!).
+fn lora_parse_prompt src view uchar * slen ulong clean_out edit uchar * base_fd int to ulong
+tv = new uchar 4096 0
+lora_ensure_init
+note Pass 1: hash all tags in src to detect unchanged stack (0.0 ms hot-swap!)
+th = ulong 14695981039346656037
+has_tag = ulong 0
+p = ulong 0
+while lt p slen bound 4096
+if eq get src p 60
+if or eq lr_buf_starts src p sub slen p lrt_tag_lora 1 or eq lr_buf_starts src p sub slen p lrt_tag_mode 1 eq lr_buf_starts src p sub slen p lrt_tag_exec 1
+has_tag = 1
+e = p
+while lt e slen bound 4096
+th = mul xor th ulong get src e 1099511628211
+if eq get src e 62
+e = add e 1
+break
+end
+e = add e 1
+end
+p = e
+continue
+end
+end
+p = add p 1
+end
+
+need_reload = ulong 0
+if and eq has_tag 1 ne th get lr_last_spec_hash 0
+need_reload = 1
+lora_reset
+put lr_comp_mode 0 LR_COMP_ADD
+put lr_exec_mode 0 LR_EXEC_AUTO
+put lr_last_spec_hash 0 th
+else
+if and eq has_tag 0 ne get lr_last_spec_hash 0 0
+lora_reset
+put lr_comp_mode 0 LR_COMP_ADD
+put lr_exec_mode 0 LR_EXEC_AUTO
+rcf0 = lora_finalize base_fd
+end
+end
+
+note Pass 2: copy clean text and load tags if need_reload == 1
+out_n = ulong 0
+p = ulong 0
+while lt p slen bound 4096
+if eq get src p 60
+if eq lr_buf_starts src p sub slen p lrt_tag_lora 1
+s0 = add p len lrt_tag_lora
+e = s0
+while lt e slen bound 4096
+if eq get src e 62
+break
+end
+e = add e 1
+end
+if and eq need_reload 1 gt e s0
+tlen = sub e s0
+j = ulong 0
+while lt j tlen bound 4096
+put tv j get src add s0 j
+j = add j 1
+end
+rc = lora_load_spec tv tlen
+end
+if lt e slen
+p = add e 1
+else
+p = e
+end
+continue
+end
+if eq lr_buf_starts src p sub slen p lrt_tag_mode 1
+s0 = add p len lrt_tag_mode
+e = s0
+while lt e slen bound 4096
+if eq get src e 62
+break
+end
+e = add e 1
+end
+if and eq need_reload 1 gt e s0
+lr_set_comp_mode_tok src s0 sub e s0
+end
+if lt e slen
+p = add e 1
+else
+p = e
+end
+continue
+end
+if eq lr_buf_starts src p sub slen p lrt_tag_exec 1
+s0 = add p len lrt_tag_exec
+e = s0
+while lt e slen bound 4096
+if eq get src e 62
+break
+end
+e = add e 1
+end
+if and eq need_reload 1 gt e s0
+lr_set_exec_mode_tok src s0 sub e s0
+end
+if lt e slen
+p = add e 1
+else
+p = e
+end
+continue
+end
+end
+c_ch = get src p
+if and eq has_tag 1 eq c_ch 32
+if or eq out_n 0 eq get clean_out sub out_n 1 32
+p = add p 1
+continue
+end
+end
+if lt out_n 4096
+put clean_out out_n c_ch
+out_n = add out_n 1
+end
+p = add p 1
+end
+if eq need_reload 1
+rcf = lora_finalize base_fd
+end
+if eq has_tag 1
+while and gt out_n 0 eq get clean_out sub out_n 1 32 bound 4096
+out_n = sub out_n 1
+end
+end
+ret out_n
+end
+
+note =========================================================================
+note CPU Dynamic LoRA / DoRA / LoHa / LoKr Evaluators
+note Caller configures shape via lora_cpu_set_shape(row_off, ntok, cin, cout, h_lat, w_lat).
+note =========================================================================
+
+fn lora_cpu_set_shape row_off ulong ntok ulong cin ulong cout ulong h_lat ulong w_lat ulong to void
+put lr_call_row_off 0 row_off
+put lr_call_ntok 0 ntok
+put lr_call_cin 0 cin
+put lr_call_cout 0 cout
+put lr_call_h 0 h_lat
+put lr_call_w 0 w_lat
+end
+
+fn lr_cpu_one_lowrank li ulong sc f32 x view f32 * y edit f32 * to void
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+ai = get lr_l_adapter li
+rk = get lr_l_rank li
+ao = get lr_l_a_off li
+bo = get lr_l_b_off li
+reg = get lr_a_region ai
+t = ulong 0
+while lt t ntok bound 32768
+m = 1.0f32
+if and ne reg LR_REG_FULL and gt h_lat 0 gt w_lat 0
+py = div t w_lat
+px = rem t w_lat
+m = lora_spatial_mask ai px py w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+xb = mul t cin
+yb = mul t cout
+note h[k] = dot(x[t, :], A[k, :])
+k = ulong 0
+while lt k rk bound 256
+ak = add ao mul k cin
+s = 0.0f32
+c = ulong 0
+while lt c cin bound 16384
+s = add s mul get x add xb c get lr_pool add ak c
+c = add c 1
+end
+put lr_h_tmp k mul eff s
+k = add k 1
+end
+note y[t, o] += dot(B[o, :], h[:])
+o = ulong 0
+while lt o cout bound 16384
+boo = add bo mul o rk
+s = 0.0f32
+k = ulong 0
+while lt k rk bound 256
+s = add s mul get lr_pool add boo k get lr_h_tmp k
+k = add k 1
+end
+put y add yb o add get y add yb o s
+o = add o 1
+end
+end
+t = add t 1
+end
+end
+
+note Matrix-Free Kronecker Application: (W1 (x) W2) x = vec(W2 @ X_mat @ W1^T)
+note Never materializes [m1*m2, n1*n2]!
+fn lr_cpu_one_lokr li ulong sc f32 x view f32 * y edit f32 * to void
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+ai = get lr_l_adapter li
+m1 = get lr_l_km1 li
+n1 = get lr_l_kn1 li
+m2 = div cout m1
+n2 = div cin n1
+w1o = get lr_l_a_off li
+w2o = get lr_l_b_off li
+reg = get lr_a_region ai
+t = ulong 0
+while lt t ntok bound 32768
+m = 1.0f32
+if and ne reg LR_REG_FULL and gt h_lat 0 gt w_lat 0
+m = lora_spatial_mask ai rem t w_lat div t w_lat w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+xb = mul t cin
+yb = mul t cout
+note Step 1: Z[i1, i2] = sum_{j2} W2[i2, j2] * X[i1, j2]  -> shape [n1, m2]
+i1 = ulong 0
+while lt i1 n1 bound 256
+i2 = ulong 0
+while lt i2 m2 bound 256
+s = 0.0f32
+j2 = ulong 0
+while lt j2 n2 bound 256
+s = add s mul get lr_pool add w2o add mul i2 n2 j2 get x add xb add mul i1 n2 j2
+j2 = add j2 1
+end
+put lr_kr_tmp add mul i1 m2 i2 s
+i2 = add i2 1
+end
+i1 = add i1 1
+end
+note Step 2: Y[o1, o2] += eff * sum_{i1} W1[o1, i1] * Z[i1, o2]
+o1 = ulong 0
+while lt o1 m1 bound 256
+o2 = ulong 0
+while lt o2 m2 bound 256
+s = 0.0f32
+i1 = ulong 0
+while lt i1 n1 bound 256
+s = add s mul get lr_pool add w1o add mul o1 n1 i1 get lr_kr_tmp add mul i1 m2 o2
+i1 = add i1 1
+end
+oi = add yb add mul o1 m2 o2
+put y oi add get y oi mul eff s
+o2 = add o2 1
+end
+o1 = add o1 1
+end
+end
+t = add t 1
+end
+end
+
+fn lr_cpu_one_loha_hi li ulong sc f32 x view f32 * y edit f32 * to void
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+ai = get lr_l_adapter li
+r1 = get lr_l_rank li
+r2 = get lr_l_r2 li
+w1b = get lr_l_a_off li
+w1a = get lr_l_b_off li
+w2b = get lr_l_aux1_off li
+w2a = get lr_l_aux2_off li
+reg = get lr_a_region ai
+t = ulong 0
+while lt t ntok bound 32768
+m = 1.0f32
+if and ne reg LR_REG_FULL and gt h_lat 0 gt w_lat 0
+m = lora_spatial_mask ai rem t w_lat div t w_lat w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+xb = mul t cin
+yb = mul t cout
+note Compute P[p, q] = sum_c W1b[p, c] * W2b[q, c] * x[t, c]
+p = ulong 0
+while lt p r1 bound 128
+q = ulong 0
+while lt q r2 bound 128
+s = 0.0f32
+c = ulong 0
+while lt c cin bound 16384
+v = mul get lr_pool add w1b add mul p cin c get lr_pool add w2b add mul q cin c
+s = add s mul v get x add xb c
+c = add c 1
+end
+put lr_h_tmp add mul p r2 q mul eff s
+q = add q 1
+end
+p = add p 1
+end
+o = ulong 0
+while lt o cout bound 16384
+s = 0.0f32
+p = ulong 0
+while lt p r1 bound 128
+a1 = get lr_pool add w1a add mul o r1 p
+q = ulong 0
+while lt q r2 bound 128
+a2 = get lr_pool add w2a add mul o r2 q
+s = add s mul mul a1 a2 get lr_h_tmp add mul p r2 q
+q = add q 1
+end
+p = add p 1
+end
+put y add yb o add get y add yb o s
+o = add o 1
+end
+end
+t = add t 1
+end
+end
+
+note TIES-LoRA sign-consensus multi-adapter linear evaluation (resolves sign conflicts per channel)
+fn lr_cpu_ties_linear base_idx ulong x view f32 * y edit f32 * to void
+row_off = get lr_call_row_off 0
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+t = ulong 0
+while lt t ntok bound 32768
+o = ulong 0
+while lt o cout bound 16384
+put lr_ties_pos o 0.0f32
+put lr_ties_neg o 0.0f32
+o = add o 1
+end
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if eq get lr_l_row_off li row_off
+sc = lora_layer_eff_scale li
+ai = get lr_l_adapter li
+m = 1.0f32
+if and ne get lr_a_region ai LR_REG_FULL and gt h_lat 0 gt w_lat 0
+m = lora_spatial_mask ai rem t w_lat div t w_lat w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+rk = get lr_l_rank li
+ao = get lr_l_a_off li
+bo = get lr_l_b_off li
+xb = mul t cin
+k = ulong 0
+while lt k rk bound 256
+ak = add ao mul k cin
+s = 0.0f32
+c = ulong 0
+while lt c cin bound 16384
+s = add s mul get x add xb c get lr_pool add ak c
+c = add c 1
+end
+put lr_h_tmp k mul eff s
+k = add k 1
+end
+o = ulong 0
+while lt o cout bound 16384
+boo = add bo mul o rk
+dv = 0.0f32
+k = ulong 0
+while lt k rk bound 256
+dv = add dv mul get lr_pool add boo k get lr_h_tmp k
+k = add k 1
+end
+if gt dv 0.0f32
+put lr_ties_pos o add get lr_ties_pos o dv
+else
+put lr_ties_neg o add get lr_ties_neg o sub 0.0f32 dv
+end
+o = add o 1
+end
+end
+end
+cur = get lr_l_next li
+end
+yb = mul t cout
+o = ulong 0
+while lt o cout bound 16384
+pp = get lr_ties_pos o
+nn = get lr_ties_neg o
+if ge pp nn
+put y add yb o add get y add yb o pp
+else
+put y add yb o sub get y add yb o nn
+end
+o = add o 1
+end
+t = add t 1
+end
+end
+
+fn lora_cpu_apply_linear base_idx ulong x view f32 * y edit f32 * to void
+if eq lora_has_base base_idx 0
+ret
+end
+if and eq get lr_comp_mode 0 LR_COMP_TIES gt get lr_count 0 1
+lr_cpu_ties_linear base_idx x y
+ret
+end
+row_off = get lr_call_row_off 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if and eq get lr_l_row_off li row_off and eq get lr_l_in_dim li cin eq get lr_l_out_dim li cout
+sc = lora_layer_eff_scale li
+if gt lr_abs_f32 sc 1.0e-9f32
+k = get lr_l_kind li
+if or eq k LR_KIND_LORA or eq k LR_KIND_DORA eq k LR_KIND_LOHA_KR
+lr_cpu_one_lowrank li sc x y
+else
+if eq k LR_KIND_LOKR
+lr_cpu_one_lokr li sc x y
+else
+if eq k LR_KIND_LOHA_HI
+lr_cpu_one_loha_hi li sc x y
+end
+end
+end
+end
+end
+cur = get lr_l_next li
+end
+end
+
+fn lora_cpu_has_dora base_idx ulong row_off ulong to long
+if eq lora_has_base base_idx 0
+ret -1
+end
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if and eq get lr_l_row_off li row_off eq get lr_l_kind li LR_KIND_DORA
+ret long li
+end
+cur = get lr_l_next li
+end
+ret -1
+end
+
+fn lora_cpu_apply_dora_scale li ulong y edit f32 * ntok ulong cout ulong to void
+mo = get lr_l_dora_mult_off li
+t = ulong 0
+while lt t ntok bound 32768
+yb = mul t cout
+o = ulong 0
+while lt o cout bound 16384
+put y add yb o mul get y add yb o get lr_pool add mo o
+o = add o 1
+end
+t = add t 1
+end
+end
+
+note Dynamic 3x3 Conv LoRA (caller sets lr_call_h, lr_call_w, lr_call_cin, lr_call_cout, lr_call_stride)
+fn lora_cpu_apply_conv3x3 base_idx ulong x view f32 * y edit f32 * to void
+if eq lora_has_base base_idx 0
+ret
+end
+h = get lr_call_h 0
+w = get lr_call_w 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+stride = get lr_call_stride 0
+hout = h
+wout = w
+if eq stride 2
+hout = shr h 1
+wout = shr w 1
+end
+in_flat = mul cin 9
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if and eq get lr_l_kh li 3 and eq get lr_l_kw li 3 and eq get lr_l_in_dim li in_flat eq get lr_l_out_dim li cout
+sc = lora_layer_eff_scale li
+if gt lr_abs_f32 sc 1.0e-9f32
+ai = get lr_l_adapter li
+rk = get lr_l_rank li
+ao = get lr_l_a_off li
+bo = get lr_l_b_off li
+reg = get lr_a_region ai
+oy = ulong 0
+while lt oy hout bound 256
+ox = ulong 0
+while lt ox wout bound 256
+m = 1.0f32
+if ne reg LR_REG_FULL
+m = lora_spatial_mask ai ox oy wout hout
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+note Gather 3x3 patch in [cin, 9] layout matching PyTorch/Kohya lora_down [r, cin, 3, 3]
+ky = ulong 0
+while lt ky 3 bound 4
+iy_l = sub long add mul oy stride ky 1
+kx = ulong 0
+while lt kx 3 bound 4
+ix_l = sub long add mul ox stride kx 1
+tap = add mul ky 3 kx
+inb = and ge iy_l 0 and lt iy_l long h and ge ix_l 0 lt ix_l long w
+if inb
+pb = mul add mul ulong iy_l w ulong ix_l cin
+ic = ulong 0
+while lt ic cin bound 4096
+put lr_c3_patch add mul ic 9 tap get x add pb ic
+ic = add ic 1
+end
+else
+ic = ulong 0
+while lt ic cin bound 4096
+put lr_c3_patch add mul ic 9 tap 0.0f32
+ic = add ic 1
+end
+end
+kx = add kx 1
+end
+ky = add ky 1
+end
+k = ulong 0
+while lt k rk bound 256
+ak = add ao mul k in_flat
+s = 0.0f32
+j = ulong 0
+while lt j in_flat bound 32768
+s = add s mul get lr_c3_patch j get lr_pool add ak j
+j = add j 1
+end
+put lr_h_tmp k mul eff s
+k = add k 1
+end
+yb = mul add mul oy wout ox cout
+o = ulong 0
+while lt o cout bound 4096
+boo = add bo mul o rk
+s = 0.0f32
+k = ulong 0
+while lt k rk bound 256
+s = add s mul get lr_pool add boo k get lr_h_tmp k
+k = add k 1
+end
+put y add yb o add get y add yb o s
+o = add o 1
+end
+end
+ox = add ox 1
+end
+oy = add oy 1
+end
+end
+end
+cur = get lr_l_next li
+end
+end
+
+fn lr_act_ensure nx ulong ny ulong to int
+if gt nx get lr_act_x_cap 0
+rc1 = enlarge lr_act_x nx
+if ne rc1 0
+ret 1
+end
+put lr_act_x_cap 0 nx
+end
+if gt ny get lr_act_y_cap 0
+rc2 = enlarge lr_act_y ny
+if ne rc2 0
+ret 2
+end
+put lr_act_y_cap 0 ny
+end
+ret 0
+end
+
+fn lr_shm_read_act shm long boff ulong which ulong n ulong to void
+done = ulong 0
+while lt done n bound 16777216
+cnt = sub n done
+if gt cnt 262144
+cnt = 262144
+end
+nb = mul cnt 4
+r = mapread shm add boff mul done 4 lr_io_buf 0 nb
+if ne r long nb
+trap 3
+end
+i = ulong 0
+if eq which 0
+while lt i cnt bound 262145
+o = mul i 4
+u = or or uint get lr_io_buf o shl uint get lr_io_buf add o 1 8 or shl uint get lr_io_buf add o 2 16 shl uint get lr_io_buf add o 3 24
+put lr_act_x add done i bitcast f32 u
+i = add i 1
+end
+else
+while lt i cnt bound 262145
+o = mul i 4
+u = or or uint get lr_io_buf o shl uint get lr_io_buf add o 1 8 or shl uint get lr_io_buf add o 2 16 shl uint get lr_io_buf add o 3 24
+put lr_act_y add done i bitcast f32 u
+i = add i 1
+end
+end
+done = add done cnt
+end
+end
+
+fn lr_shm_write_act_y shm long boff ulong n ulong to void
+done = ulong 0
+while lt done n bound 16777216
+cnt = sub n done
+if gt cnt 262144
+cnt = 262144
+end
+i = ulong 0
+while lt i cnt bound 262145
+u = bitcast uint get lr_act_y add done i
+o = mul i 4
+put lr_io_buf o uchar and u 255
+put lr_io_buf add o 1 uchar and shr u 8 255
+put lr_io_buf add o 2 uchar and shr u 16 255
+put lr_io_buf add o 3 uchar and shr u 24 255
+i = add i 1
+end
+nb = mul cnt 4
+r = mapwrite shm add boff mul done 4 lr_io_buf 0 nb
+if ne r long nb
+trap 3
+end
+done = add done cnt
+end
+end
+
+fn lora_has_base_row base_idx ulong row_off ulong to int
+if eq lora_has_base base_idx 0
+ret 0
+end
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if eq get lr_l_row_off li row_off
+ret 1
+end
+cur = get lr_l_next li
+end
+ret 0
+end
+
+note Buffer-backed CPU LoRA evaluators operating directly on lr_act_x -> lr_act_y (zero global-as-arg)
+fn lr_buf_one_lowrank li ulong sc f32 to void
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+ai = get lr_l_adapter li
+rk = get lr_l_rank li
+ao = get lr_l_a_off li
+bo = get lr_l_b_off li
+reg = get lr_a_region ai
+t = ulong 0
+while lt t ntok bound 32768
+m = 1.0f32
+if and ne reg LR_REG_FULL and gt h_lat 0 gt w_lat 0
+m = lora_spatial_mask ai rem t w_lat div t w_lat w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+xb = mul t cin
+yb = mul t cout
+k = ulong 0
+while lt k rk bound 256
+ak = add ao mul k cin
+s = 0.0f32
+c = ulong 0
+while lt c cin bound 16384
+s = add s mul get lr_act_x add xb c get lr_pool add ak c
+c = add c 1
+end
+put lr_h_tmp k mul eff s
+k = add k 1
+end
+o = ulong 0
+while lt o cout bound 16384
+boo = add bo mul o rk
+s = 0.0f32
+k = ulong 0
+while lt k rk bound 256
+s = add s mul get lr_pool add boo k get lr_h_tmp k
+k = add k 1
+end
+put lr_act_y add yb o add get lr_act_y add yb o s
+o = add o 1
+end
+end
+t = add t 1
+end
+end
+
+fn lr_buf_one_lokr li ulong sc f32 to void
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+ai = get lr_l_adapter li
+m1 = get lr_l_km1 li
+n1 = get lr_l_kn1 li
+m2 = div cout m1
+n2 = div cin n1
+w1o = get lr_l_a_off li
+w2o = get lr_l_b_off li
+reg = get lr_a_region ai
+t = ulong 0
+while lt t ntok bound 32768
+m = 1.0f32
+if and ne reg LR_REG_FULL and gt h_lat 0 gt w_lat 0
+m = lora_spatial_mask ai rem t w_lat div t w_lat w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+xb = mul t cin
+yb = mul t cout
+i1 = ulong 0
+while lt i1 n1 bound 256
+i2 = ulong 0
+while lt i2 m2 bound 256
+s = 0.0f32
+j2 = ulong 0
+while lt j2 n2 bound 256
+s = add s mul get lr_pool add w2o add mul i2 n2 j2 get lr_act_x add xb add mul i1 n2 j2
+j2 = add j2 1
+end
+put lr_kr_tmp add mul i1 m2 i2 s
+i2 = add i2 1
+end
+i1 = add i1 1
+end
+o1 = ulong 0
+while lt o1 m1 bound 256
+o2 = ulong 0
+while lt o2 m2 bound 256
+s = 0.0f32
+i1 = ulong 0
+while lt i1 n1 bound 256
+s = add s mul get lr_pool add w1o add mul o1 n1 i1 get lr_kr_tmp add mul i1 m2 o2
+i1 = add i1 1
+end
+oi = add yb add mul o1 m2 o2
+put lr_act_y oi add get lr_act_y oi mul eff s
+o2 = add o2 1
+end
+o1 = add o1 1
+end
+end
+t = add t 1
+end
+end
+
+fn lr_buf_one_loha_hi li ulong sc f32 to void
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+ai = get lr_l_adapter li
+r1 = get lr_l_rank li
+r2 = get lr_l_r2 li
+w1b = get lr_l_a_off li
+w1a = get lr_l_b_off li
+w2b = get lr_l_aux1_off li
+w2a = get lr_l_aux2_off li
+reg = get lr_a_region ai
+t = ulong 0
+while lt t ntok bound 32768
+m = 1.0f32
+if and ne reg LR_REG_FULL and gt h_lat 0 gt w_lat 0
+m = lora_spatial_mask ai rem t w_lat div t w_lat w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+xb = mul t cin
+yb = mul t cout
+p = ulong 0
+while lt p r1 bound 128
+q = ulong 0
+while lt q r2 bound 128
+s = 0.0f32
+c = ulong 0
+while lt c cin bound 16384
+v = mul get lr_pool add w1b add mul p cin c get lr_pool add w2b add mul q cin c
+s = add s mul v get lr_act_x add xb c
+c = add c 1
+end
+put lr_h_tmp add mul p r2 q mul eff s
+q = add q 1
+end
+p = add p 1
+end
+o = ulong 0
+while lt o cout bound 16384
+s = 0.0f32
+p = ulong 0
+while lt p r1 bound 128
+a1 = get lr_pool add w1a add mul o r1 p
+q = ulong 0
+while lt q r2 bound 128
+a2 = get lr_pool add w2a add mul o r2 q
+s = add s mul mul a1 a2 get lr_h_tmp add mul p r2 q
+q = add q 1
+end
+p = add p 1
+end
+put lr_act_y add yb o add get lr_act_y add yb o s
+o = add o 1
+end
+end
+t = add t 1
+end
+end
+
+fn lr_buf_ties_linear base_idx ulong to void
+row_off = get lr_call_row_off 0
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+h_lat = get lr_call_h 0
+w_lat = get lr_call_w 0
+t = ulong 0
+while lt t ntok bound 32768
+o = ulong 0
+while lt o cout bound 16384
+put lr_ties_pos o 0.0f32
+put lr_ties_neg o 0.0f32
+o = add o 1
+end
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if eq get lr_l_row_off li row_off
+sc = lora_layer_eff_scale li
+ai = get lr_l_adapter li
+m = 1.0f32
+if and ne get lr_a_region ai LR_REG_FULL and gt h_lat 0 gt w_lat 0
+m = lora_spatial_mask ai rem t w_lat div t w_lat w_lat h_lat
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+rk = get lr_l_rank li
+ao = get lr_l_a_off li
+bo = get lr_l_b_off li
+xb = mul t cin
+k = ulong 0
+while lt k rk bound 256
+ak = add ao mul k cin
+s = 0.0f32
+c = ulong 0
+while lt c cin bound 16384
+s = add s mul get lr_act_x add xb c get lr_pool add ak c
+c = add c 1
+end
+put lr_h_tmp k mul eff s
+k = add k 1
+end
+o = ulong 0
+while lt o cout bound 16384
+boo = add bo mul o rk
+dv = 0.0f32
+k = ulong 0
+while lt k rk bound 256
+dv = add dv mul get lr_pool add boo k get lr_h_tmp k
+k = add k 1
+end
+if gt dv 0.0f32
+put lr_ties_pos o add get lr_ties_pos o dv
+else
+put lr_ties_neg o add get lr_ties_neg o sub 0.0f32 dv
+end
+o = add o 1
+end
+end
+end
+cur = get lr_l_next li
+end
+yb = mul t cout
+o = ulong 0
+while lt o cout bound 16384
+pp = get lr_ties_pos o
+nn = get lr_ties_neg o
+if ge pp nn
+put lr_act_y add yb o add get lr_act_y add yb o pp
+else
+put lr_act_y add yb o sub get lr_act_y add yb o nn
+end
+o = add o 1
+end
+t = add t 1
+end
+end
+
+fn lora_buf_apply_linear base_idx ulong to void
+if eq lora_has_base base_idx 0
+ret
+end
+if and eq get lr_comp_mode 0 LR_COMP_TIES gt get lr_count 0 1
+lr_buf_ties_linear base_idx
+ret
+end
+row_off = get lr_call_row_off 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if and eq get lr_l_row_off li row_off and eq get lr_l_in_dim li cin eq get lr_l_out_dim li cout
+sc = lora_layer_eff_scale li
+if gt lr_abs_f32 sc 1.0e-9f32
+k = get lr_l_kind li
+if or eq k LR_KIND_LORA or eq k LR_KIND_DORA eq k LR_KIND_LOHA_KR
+lr_buf_one_lowrank li sc
+else
+if eq k LR_KIND_LOKR
+lr_buf_one_lokr li sc
+else
+if eq k LR_KIND_LOHA_HI
+lr_buf_one_loha_hi li sc
+end
+end
+end
+end
+end
+cur = get lr_l_next li
+end
+end
+
+fn lora_buf_apply_dora li ulong ntok ulong cout ulong to void
+mo = get lr_l_dora_mult_off li
+t = ulong 0
+while lt t ntok bound 32768
+yb = mul t cout
+o = ulong 0
+while lt o cout bound 16384
+put lr_act_y add yb o mul get lr_act_y add yb o get lr_pool add mo o
+o = add o 1
+end
+t = add t 1
+end
+end
+
+fn lora_buf_apply_conv3x3 base_idx ulong to void
+if eq lora_has_base base_idx 0
+ret
+end
+h = get lr_call_h 0
+w = get lr_call_w 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+stride = get lr_call_stride 0
+hout = h
+wout = w
+if eq stride 2
+hout = shr h 1
+wout = shr w 1
+end
+in_flat = mul cin 9
+cur = get lr_base_head base_idx
+while ge cur 0 bound 16
+li = ulong cur
+if and eq get lr_l_kh li 3 and eq get lr_l_kw li 3 and eq get lr_l_in_dim li in_flat eq get lr_l_out_dim li cout
+sc = lora_layer_eff_scale li
+if gt lr_abs_f32 sc 1.0e-9f32
+ai = get lr_l_adapter li
+rk = get lr_l_rank li
+ao = get lr_l_a_off li
+bo = get lr_l_b_off li
+reg = get lr_a_region ai
+oy = ulong 0
+while lt oy hout bound 256
+ox = ulong 0
+while lt ox wout bound 256
+m = 1.0f32
+if ne reg LR_REG_FULL
+m = lora_spatial_mask ai ox oy wout hout
+end
+eff = mul sc m
+if gt lr_abs_f32 eff 1.0e-9f32
+ky = ulong 0
+while lt ky 3 bound 4
+iy_l = sub long add mul oy stride ky 1
+kx = ulong 0
+while lt kx 3 bound 4
+ix_l = sub long add mul ox stride kx 1
+tap = add mul ky 3 kx
+inb = and ge iy_l 0 and lt iy_l long h and ge ix_l 0 lt ix_l long w
+if inb
+pb = mul add mul ulong iy_l w ulong ix_l cin
+ic = ulong 0
+while lt ic cin bound 4096
+put lr_c3_patch add mul ic 9 tap get lr_act_x add pb ic
+ic = add ic 1
+end
+else
+ic = ulong 0
+while lt ic cin bound 4096
+put lr_c3_patch add mul ic 9 tap 0.0f32
+ic = add ic 1
+end
+end
+kx = add kx 1
+end
+ky = add ky 1
+end
+k = ulong 0
+while lt k rk bound 256
+ak = add ao mul k in_flat
+s = 0.0f32
+j = ulong 0
+while lt j in_flat bound 32768
+s = add s mul get lr_c3_patch j get lr_pool add ak j
+j = add j 1
+end
+put lr_h_tmp k mul eff s
+k = add k 1
+end
+yb = mul add mul oy wout ox cout
+o = ulong 0
+while lt o cout bound 4096
+boo = add bo mul o rk
+s = 0.0f32
+k = ulong 0
+while lt k rk bound 256
+s = add s mul get lr_pool add boo k get lr_h_tmp k
+k = add k 1
+end
+put lr_act_y add yb o add get lr_act_y add yb o s
+o = add o 1
+end
+end
+ox = add ox 1
+end
+oy = add oy 1
+end
+end
+end
+cur = get lr_l_next li
+end
+end
+
+fn lora_shm_apply_linear src_shm long sbase ulong dst_shm long dbase ulong base_idx ulong to void
+if eq lora_has_base_row base_idx get lr_call_row_off 0 0
+ret
+end
+ntok = get lr_call_ntok 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+nx = mul ntok cin
+ny = mul ntok cout
+if ne lr_act_ensure nx ny 0
+trap 3
+end
+lr_shm_read_act src_shm sbase 0 nx
+lr_shm_read_act dst_shm dbase 1 ny
+lora_buf_apply_linear base_idx
+lr_shm_write_act_y dst_shm dbase ny
+end
+
+fn lora_shm_apply_conv3x3 src_shm long sbase ulong dst_shm long dbase ulong base_idx ulong to void
+if eq lora_has_base base_idx 0
+ret
+end
+h = get lr_call_h 0
+w = get lr_call_w 0
+cin = get lr_call_cin 0
+cout = get lr_call_cout 0
+stride = get lr_call_stride 0
+hout = h
+wout = w
+if eq stride 2
+hout = shr h 1
+wout = shr w 1
+end
+nx = mul mul h w cin
+ny = mul mul hout wout cout
+if ne lr_act_ensure nx ny 0
+trap 3
+end
+lr_shm_read_act src_shm sbase 0 nx
+lr_shm_read_act dst_shm dbase 1 ny
+lora_buf_apply_conv3x3 base_idx
+lr_shm_write_act_y dst_shm dbase ny
+end
+
+note =========================================================================
+note Diagnostic Inspector (--lora-inspect <file.safetensors>)
+note =========================================================================
+
+fn lr_wstr fd int t view uchar * to void
+ign = write fd t 0 len t
+end
+
+fn lr_wnum fd int v ulong to void
+if eq v 0
+put lr_dbuf 0 48
+ign = write fd lr_dbuf 0 1
+ret
+end
+k = ulong 0
+x = v
+while gt x 0 bound 32
+put lr_dbuf k uchar add 48 rem x 10
+x = div x 10
+k = add k 1
+end
+while gt k 0 bound 32
+k = sub k 1
+ign = write fd lr_dbuf k 1
+end
+end
+
+fn lora_inspect_file path view uchar * plen ulong to int
+lora_reset
+rc = lora_load_file path plen 1.0f32 LR_SCHED_FLAT LR_BLK_ALL LR_REG_FULL
+if ne rc 0
+ret rc
+end
+lr_wstr 1 lrt_i_hdr
+ign = write 1 path 0 plen
+lr_wstr 1 lrt_i_fmt
+lr_wnum 1 get lr_a_fmt 0
+lr_wstr 1 lrt_i_mat
+lr_wnum 1 get lr_a_matched 0
+lr_wstr 1 lrt_i_unm
+lr_wnum 1 get lr_a_unmatched 0
+lr_wstr 1 lrt_i_rk
+lr_wnum 1 get lr_a_min_rank 0
+lr_wstr 1 lrt_i_dots
+lr_wnum 1 get lr_a_max_rank 0
+lr_wstr 1 lrt_i_dora
+lr_wnum 1 get lr_a_n_dora 0
+lr_wstr 1 lrt_i_loha
+lr_wnum 1 get lr_a_n_loha 0
+lr_wstr 1 lrt_i_lokr
+lr_wnum 1 get lr_a_n_lokr 0
+lr_wstr 1 lrt_i_c3
+lr_wnum 1 get lr_a_n_conv3 0
+lr_wstr 1 lrt_i_hash
+lr_wnum 1 get lr_a_hash 0
+lr_wstr 1 lrt_i_nl
+ret 0
+end

@@ -3,9 +3,10 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand6_oracle/diff_oracle.sh
 # Strand F ("The Differential Oracle") runner:
-#   1. Builds ngrand, ngcheck, ngrun, ngas, ng, irequiv, and diff_oracle via OMC
-#      into build/strand6_oracle (and attempts ng self-hosted ng_b if supported).
-#   2. Runs diff_oracle across >= 50 random ΩIR seeds (default 64) across 3 engines
+#   1. Verifies seed/ng/ng.units and seed/ng/ngcheck.units SHA-256 pins, then builds
+#      ngrand, ngcheck, ngrun, ngas, ng, irequiv, and diff_oracle via OMC inside a
+#      task-owned child directory under OUT_DIR (attempting ng self-hosted ng_b).
+#   2. Runs diff_oracle across >= 50 random Omega IR seeds (default 64) across 3 engines
 #      (ngrun interpreter, ng @ng a64 unopt, ng/ng_b @ng opt -> @ng a64) AND
 #      15 source run-pairs (omc_A vs ng_B vs ngrun), verifying 0 divergences.
 #   3. Runs diff_oracle --neg-control to verify ngrand shrink minimizes a planted
@@ -18,6 +19,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 cd "$ROOT"
 
+bad() { printf 'FAIL strand6_oracle: %s\n' "$*" >&2; exit 1; }
+
 [ "$(uname -m)" = aarch64 ] || {
     echo "SKIP strand6_oracle: needs aarch64 Linux host (omc emits AArch64 ELF)"
     exit 0
@@ -27,15 +30,43 @@ OMC="${OMC:-seed/out/omc}"
 START_SEED="${START_SEED:-1}"
 SEED_COUNT="${SEED_COUNT:-64}"
 NEG_SEED="${NEG_SEED:-6}"
-B="${OUT_DIR:-build/strand6_oracle}"
+OUT_BASE="${OUT_DIR-build/strand6_oracle}"
 
 [ -x "$OMC" ] || { echo "FAIL strand6_oracle: OMC not executable: $OMC" >&2; exit 2; }
-mkdir -p "$B"
+[ -n "$OUT_BASE" ] && [ "$OUT_BASE" != "/" ] || bad "unsafe OUT_DIR: $OUT_BASE"
+mkdir -p "$OUT_BASE"
+B=$(mktemp -d "$OUT_BASE/.oracle.XXXXXX") || bad "mktemp -d failed under $OUT_BASE"
+cleanup() {
+    if [ -z "${KEEP_BUILD:-}" ] && [ -n "${B:-}" ]; then
+        case "$B" in
+            "$OUT_BASE"/.oracle.*) rm -rf "$B" ;;
+        esac
+    fi
+}
+trap cleanup EXIT INT TERM
+
+verify_and_concat_units() {
+    _mf=$1
+    _dst=$2
+    [ -f "$_mf" ] || bad "missing manifest: $_mf"
+    sha256sum -c "$_mf" >/dev/null || bad "manifest SHA-256 verification failed: $_mf"
+    : > "$_dst"
+    _cnt=0
+    while IFS=' ' read -r _hex _path _extra; do
+        [ -n "$_hex" ] || bad "empty line in manifest $_mf"
+        [ -n "$_path" ] && [ -z "$_extra" ] || bad "malformed line in manifest $_mf"
+        [ -f "$_path" ] || bad "missing unit in $_mf: $_path"
+        cat -- "$_path" >> "$_dst" || bad "failed reading unit: $_path"
+        _cnt=$((_cnt + 1))
+    done < "$_mf"
+    [ "$_cnt" -gt 0 ] || bad "empty manifest: $_mf"
+}
 
 compile_om() {
     out=$1
     shift
-    cat "$@" | "$OMC" > "$out.tmp" 2> "$out.err" || {
+    cat -- "$@" > "$out.src" || bad "failed staging source for $out"
+    "$OMC" < "$out.src" > "$out.tmp" 2> "$out.err" || {
         echo "FAIL compile $out:" >&2
         cat "$out.err" >&2
         rm -f "$out.tmp"
@@ -45,23 +76,36 @@ compile_om() {
     mv "$out.tmp" "$out"
 }
 
+run_prefixed() {
+    _tool=$1
+    _prefix=$2
+    _in=$3
+    _out=$4
+    _err=$5
+    _stg="$B/_stage.in"
+    { printf '%s\n' "$_prefix" && cat -- "$_in"; } > "$_stg" || return 1
+    "$_tool" < "$_stg" > "$_out" 2> "$_err"
+}
+
 t_start=$(date +%s)
 
-# 1. Build all pure-Omega oracle tools under build/strand6_oracle
+# 1. Verify manifest pins and build all Pure Seeded Omega oracle tools inside task-owned child $B
+verify_and_concat_units seed/ng/ngcheck.units "$B/ngcheck.units.src"
+verify_and_concat_units seed/ng/ng.units "$B/ng.units.src"
+
 compile_om "$B/ngrand"      seed/ng/src/ir.om seed/ng/ngrand.om
-compile_om "$B/ngcheck"     seed/ng/sha256.om seed/ng/ngcheck.om
+compile_om "$B/ngcheck"     "$B/ngcheck.units.src"
 compile_om "$B/ngrun"       seed/ng/src/ir.om seed/ng/ngrun.om
 compile_om "$B/ngas"        seed/ng/ngtxt.om seed/ng/ngas.om
-compile_om "$B/ng"          seed/ng/src/ir.om seed/ng/src/front.om seed/ng/src/opt.om seed/ng/src/a64.om seed/ng/src/main.om
+compile_om "$B/ng"          "$B/ng.units.src"
 compile_om "$B/irequiv"     seed/equiv/irequiv.om
 compile_om "$B/diff_oracle" seed/helix/strand6_oracle/diff_oracle.om
 
 # Optional cross-compiler check: build ng_b via ng itself (@ng front-ir -> @ng a64) if supported.
 rm -f "$B/ng_b"
-if { printf '@ng front-ir\n'; cat seed/ng/src/ir.om seed/ng/src/front.om seed/ng/src/opt.om seed/ng/src/a64.om seed/ng/src/main.om; } \
-    | "$B/ng" > "$B/ng_b.ir" 2> "$B/ng_b.fir.err" \
+if run_prefixed "$B/ng" '@ng front-ir' "$B/ng.units.src" "$B/ng_b.ir" "$B/ng_b.fir.err" \
     && "$B/ngcheck" < "$B/ng_b.ir" > "$B/ng_b.chk" 2>/dev/null \
-    && { printf '@ng a64\n'; cat "$B/ng_b.ir"; } | "$B/ng" > "$B/ng_b.tmp" 2> "$B/ng_b.a64.err"; then
+    && run_prefixed "$B/ng" '@ng a64' "$B/ng_b.ir" "$B/ng_b.tmp" "$B/ng_b.a64.err"; then
     chmod +x "$B/ng_b.tmp"
     mv "$B/ng_b.tmp" "$B/ng_b"
 else
@@ -73,7 +117,7 @@ diff_out=$("$B/diff_oracle" run "$B" "$OMC" "$START_SEED" "$SEED_COUNT")
 echo "$diff_out"
 case "$diff_out" in
     *"DIFF_ORACLE PASS"*) ;;
-    *) echo "FAIL strand6_oracle: diff_oracle did not pass" >&2; exit 1 ;;
+    *) bad "diff_oracle did not pass" ;;
 esac
 
 # 3. Shrinking negative control: planted divergence triggers ngrand shrink + exact .tape replay
@@ -81,11 +125,13 @@ neg_out=$("$B/diff_oracle" --neg-control "$B" "$NEG_SEED")
 echo "$neg_out"
 case "$neg_out" in
     *"NEG_CONTROL PASS"*) ;;
-    *) echo "FAIL strand6_oracle: negative control did not pass" >&2; exit 1 ;;
+    *) bad "negative control did not pass" ;;
 esac
 
 # 4. Exhaustive OSC IR v1 quantization & bit-unpack equivalence (including 24-bit domain=16777216)
-{ printf 'ir\n'; cat seed/helix/strand6_oracle/quant_equiv.unit.om; } | "$OMC" > "$B/quant_equiv.ir" 2> "$B/quant_equiv.err" || {
+{ printf 'ir\n' && cat seed/helix/strand6_oracle/quant_equiv.unit.om; } > "$B/quant_equiv.src" \
+    || bad "failed staging quant_equiv.unit.om"
+"$OMC" < "$B/quant_equiv.src" > "$B/quant_equiv.ir" 2> "$B/quant_equiv.err" || {
     echo "FAIL strand6_oracle: compile quant_equiv.unit.om to IR" >&2
     cat "$B/quant_equiv.err" >&2
     exit 1

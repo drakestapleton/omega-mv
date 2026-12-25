@@ -1,0 +1,1461 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/ltx23_audio_gb10.om: Pure Seeded-OM-2 LTX-2.3 2D Causal-Height
+note Audio VAE Decoder + Full-FP32-Activation 48 kHz Stereo BigVGAN v2 AMP1 SnakeBeta + BWE Vocoder.
+note Decodes DIT_OFF_Z_A [T_a, 128] -> Stereo 100Hz Mel -> 16 kHz Stereo -> Causal MelSTFT
+note -> 48 kHz BWE Residual + 3x Hann-Sinc Skip -> wav_in_l / wav_in_r (48 kHz Stereo PCM).
+note Composes after: wav.om, ltx23_video_vae_gb10.om.
+
+note Audio VAE & Vocoder scratch offsets inside 12 GiB avWorkVa
+note Expanded to 256 MiB per A..ACT slab (64 MiB for W16..SPEC) so long clips up to 38 s
+note run with zero overlap (disjoint from persistent 0x000000000..0x00b000000 & IM2COL 0x2c0000000).
+const AU_OFF_A     ulong 0x010000000
+const AU_OFF_B     ulong 0x020000000
+const AU_OFF_C     ulong 0x030000000
+const AU_OFF_D     ulong 0x040000000
+const AU_OFF_ACC   ulong 0x050000000
+const AU_OFF_UP    ulong 0x060000000
+const AU_OFF_ACT   ulong 0x070000000
+const AU_OFF_W16   ulong 0x080000000
+const AU_OFF_SKIP  ulong 0x084000000
+const AU_OFF_MEL   ulong 0x088000000
+const AU_OFF_MONO  ulong 0x08c000000
+const AU_OFF_SPEC  ulong 0x090000000
+const AU_OFF_HANN  ulong 0x094000000
+
+global auStatsMean f32 128
+global auStatsStd f32 128
+global auUpRates ulong 6
+global auUpKs ulong 6
+global auBweRates ulong 5
+global auBweKs ulong 5
+global auResKs ulong 3
+global auResDils ulong 3
+global auOutSamples48 ulong 1
+global auTmpBuf uchar *
+global auTmpBuf2 uchar *
+
+note Audio VAE key literals
+text auKMean "audio_vae.per_channel_statistics.mean-of-means"
+text auKStd "audio_vae.per_channel_statistics.std-of-means"
+text auKInW "audio_vae.decoder.conv_in.conv.weight"
+text auKInB "audio_vae.decoder.conv_in.conv.bias"
+text auKOutW "audio_vae.decoder.conv_out.conv.weight"
+text auKOutB "audio_vae.decoder.conv_out.conv.bias"
+text auKMid1 "audio_vae.decoder.mid.block_1."
+text auKMid2 "audio_vae.decoder.mid.block_2."
+text auKUp "audio_vae.decoder.up."
+text auKBlk ".block."
+text auKC1W "conv1.conv.weight"
+text auKC1B "conv1.conv.bias"
+text auKC2W "conv2.conv.weight"
+text auKC2B "conv2.conv.bias"
+text auKNinW "nin_shortcut.conv.weight"
+text auKNinB "nin_shortcut.conv.bias"
+text auKUpW ".upsample.conv.conv.weight"
+text auKUpB ".upsample.conv.conv.bias"
+
+note VocoderWithBWE key literals
+text auVBase "vocoder.vocoder."
+text auVBwe "vocoder.bwe_generator."
+text auVCPreW "conv_pre.weight"
+text auVCPreB "conv_pre.bias"
+text auVCPostW "conv_post.weight"
+text auVUps "ups."
+text auVW ".weight"
+text auVB ".bias"
+text auVRes "resblocks."
+text auVC1 ".convs1."
+text auVC2 ".convs2."
+text auVA1 ".acts1."
+text auVA2 ".acts2."
+text auVActPost "act_post."
+text auVAlpha "act.alpha"
+text auVBeta "act.beta"
+text auVUpF "upsample.filter"
+text auVDnF "downsample.lowpass.filter"
+text auVStftF "vocoder.mel_stft.stft_fn.forward_basis"
+text auVMelB "vocoder.mel_stft.mel_basis"
+
+text auMsgDone "LTX-2.3 Audio VAE + 48 kHz Stereo BWE Vocoder DONE: samples48="
+text auMsgDiag1 "  Audio diag: mel_lo="
+text auMsgDiag2 " mel_hi="
+text auMsgDiag3 " w16_rms="
+text auMsgDiag4 " bwe_res_rms="
+text auMsgDiag5 " skip_rms="
+
+note =========================================================================
+note Conv2d / Conv1d / ConvTranspose1d Weight Transpose Uploaders
+note =========================================================================
+fn auUploadConv2dTid tid ulong to ulong
+  curVa = get avTensorVa tid
+  if ne curVa 0
+    ret curVa
+  end
+  cout = get avStS0 tid
+  cin = get avStS1 tid
+  kReal = mul 9 cin
+  kPad = vvAlign16 kReal
+  dstRowB = shl kPad 1
+  srcRowB = shl kReal 1
+  dstTot = mul cout dstRowB
+  arenaOff = avWtAlloc dstTot
+  if eq arenaOff AV_WT_OOM
+    ret 0
+  end
+  sl = get avWtLastSlab 0
+  wm = get avWtMap sl
+  fd = get avStFd 0
+  fbase = add get avStDataBase 0 get avStOff0 tid
+  rowsPer = div 4194304 dstRowB
+  if eq rowsPer 0
+    rowsPer = 1
+  end
+  if gt rowsPer 128
+    rowsPer = 128
+  end
+  co = ulong 0
+  while lt co cout bound 4096
+    rc = sub cout co
+    if gt rc rowsPer
+      rc = rowsPer
+    end
+    snb = mul rc srcRowB
+    if not avStPreadLoadBuf fd snb add fbase mul co srcRowB
+      ret 0
+    end
+    dnb = mul rc dstRowB
+    for zi ulong dnb bound 4194304
+      put avConvTmp zi 0
+    end
+    for r ulong rc bound 128
+      sBase = mul r srcRowB
+      dBase = mul r dstRowB
+      for ci ulong cin bound 1024
+        ciBase = add sBase mul ci 18
+        for tap ulong 9
+          sp = add ciBase shl tap 1
+          dp = add dBase shl add mul tap cin ci 1
+          put avConvTmp dp get avLoadBuf sp
+          put avConvTmp add dp 1 get avLoadBuf add sp 1
+        end
+      end
+    end
+    if ne mapwrite wm add arenaOff mul co dstRowB avConvTmp 0 dnb long dnb
+      ret 0
+    end
+    co = add co rc
+  end
+  va = add get avWtVa sl arenaOff
+  put avTensorVa tid va
+  put avTensorBytes tid dstTot
+  put avTensorDtype tid AV_DT_BF16
+  put avTensorScale tid 1.0f32
+  put avDirty 0 1
+  ret va
+end
+
+fn auUploadConv1dTid tid ulong to ulong
+  note [Cout, Cin, Ksz] BF16 -> [Cout, align16(Ksz*Cin)] BF16 (col = k*Cin + ci)
+  curVa = get avTensorVa tid
+  if ne curVa 0
+    ret curVa
+  end
+  cout = get avStS0 tid
+  cin = get avStS1 tid
+  ksz = get avStS2 tid
+  kReal = mul ksz cin
+  kPad = vvAlign16 kReal
+  dstRowB = shl kPad 1
+  srcRowB = shl kReal 1
+  dstTot = mul cout dstRowB
+  arenaOff = avWtAlloc dstTot
+  if eq arenaOff AV_WT_OOM
+    ret 0
+  end
+  sl = get avWtLastSlab 0
+  wm = get avWtMap sl
+  fd = get avStFd 0
+  fbase = add get avStDataBase 0 get avStOff0 tid
+  rowsPer = div 4194304 dstRowB
+  if eq rowsPer 0
+    rowsPer = 1
+  end
+  if gt rowsPer 128
+    rowsPer = 128
+  end
+  co = ulong 0
+  while lt co cout bound 4096
+    rc = sub cout co
+    if gt rc rowsPer
+      rc = rowsPer
+    end
+    snb = mul rc srcRowB
+    if not avStPreadLoadBuf fd snb add fbase mul co srcRowB
+      ret 0
+    end
+    dnb = mul rc dstRowB
+    for zi ulong dnb bound 4194304
+      put avConvTmp zi 0
+    end
+    for r ulong rc bound 128
+      sBase = mul r srcRowB
+      dBase = mul r dstRowB
+      for ci ulong cin bound 2048
+        ciBase = add sBase shl mul ci ksz 1
+        for k ulong ksz bound 512
+          sp = add ciBase shl k 1
+          dp = add dBase shl add mul k cin ci 1
+          put avConvTmp dp get avLoadBuf sp
+          put avConvTmp add dp 1 get avLoadBuf add sp 1
+        end
+      end
+    end
+    if ne mapwrite wm add arenaOff mul co dstRowB avConvTmp 0 dnb long dnb
+      ret 0
+    end
+    co = add co rc
+  end
+  va = add get avWtVa sl arenaOff
+  put avTensorVa tid va
+  put avTensorBytes tid dstTot
+  put avTensorDtype tid AV_DT_BF16
+  put avTensorScale tid 1.0f32
+  put avDirty 0 1
+  ret va
+end
+
+fn auUploadConvT1dTid tid ulong to ulong
+  note PyTorch ConvTranspose1d [Cin, Cout, Ksz] BF16 -> GEMM matrix [Ksz*Cout, Cin] BF16!
+  note All vocoder/bwe ups have Cin % 16 == 0 (32..1536).
+  curVa = get avTensorVa tid
+  if ne curVa 0
+    ret curVa
+  end
+  cin = get avStS0 tid
+  cout = get avStS1 tid
+  ksz = get avStS2 tid
+  totSrcB = shl mul mul cin cout ksz 1
+  en1 = enlarge auTmpBuf totSrcB
+  en2 = enlarge auTmpBuf2 totSrcB
+  if or ne en1 0 ne en2 0
+    ret 0
+  end
+  fd = get avStFd 0
+  fbase = add get avStDataBase 0 get avStOff0 tid
+  done = ulong 0
+  while lt done totSrcB bound 256
+    chunk = sub totSrcB done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    if not avStPreadLoadBuf fd chunk add fbase done
+      ret 0
+    end
+    for i ulong chunk bound 4194304
+      put auTmpBuf add done i get avLoadBuf i
+    end
+    done = add done chunk
+  end
+  for ci ulong cin bound 2048
+    for co ulong cout bound 1024
+      for k ulong ksz bound 32
+        sp = shl add mul add mul ci cout co ksz k 1
+        dp = shl add mul add mul k cout co cin ci 1
+        put auTmpBuf2 dp get auTmpBuf sp
+        put auTmpBuf2 add dp 1 get auTmpBuf add sp 1
+      end
+    end
+  end
+  arenaOff = avWtAlloc totSrcB
+  if eq arenaOff AV_WT_OOM
+    ret 0
+  end
+  sl = get avWtLastSlab 0
+  wm = get avWtMap sl
+  done = ulong 0
+  while lt done totSrcB bound 256
+    chunk = sub totSrcB done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    for i ulong chunk bound 4194304
+      put avLoadBuf i get auTmpBuf2 add done i
+    end
+    if ne mapwrite wm add arenaOff done avLoadBuf 0 chunk long chunk
+      ret 0
+    end
+    done = add done chunk
+  end
+  va = add get avWtVa sl arenaOff
+  put avTensorVa tid va
+  put avTensorBytes tid totSrcB
+  put avTensorDtype tid AV_DT_BF16
+  put avTensorScale tid 1.0f32
+  put avDirty 0 1
+  ret va
+end
+
+note =========================================================================
+note Audio VAE Decoder (2D Causal-Height PixelNorm -> Stereo 100Hz Mel [T_mel, 128])
+note =========================================================================
+fn auConv2dCausal xOff ulong wVa ulong bVa ulong yOff ulong resVa ulong hh ulong ww ulong cin ulong to bool
+  cout = get avOpP 8
+  kPad = vvAlign16 mul 9 cin
+  if not avDispatchIm2col2dCausal avW xOff avW AV_W_IM2COL hh ww cin kPad
+    ret false
+  end
+  put avGemmAlpha 0 1.0f32
+  ret avDispatchBf16Gemm avW AV_W_IM2COL wVa avW yOff bVa resVa mul hh ww cout kPad
+end
+
+fn auResBlock2d pref view uchar * hh ulong ww ulong cin ulong cout ulong to bool
+  note Input in AU_OFF_A [hh, ww, cin], output in AU_OFF_A [hh, ww, cout]
+  hw = mul hh ww
+  if not avDispatchRmsNorm avW AU_OFF_A 0 0 avW AU_OFF_B hw cin 1.0e-6f32 0
+    ret false
+  end
+  if not avDispatchSnakeBeta avW AU_OFF_B 0 0 avW AU_OFF_B hw cin 1
+    ret false
+  end
+  avKeyReset
+  avKeyS pref
+  avKeyS auKC1W
+  w1 = avStFindKey
+  avKeyReset
+  avKeyS pref
+  avKeyS auKC1B
+  b1 = avWtLoadKeyF32
+  if or lt w1 0 lt b1 0
+    ret false
+  end
+  w1Va = auUploadConv2dTid ulong w1
+  if eq w1Va 0
+    ret false
+  end
+  put avOpP 8 cout
+  if not auConv2dCausal AU_OFF_B w1Va get avTensorVa ulong b1 AU_OFF_C 0 hh ww cin
+    ret false
+  end
+  if not avDispatchRmsNorm avW AU_OFF_C 0 0 avW AU_OFF_B hw cout 1.0e-6f32 0
+    ret false
+  end
+  if not avDispatchSnakeBeta avW AU_OFF_B 0 0 avW AU_OFF_B hw cout 1
+    ret false
+  end
+  avKeyReset
+  avKeyS pref
+  avKeyS auKC2W
+  w2 = avStFindKey
+  avKeyReset
+  avKeyS pref
+  avKeyS auKC2B
+  b2 = avWtLoadKeyF32
+  if or lt w2 0 lt b2 0
+    ret false
+  end
+  w2Va = auUploadConv2dTid ulong w2
+  if eq w2Va 0
+    ret false
+  end
+  resVa = avW AU_OFF_A
+  if ne cin cout
+    avKeyReset
+    avKeyS pref
+    avKeyS auKNinW
+    nw = avWtLoadKeyRaw
+    avKeyReset
+    avKeyS pref
+    avKeyS auKNinB
+    nb = avWtLoadKeyF32
+    if or lt nw 0 lt nb 0
+      ret false
+    end
+    if not avLinearTid avW AU_OFF_A ulong nw get avTensorVa ulong nb 0 avW AU_OFF_D hw cout cin
+      ret false
+    end
+    resVa = avW AU_OFF_D
+  end
+  put avOpP 8 cout
+  ret auConv2dCausal AU_OFF_B w2Va get avTensorVa ulong b2 AU_OFF_A resVa hh ww cout
+end
+
+fn auResBlockUp lvl ulong bIdx ulong hh ulong ww ulong cin ulong cout ulong to bool
+  note Helper building "audio_vae.decoder.up.<lvl>.block.<bIdx>." into avScaleKeyBuf?
+  note Better: build key inline with local prefix via auResBlock2d after constructing a small text!
+  hw = mul hh ww
+  if not avDispatchRmsNorm avW AU_OFF_A 0 0 avW AU_OFF_B hw cin 1.0e-6f32 0
+    ret false
+  end
+  if not avDispatchSnakeBeta avW AU_OFF_B 0 0 avW AU_OFF_B hw cin 1
+    ret false
+  end
+  avKeyReset
+  avKeyS auKUp
+  avKeyU lvl
+  avKeyS auKBlk
+  avKeyU bIdx
+  avKeyS avTxtDot
+  avKeyS auKC1W
+  w1 = avStFindKey
+  avKeyReset
+  avKeyS auKUp
+  avKeyU lvl
+  avKeyS auKBlk
+  avKeyU bIdx
+  avKeyS avTxtDot
+  avKeyS auKC1B
+  b1 = avWtLoadKeyF32
+  if or lt w1 0 lt b1 0
+    ret false
+  end
+  w1Va = auUploadConv2dTid ulong w1
+  if eq w1Va 0
+    ret false
+  end
+  put avOpP 8 cout
+  if not auConv2dCausal AU_OFF_B w1Va get avTensorVa ulong b1 AU_OFF_C 0 hh ww cin
+    ret false
+  end
+  if not avDispatchRmsNorm avW AU_OFF_C 0 0 avW AU_OFF_B hw cout 1.0e-6f32 0
+    ret false
+  end
+  if not avDispatchSnakeBeta avW AU_OFF_B 0 0 avW AU_OFF_B hw cout 1
+    ret false
+  end
+  avKeyReset
+  avKeyS auKUp
+  avKeyU lvl
+  avKeyS auKBlk
+  avKeyU bIdx
+  avKeyS avTxtDot
+  avKeyS auKC2W
+  w2 = avStFindKey
+  avKeyReset
+  avKeyS auKUp
+  avKeyU lvl
+  avKeyS auKBlk
+  avKeyU bIdx
+  avKeyS avTxtDot
+  avKeyS auKC2B
+  b2 = avWtLoadKeyF32
+  if or lt w2 0 lt b2 0
+    ret false
+  end
+  w2Va = auUploadConv2dTid ulong w2
+  if eq w2Va 0
+    ret false
+  end
+  resVa = avW AU_OFF_A
+  if ne cin cout
+    avKeyReset
+    avKeyS auKUp
+    avKeyU lvl
+    avKeyS auKBlk
+    avKeyU bIdx
+    avKeyS avTxtDot
+    avKeyS auKNinW
+    nw = avWtLoadKeyRaw
+    avKeyReset
+    avKeyS auKUp
+    avKeyU lvl
+    avKeyS auKBlk
+    avKeyU bIdx
+    avKeyS avTxtDot
+    avKeyS auKNinB
+    nb = avWtLoadKeyF32
+    if or lt nw 0 lt nb 0
+      ret false
+    end
+    if not avLinearTid avW AU_OFF_A ulong nw get avTensorVa ulong nb 0 avW AU_OFF_D hw cout cin
+      ret false
+    end
+    resVa = avW AU_OFF_D
+  end
+  put avOpP 8 cout
+  ret auConv2dCausal AU_OFF_B w2Va get avTensorVa ulong b2 AU_OFF_A resVa hh ww cout
+end
+
+fn auUpsample2dCausal lvl ulong hh ulong ww ulong ch ulong to bool
+  note Nearest 2x in (H, W) -> CausalConv2d -> drop first height row (h=0)!
+  if not avFlush
+    ret false
+  end
+  inB = mul mul mul hh ww ch 4
+  h2 = mul hh 2
+  w2 = mul ww 2
+  outB = mul mul mul h2 w2 ch 4
+  en1 = enlarge vvBufIn inB
+  en2 = enlarge vvBufOut outB
+  if or ne en1 0 ne en2 0
+    ret false
+  end
+  if not vvCopySliceFromGpu AU_OFF_A inB
+    ret false
+  end
+  cB = shl ch 2
+  for y ulong hh bound 4096
+    for x ulong ww bound 128
+      sp = mul add mul y ww x cB
+      for dy ulong 2
+        oy = add mul y 2 dy
+        for dx ulong 2
+          ox = add mul x 2 dx
+          dp = mul add mul oy w2 ox cB
+          for k ulong cB bound 2048
+            put vvBufOut add dp k get vvBufIn add sp k
+          end
+        end
+      end
+    end
+  end
+  if not vvCopySliceToGpu AU_OFF_B outB
+    ret false
+  end
+  avKeyReset
+  avKeyS auKUp
+  avKeyU lvl
+  avKeyS auKUpW
+  w = avStFindKey
+  avKeyReset
+  avKeyS auKUp
+  avKeyU lvl
+  avKeyS auKUpB
+  b = avWtLoadKeyF32
+  if or lt w 0 lt b 0
+    ret false
+  end
+  wVa = auUploadConv2dTid ulong w
+  if eq wVa 0
+    ret false
+  end
+  put avOpP 8 ch
+  if not auConv2dCausal AU_OFF_B wVa get avTensorVa ulong b AU_OFF_C 0 h2 w2 ch
+    ret false
+  end
+  note Drop row 0 along causal height axis -> [2*hh - 1, 2*ww, ch] in AU_OFF_A!
+  rowB = mul w2 cB
+  nKeep = mul mul sub h2 1 w2 ch
+  ret avDispatchLinearCombo avW add AU_OFF_C rowB avW add AU_OFF_C rowB avW AU_OFF_A nKeep 1.0f32 0.0f32
+end
+
+fn auDecodeLatentToMel ta ulong to ulong
+  note 1. Load audio_vae per-channel statistics and un-normalize + unpatchify [ta, 128] -> [ta, 16, 8]
+  mid = avStFindLit auKMean
+  sid = avStFindLit auKStd
+  if or lt mid 0 lt sid 0
+    ret 0
+  end
+  fd = get avStFd 0
+  if not avStPreadLoadBuf fd 256 add get avStDataBase 0 get avStOff0 ulong mid
+    ret 0
+  end
+  for c ulong 128
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put auStatsMean c avBf16ToF32 or lo shl hi 8
+  end
+  if not avStPreadLoadBuf fd 256 add get avStDataBase 0 get avStOff0 ulong sid
+    ret 0
+  end
+  for c ulong 128
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put auStatsStd c avBf16ToF32 or lo shl hi 8
+  end
+  totB = mul ta 512
+  en1 = enlarge vvBufIn totB
+  en2 = enlarge vvBufOut totB
+  if or ne en1 0 ne en2 0
+    ret 0
+  end
+  if not vvCopySliceFromGpu DIT_OFF_Z_A totB
+    ret 0
+  end
+  note Patchified [ta, 128] is (c*16 + f) -> unpatchify to [ta, 16, 8] (t, f, c)!
+  for t ulong ta bound 2048
+    for f ulong 16
+      for c ulong 8
+        idx = add mul c 16 f
+        sp = add mul t 512 shl idx 2
+        u = or or uint get vvBufIn sp shl uint get vvBufIn add sp 1 8 or shl uint get vvBufIn add sp 2 16 shl uint get vvBufIn add sp 3 24
+        v = add mul bitcast f32 u get auStatsStd idx get auStatsMean idx
+        uv = bitcast uint v
+        dp = shl add mul add mul t 16 f 8 c 2
+        put vvBufOut dp uchar and uv 255
+        put vvBufOut add dp 1 uchar and shr uv 8 255
+        put vvBufOut add dp 2 uchar and shr uv 16 255
+        put vvBufOut add dp 3 uchar and shr uv 24 255
+      end
+    end
+  end
+  if not vvCopySliceToGpu AU_OFF_B totB
+    ret 0
+  end
+
+  note 2. conv_in (8 -> 512)
+  ciW = avStFindLit auKInW
+  avKeyReset
+  avKeyS auKInB
+  ciB = avWtLoadKeyF32
+  if or lt ciW 0 lt ciB 0
+    ret 0
+  end
+  ciWVa = auUploadConv2dTid ulong ciW
+  if eq ciWVa 0
+    ret 0
+  end
+  put avOpP 8 512
+  if not auConv2dCausal AU_OFF_B ciWVa get avTensorVa ulong ciB AU_OFF_A 0 ta 16 8
+    ret 0
+  end
+
+  note 3. mid.block_1, mid.block_2 (512 -> 512)
+  hh = ta
+  ww = ulong 16
+  if not auResBlock2d auKMid1 hh ww 512 512
+    ret 0
+  end
+  if not auResBlock2d auKMid2 hh ww 512 512
+    ret 0
+  end
+
+  note 4. up.2 (3 res 512 + upsample -> 2*hh-1, 32)
+  for b ulong 3
+    if not auResBlockUp 2 b hh ww 512 512
+      ret 0
+    end
+  end
+  if not auUpsample2dCausal 2 hh ww 512
+    ret 0
+  end
+  hh = sub mul hh 2 1
+  ww = mul ww 2
+
+  note 5. up.1 (512->256, 2 res 256 + upsample -> 2*hh-1, 64)
+  if not auResBlockUp 1 0 hh ww 512 256
+    ret 0
+  end
+  if not auResBlockUp 1 1 hh ww 256 256
+    ret 0
+  end
+  if not auResBlockUp 1 2 hh ww 256 256
+    ret 0
+  end
+  if not auUpsample2dCausal 1 hh ww 256
+    ret 0
+  end
+  hh = sub mul hh 2 1
+  ww = mul ww 2
+
+  note 6. up.0 (256->128, 2 res 128) -> PixelNorm(1e-6) -> SiLU -> conv_out (128 -> 2)
+  if not auResBlockUp 0 0 hh ww 256 128
+    ret 0
+  end
+  if not auResBlockUp 0 1 hh ww 128 128
+    ret 0
+  end
+  if not auResBlockUp 0 2 hh ww 128 128
+    ret 0
+  end
+  hw = mul hh ww
+  if not avDispatchRmsNorm avW AU_OFF_A 0 0 avW AU_OFF_B hw 128 1.0e-6f32 0
+    ret 0
+  end
+  if not avDispatchSnakeBeta avW AU_OFF_B 0 0 avW AU_OFF_B hw 128 1
+    ret 0
+  end
+  coW = avStFindLit auKOutW
+  avKeyReset
+  avKeyS auKOutB
+  coB = avWtLoadKeyF32
+  if or lt coW 0 lt coB 0
+    ret 0
+  end
+  coWVa = auUploadConv2dTid ulong coW
+  if eq coWVa 0
+    ret 0
+  end
+  put avOpP 8 2
+  if not auConv2dCausal AU_OFF_B coWVa get avTensorVa ulong coB AU_OFF_A 0 hh ww 128
+    ret 0
+  end
+  if not avFlush
+    ret 0
+  end
+
+  note 7. Crop/pad to exact (tMel = max(ta*4 - 3, 1), 64, 2) and pack [tMel, 128] (L[0..63], R[64..127])!
+  tMel = ulong 1
+  if gt mul ta 4 3
+    tMel = sub mul ta 4 3
+  end
+  inB = mul mul hh ww 8
+  outB = mul tMel 512
+  en1 = enlarge vvBufIn inB
+  en2 = enlarge vvBufOut outB
+  if or ne en1 0 ne en2 0
+    ret 0
+  end
+  if not vvCopySliceFromGpu AU_OFF_A inB
+    ret 0
+  end
+  for i ulong outB bound 16777216
+    put vvBufOut i 0
+  end
+  tCopy = hh
+  if gt tCopy tMel
+    tCopy = tMel
+  end
+  fCopy = ww
+  if gt fCopy 64
+    fCopy = 64
+  end
+  for t ulong tCopy bound 4096
+    for m ulong fCopy bound 64
+      sp = mul add mul t ww m 8
+      dpL = add mul t 512 shl m 2
+      dpR = add mul t 512 shl add 64 m 2
+      for k ulong 4
+        put vvBufOut add dpL k get vvBufIn add sp k
+        put vvBufOut add dpR k get vvBufIn add add sp 4 k
+      end
+    end
+  end
+  if not vvCopySliceToGpu AU_OFF_MEL outB
+    ret 0
+  end
+  ret tMel
+end
+
+note =========================================================================
+note Full-FP32-Activation BigVGAN v2 AMP1 SnakeBeta + BWE Vocoder Helpers
+note =========================================================================
+fn auConv1dRun xOff ulong wVa ulong bVa ulong yOff ulong tIn ulong cin ulong ksz ulong dil ulong to bool
+  cout = get avOpP 8
+  pad = shr mul sub ksz 1 dil 1
+  kPad = vvAlign16 mul ksz cin
+  put avOpP 0 tIn
+  put avOpP 1 tIn
+  put avOpP 2 cin
+  put avOpP 3 ksz
+  put avOpP 4 1
+  put avOpP 5 dil
+  put avOpP 6 pad
+  put avOpP 7 kPad
+  if not avDispatchIm2col1d avW xOff avW AV_W_IM2COL
+    ret false
+  end
+  put avGemmAlpha 0 1.0f32
+  ret avDispatchBf16Gemm avW AV_W_IM2COL wVa avW yOff bVa 0 tIn cout kPad
+end
+
+fn auAct1dRun xOff ulong yOff ulong tIn ulong ch ulong aVa ulong bVa ulong upFVa ulong dnFVa ulong to bool
+  note UpSample1d(ratio=2, K=12, pad_rep=5, trim_l=15) -> SnakeBeta(FP32) -> DownSample1d(ratio=2, K=12, pad_l=5)
+  t2 = shl tIn 1
+  put avOpP 0 tIn
+  put avOpP 1 t2
+  put avOpP 2 ch
+  put avOpP 3 12
+  put avOpP 4 2
+  put avOpP 5 or shl ulong 5 16 15
+  put avOpP 6 0
+  if not avDispatchAudioOps avW xOff upFVa avW AU_OFF_UP
+    ret false
+  end
+  if not avDispatchSnakeBeta avW AU_OFF_UP aVa bVa avW AU_OFF_ACT t2 ch 0
+    ret false
+  end
+  put avOpP 0 t2
+  put avOpP 1 tIn
+  put avOpP 2 ch
+  put avOpP 3 12
+  put avOpP 4 2
+  put avOpP 5 5
+  put avOpP 6 1
+  ret avDispatchAudioOps avW AU_OFF_ACT dnFVa avW yOff
+end
+
+fn auLoadActAndRun pref view uchar * rIdx ulong isA2 bool j ulong xOff ulong yOff ulong to bool
+  tIn = get avOpP 9
+  ch = get avOpP 10
+  avKeyReset
+  avKeyS pref
+  avKeyS auVRes
+  avKeyU rIdx
+  if isA2
+    avKeyS auVA2
+  else
+    avKeyS auVA1
+  end
+  avKeyU j
+  avKeyS avTxtDot
+  avKeyS auVAlpha
+  aid = avWtLoadKeyF32
+
+  avKeyReset
+  avKeyS pref
+  avKeyS auVRes
+  avKeyU rIdx
+  if isA2
+    avKeyS auVA2
+  else
+    avKeyS auVA1
+  end
+  avKeyU j
+  avKeyS avTxtDot
+  avKeyS auVBeta
+  bid = avWtLoadKeyF32
+
+  avKeyReset
+  avKeyS pref
+  avKeyS auVRes
+  avKeyU rIdx
+  if isA2
+    avKeyS auVA2
+  else
+    avKeyS auVA1
+  end
+  avKeyU j
+  avKeyS avTxtDot
+  avKeyS auVUpF
+  uid = avWtLoadKeyF32
+
+  avKeyReset
+  avKeyS pref
+  avKeyS auVRes
+  avKeyU rIdx
+  if isA2
+    avKeyS auVA2
+  else
+    avKeyS auVA1
+  end
+  avKeyU j
+  avKeyS avTxtDot
+  avKeyS auVDnF
+  did = avWtLoadKeyF32
+  if or or lt aid 0 lt bid 0 or lt uid 0 lt did 0
+    ret false
+  end
+  ret auAct1dRun xOff yOff tIn ch get avTensorVa ulong aid get avTensorVa ulong bid get avTensorVa ulong uid get avTensorVa ulong did
+end
+
+fn auRunAmpBlock pref view uchar * rIdx ulong tIn ulong ch ulong ksz ulong to bool
+  note Input in AU_OFF_A; computes AMPBlock1 in AU_OFF_B (preserving AU_OFF_A!), adds 1/3 * result to AU_OFF_ACC!
+  if not avDispatchLinearCombo avW AU_OFF_A avW AU_OFF_A avW AU_OFF_B mul tIn ch 1.0f32 0.0f32
+    ret false
+  end
+  for j ulong 3
+    dil = get auResDils j
+    put avOpP 9 tIn
+    put avOpP 10 ch
+    if not auLoadActAndRun pref rIdx false j AU_OFF_B AU_OFF_C
+      ret false
+    end
+    avKeyReset
+    avKeyS pref
+    avKeyS auVRes
+    avKeyU rIdx
+    avKeyS auVC1
+    avKeyU j
+    avKeyS auVW
+    w1 = avStFindKey
+    avKeyReset
+    avKeyS pref
+    avKeyS auVRes
+    avKeyU rIdx
+    avKeyS auVC1
+    avKeyU j
+    avKeyS auVB
+    b1 = avWtLoadKeyF32
+    if or lt w1 0 lt b1 0
+      ret false
+    end
+    w1Va = auUploadConv1dTid ulong w1
+    if eq w1Va 0
+      ret false
+    end
+    put avOpP 8 ch
+    if not auConv1dRun AU_OFF_C w1Va get avTensorVa ulong b1 AU_OFF_D tIn ch ksz dil
+      ret false
+    end
+    put avOpP 9 tIn
+    put avOpP 10 ch
+    if not auLoadActAndRun pref rIdx true j AU_OFF_D AU_OFF_C
+      ret false
+    end
+    avKeyReset
+    avKeyS pref
+    avKeyS auVRes
+    avKeyU rIdx
+    avKeyS auVC2
+    avKeyU j
+    avKeyS auVW
+    w2 = avStFindKey
+    avKeyReset
+    avKeyS pref
+    avKeyS auVRes
+    avKeyU rIdx
+    avKeyS auVC2
+    avKeyU j
+    avKeyS auVB
+    b2 = avWtLoadKeyF32
+    if or lt w2 0 lt b2 0
+      ret false
+    end
+    w2Va = auUploadConv1dTid ulong w2
+    if eq w2Va 0
+      ret false
+    end
+    put avOpP 8 ch
+    if not auConv1dRun AU_OFF_C w2Va get avTensorVa ulong b2 AU_OFF_D tIn ch ksz 1
+      ret false
+    end
+    if not avDispatchLinearCombo avW AU_OFF_B avW AU_OFF_D avW AU_OFF_B mul tIn ch 1.0f32 1.0f32
+      ret false
+    end
+  end
+  ret avDispatchLinearCombo avW AU_OFF_ACC avW AU_OFF_B avW AU_OFF_ACC mul tIn ch 1.0f32 0.33333334f32
+end
+
+fn auRunVocoderCore pref view uchar * inOff ulong outOff ulong tIn ulong initCh ulong nUps ulong isBwe bool to ulong
+  note 1. conv_pre (128 -> initCh, k=7, pad=3) -> AU_OFF_A
+  avKeyReset
+  avKeyS pref
+  avKeyS auVCPreW
+  pw = avStFindKey
+  avKeyReset
+  avKeyS pref
+  avKeyS auVCPreB
+  pb = avWtLoadKeyF32
+  if or lt pw 0 lt pb 0
+    ret 0
+  end
+  pwVa = auUploadConv1dTid ulong pw
+  if eq pwVa 0
+    ret 0
+  end
+  put avOpP 8 initCh
+  if not auConv1dRun inOff pwVa get avTensorVa ulong pb AU_OFF_A tIn 128 7 1
+    ret 0
+  end
+
+  note 2. Upsample stages + 3 parallel AMPBlock1 resblocks averaged
+  curT = tIn
+  curCh = initCh
+  for i ulong nUps bound 6
+    rate = get auUpRates i
+    uk = get auUpKs i
+    if isBwe
+      rate = get auBweRates i
+      uk = get auBweKs i
+    end
+    nextCh = shr curCh 1
+    nextT = mul curT rate
+    avKeyReset
+    avKeyS pref
+    avKeyS auVUps
+    avKeyU i
+    avKeyS auVW
+    uw = avStFindKey
+    avKeyReset
+    avKeyS pref
+    avKeyS auVUps
+    avKeyU i
+    avKeyS auVB
+    ub = avWtLoadKeyF32
+    if or lt uw 0 lt ub 0
+      ret 0
+    end
+    uwVa = auUploadConvT1dTid ulong uw
+    if eq uwVa 0
+      ret 0
+    end
+    note ConvTranspose1d = GEMM([curT, curCh] @ [uk*nextCh, curCh]^T) -> AU_OFF_B, then col2im -> AU_OFF_A
+    if not avDispatchCastF32Bf16 avW AU_OFF_A avW AV_W_IM2COL shr mul curT curCh 1
+      ret 0
+    end
+    put avGemmAlpha 0 1.0f32
+    if not avDispatchBf16Gemm avW AV_W_IM2COL uwVa avW AU_OFF_B 0 0 curT mul uk nextCh curCh
+      ret 0
+    end
+    put avOpP 0 curT
+    put avOpP 1 nextT
+    put avOpP 2 nextCh
+    put avOpP 3 uk
+    put avOpP 4 rate
+    put avOpP 5 shr sub uk rate 1
+    put avOpP 6 2
+    if not avDispatchAudioOps avW AU_OFF_B get avTensorVa ulong ub avW AU_OFF_A
+      ret 0
+    end
+    note Zero AU_OFF_ACC, accumulate 1/3 * each of 3 AMPBlock1 resblocks, copy back to AU_OFF_A
+    if not avDispatchLinearCombo avW AU_OFF_A avW AU_OFF_A avW AU_OFF_ACC mul nextT nextCh 0.0f32 0.0f32
+      ret 0
+    end
+    for k ulong 3
+      rIdx = add mul i 3 k
+      if not auRunAmpBlock pref rIdx nextT nextCh get auResKs k
+        ret 0
+      end
+    end
+    if not avDispatchLinearCombo avW AU_OFF_ACC avW AU_OFF_ACC avW AU_OFF_A mul nextT nextCh 1.0f32 0.0f32
+      ret 0
+    end
+    curT = nextT
+    curCh = nextCh
+  end
+
+  note 3. act_post (Activation1d(SnakeBeta)) -> conv_post (curCh -> 2, k=7, pad=3, no bias) -> outOff
+  avKeyReset
+  avKeyS pref
+  avKeyS auVActPost
+  avKeyS auVAlpha
+  pa = avWtLoadKeyF32
+  avKeyReset
+  avKeyS pref
+  avKeyS auVActPost
+  avKeyS auVBeta
+  pb2 = avWtLoadKeyF32
+  avKeyReset
+  avKeyS pref
+  avKeyS auVActPost
+  avKeyS auVUpF
+  pu = avWtLoadKeyF32
+  avKeyReset
+  avKeyS pref
+  avKeyS auVActPost
+  avKeyS auVDnF
+  pd = avWtLoadKeyF32
+  if or or lt pa 0 lt pb2 0 or lt pu 0 lt pd 0
+    ret 0
+  end
+  if not auAct1dRun AU_OFF_A AU_OFF_B curT curCh get avTensorVa ulong pa get avTensorVa ulong pb2 get avTensorVa ulong pu get avTensorVa ulong pd
+    ret 0
+  end
+  avKeyReset
+  avKeyS pref
+  avKeyS auVCPostW
+  cw = avStFindKey
+  if lt cw 0
+    ret 0
+  end
+  cwVa = auUploadConv1dTid ulong cw
+  if eq cwVa 0
+    ret 0
+  end
+  put avOpP 8 2
+  if not auConv1dRun AU_OFF_B cwVa 0 outOff curT curCh 7 1
+    ret 0
+  end
+  ret curT
+end
+
+note =========================================================================
+note Causal MelSTFT (exact checkpoint forward_basis & mel_basis) + 3x Hann-Sinc Resampler
+note =========================================================================
+fn auComputeBweMel w16Off ulong t16Pad ulong to ulong
+  note Causal STFT: win=512, hop=80, left_pad=432 -> tFrames = t16Pad / 80
+  if not avFlush
+    ret 0
+  end
+  tFrames = div t16Pad 80
+  fwId = avStFindLit auVStftF
+  mbId = avStFindLit auVMelB
+  if or lt fwId 0 lt mbId 0
+    ret 0
+  end
+  fwVa = auUploadConv1dTid ulong fwId
+  if eq fwVa 0
+    ret 0
+  end
+  note Load mel_basis [64, 257] BF16 -> pad to [64, 272] BF16 in weight arena
+  mbArena = avWtAlloc 34816
+  if eq mbArena AV_WT_OOM
+    ret 0
+  end
+  sl = get avWtLastSlab 0
+  wmWt = get avWtMap sl
+  fd = get avStFd 0
+  if not avStPreadLoadBuf fd 32896 add get avStDataBase 0 get avStOff0 ulong mbId
+    ret 0
+  end
+  for zi ulong 34816
+    put avConvTmp zi 0
+  end
+  for m ulong 64
+    for f ulong 257
+      sp = add mul m 514 shl f 1
+      dp = add mul m 544 shl f 1
+      put avConvTmp dp get avLoadBuf sp
+      put avConvTmp add dp 1 get avLoadBuf add sp 1
+    end
+  end
+  if ne mapwrite wmWt mbArena avConvTmp 0 34816 34816
+    ret 0
+  end
+  mbVa = add get avWtVa sl mbArena
+
+  note Pull stereo W16[t16Pad, 2] to CPU, run causal STFT + mel_basis per stereo channel!
+  w16B = mul t16Pad 8
+  en1 = enlarge vvBufIn w16B
+  en2 = enlarge vvBufOut mul tFrames 512
+  en3 = enlarge auTmpBuf mul t16Pad 4
+  en4 = enlarge auTmpBuf2 mul tFrames 2056
+  if or or ne en1 0 ne en2 0 or ne en3 0 ne en4 0
+    ret 0
+  end
+  if not vvCopySliceFromGpu w16Off w16B
+    ret 0
+  end
+  wm = get avWorkMap 0
+  for ch ulong 2
+    for t ulong t16Pad bound 1048576
+      sp = add mul t 8 shl ch 2
+      dp = shl t 2
+      for k ulong 4
+        put auTmpBuf add dp k get vvBufIn add sp k
+      end
+    end
+    done = ulong 0
+    totMonoB = shl t16Pad 2
+    while lt done totMonoB bound 256
+      chunk = sub totMonoB done
+      if gt chunk 4194304
+        chunk = 4194304
+      end
+      for i ulong chunk bound 4194304
+        put avLoadBuf i get auTmpBuf add done i
+      end
+      if ne mapwrite wm add AU_OFF_MONO done avLoadBuf 0 chunk long chunk
+        ret 0
+      end
+      done = add done chunk
+    end
+    put avDirty 0 1
+    note k13 Cin=1 causal STFT: pad_left=432, Ksz=512, stride=80, dil=1, K_pad=512
+    put avOpP 0 t16Pad
+    put avOpP 1 tFrames
+    put avOpP 2 1
+    put avOpP 3 512
+    put avOpP 4 80
+    put avOpP 5 1
+    put avOpP 6 432
+    put avOpP 7 512
+    if not avDispatchIm2col1d avW AU_OFF_MONO avW AV_W_IM2COL
+      ret 0
+    end
+    put avGemmAlpha 0 1.0f32
+    if not avDispatchBf16Gemm avW AV_W_IM2COL fwVa avW AU_OFF_SPEC 0 0 tFrames 514 512
+      ret 0
+    end
+    if not avFlush
+      ret 0
+    end
+    note Compute mag[t, 0..256] = sqrt(re^2 + im^2), pad to 272 -> AU_OFF_A -> GEMM with mel_basis -> log
+    specB = mul tFrames 2056
+    done = ulong 0
+    while lt done specB bound 256
+      chunk = sub specB done
+      if gt chunk 4194304
+        chunk = 4194304
+      end
+      if ne mapread wm add AU_OFF_SPEC done avLoadBuf 0 chunk long chunk
+        ret 0
+      end
+      for i ulong chunk bound 4194304
+        put auTmpBuf2 add done i get avLoadBuf i
+      end
+      done = add done chunk
+    end
+    for t ulong tFrames bound 8192
+      rowBase = mul t 2056
+      for zi ulong 1088
+        put avIoScratch zi 0
+      end
+      for f ulong 257
+        pRe = add rowBase shl f 2
+        pIm = add rowBase shl add 257 f 2
+        uRe = or or uint get auTmpBuf2 pRe shl uint get auTmpBuf2 add pRe 1 8 or shl uint get auTmpBuf2 add pRe 2 16 shl uint get auTmpBuf2 add pRe 3 24
+        uIm = or or uint get auTmpBuf2 pIm shl uint get auTmpBuf2 add pIm 1 8 or shl uint get auTmpBuf2 add pIm 2 16 shl uint get auTmpBuf2 add pIm 3 24
+        re = f64 bitcast f32 uRe
+        im = f64 bitcast f32 uIm
+        mag = f32 fsqrt add mul re re mul im im
+        uM = bitcast uint mag
+        dp = shl f 2
+        put avIoScratch dp uchar and uM 255
+        put avIoScratch add dp 1 uchar and shr uM 8 255
+        put avIoScratch add dp 2 uchar and shr uM 16 255
+        put avIoScratch add dp 3 uchar and shr uM 24 255
+      end
+      if ne mapwrite wm add AU_OFF_A mul t 1088 avIoScratch 0 1088 1088
+        ret 0
+      end
+    end
+    put avDirty 0 1
+    if not avDispatchCastF32Bf16 avW AU_OFF_A avW AV_W_IM2COL mul tFrames 136
+      ret 0
+    end
+    put avGemmAlpha 0 1.0f32
+    if not avDispatchBf16Gemm avW AV_W_IM2COL mbVa avW AU_OFF_B 0 0 tFrames 64 272
+      ret 0
+    end
+    note log(max(mel, 1e-5)) via k14 mode=2!
+    if not avDispatchSnakeBeta avW AU_OFF_B 0 0 avW AU_OFF_B tFrames 64 2
+      ret 0
+    end
+    if not avFlush
+      ret 0
+    end
+    note Pack channel ch into vvBufOut[t, ch*64 + m]
+    for t ulong tFrames bound 8192
+      if ne mapread wm add AU_OFF_B mul t 256 avIoScratch 0 256 256
+        ret 0
+      end
+      dstOff = add mul t 512 mul ch 256
+      for k ulong 256
+        put vvBufOut add dstOff k get avIoScratch k
+      end
+    end
+  end
+  if not vvCopySliceToGpu AU_OFF_MEL mul tFrames 512
+    ret 0
+  end
+  ret tFrames
+end
+
+fn auUploadHannSinc3x to bool
+  note Exact vocoder.py UpSample1d(ratio=3, window_type="hann"): rolloff=0.99, width=7, K=43
+  pi = f64 3.141592653589793
+  for k ulong 43
+    ta = mul sub div f64 k 3.0 7.0 0.99
+    tc = ta
+    if lt tc -6.0
+      tc = -6.0
+    end
+    if gt tc 6.0
+      tc = 6.0
+    end
+    cw = g3CosF64 div mul tc pi 12.0
+    win = mul cw cw
+    sc = f64 1.0
+    if or lt ta -1.0e-12 gt ta 1.0e-12
+      sc = div g3SinF64 mul pi ta mul pi ta
+    end
+    val = f32 mul mul mul sc win 0.99 0.3333333333333333
+    u = bitcast uint val
+    p4 = shl k 2
+    put avIoScratch p4 uchar and u 255
+    put avIoScratch add p4 1 uchar and shr u 8 255
+    put avIoScratch add p4 2 uchar and shr u 16 255
+    put avIoScratch add p4 3 uchar and shr u 24 255
+  end
+  wm = get avWorkMap 0
+  if ne mapwrite wm AU_OFF_HANN avIoScratch 0 172 172
+    ret false
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn auDecodeAudioLoaded ta ulong to bool
+  note Configure base vocoder & BWE schedules (assumes avStOpen ltxPath is active; caches weights in avTensorVa!)
+  put auUpRates 0 5
+  put auUpRates 1 2
+  put auUpRates 2 2
+  put auUpRates 3 2
+  put auUpRates 4 2
+  put auUpRates 5 2
+  put auUpKs 0 11
+  put auUpKs 1 4
+  put auUpKs 2 4
+  put auUpKs 3 4
+  put auUpKs 4 4
+  put auUpKs 5 4
+  put auBweRates 0 6
+  put auBweRates 1 5
+  put auBweRates 2 2
+  put auBweRates 3 2
+  put auBweRates 4 2
+  put auBweKs 0 12
+  put auBweKs 1 11
+  put auBweKs 2 4
+  put auBweKs 3 4
+  put auBweKs 4 4
+  put auResKs 0 3
+  put auResKs 1 7
+  put auResKs 2 11
+  put auResDils 0 1
+  put auResDils 1 3
+  put auResDils 2 5
+
+  note 1. Audio VAE Decoder: DIT_OFF_Z_A [ta, 128] -> AU_OFF_MEL [tMel, 128]
+  tMel = auDecodeLatentToMel ta
+  if eq tMel 0
+    ret false
+  end
+  note 2. Base Vocoder: AU_OFF_MEL [tMel, 128] -> AU_OFF_W16 [t16, 2] (16 kHz stereo)
+  t16 = auRunVocoderCore auVBase AU_OFF_MEL AU_OFF_W16 tMel 1536 6 false
+  if eq t16 0
+    ret false
+  end
+  if not avFlush
+    ret false
+  end
+  note Clamp 16 kHz output to [-1, 1] and pad to multiple of 80 for BWE STFT
+  rem80 = rem t16 80
+  t16Pad = t16
+  if ne rem80 0
+    t16Pad = add t16 sub 80 rem80
+  end
+  en1 = enlarge vvBufIn mul t16Pad 8
+  if ne en1 0
+    ret false
+  end
+  if not vvCopySliceFromGpu AU_OFF_W16 mul t16 8
+    ret false
+  end
+  for i ulong mul t16 2 bound 4194304
+    p4 = shl i 2
+    u = or or uint get vvBufIn p4 shl uint get vvBufIn add p4 1 8 or shl uint get vvBufIn add p4 2 16 shl uint get vvBufIn add p4 3 24
+    v = bitcast f32 u
+    if lt v -1.0f32
+      v = -1.0f32
+    end
+    if gt v 1.0f32
+      v = 1.0f32
+    end
+    uv = bitcast uint v
+    put vvBufIn p4 uchar and uv 255
+    put vvBufIn add p4 1 uchar and shr uv 8 255
+    put vvBufIn add p4 2 uchar and shr uv 16 255
+    put vvBufIn add p4 3 uchar and shr uv 24 255
+  end
+  for zi ulong mul sub t16Pad t16 8 bound 4096
+    put vvBufIn add mul t16 8 zi 0
+  end
+  wm = get avWorkMap 0
+  done = ulong 0
+  totP = mul t16Pad 8
+  while lt done totP bound 256
+    chunk = sub totP done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    for i ulong chunk bound 4194304
+      put avLoadBuf i get vvBufIn add done i
+    end
+    if ne mapwrite wm add AU_OFF_W16 done avLoadBuf 0 chunk long chunk
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+
+  note 3. Causal MelSTFT on 16 kHz stereo -> AU_OFF_MEL [tBweMel, 128]
+  tBweMel = auComputeBweMel AU_OFF_W16 t16Pad
+  if eq tBweMel 0
+    ret false
+  end
+  note 4. BWE Generator: AU_OFF_MEL [tBweMel, 128] -> AU_OFF_D [t48Pad, 2] (48 kHz residual)
+  t48Pad = auRunVocoderCore auVBwe AU_OFF_MEL AU_OFF_D tBweMel 512 5 true
+  if eq t48Pad 0
+    ret false
+  end
+  note 5. 3x Hann-Sinc Resampler Skip: AU_OFF_W16 [t16Pad, 2] -> AU_OFF_SKIP [t48Pad, 2]
+  if not auUploadHannSinc3x
+    ret false
+  end
+  put avOpP 0 t16Pad
+  put avOpP 1 mul t16Pad 3
+  put avOpP 2 2
+  put avOpP 3 43
+  put avOpP 4 3
+  put avOpP 5 or shl ulong 7 16 42
+  put avOpP 6 0
+  if not avDispatchAudioOps avW AU_OFF_W16 avW AU_OFF_HANN avW AU_OFF_SKIP
+    ret false
+  end
+  note 6. Sum residual + skip -> clamp [-1, 1] -> trim to t48 = 3*t16 -> copy to wav_in_l / wav_in_r!
+  if not avFlush
+    ret false
+  end
+  t48 = mul t16 3
+  note Quick audio stage telemetry (bwe_res_rms vs skip_rms)
+  en2 = enlarge vvBufIn mul t48 8
+  if ne en2 0
+    ret false
+  end
+  if not vvCopySliceFromGpu AU_OFF_D mul t48 8
+    ret false
+  end
+  sRes = f64 0.0
+  for s ulong t48 bound 4194304
+    pL = mul s 8
+    uL = or or uint get vvBufIn pL shl uint get vvBufIn add pL 1 8 or shl uint get vvBufIn add pL 2 16 shl uint get vvBufIn add pL 3 24
+    v = f64 bitcast f32 uL
+    sRes = add sRes mul v v
+  end
+  if not vvCopySliceFromGpu AU_OFF_SKIP mul t48 8
+    ret false
+  end
+  sSkip = f64 0.0
+  for s ulong t48 bound 4194304
+    pL = mul s 8
+    uL = or or uint get vvBufIn pL shl uint get vvBufIn add pL 1 8 or shl uint get vvBufIn add pL 2 16 shl uint get vvBufIn add pL 3 24
+    v = f64 bitcast f32 uL
+    sSkip = add sSkip mul v v
+  end
+  avPrint auMsgDiag4
+  avPrintF32 f32 fsqrt div sRes f64 t48
+  avPrint auMsgDiag5
+  avPrintF32 f32 fsqrt div sSkip f64 t48
+  avPrint avTxtNl
+  if not avDispatchLinearCombo avW AU_OFF_D avW AU_OFF_SKIP avW AU_OFF_D mul t48 2 1.0f32 1.0f32
+    ret false
+  end
+  if not avFlush
+    ret false
+  end
+  if ne wav_ensure_in t48 0
+    ret false
+  end
+  if not vvCopySliceFromGpu AU_OFF_D mul t48 8
+    ret false
+  end
+  for s ulong t48 bound 4194304
+    pL = mul s 8
+    pR = add pL 4
+    uL = or or uint get vvBufIn pL shl uint get vvBufIn add pL 1 8 or shl uint get vvBufIn add pL 2 16 shl uint get vvBufIn add pL 3 24
+    uR = or or uint get vvBufIn pR shl uint get vvBufIn add pR 1 8 or shl uint get vvBufIn add pR 2 16 shl uint get vvBufIn add pR 3 24
+    vL = bitcast f32 uL
+    vR = bitcast f32 uR
+    if lt vL -1.0f32
+      vL = -1.0f32
+    end
+    if gt vL 1.0f32
+      vL = 1.0f32
+    end
+    if lt vR -1.0f32
+      vR = -1.0f32
+    end
+    if gt vR 1.0f32
+      vR = 1.0f32
+    end
+    put wav_in_l s vL
+    put wav_in_r s vR
+  end
+  put auOutSamples48 0 t48
+  avPrint auMsgDone
+  avPrintU t48
+  avPrint avTxtNl
+  ret true
+end
+
+fn auDecodeAudioToWav ltxPath view uchar * ta ulong to bool
+  avWtReset
+  if not avStOpen ltxPath
+    ret false
+  end
+  ret auDecodeAudioLoaded ta
+end

@@ -1,0 +1,882 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/sdk/cubin_inspect.om: Pure Seeded OM-2 ELF64 EM_CUDA (190) cubin & 0xBA55ED50 fatbin inspector.
+note Dynamic-buffer library unit for Unified Rung-6 omc (no om2 header, no fn main).
+note All top-level symbols prefixed ci_ / CI_. Fail-closed rc=2 on empty, truncated, non-ELF, or non-EM_CUDA input.
+
+const CI_MAX_IN ulong 67108864
+const CI_EM_CUDA ulong 190
+const CI_SHT_NOTE ulong 7
+const CI_SHT_NOBITS ulong 8
+const CI_SHT_NVINFO ulong 1879048192
+const CI_FATBIN_MAGIC ulong 3126209872
+const CI_ELF_MAGIC ulong 1179403647
+const CI_MAX_SECS ulong 1024
+const CI_MAX_FUNCS ulong 128
+const CI_MAX_PARAMS ulong 64
+
+text ci_t_fmt_cubin "format: cubin (ELF64 EM_CUDA)\n"
+text ci_t_fmt_fat "format: fatbin (0xba55ed50 -> ELF64 EM_CUDA)\n"
+text ci_t_fmt_fatc "format: fatbin (0xba55ed50, compressed ELF payload)\n"
+text ci_t_target "target: sm_"
+text ci_t_plbytes "payload_bytes: "
+text ci_t_secs "sections: "
+text ci_t_sec_l "  ["
+text ci_t_sec_m "] "
+text ci_t_sec_null "<null>"
+text ci_t_sec_ty " type="
+text ci_t_sec_off " offset="
+text ci_t_sec_sz " size="
+text ci_t_kerns "kernels: "
+text ci_t_kname "  kernel: "
+text ci_t_txsz "    text_bytes: "
+text ci_t_gpr "    gpr_count: "
+text ci_t_smem "    smem_bytes: "
+text ci_t_pbase "    param_base: "
+text ci_t_pars "    params: "
+text ci_t_par_l "      param["
+text ci_t_par_m "]: offset="
+text ci_t_par_s " size="
+text ci_t_tk_ok ".note.nv.tkinfo: present ("
+text ci_t_tk_end " bytes)\n"
+text ci_t_tk_no ".note.nv.tkinfo: absent\n"
+text ci_t_nl "\n"
+
+text ci_pfx_text ".text."
+text ci_pfx_shared ".nv.shared."
+text ci_pfx_shres ".nv.shared.reserved."
+text ci_pfx_nvinfo ".nv.info."
+text ci_s_cuinfo ".note.nv.cuinfo"
+text ci_s_tkinfo ".note.nv.tkinfo"
+
+text ci_e_empty "cubin-inspect: empty or out-of-range input\n"
+text ci_e_magic "cubin-inspect: invalid magic (expected ELF64 EM_CUDA or 0xba55ed50 fatbin)\n"
+text ci_e_elf "cubin-inspect: malformed or truncated ELF64 EM_CUDA cubin\n"
+text ci_e_fat "cubin-inspect: malformed or truncated 0xba55ed50 fatbin\n"
+text ci_e_io "cubin-inspect: stdout write error\n"
+
+global ci_in uchar *
+global ci_in_len ulong 1
+
+note ci_st layout:
+note   0=elf_off, 1=elf_len, 2=is_fatbin, 3=fb_arch, 4=fb_comp, 5=sm_num,
+note   6=shoff, 7=shnum, 8=shstr_off, 9=shstr_sz, 10=sym_off, 11=sym_cnt,
+note   12=has_tkinfo, 13=tkinfo_sz, 14=nfuncs, 15=io_err
+global ci_st ulong 16
+
+global ci_f_tsec ulong 128
+global ci_f_nmoff ulong 128
+global ci_f_nmlen ulong 128
+global ci_f_txsz ulong 128
+global ci_f_gpr ulong 128
+global ci_f_smem ulong 128
+global ci_f_pbase ulong 128
+global ci_f_psz ulong 128
+global ci_f_npar ulong 128
+global ci_f_poff ulong 8192
+global ci_f_psize ulong 8192
+
+global ci_line uchar 512
+global ci_lpos ulong 1
+
+fn ci_ens_in need ulong to void
+  cur = len ci_in
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 65536
+    nc = ulong 65536
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge ci_in nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn ci_u8 off ulong to ulong
+  if ge off len ci_in
+    ret 0
+  end
+  ret ulong get ci_in off
+end
+
+fn ci_u16 off ulong to ulong
+  b0 = ci_u8 off
+  b1 = ci_u8 add off 1
+  ret or b0 shl b1 8
+end
+
+fn ci_u32 off ulong to ulong
+  lo = ci_u16 off
+  hi = ci_u16 add off 2
+  ret or lo shl hi 16
+end
+
+fn ci_u64 off ulong to ulong
+  lo = ci_u32 off
+  hi = ci_u32 add off 4
+  ret or lo shl hi 32
+end
+
+fn ci_eu8 rel ulong to ulong
+  ret ci_u8 add get ci_st 0 rel
+end
+
+fn ci_eu16 rel ulong to ulong
+  ret ci_u16 add get ci_st 0 rel
+end
+
+fn ci_eu32 rel ulong to ulong
+  ret ci_u32 add get ci_st 0 rel
+end
+
+fn ci_eu64 rel ulong to ulong
+  ret ci_u64 add get ci_st 0 rel
+end
+
+fn ci_flush to void
+  n = get ci_lpos 0
+  if eq n 0
+    ret
+  end
+  w = write 1 ci_line 0 n
+  put ci_lpos 0 0
+  if ne w long n
+    put ci_st 15 1
+  end
+end
+
+fn ci_putc c uchar to void
+  p = get ci_lpos 0
+  if ge p 512
+    ci_flush
+    p = get ci_lpos 0
+  end
+  if lt p 512
+    put ci_line p c
+    put ci_lpos 0 add p 1
+  end
+end
+
+fn ci_puts s view uchar * to void
+  n = len s
+  for i ulong n bound 512
+    ci_putc get s i
+  end
+end
+
+fn ci_putu v ulong to void
+  dig = new uchar 24 0
+  if eq v 0
+    ci_putc 48
+    ret
+  end
+  x = v
+  k = ulong 0
+  while gt x 0 bound 24
+    put dig k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    ci_putc get dig k
+  end
+end
+
+fn ci_put_in_slice off ulong n ulong to void
+  lim = get ci_in_len 0
+  for i ulong n bound 512
+    if lt add off i lim
+      ci_putc uchar ci_u8 add off i
+    end
+  end
+end
+
+fn ci_put_zstr off ulong lim ulong to void
+  i = ulong 0
+  while lt i 256 bound 256
+    if ge add off i lim
+      break
+    end
+    c = ci_u8 add off i
+    if eq c 0
+      break
+    end
+    ci_putc uchar c
+    i = add i 1
+  end
+end
+
+fn ci_zstr_len off ulong lim ulong to ulong
+  i = ulong 0
+  while lt i 256 bound 256
+    if ge add off i lim
+      break
+    end
+    if eq ci_u8 add off i 0
+      break
+    end
+    i = add i 1
+  end
+  ret i
+end
+
+fn ci_match_prefix off ulong lim ulong lit view uchar * to bool
+  n = len lit
+  if gt n sub lim off
+    ret false
+  end
+  for i ulong n bound 64
+    if ne uchar ci_u8 add off i get lit i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ci_match_exact off ulong lim ulong lit view uchar * to bool
+  n = len lit
+  if not ci_match_prefix off lim lit
+    ret false
+  end
+  if lt add off n lim
+    if ne ci_u8 add off n 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ci_slice_eq a_off ulong a_len ulong b_off ulong b_len ulong to bool
+  if ne a_len b_len
+    ret false
+  end
+  for i ulong a_len bound 256
+    if ne ci_u8 add a_off i ci_u8 add b_off i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ci_find_func_tsec tsec ulong to ulong
+  nf = get ci_st 14
+  for i ulong nf bound 128
+    if eq get ci_f_tsec i tsec
+      ret add i 1
+    end
+  end
+  ret 0
+end
+
+fn ci_find_func_name noff ulong nlen ulong to ulong
+  nf = get ci_st 14
+  for i ulong nf bound 128
+    if ci_slice_eq get ci_f_nmoff i get ci_f_nmlen i noff nlen
+      ret add i 1
+    end
+  end
+  ret 0
+end
+
+fn ci_reset_state to void
+  for i ulong 16
+    put ci_st i 0
+  end
+  put ci_lpos 0 0
+  for f ulong CI_MAX_FUNCS
+    put ci_f_tsec f 0
+    put ci_f_nmoff f 0
+    put ci_f_nmlen f 0
+    put ci_f_txsz f 0
+    put ci_f_gpr f 0
+    put ci_f_smem f 0
+    put ci_f_pbase f 0
+    put ci_f_psz f 0
+    put ci_f_npar f 0
+  end
+end
+
+fn ci_validate_sections shoff ulong shnum ulong elf_len ulong to bool
+  for s ulong shnum bound 1024
+    sh = add shoff mul s 64
+    stype = ci_eu32 add sh 4
+    soff = ci_eu64 add sh 24
+    ssz = ci_eu64 add sh 32
+    if and ne stype CI_SHT_NOBITS gt ssz 0
+      if gt soff elf_len
+        ret false
+      end
+      if gt ssz sub elf_len soff
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn ci_validate_phdr elf_len ulong to bool
+  phoff = ci_eu64 32
+  phent = ci_eu16 54
+  phnum = ci_eu16 56
+  if eq phnum 0
+    ret true
+  end
+  if or ne phent 56 gt phnum 256
+    ret false
+  end
+  if gt phoff elf_len
+    ret false
+  end
+  if gt mul phnum 56 sub elf_len phoff
+    ret false
+  end
+  ret true
+end
+
+fn ci_validate_elf to bool
+  elf_len = get ci_st 1
+  if lt elf_len 64
+    ret false
+  end
+  if ne ci_eu32 0 CI_ELF_MAGIC
+    ret false
+  end
+  if or ne ci_eu8 4 2 ne ci_eu8 5 1
+    ret false
+  end
+  if ne ci_eu16 18 CI_EM_CUDA
+    ret false
+  end
+  if not ci_validate_phdr elf_len
+    ret false
+  end
+  shoff = ci_eu64 40
+  shent = ci_eu16 58
+  shnum = ci_eu16 60
+  shstr = ci_eu16 62
+  if ne shent 64
+    ret false
+  end
+  if gt shoff elf_len
+    ret false
+  end
+  if eq shnum 0
+    if lt sub elf_len shoff 64
+      ret false
+    end
+    shnum = ci_eu64 add shoff 32
+  end
+  if eq shstr 65535
+    if lt sub elf_len shoff 64
+      ret false
+    end
+    shstr = ci_eu32 add shoff 40
+  end
+  if or eq shnum 0 gt shnum CI_MAX_SECS
+    ret false
+  end
+  if ge shstr shnum
+    ret false
+  end
+  if gt mul shnum 64 sub elf_len shoff
+    ret false
+  end
+  str_sh = add shoff mul shstr 64
+  str_off = ci_eu64 add str_sh 24
+  str_sz = ci_eu64 add str_sh 32
+  if gt str_off elf_len
+    ret false
+  end
+  if gt str_sz sub elf_len str_off
+    ret false
+  end
+  if not ci_validate_sections shoff shnum elf_len
+    ret false
+  end
+  put ci_st 6 shoff
+  put ci_st 7 shnum
+  put ci_st 8 str_off
+  put ci_st 9 str_sz
+  ret true
+end
+
+fn ci_fb_consider cur ulong hsz ulong psize ulong to void
+  arch = ci_u32 add cur 28
+  flg = ci_u32 add cur 20
+  if or eq get ci_st 0 0 gt arch get ci_st 3
+    put ci_st 0 add cur hsz
+    put ci_st 1 psize
+    put ci_st 3 arch
+    if ne and flg 80 0
+      put ci_st 4 1
+    else
+      put ci_st 4 0
+    end
+  end
+end
+
+fn ci_parse_fatbin in_len ulong to ulong
+  if lt in_len 16
+    ret 0
+  end
+  fhdr = ci_u16 6
+  fsize = ci_u64 8
+  if or lt fhdr 16 gt fhdr in_len
+    ret 0
+  end
+  if gt fsize sub in_len fhdr
+    ret 0
+  end
+  end_fb = add fhdr fsize
+  cur = fhdr
+  while le add cur 64 end_fb bound 1024
+    kind = ci_u16 cur
+    hsz = ci_u32 add cur 4
+    psize = ci_u64 add cur 8
+    if or lt hsz 64 gt hsz sub end_fb cur
+      ret 0
+    end
+    if gt psize sub sub end_fb cur hsz
+      ret 0
+    end
+    if eq kind 2
+      ci_fb_consider cur hsz psize
+    end
+    cur = add cur add hsz psize
+  end
+  if or eq get ci_st 0 0 eq get ci_st 1 0
+    ret 0
+  end
+  put ci_st 2 1
+  ret 1
+end
+
+fn ci_detect_sm_from_hdr to ulong
+  abi = ci_eu8 7
+  eflags = ci_eu32 48
+  sm = ulong 0
+  if eq abi 65
+    sm = and shr eflags 8 255
+  else
+    sm = and eflags 255
+  end
+  if eq sm 0
+    sm = get ci_st 3
+  end
+  ret sm
+end
+
+fn ci_parse_cuinfo_note soff ulong ssz ulong to void
+  if lt ssz 28
+    ret
+  end
+  namesz = ci_eu32 soff
+  descsz = ci_eu32 add soff 4
+  ntype = ci_eu32 add soff 8
+  if and eq ntype 1000 and eq namesz 12 ge descsz 4
+    sm = ci_eu16 add soff 26
+    if gt sm 0
+      put ci_st 5 sm
+    end
+  end
+end
+
+fn ci_add_func s ulong sh ulong nm_abs ulong nm_lim ulong to void
+  nf = get ci_st 14
+  if ge nf CI_MAX_FUNCS
+    ret
+  end
+  koff = add nm_abs 6
+  klen = ci_zstr_len koff nm_lim
+  ssz = ci_eu64 add sh 32
+  sinfo = ci_eu32 add sh 44
+  gpr = and shr sinfo 24 255
+  put ci_f_tsec nf s
+  put ci_f_nmoff nf koff
+  put ci_f_nmlen nf klen
+  put ci_f_txsz nf ssz
+  put ci_f_gpr nf gpr
+  put ci_f_smem nf 0
+  put ci_f_pbase nf 896
+  if eq get ci_st 5 86
+    put ci_f_pbase nf 352
+  end
+  put ci_f_psz nf 0
+  put ci_f_npar nf 0
+  put ci_st 14 add nf 1
+end
+
+fn ci_pass1_scan to void
+  shoff = get ci_st 6
+  shnum = get ci_st 7
+  str_abs = add get ci_st 0 get ci_st 8
+  str_lim = add str_abs get ci_st 9
+  put ci_st 5 ci_detect_sm_from_hdr
+  for s ulong shnum bound 1024
+    sh = add shoff mul s 64
+    nm_i = ci_eu32 sh
+    stype = ci_eu32 add sh 4
+    soff = ci_eu64 add sh 24
+    ssz = ci_eu64 add sh 32
+    if eq stype 2
+      put ci_st 10 soff
+      put ci_st 11 div ssz 24
+    end
+    if lt nm_i get ci_st 9
+      nm_abs = add str_abs nm_i
+      if eq stype CI_SHT_NOTE
+        if ci_match_exact nm_abs str_lim ci_s_cuinfo
+          ci_parse_cuinfo_note soff ssz
+        end
+        if ci_match_exact nm_abs str_lim ci_s_tkinfo
+          if ge ssz 24
+            put ci_st 12 1
+            put ci_st 13 ssz
+          end
+        end
+      end
+      if and eq stype 1 ci_match_prefix nm_abs str_lim ci_pfx_text
+        ci_add_func s sh nm_abs str_lim
+      end
+    end
+  end
+  sm = get ci_st 5
+  if eq sm 86
+    nf = get ci_st 14
+    for f ulong nf bound 128
+      put ci_f_pbase f 352
+    end
+  end
+end
+
+fn ci_parse_kparam fid ulong cur ulong to void
+  ord = ci_eu16 add cur 8
+  if ge ord CI_MAX_PARAMS
+    ret
+  end
+  rel_off = ci_eu16 add cur 10
+  u = ci_eu32 add cur 12
+  psz = and shr u 18 16383
+  idx = add mul fid CI_MAX_PARAMS ord
+  put ci_f_poff idx rel_off
+  put ci_f_psize idx psz
+  nxt = add ord 1
+  if gt nxt get ci_f_npar fid
+    put ci_f_npar fid nxt
+  end
+end
+
+fn ci_parse_func_nvinfo fid ulong soff ulong ssz ulong to void
+  end_off = add soff ssz
+  cur = soff
+  while le add cur 4 end_off bound 4096
+    fmt = ci_eu8 cur
+    attr = ci_eu8 add cur 1
+    hval = ci_eu16 add cur 2
+    step = ulong 4
+    if eq fmt 4
+      step = add 4 hval
+    end
+    if gt add cur step end_off
+      break
+    end
+    if and eq fmt 3 eq attr 25
+      put ci_f_psz fid hval
+    end
+    if and eq fmt 3 eq attr 27
+      if gt hval 0
+        put ci_f_gpr fid hval
+      end
+    end
+    if and eq fmt 4 eq attr 10
+      if ge hval 8
+        pb = ci_eu16 add cur 8
+        ps = ci_eu16 add cur 10
+        put ci_f_pbase fid pb
+        put ci_f_psz fid ps
+      end
+    end
+    if and eq fmt 4 eq attr 23
+      if ge hval 12
+        ci_parse_kparam fid cur
+      end
+    end
+    cur = add cur step
+  end
+end
+
+fn ci_apply_global_tlv cur ulong attr ulong to void
+  sidx = ci_eu32 add cur 4
+  if ge sidx get ci_st 11
+    ret
+  end
+  val = ci_eu32 add cur 8
+  sym_p = add get ci_st 10 mul sidx 24
+  st_shndx = ci_eu16 add sym_p 6
+  f1 = ci_find_func_tsec st_shndx
+  if gt f1 0
+    fid = sub f1 1
+    if eq attr 47
+      put ci_f_gpr fid val
+    end
+  end
+end
+
+fn ci_parse_global_nvinfo soff ulong ssz ulong to void
+  end_off = add soff ssz
+  cur = soff
+  while le add cur 4 end_off bound 8192
+    fmt = ci_eu8 cur
+    attr = ci_eu8 add cur 1
+    hval = ci_eu16 add cur 2
+    step = ulong 4
+    if eq fmt 4
+      step = add 4 hval
+    end
+    if gt add cur step end_off
+      break
+    end
+    if and eq fmt 4 eq hval 8
+      if eq attr 47
+        ci_apply_global_tlv cur attr
+      end
+    end
+    cur = add cur step
+  end
+end
+
+fn ci_pass2_shared nm_abs ulong str_lim ulong sinfo ulong ssz ulong to void
+  if ci_match_prefix nm_abs str_lim ci_pfx_shres
+    nf = get ci_st 14
+    for rf ulong nf bound 128
+      put ci_f_smem rf add get ci_f_smem rf ssz
+    end
+    ret
+  end
+  f1 = ulong 0
+  if gt sinfo 0
+    f1 = ci_find_func_tsec sinfo
+  end
+  if eq f1 0
+    koff = add nm_abs 11
+    klen = ci_zstr_len koff str_lim
+    f1 = ci_find_func_name koff klen
+  end
+  if gt f1 0
+    fid = sub f1 1
+    put ci_f_smem fid add get ci_f_smem fid ssz
+  end
+end
+
+fn ci_pass2_nvinfo nm_abs ulong str_lim ulong sinfo ulong sh ulong to void
+  soff = ci_eu64 add sh 24
+  ssz = ci_eu64 add sh 32
+  if eq sinfo 0
+    if ci_match_prefix nm_abs str_lim ci_pfx_nvinfo
+      koff = add nm_abs 9
+      klen = ci_zstr_len koff str_lim
+      f1 = ci_find_func_name koff klen
+      if gt f1 0
+        ci_parse_func_nvinfo sub f1 1 soff ssz
+      end
+    else
+      ci_parse_global_nvinfo soff ssz
+    end
+  else
+    f1 = ci_find_func_tsec sinfo
+    if gt f1 0
+      ci_parse_func_nvinfo sub f1 1 soff ssz
+    end
+  end
+end
+
+fn ci_pass2_sec sh ulong str_abs ulong str_lim ulong to void
+  nm_i = ci_eu32 sh
+  if ge nm_i get ci_st 9
+    ret
+  end
+  nm_abs = add str_abs nm_i
+  stype = ci_eu32 add sh 4
+  sinfo = and ci_eu32 add sh 44 65535
+  if ci_match_prefix nm_abs str_lim ci_pfx_shared
+    ci_pass2_shared nm_abs str_lim sinfo ci_eu64 add sh 32
+  end
+  if eq stype CI_SHT_NVINFO
+    ci_pass2_nvinfo nm_abs str_lim sinfo sh
+  end
+end
+
+fn ci_pass2_meta to void
+  shoff = get ci_st 6
+  shnum = get ci_st 7
+  str_abs = add get ci_st 0 get ci_st 8
+  str_lim = add str_abs get ci_st 9
+  for s ulong shnum bound 1024
+    ci_pass2_sec add shoff mul s 64 str_abs str_lim
+  end
+end
+
+fn ci_print_sections to void
+  shoff = get ci_st 6
+  shnum = get ci_st 7
+  str_abs = add get ci_st 0 get ci_st 8
+  str_lim = add str_abs get ci_st 9
+  ci_puts ci_t_secs
+  ci_putu shnum
+  ci_puts ci_t_nl
+  for s ulong shnum bound 1024
+    sh = add shoff mul s 64
+    nm_i = ci_eu32 sh
+    stype = ci_eu32 add sh 4
+    soff = ci_eu64 add sh 24
+    ssz = ci_eu64 add sh 32
+    ci_puts ci_t_sec_l
+    ci_putu s
+    ci_puts ci_t_sec_m
+    if eq nm_i 0
+      ci_puts ci_t_sec_null
+    else
+      if lt nm_i get ci_st 9
+        ci_put_zstr add str_abs nm_i str_lim
+      else
+        ci_puts ci_t_sec_null
+      end
+    end
+    ci_puts ci_t_sec_ty
+    ci_putu stype
+    ci_puts ci_t_sec_off
+    ci_putu soff
+    ci_puts ci_t_sec_sz
+    ci_putu ssz
+    ci_puts ci_t_nl
+  end
+end
+
+fn ci_print_kernels to void
+  nf = get ci_st 14
+  ci_puts ci_t_kerns
+  ci_putu nf
+  ci_puts ci_t_nl
+  for f ulong nf bound 128
+    ci_puts ci_t_kname
+    ci_put_in_slice get ci_f_nmoff f get ci_f_nmlen f
+    ci_puts ci_t_nl
+    ci_puts ci_t_txsz
+    ci_putu get ci_f_txsz f
+    ci_puts ci_t_nl
+    ci_puts ci_t_gpr
+    ci_putu get ci_f_gpr f
+    ci_puts ci_t_nl
+    ci_puts ci_t_smem
+    ci_putu get ci_f_smem f
+    ci_puts ci_t_nl
+    pbase = get ci_f_pbase f
+    ci_puts ci_t_pbase
+    ci_putu pbase
+    ci_puts ci_t_nl
+    np = get ci_f_npar f
+    ci_puts ci_t_pars
+    ci_putu np
+    ci_puts ci_t_nl
+    for p ulong np bound 64
+      idx = add mul f CI_MAX_PARAMS p
+      ci_puts ci_t_par_l
+      ci_putu p
+      ci_puts ci_t_par_m
+      ci_putu add pbase get ci_f_poff idx
+      ci_puts ci_t_par_s
+      ci_putu get ci_f_psize idx
+      ci_puts ci_t_nl
+    end
+  end
+end
+
+fn ci_print_report to int
+  if eq get ci_st 2 1
+    ci_puts ci_t_fmt_fat
+  else
+    ci_puts ci_t_fmt_cubin
+  end
+  ci_puts ci_t_target
+  ci_putu get ci_st 5
+  ci_puts ci_t_nl
+  ci_print_sections
+  ci_print_kernels
+  if eq get ci_st 12 1
+    ci_puts ci_t_tk_ok
+    ci_putu get ci_st 13
+    ci_puts ci_t_tk_end
+  else
+    ci_puts ci_t_tk_no
+  end
+  ci_flush
+  if ne get ci_st 15 0
+    w = write 2 ci_e_io 0 len ci_e_io
+    ret 2
+  end
+  ret 0
+end
+
+fn ci_print_fatbin_comp to int
+  ci_puts ci_t_fmt_fatc
+  ci_puts ci_t_target
+  ci_putu get ci_st 3
+  ci_puts ci_t_nl
+  ci_puts ci_t_plbytes
+  ci_putu get ci_st 1
+  ci_puts ci_t_nl
+  ci_puts ci_t_tk_no
+  ci_flush
+  if ne get ci_st 15 0
+    w = write 2 ci_e_io 0 len ci_e_io
+    ret 2
+  end
+  ret 0
+end
+
+note Public entry: inspect ELF64 EM_CUDA cubin or 0xBA55ED50 fatbin loaded in ci_in[0..ci_in_len).
+note Returns 0 on valid image (report printed to stdout), or 2 fail-closed on invalid/truncated input.
+fn ci_inspect_in to int
+  in_len = get ci_in_len 0
+  if or eq in_len 0 or gt in_len CI_MAX_IN gt in_len len ci_in
+    w = write 2 ci_e_empty 0 len ci_e_empty
+    ret 2
+  end
+  if lt in_len 16
+    w = write 2 ci_e_empty 0 len ci_e_empty
+    ret 2
+  end
+  ci_reset_state
+  m = ci_u32 0
+  if eq m CI_ELF_MAGIC
+    put ci_st 0 0
+    put ci_st 1 in_len
+    put ci_st 2 0
+  else
+    if eq m CI_FATBIN_MAGIC
+      if eq ci_parse_fatbin in_len 0
+        w = write 2 ci_e_fat 0 len ci_e_fat
+        ret 2
+      end
+      if eq get ci_st 4 1
+        ret ci_print_fatbin_comp
+      end
+    else
+      w = write 2 ci_e_magic 0 len ci_e_magic
+      ret 2
+    end
+  end
+  if not ci_validate_elf
+    w = write 2 ci_e_elf 0 len ci_e_elf
+    ret 2
+  end
+  ci_pass1_scan
+  ci_pass2_meta
+  ret ci_print_report
+end

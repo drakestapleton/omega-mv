@@ -25,6 +25,12 @@ note   5 = chips_loaded (0/1)
 note   6 = bin_len
 note   7 = cert_len (96 or 0)
 note   8 = hxp_len (SM121 HXP1 length or 0)
+note   9 = spark_rt_injected (0/1: tracks once-only spark driver source splice)
+note  10 = spark_drv_mask (bitmask: 1=rt, 2=blas, 4=dnn, 8=math, 16=amd-kfd, 32=intel-xe)
+note  11 = has_om2_hdr (0/1: set during prescan if top-level om2 header exists)
+note  12 = om2_hdr_ls (byte offset of first top-level om2 header line)
+note  13 = om2_hdr_len (byte length of first top-level om2 header line)
+note  14 = seen_user_fn (0/1: tracks whether Pass 2 has reached the first user fn)
 global umx_st ulong 16
 global umx_kname uchar 64
 global umx_kchip uchar 64
@@ -35,15 +41,27 @@ text umx_s_target "target"
 text umx_s_chip "chip"
 text umx_s_end "end"
 text umx_s_fn "fn"
+text umx_s_export "export"
 text umx_s_if "if"
 text umx_s_while "while"
 text umx_s_for "for"
 text umx_s_struct "struct"
 text umx_s_layout "layout"
+text umx_s_abstract "abstract"
+text umx_s_holds "holds"
 text umx_s_const "const"
 text umx_s_tile "tile"
 text umx_s_mutant "mutant"
 text umx_s_mutst "mutant_stall"
+text umx_s_driver "driver"
+text umx_s_spark "spark"
+text umx_s_spark_nvrm "spark-nvrm"
+text umx_s_spark_blas "spark-blas"
+text umx_s_spark_dnn "spark-dnn"
+text umx_s_spark_math "spark-math"
+text umx_s_spark_all "spark-all"
+text umx_s_amd_kfd "amd-kfd"
+text umx_s_intel_xe "intel-xe"
 
 text umx_s_const_pfx "const "
 text umx_s_len_sfx "_len ulong "
@@ -61,7 +79,13 @@ text umx_s_fn_pfx "fn "
 text umx_s_load_sig "_load u_dst edit uchar * to ulong\n"
 text umx_s_cload_sig "_load_cert u_dst edit uchar * to ulong\n"
 text umx_s_hload_sig "_load_hxp u_dst edit uchar * to ulong\n"
+text umx_s_up_sig "_upload to bool\n"
 text umx_s_ret0_end "  ret 0\nend\n"
+text umx_s_retf_end "  ret false\nend\n"
+text umx_s_up_1 "  umx_up_b = new uchar "
+text umx_s_up_2 " 0\n  umx_up_n = "
+text umx_s_up_3 "_load umx_up_b\n  if ne umx_up_n "
+text umx_s_up_4 "\n    ret false\n  end\n  ret spark_load_sass umx_up_b umx_up_n\nend\n"
 
 text umx_s_ld_1 "  if lt len u_dst "
 text umx_s_ld_2 "\n    ret 0\n  end\n  u_i = ulong 0\n  while lt u_i "
@@ -78,6 +102,10 @@ text umx_e_hdr "omc: invalid kernel header (expected: kernel <name> target <gpu>
 text umx_e_unclosed "omc: unclosed kernel ... end block\n"
 text umx_e_dir "omc: invalid directive inside kernel block\n"
 text umx_e_empty "omc: kernel emitted zero bytes\n"
+text umx_e_drv "omc: invalid driver directive (expected: driver spark|spark-nvrm|spark-blas|spark-dnn|spark-math|spark-all|amd-kfd|intel-xe)\n"
+text umx_e_up_big "omc: SM121 kernel exceeds upload buffer cap\n"
+
+const UMX_UPLOAD_MAX ulong 4194048
 
 fn umx_ens_out u_need ulong to void
   u_cur = len umx_out
@@ -131,6 +159,21 @@ fn umx_push_txt u_s view uchar * to void
   umx_ens_out add u_p u_n
   for u_i ulong u_n bound 4096
     put umx_out add u_p u_i get u_s u_i
+  end
+  put umx_st 0 add u_p u_n
+end
+
+fn umx_push_txt_long u_s view uchar * to void
+  u_n = len u_s
+  if eq u_n 0
+    ret
+  end
+  u_p = get umx_st 0
+  umx_ens_out add u_p u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 16777216
+    put umx_out add u_p u_i get u_s u_i
+    u_i = add u_i 1
   end
   put umx_st 0 add u_p u_n
 end
@@ -262,14 +305,69 @@ fn umx_is_kernel_at u_q ulong u_le ulong to bool
   ret false
 end
 
-fn umx_is_block_open u_s ulong u_e ulong to bool
-  if or umx_word_eq u_s u_e umx_s_fn or umx_word_eq u_s u_e umx_s_if or umx_word_eq u_s u_e umx_s_while or umx_word_eq u_s u_e umx_s_for or umx_word_eq u_s u_e umx_s_struct umx_word_eq u_s u_e umx_s_layout
+fn umx_is_driver_at u_q ulong u_le ulong to bool
+  if gt add u_q 6 u_le
+    ret false
+  end
+  if ne get ud_in u_q 100
+    ret false
+  end
+  if ne get ud_in add u_q 1 114
+    ret false
+  end
+  if ne get ud_in add u_q 2 105
+    ret false
+  end
+  if ne get ud_in add u_q 3 118
+    ret false
+  end
+  if ne get ud_in add u_q 4 101
+    ret false
+  end
+  if ne get ud_in add u_q 5 114
+    ret false
+  end
+  if eq add u_q 6 u_le
+    ret true
+  end
+  u_c = get ud_in add u_q 6
+  if or eq u_c 32 eq u_c 9
     ret true
   end
   ret false
 end
 
-note Fast linear scan for top-level (depth 0) "kernel " declarations (zero overhead on normal .om/.omi).
+fn umx_is_block_open u_s ulong u_e ulong to bool
+  if or umx_word_eq u_s u_e umx_s_fn or umx_word_eq u_s u_e umx_s_export or umx_word_eq u_s u_e umx_s_if or umx_word_eq u_s u_e umx_s_while or umx_word_eq u_s u_e umx_s_for umx_word_eq u_s u_e umx_s_layout
+    ret true
+  end
+  ret false
+end
+
+fn umx_is_fn_like u_q ulong u_w1 ulong to bool
+  if eq get ud_in u_q 64
+    ret true
+  end
+  if or umx_word_eq u_q u_w1 umx_s_fn umx_word_eq u_q u_w1 umx_s_export
+    ret true
+  end
+  ret false
+end
+
+fn umx_is_single_type_decl u_q ulong u_w1 ulong to bool
+  if umx_word_eq u_q u_w1 umx_s_struct
+    ret true
+  end
+  if umx_word_eq u_q u_w1 umx_s_abstract
+    ret true
+  end
+  if umx_word_eq u_q u_w1 umx_s_holds
+    ret true
+  end
+  ret false
+end
+
+note Fast linear scan for top-level (depth 0) "kernel " or "driver" declarations.
 fn umx_has_kernel u_start ulong to bool
   u_n = get ud_st 0
   u_p = u_start
@@ -303,8 +401,10 @@ fn umx_has_kernel u_start ulong to bool
       end
     end
     if and lt u_q u_le and ne get ud_in u_q 35 not ud_is_note_at u_q u_le
-      if and eq u_depth 0 umx_is_kernel_at u_q u_le
-        ret true
+      if eq u_depth 0
+        if or umx_is_kernel_at u_q u_le umx_is_driver_at u_q u_le
+          ret true
+        end
       end
       u_w1 = u_q
       while lt u_w1 u_le bound 9223372036854775807
@@ -328,6 +428,344 @@ fn umx_has_kernel u_start ulong to bool
   ret false
 end
 
+note Parse top-level "driver <name>" in ud_in[u_q .. u_le]. Returns bitmask (1|3|7|9|15) or 0 on error.
+fn umx_parse_driver u_q ulong u_le ulong to ulong
+  u_p = add u_q 6
+  while lt u_p u_le bound 4096
+    if not umx_is_ws get ud_in u_p
+      break
+    end
+    u_p = add u_p 1
+  end
+  if ge u_p u_le
+    ret 0
+  end
+  u_ns = u_p
+  while lt u_p u_le bound 4096
+    if umx_is_ws get ud_in u_p
+      break
+    end
+    u_p = add u_p 1
+  end
+  u_ne = u_p
+  u_mask = ulong 0
+  if or umx_word_eq u_ns u_ne umx_s_spark umx_word_eq u_ns u_ne umx_s_spark_nvrm
+    u_mask = ulong 1
+  end
+  if umx_word_eq u_ns u_ne umx_s_spark_blas
+    u_mask = ulong 3
+  end
+  if umx_word_eq u_ns u_ne umx_s_spark_dnn
+    u_mask = ulong 7
+  end
+  if umx_word_eq u_ns u_ne umx_s_spark_math
+    u_mask = ulong 9
+  end
+  if umx_word_eq u_ns u_ne umx_s_spark_all
+    u_mask = ulong 15
+  end
+  if umx_word_eq u_ns u_ne umx_s_amd_kfd
+    u_mask = ulong 16
+  end
+  if umx_word_eq u_ns u_ne umx_s_intel_xe
+    u_mask = ulong 32
+  end
+  if eq u_mask 0
+    ret 0
+  end
+  while lt u_p u_le bound 4096
+    if not umx_is_ws get ud_in u_p
+      break
+    end
+    u_p = add u_p 1
+  end
+  if lt u_p u_le
+    if ne get ud_in u_p 35
+      ret 0
+    end
+  end
+  ret u_mask
+end
+
+fn umx_prescan_line u_q ulong u_le ulong u_depth ulong to long
+  if eq u_depth 0
+    if umx_is_kernel_at u_q u_le
+      ret long add u_depth 1
+    end
+    if umx_is_driver_at u_q u_le
+      u_dmask = umx_parse_driver u_q u_le
+      if eq u_dmask 0
+        ctWriteAll 2 umx_e_drv
+        ret -61
+      end
+      u_prev = get umx_st 10
+      put umx_st 10 or u_prev u_dmask
+      ret 0
+    end
+    u_w0 = u_q
+    while lt u_w0 u_le bound 4096
+      if umx_is_ws get ud_in u_w0
+        break
+      end
+      u_w0 = add u_w0 1
+    end
+    if umx_is_block_open u_q u_w0
+      ret long add u_depth 1
+    end
+    ret 0
+  end
+  u_w1 = u_q
+  while lt u_w1 u_le bound 4096
+    if umx_is_ws get ud_in u_w1
+      break
+    end
+    u_w1 = add u_w1 1
+  end
+  if umx_is_block_open u_q u_w1
+    ret long add u_depth 1
+  end
+  if umx_word_eq u_q u_w1 umx_s_end
+    ret long sub u_depth 1
+  end
+  ret long u_depth
+end
+
+note Prescan top-level driver directives and om2 header before emitting any output.
+fn umx_prescan_drivers u_he ulong to ulong
+  put umx_st 9 0
+  put umx_st 10 0
+  put umx_st 11 0
+  put umx_st 12 0
+  put umx_st 13 0
+  put umx_st 14 0
+  u_n = get ud_st 0
+  u_p = u_he
+  u_depth = ulong 0
+  while lt u_p u_n bound 2000000
+    u_ls = u_p
+    while lt u_p u_n bound 10000000
+      if eq get ud_in u_p 10
+        break
+      end
+      u_p = add u_p 1
+    end
+    u_le = u_p
+    u_next = u_p
+    if lt u_next u_n
+      u_next = add u_next 1
+    end
+    if gt u_le u_ls
+      if eq get ud_in sub u_le 1 13
+        u_le = sub u_le 1
+      end
+    end
+    u_q = u_ls
+    while lt u_q u_le bound 4096
+      if not umx_is_ws get ud_in u_q
+        break
+      end
+      u_q = add u_q 1
+    end
+    if lt u_q u_le
+      if ne get ud_in u_q 35
+        if not ud_is_note_at u_q u_le
+          if eq u_depth 0
+            if eq get umx_st 11 0
+              if ud_is_om2_at u_q
+                put umx_st 11 1
+                put umx_st 12 u_ls
+                put umx_st 13 sub u_next u_ls
+              end
+            end
+          end
+          u_nd = umx_prescan_line u_q u_le u_depth
+          if lt u_nd 0
+            ret 61
+          end
+          u_depth = ulong u_nd
+        end
+      end
+    end
+    u_p = u_next
+  end
+  ret 0
+end
+
+fn umx_push_src_unit u_s view uchar * to void
+  umx_push_txt_long u_s
+  u_n = len u_s
+  if gt u_n 0
+    if ne get u_s sub u_n 1 10
+      umx_push_b 10
+    end
+  end
+end
+
+fn umx_push_line_nl u_ls ulong u_next ulong to void
+  u_ln = sub u_next u_ls
+  umx_push_in u_ls u_ln
+  if gt u_ln 0
+    if ne get ud_in sub u_next 1 10
+      umx_push_b 10
+    end
+  end
+end
+
+fn umx_find_word_end u_q ulong u_le ulong to ulong
+  u_w = u_q
+  while lt u_w u_le bound 4096
+    if umx_is_ws get ud_in u_w
+      break
+    end
+    u_w = add u_w 1
+  end
+  ret u_w
+end
+
+note Process one line for umx_hoist_type_decls. Returns encoded state:
+note   -1 = stop (first user fn reached), else (in_lay << 32) | depth
+fn umx_hoist_step u_ls ulong u_le ulong u_next ulong u_q ulong u_st ulong to long
+  u_depth = and u_st 4294967295
+  u_in_lay = shr u_st 32
+  if ne u_in_lay 0
+    umx_push_line_nl u_ls u_next
+    if lt u_q u_le
+      if ne get ud_in u_q 35
+        if not ud_is_note_at u_q u_le
+          u_lw = umx_find_word_end u_q u_le
+          if umx_word_eq u_q u_lw umx_s_end
+            u_depth = sub u_depth 1
+            if eq u_depth 0
+              u_in_lay = ulong 0
+            end
+          end
+        end
+      end
+    end
+    ret long or shl u_in_lay 32 u_depth
+  end
+  if ge u_q u_le
+    ret long u_st
+  end
+  if eq get ud_in u_q 35
+    ret long u_st
+  end
+  if ud_is_note_at u_q u_le
+    ret long u_st
+  end
+  if eq u_depth 0
+    if umx_is_kernel_at u_q u_le
+      ret 1
+    end
+    u_w = umx_find_word_end u_q u_le
+    if umx_is_fn_like u_q u_w
+      ret -1
+    end
+    if umx_is_single_type_decl u_q u_w
+      umx_push_line_nl u_ls u_next
+      ret 0
+    end
+    if umx_word_eq u_q u_w umx_s_layout
+      umx_push_line_nl u_ls u_next
+      ret long or shl ulong 1 32 1
+    end
+    ret 0
+  end
+  u_wk = umx_find_word_end u_q u_le
+  if umx_is_block_open u_q u_wk
+    ret long add u_depth 1
+  end
+  if umx_word_eq u_q u_wk umx_s_end
+    ret long sub u_depth 1
+  end
+  ret long u_depth
+end
+
+note Hoist top-level struct/layout/abstract/holds appearing before the first user fn
+note above synthesized kernel loaders and driver runtime functions.
+fn umx_hoist_type_decls u_he ulong to void
+  u_n = get ud_st 0
+  u_p = u_he
+  u_st = ulong 0
+  while lt u_p u_n bound 2000000
+    u_ls = u_p
+    while lt u_p u_n bound 10000000
+      if eq get ud_in u_p 10
+        break
+      end
+      u_p = add u_p 1
+    end
+    u_le = u_p
+    u_next = u_p
+    if lt u_next u_n
+      u_next = add u_next 1
+    end
+    if gt u_le u_ls
+      if eq get ud_in sub u_le 1 13
+        u_le = sub u_le 1
+      end
+    end
+    u_q = u_ls
+    while lt u_q u_le bound 4096
+      if not umx_is_ws get ud_in u_q
+        break
+      end
+      u_q = add u_q 1
+    end
+    u_ns = umx_hoist_step u_ls u_le u_next u_q u_st
+    if lt u_ns 0
+      break
+    end
+    u_st = ulong u_ns
+    u_p = u_next
+  end
+end
+fn umx_maybe_inject_spark_rt to void
+  u_mask = get umx_st 10
+  if eq u_mask 0
+    ret
+  end
+  if ne get umx_st 9 0
+    ret
+  end
+  if ne and u_mask 1 0
+    umx_push_src_unit umx_src_spark_rt
+  end
+  if ne and u_mask 2 0
+    umx_push_src_unit umx_src_spark_blas
+  end
+  if ne and u_mask 4 0
+    umx_push_src_unit umx_src_spark_dnn
+  end
+  if ne and u_mask 8 0
+    umx_push_src_unit umx_src_spark_math
+  end
+  if ne and u_mask 16 0
+    umx_push_src_unit umx_src_amd_kfd
+  end
+  if ne and u_mask 32 0
+    umx_push_src_unit umx_src_intel_xe
+  end
+  put umx_st 9 1
+end
+
+fn umx_emit_spark_upload u_n ulong to void
+  umx_push_txt umx_s_fn_pfx
+  umx_push_kname
+  umx_push_txt umx_s_up_sig
+  if eq u_n 0
+    umx_push_txt umx_s_retf_end
+    ret
+  end
+  umx_push_txt umx_s_up_1
+  umx_push_u64 u_n
+  umx_push_txt umx_s_up_2
+  umx_push_kname
+  umx_push_txt umx_s_up_3
+  umx_push_u64 u_n
+  umx_push_txt umx_s_up_4
+end
+
 fn umx_parse_gpu_target u_s ulong u_e ulong to ulong
   if umx_word_eq u_s u_e uc_t_sm121
     ret UC_TGT_SM121
@@ -349,6 +787,9 @@ fn umx_parse_gpu_target u_s ulong u_e ulong to ulong
   end
   if umx_word_eq u_s u_e uc_t_tile_a64
     ret UC_TGT_TILE_A64
+  end
+  if umx_word_eq u_s u_e uc_t_sm103
+    ret UC_TGT_SM103
   end
   ret UC_TGT_NONE
 end
@@ -883,6 +1324,45 @@ fn umx_compile_gfx942 u_bstart ulong u_bend ulong to ulong
   ret 0
 end
 
+fn umx_compile_sm103 u_bstart ulong u_bend ulong to ulong
+  for u_k ulong 16 bound 16
+    put ui_t_st u_k 0
+  end
+  u_prc = umx_parse_tile_body u_bstart u_bend
+  if ne u_prc 0
+    ctWriteAll 2 umx_e_dir
+    ret u_prc
+  end
+  u_ol = get ui_t_st 1
+  if or eq u_ol 0 gt u_ol 63
+    ctWriteAll 2 ug_e_s103_op
+    ret 61
+  end
+  u_opb = new uchar 64 0
+  for u_i ulong u_ol bound 64
+    put u_opb u_i get ui_t_op u_i
+  end
+  if ne s103_emit_op u_opb u_ol 0
+    ctWriteAll 2 ug_e_s103_op
+    ret 61
+  end
+  u_on = get s103_out_len 0
+  if eq u_on 0
+    ctWriteAll 2 umx_e_empty
+    ret 61
+  end
+  umx_ens_bin u_on
+  u_j = ulong 0
+  while lt u_j u_on bound 10000000
+    put umx_bin u_j get s103_out u_j
+    u_j = add u_j 1
+  end
+  put umx_st 6 u_on
+  put umx_st 7 0
+  put umx_st 8 0
+  ret 0
+end
+
 fn umx_ensure_chips to ulong
   if ne get umx_st 5 0
     ret 0
@@ -1240,9 +1720,16 @@ fn umx_push_host_header u_force_om2 bool to void
       umx_push_txt ud_s_t_x86efi
     end
   end
-  if u_force_om2
-    u_fp = ud_first_code_pos u_he
-    if not ud_is_om2_at u_fp
+  if ne get umx_st 11 0
+    u_ols = get umx_st 12
+    u_oln = get umx_st 13
+    umx_push_line_nl u_ols add u_ols u_oln
+  else
+    u_need_om2 = u_force_om2
+    if ne get umx_st 10 0
+      u_need_om2 = true
+    end
+    if u_need_om2
       umx_push_txt ud_s_om2_nl
     end
   end
@@ -1254,10 +1741,17 @@ fn umx_run u_force_om2 bool to int
   put umx_st 0 0
   put umx_st 5 0
 
+  u_drc = umx_prescan_drivers u_he
+  if ne u_drc 0
+    ret int u_drc
+  end
+
   umx_push_host_header u_force_om2
+  umx_hoist_type_decls u_he
 
   u_p = u_he
   u_top_depth = ulong 0
+  u_skip_lay = ulong 0
   while lt u_p u_n bound 2000000
     u_ls = u_p
     while lt u_p u_n bound 10000000
@@ -1285,108 +1779,191 @@ fn umx_run u_force_om2 bool to int
       u_q = add u_q 1
     end
 
-    if and eq u_top_depth 0 umx_is_kernel_at u_q u_le
-      u_hrc = umx_parse_header u_q u_le
-      if ne u_hrc 0
-        ctWriteAll 2 umx_e_hdr
-        ret int u_hrc
-      end
-      u_bstart = u_next
-      u_bend = u_next
-      u_depth = ulong 1
-      u_scan = u_next
-      while and gt u_depth 0 lt u_scan u_n bound 2000000
-        u_cls = u_scan
-        while lt u_scan u_n bound 10000000
-          if eq get ud_in u_scan 10
-            break
-          end
-          u_scan = add u_scan 1
-        end
-        u_cle = u_scan
-        u_cnext = u_scan
-        if lt u_cnext u_n
-          u_cnext = add u_cnext 1
-        end
-        if gt u_cle u_cls
-          if eq get ud_in sub u_cle 1 13
-            u_cle = sub u_cle 1
-          end
-        end
-        u_cq = u_cls
-        while lt u_cq u_cle bound 4096
-          if not umx_is_ws get ud_in u_cq
-            break
-          end
-          u_cq = add u_cq 1
-        end
-        if and lt u_cq u_cle and ne get ud_in u_cq 35 not ud_is_note_at u_cq u_cle
-          u_w1 = u_cq
-          while lt u_w1 u_cle bound 4096
-            if umx_is_ws get ud_in u_w1
-              break
-            end
-            u_w1 = add u_w1 1
-          end
-          if or umx_word_eq u_cq u_w1 umx_s_fn or umx_word_eq u_cq u_w1 umx_s_if or umx_word_eq u_cq u_w1 umx_s_while or umx_word_eq u_cq u_w1 umx_s_for or umx_word_eq u_cq u_w1 umx_s_struct umx_word_eq u_cq u_w1 umx_s_layout
-            u_depth = add u_depth 1
-          else
-            if umx_word_eq u_cq u_w1 umx_s_end
-              u_depth = sub u_depth 1
-              if eq u_depth 0
-                u_bend = u_cls
-                u_scan = u_cnext
+    if ne u_skip_lay 0
+      if lt u_q u_le
+        if ne get ud_in u_q 35
+          if not ud_is_note_at u_q u_le
+            u_sw = u_q
+            while lt u_sw u_le bound 4096
+              if umx_is_ws get ud_in u_sw
                 break
+              end
+              u_sw = add u_sw 1
+            end
+            if umx_word_eq u_q u_sw umx_s_end
+              if gt u_top_depth 0
+                u_top_depth = sub u_top_depth 1
+              end
+              if eq u_top_depth 0
+                u_skip_lay = ulong 0
               end
             end
           end
         end
-        u_scan = u_cnext
       end
-      if ne u_depth 0
-        ctWriteAll 2 umx_e_unclosed
-        ret 61
-      end
+      u_p = u_next
+      continue
+    end
 
-      u_ktgt = get umx_st 2
-      u_krc = ulong 0
-      if eq u_ktgt UC_TGT_GFX942
-        u_krc = umx_compile_gfx942 u_bstart u_bend
-      else
-        if and eq u_ktgt UC_TGT_SPIRV umx_body_is_scalar_om u_bstart u_bend
-          u_krc = umx_compile_spirv_scalar u_bstart u_bend
-        else
-          u_krc = umx_compile_tile u_ktgt u_bstart u_bend
+    if eq u_top_depth 0
+      if ne get umx_st 11 0
+        if eq u_ls get umx_st 12
+          u_p = u_next
+          continue
         end
       end
-      if ne u_krc 0
-        ret int u_krc
-      end
-      umx_emit_baked_decls
-      u_p = u_scan
+    end
+
+    if and eq u_top_depth 0 umx_is_driver_at u_q u_le
+      u_p = u_next
     else
-      if and lt u_q u_le and ne get ud_in u_q 35 not ud_is_note_at u_q u_le
-        u_tw1 = u_q
-        while lt u_tw1 u_le bound 4096
-          if umx_is_ws get ud_in u_tw1
-            break
-          end
-          u_tw1 = add u_tw1 1
+      if and eq u_top_depth 0 umx_is_kernel_at u_q u_le
+        u_hrc = umx_parse_header u_q u_le
+        if ne u_hrc 0
+          ctWriteAll 2 umx_e_hdr
+          ret int u_hrc
         end
-        if umx_is_block_open u_q u_tw1
-          u_top_depth = add u_top_depth 1
+        u_bstart = u_next
+        u_bend = u_next
+        u_depth = ulong 1
+        u_scan = u_next
+        while and gt u_depth 0 lt u_scan u_n bound 2000000
+          u_cls = u_scan
+          while lt u_scan u_n bound 10000000
+            if eq get ud_in u_scan 10
+              break
+            end
+            u_scan = add u_scan 1
+          end
+          u_cle = u_scan
+          u_cnext = u_scan
+          if lt u_cnext u_n
+            u_cnext = add u_cnext 1
+          end
+          if gt u_cle u_cls
+            if eq get ud_in sub u_cle 1 13
+              u_cle = sub u_cle 1
+            end
+          end
+          u_cq = u_cls
+          while lt u_cq u_cle bound 4096
+            if not umx_is_ws get ud_in u_cq
+              break
+            end
+            u_cq = add u_cq 1
+          end
+          if and lt u_cq u_cle and ne get ud_in u_cq 35 not ud_is_note_at u_cq u_cle
+            u_w1 = u_cq
+            while lt u_w1 u_cle bound 4096
+              if umx_is_ws get ud_in u_w1
+                break
+              end
+              u_w1 = add u_w1 1
+            end
+            if umx_is_block_open u_cq u_w1
+              u_depth = add u_depth 1
+            else
+              if umx_word_eq u_cq u_w1 umx_s_end
+                u_depth = sub u_depth 1
+                if eq u_depth 0
+                  u_bend = u_cls
+                  u_scan = u_cnext
+                  break
+                end
+              end
+            end
+          end
+          u_scan = u_cnext
+        end
+        if ne u_depth 0
+          ctWriteAll 2 umx_e_unclosed
+          ret 61
+        end
+
+        u_ktgt = get umx_st 2
+        u_krc = ulong 0
+        if eq u_ktgt UC_TGT_GFX942
+          u_krc = umx_compile_gfx942 u_bstart u_bend
         else
-          if umx_word_eq u_q u_tw1 umx_s_end
-            if gt u_top_depth 0
-              u_top_depth = sub u_top_depth 1
+          if eq u_ktgt UC_TGT_SM103
+            u_krc = umx_compile_sm103 u_bstart u_bend
+          else
+            if and eq u_ktgt UC_TGT_SPIRV umx_body_is_scalar_om u_bstart u_bend
+              u_krc = umx_compile_spirv_scalar u_bstart u_bend
+            else
+              u_krc = umx_compile_tile u_ktgt u_bstart u_bend
             end
           end
         end
+        if ne u_krc 0
+          ret int u_krc
+        end
+        umx_maybe_inject_spark_rt
+        umx_emit_baked_decls
+        u_dm = get umx_st 10
+        if ne and u_dm 1 0
+          if eq u_ktgt UC_TGT_SM121
+            if gt get umx_st 6 UMX_UPLOAD_MAX
+              ctWriteAll 2 umx_e_up_big
+              ret 61
+            end
+            umx_emit_spark_upload get umx_st 6
+          end
+        end
+        u_p = u_scan
+      else
+        u_hoisted = ulong 0
+        if lt u_q u_le
+          if ne get ud_in u_q 35
+            if not ud_is_note_at u_q u_le
+              u_tw1 = u_q
+              while lt u_tw1 u_le bound 4096
+                if umx_is_ws get ud_in u_tw1
+                  break
+                end
+                u_tw1 = add u_tw1 1
+              end
+              if eq u_top_depth 0
+                if eq get umx_st 14 0
+                  if umx_is_single_type_decl u_q u_tw1
+                    u_hoisted = ulong 1
+                  else
+                    if umx_word_eq u_q u_tw1 umx_s_layout
+                      u_hoisted = ulong 1
+                      u_skip_lay = ulong 1
+                      u_top_depth = ulong 1
+                    end
+                  end
+                end
+                if eq u_hoisted 0
+                  if umx_is_fn_like u_q u_tw1
+                    put umx_st 14 1
+                    umx_maybe_inject_spark_rt
+                  end
+                end
+              end
+              if eq u_hoisted 0
+                if umx_is_block_open u_q u_tw1
+                  u_top_depth = add u_top_depth 1
+                else
+                  if umx_word_eq u_q u_tw1 umx_s_end
+                    if gt u_top_depth 0
+                      u_top_depth = sub u_top_depth 1
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+        if eq u_hoisted 0
+          umx_push_in u_ls sub u_next u_ls
+        end
+        u_p = u_next
       end
-      umx_push_in u_ls sub u_next u_ls
-      u_p = u_next
     end
   end
+  umx_maybe_inject_spark_rt
 
   u_tot = get umx_st 0
   ud_ens_out add u_tot 1

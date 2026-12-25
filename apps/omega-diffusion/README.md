@@ -1,12 +1,90 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # apps/omega-diffusion
 
-![1536x1024 Ultra-HD alpenglow sunrise over Torres del Paine granite spires mirrored in a turquoise glacial lake in Patagonia, rendered natively on NVIDIA Blackwell GB10 by our 365 KB Pure-Omega omega-sd-worker-gb10 binary.](img/awe-patagonia-1536x1024.jpg)
+![61.67-second 60 fps 1280x704 10-chapter Christmas Eve film of Santa Claus eating warm chocolate chip cookies and drinking cold milk between a roaring stone fireplace and glowing Christmas tree, rendered natively on NVIDIA Blackwell GB10 by our Pure-Omega omega-av-worker-gb10 binary.](img/av-santa-10ch-montage-1280x704.jpg)
 
-**A 100% Pure-Omega SDXL diffusion engine that beats `stable-diffusion.cpp` in image quality, speed, RAM, and binary size on CPU, and renders `512x512` 4-step DSLR images in `1.62 s` (`768x768` in `4.17 s`, seamless untiled `1536x1024` / `1024x1536` 1.57-Megapixel Cinema Ultra-HD via `omega_ultra`) directly on NVIDIA Blackwell GB10 from a single `365 KB` static binary.**
+**What this unlocks:** A single, self-contained Pure Seeded Omega **Image, HyperLoRA, 48 kHz Sound, and 60 fps Cinema Video** engine compiled straight from Omega's 408-byte seed into tiny static executables with full control over every pixel bitplane, every low-rank adapter weight, and every 48 kHz audio sample. Run `./apps/omega-diffusion/build-standalone.sh` with `omc` and you build the entire suite in one command:
+- **Cinema Video & 48 kHz Sound (`omega-av-worker-gb10`, `~706 KB`, + `omega-omav-tool`, `~205 KB`):** Runs LTX-2.3 22B FP8 + Gemma-3-12B FP8 directly on owned NVIDIA Blackwell GB10 silicon to produce minute-long `60 fps` cinema films with lip-synced speech and crackling foley, `1536x896` tiled-VAE video-only flights, and standalone 48 kHz stereo soundscapes, sealed in our lossless, bit-tunable **`OMAV01` (`.omav`)** container alongside `.mp4`/`.wav` and cryptographic `oMGa` receipts.
+- **Ultra-HD Still Photography & HyperLoRA (`omega-sd-worker-gb10`, `~537 KB`, + `omega-sd-worker` CPU, `~482 KB`):** Renders `512x512` SDXL Turbo images in **`1.62 s`** (`768x768` in `4.17 s`, GPU-baked rank-32 LoRA at **`1.67 s`** `1.00x` merged speed, single-pass dual-LoRA split-canvas in `2.14 - 2.45 s`, seamless untiled `1536x1024` / `1024x1536` Ultra-HD via `omega_ultra`) directly on Blackwell GB10, and beats `stable-diffusion.cpp` on Grace CPU (`34.8 s`, `454 MB` RAM).
 
-## Live Blackwell GB10 Ultra-HD Photography Gallery (`365 KB` Pure-Omega Static Binary, `oMGa --verify PASS`)
+## Live Blackwell GB10 Audio-Video Cinema & 48 kHz Sound Gallery (`oMGa` + `OMAV01` Verified)
 
-Every photograph below was generated directly on DGX Spark NVIDIA Blackwell GB10 (`SM121`, all `2,406` tensors on GPU via hand-emitted `HMMA.16816.F32.BF16` SASS, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `gpu_util_mean=87.81%`, `gpu_W_mean=49.24 W`, `XID_DELTA=0`, receipt `/home/drakestapleton/yardsticks/receipts/2026-12-24-omdiff-gb10-awe-gallery.json`) with embedded cryptographic `oMGa` receipts (`6/6 VERIFY PASS`):
+Every video frame, spoken line, and 48 kHz stereo audio sample below was synthesized directly on owned DGX Spark NVIDIA Blackwell GB10 (`SM121`, 48 SMs, 128 GB unified LPDDR5x, Linux open kernel modules `580.173.02` + signed GSP firmware) by our Pure-Omega static binary `omega-av-worker-gb10` executing Gemma-3-12B FP8 (`48` layers + `FeatureExtractorV2` + dual `8`-layer Connectors), LTX-2.3 22B Dual-Stream AV DiT (`48` blocks, `20,391 MiB` resident across dual `12 GiB` GPU weight slabs, accelerated by hand-emitted `k16 v2` `Bq=64, Bkv=32` 4-warp register-resident BF16 `HMMA.16816` FlashAttention-2), single-residence `x2` Spatial `LatentUpsampler` (`950 MB`), Causal Overlap-Blended Tiled 3D Video VAE (`tile_lat=7`), Audio VAE, and Full-FP32-Activation 48 kHz Stereo BigVGAN v2 AMP1 SnakeBeta + BWE Vocoder (`FULL_WORKLOAD_GPU_PASS`, `workload_kind=ltx23-av-22b-cinema-decode`, `layers=10935`, `payload_bytes=21381529600`, `XID_DELTA=0`).
+
+### Hero Spotlight: 61.67-Second @ 60 FPS Cinema Film (`1280x704` HD+, 3,700 Frames, 10 Directed Chapters)
+
+![6-frame highlight strip from our 61.67-second 60 fps 1280x704 Christmas Eve film: Santa Claus lifting a warm cookie, crisp first bite, macro melted dark chocolate break, tall glass of cold milk, straightening a glowing tree bauble, and Grand Finale Ho Ho Ho toast.](img/av-santa-60s-60fps-1280x704.jpg)
+
+Ten consecutive 2-stage Cinema chapters (`640x352 -> 1280x704`, `185` native frames @ `30 fps` = `6.17 s` each via persistent single-load `--manifest`), lifted per chapter to `60 fps` (`370` frames/ch) by Pure-OM-2 C-infinity 3-hypothesis bidirectional optical flow (`omega-omav-tool upfps 60` with flame temporal-envelope overshoot guard) and assembled via `omega-omav-tool concat --xfade-ms 50` into one seamless `61.67 s` (`3,700` frames @ `60/1 fps`, `2,960,000` stereo 48 kHz samples = exact `800` samples/frame / `0.000 ms` drift) lossless `OMAV01` master (`5.9 GiB`, `stream_merkle_root=6e662184e3de5a2e63a891016a605f48bf98f3d2dab19e2636daaa5bf13785bc`, streaming `verify` PASS) and crisp `-crf 17` 60 fps `.mp4` (`30 MiB`, `aac 256k`, `ffmpeg -err_detect +crccheck+explode` 0 errors). Audio spans booming baritone dialogue (`"Ho, ho, ho! Merry Christmas!"` in Ch01 and Ch10, `"Mmm, still warm from the oven!"` in Ch06), crisp cookie crunch, brass pocket-watch click, sleigh bells, and continuous crackling oak fireplace (`rms=0.0526 / -25.58 dBFS`, `peak=0.7421`, `baritone 85-350 Hz 55.39%`, `formants 350-3500 Hz 37.43%`, `foley BWE 4-16 kHz 4.24%`). Receipts (`XID_DELTA=0`): `2026-12-24-omega-av-santa-ch01-1280x704.json` (`1,247.17 s`), `2026-12-24-omega-av-santa-b1-ch02-04-1280x704.json` (`3,799.94 s`), `2026-12-25-omega-av-santa-b2-ch05-07-1280x704.json` (`3,767.26 s`), and `2026-12-25-omega-av-santa-b3-ch08-10-1280x704.json` (`3,882.02 s`).
+
+### Flagship Non-Slop Cinema, Video-Only 1.5K & Slow-Mo SFX Gallery (6-Frame Horizontal Filmstrips)
+
+| Showcase Clip & Mode | 6-Frame Motion Filmstrip | Measured Metrics & Cryptographic Receipts (`XID_DELTA=0`) |
+|---|---|---|
+| **Clip 1: Golden Retriever Surf**<br>`--mode cinema` (`1024x576`, `97f @ 24fps`, `4.04 s`) | ![6-frame motion strip of a wet golden retriever sprinting full-stride through late-afternoon breaking ocean surf with backlit spray sheets.](img/av-retriever-1024x576.jpg) | Wall `473.41 s`, `motion_mean=3.533`, `cadence=1.012`, `f0->f96=22.75`, 48 kHz `rms=0.0515`, `OMAV01` `7bbd47ce...` PASS, `oMGa` PASS, receipt `2026-12-24-omega-av-clip1-retriever-1024x576.json` |
+| **Clip 2: Rainy Tokyo Night Alley**<br>`--mode cinema` (`1024x576`, `97f @ 24fps`, `4.04 s`) | ![6-frame motion strip of a dolly shot down a rain-slicked Tokyo night alley past a steaming ramen stall and umbrella pedestrians as a streetcar crosses.](img/av-tokyo-1024x576.jpg) | Wall `478.24 s`, `motion_mean=8.996`, `cadence=0.999`, `f0->f96=49.50`, 48 kHz `rms=0.0433` (`4-16 kHz 28.2%`), `OMAV01` `81390e9c...` PASS, `oMGa` PASS, receipt `2026-12-24-omega-av-clip2-tokyo-1024x576.json` |
+| **Clip 3: Flaming Wok Toss**<br>`--mode cinema` (`1024x576`, `97f @ 24fps`, `4.04 s`) | ![6-frame motion strip of a chef tossing vegetables in a carbon-steel wok over a blue burner with a roaring orange fireball blooming and subsiding.](img/av-wok-1024x576.jpg) | Wall `462.52 s`, `motion_mean=14.242` (`max=32.18`), `cadence=1.033`, `f0->f96=40.07`, 48 kHz `rms=0.0722` (`peak=0.9425`, `4-16 kHz 21.8%`), `OMAV01` `62923376...` PASS, `oMGa` PASS, receipt `2026-12-24-omega-av-clip3-wok-1024x576.json` |
+| **Clip 4: Norwegian Fjord Flight (Video-Only 1.5K)**<br>`--mode video-cinema` (`1536x896`, `73f @ 24fps`, `3.04 s`) | ![6-frame motion strip of a 1536x896 aerial drone flight banking around a sunlit pine headland over a Norwegian fjord with snow peaks and boat wake.](img/av-fjord-1536x896.jpg) | Wall `1,012.59 s`, live causal tiled temporal VAE (`tile_lat=7`, seamless), `has_audio_stream=false`, `motion_mean=10.636`, `cadence=0.978`, `OMAV01` `c16f5c89...` PASS, `oMGa` PASS, receipt `2026-12-24-omega-av-clip4-fjord-1536x896-v2.json` |
+| **Clip 5: Macro Ruby Strawberry Splash + Live `OMAV01` Bit-Tuning**<br>`--mode cinema` (`1024x576`, `97f @ 24fps`, `k16` HMMA) | ![6-frame motion strip of a ruby strawberry plunging into a crystal glass of sparkling water with rising carbonation trail and erupting splash crown.](img/av-strawberry-1024x576.jpg) | Wall `405.63 s` (`k16`), `motion_mean=7.407`, `cadence=0.990`, 48 kHz `rms=0.0994`, `OMAV01` `fdef0419...` PASS + live `slowmo-ramp 24 72 200` (`f8c49625...`, exact pixel bitplanes preserved), `tune` R-Q12=4300 (`096dde3e...`), LSB zero (`417371ef...`), `diff 47 48` (`2,688,225` bits), receipt `2026-12-24-omega-av-clip5-strawberry-1024x576-k16.json` |
+| **Clip 6: Pure 48 kHz Stereo Soundscape**<br>`--mode audio` (`97f = 4.01 s`, `192,480` stereo samples) | Standalone 48 kHz BigVGAN v2 AMP1 + BWE (`demo_sound_bright.wav`) | Wall `93.35 s`, `rms=0.0460` (`-26.75 dBFS`), `peak=0.3095`, `0-1 kHz 72.45%`, `1-4 kHz 26.75%`, `4-8 kHz 0.76%`, `oMGa` PASS, receipt `2026-12-24-omega-av-audio-showcase.json` |
+
+### Omega-Exclusive Audio-Video Capabilities (`omega-av-worker-gb10` & `omega-omav-tool`)
+
+1. **Native Bit-Tunable Lossless `OMAV01` (`.omav`, `docs/OMAV01.md`):** Automatically emitted beside every `.mp4` (override with `--omav <path>` or skip with `--no-omav`; verified by `--verify <file.omav>`). Every pixel channel bitplane, rational PTS curve, and 48 kHz lossless mid-side delta audio chunk is individually addressable, surgically editable, and cryptographically sealed in a binary SHA-256 Merkle tree.
+2. **Multi-Chapter `60 fps` Cinema Pipeline (`--manifest <tsv>` + `omega-omav-tool upfps 60` + `concat --xfade-ms 50`):** Renders multi-chapter films with one persistent 22B DiT load, lifts each chapter to `60 fps` via Pure-OM-2 hierarchical bidirectional optical flow (preserving native frames bit-exact), assembles seamless `60+` second masters with zero-drift equal-power 48 kHz crossfades, and streams directly into `ffmpeg` via `export-raw -` with `< 32 MiB` RAM.
+3. **Single-Residence 2-Stage Cinema & Video-Only Modes (`--mode cinema`, `--mode video-cinema`, `--mode av`, `--mode video`, `--mode audio`):** Holds the full `20.4 GB` LTX-2.3 22B DiT across dual `12 GiB` GPU weight slabs, loads the `950 MB` `x2` Spatial `LatentUpsampler` into remaining slab headroom (`avSaveTensorTable`/`avRestoreTensorTable` reclaiming the Upsampler tail cleanly across manifest rows), and decodes up to `1536x1024 x 121f` via automatic causal overlap-blended temporal VAE tiling (`tile_lat=7`).
+4. **Unified RoPE & Clean Distilled Defaults (`--av-lock`, `--stg-pro`, `--scout`):** Enforces `ditTmidV == ditTmidPlay == tm / fps` so video 3D RoPE and A-V cross-attention share one physical timeline (`cadence=0.978 - 1.033`), keeps clean distilled defaults (`1.0`, off, `1`), and exposes optional FP32 A-V attention gate scaling, Block-28 Snapshot Re-Entry STG, and Step-0 seed scouting.
+5. **Studio 48 kHz Mastering + Lossless FLAC MP4 + Cryptographic `oMGa` Provenance (`--verify`):** Native Pure-OM-2 Audio Mastering (DC offset removal, 5 ms C2 quintic edge fades, `-1 dBFS` soft-knee true-peak limiter, deterministic TPDF dither), native ISO BMFF `.mp4` muxing (H.264 Baseline Full-Range BT.709 `avc1` + RFC 9639 lossless 48 kHz stereo FLAC `fLaC`/`dfLa`, or video-only `na=0`), and FIPS 180-4 SHA-256 `oMGa` / `OMAV01` receipts rejecting 1-bit audio or video tampering.
+
+## Omega HyperLoRA & DoRA Ultra-HD Showcase (Live Blackwell GB10, `oMGa --verify PASS`)
+
+![1536x1024 single-pass 3-LoRA split-canvas portrait of a gray wolf transitioning seamlessly from hand-blown amber crystal glass on the left into hyper-real dark studio wildlife photography on the right, rendered live on NVIDIA Blackwell GB10 with 2,694 active SM121 layers in omega mode.](img/hyperlora-wolf-glass-split-1536x1024.jpg)
+
+Drop any community SDXL LoRA, PEFT DoRA, or LyCORIS adapter onto one immutable `6.67 GB` checkpoint to transform photography into museum glass sculpture, fine-art dissolution, theatrical anime cinema, Kodachrome portraiture, or brooding chiaroscuro film stills. Stack up to 8 simultaneous adapters (`add`, Modified Gram-Schmidt `orth`, `ties`, dimension-invariant RMS `spectral`, or `omega`), blend distinct aesthetics spatially across a single `1536x1024` canvas in one GPU pass with C1 Hermite masks (`k16`), or let **`--lora-exec auto`** (with explicit `auto|dynamic|bake` and inline `<lora-exec:...>` overrides) automatically **bake static full-canvas adapters directly into GPU BF16 weights via Tensor Core `k0` + `k18 lora_bake_bf16`** for `1.00x` merged inference speed (`0` runtime LoRA launches) and **0-ULP bit-exact restoration** straight from the immutable `.safetensors` file on swap or unload. Every `1536x1024` and `1024x1536` HyperLoRA image below was rendered live on DGX Spark NVIDIA Blackwell GB10 (`SM121`, `RealVisXL V5.0 Lightning` `omega_ultra` `CFG=2.2`, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-hyperlora-sm121-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `gpu_util_mean=62.34% - 68.96%`, `gpu_W_mean=38.74 - 42.92 W`, `nvrm_errors_delta=0`, `XID_DELTA=0`, receipts `2026-12-24-omdiff-gb10-hyperlora-hq-v1.json`, `2026-12-24-omdiff-gb10-hyperlora-hq-v2.json`, `2026-12-24-omdiff-gb10-hyperlora-bake-v3.json`, and `2026-12-24-omdiff-gb10-hyperlora-zero-invariance.json`) with `100%` `oMGa --verify PASS`:
+
+### Same-Seed Base vs HyperLoRA Proof (`1536x1024`, Identical Seed & Base Model, GPU-Baked `k18` at `1.00x` Merged Speed)
+
+| **0-LoRA Base** (`seed=2026`, `RealVisXL V5.0 Lightning`, `omega_ultra`) | **+ `Glass Sculptures XL`** (`seed=2026`, 722 rank-32 layers, **GPU-Baked `k18` `1.51 s`**) |
+| :---: | :---: |
+| ![1536x1024 0-LoRA base render of a majestic royal stag on wet black volcanic rock under misty golden studio rim light.](img/hyperlora-ab-stag-base-1536x1024.jpg) | ![1536x1024 exact same seed transformed by Glass Sculptures XL into a hand-blown obsidian and molten-amber crystal stag sculpture with gold antlers on a gallery plinth.](img/hyperlora-ab-stag-glass-1536x1024.jpg) |
+
+| **0-LoRA Base** (`seed=777`, `RealVisXL V5.0 Lightning`, `omega_ultra`) | **+ `Detail Tweaker XL` + `Zavy's Dark Atmospheric`** (`seed=777`, **1,972 stacked layers**, **GPU-Baked `k18` `1.93 s`**) |
+| :---: | :---: |
+| ![1536x1024 0-LoRA base render of a ruined Scottish Gothic abbey perched on sea cliffs above North Sea surf.](img/hyperlora-ab-abbey-base-1536x1024.jpg) | ![1536x1024 exact same seed elevated by Detail Tweaker XL and Zavy's Dark Atmospheric Contrast into a brooding storm-lit Caravaggio cinema vista.](img/hyperlora-ab-abbey-dark-detail-1536x1024.jpg) |
+
+### Community SDXL 1.0 LoRAs (`1536x1024` Cinema & `1024x1536` Editorial, Live Blackwell GB10)
+
+| **`Dissolve Style XL`** (`1536x1024`, 986 rank-32 layers, **GPU-Baked `k18` `1.24 s`**) | **`GlowNeon XL`** (`1536x1024`, 722 rank-64 layers, **GPU-Baked `k18` `1.68 s`**) |
+| :---: | :---: |
+| ![1536x1024 fine-art profile of a roaring lion dissolving into swirling molten gold embers, volcanic ash, and dark ink smoke.](img/hyperlora-dissolve-lion-1536x1024.jpg) | ![1536x1024 rain-drenched neo-Tokyo armored ronin wielding glowing cyan plasma blades amid golden sparks and neon reflections.](img/hyperlora-glowneon-ronin-1536x1024.jpg) |
+
+| **`SDXL FaeTastic Details` + `Detail Tweaker XL`** (`1536x1024`, **1,972 rank-64/16 layers**, **GPU-Baked `k18` `2.94 s`**) | **`Aesthetic Anime XL`** (`1536x1024`, 722 rank-64 layers, **GPU-Baked `k18` `1.69 s`**) |
+| :---: | :---: |
+| ![1536x1024 ancient gilded cliffside sanctuary carved behind silver waterfalls and an emerald canyon lagoon at golden hour.](img/hyperlora-faetastic-sanctuary-1536x1024.jpg) | ![1536x1024 theatrical anime film still of a traveler on a sunlit wooden temple terrace overlooking an emerald sea spire and towering cumulus cloud.](img/hyperlora-anime-terrace-1536x1024.jpg) |
+
+| **3-LoRA Orthogonalized Scheduled Fusion** (`1536x1024`, **2,694 dynamic SM121 layers**) | **`Syd Mead Concept Art XL`** (`1536x1024`, 986 rank-32 layers, **GPU-Baked `k18` `1.23 s`**) |
+| :---: | :---: |
+| ![1536x1024 anamorphic sci-fi film still of an orange-suited explorer on wet black Icelandic volcanic sand facing a colossal basalt monolith.](img/hyperlora-3lora-monolith-1536x1024.jpg) | ![1536x1024 sunlit 1982 retro-futuristic Syd Mead orbital megacity plaza with brushed-ochre monolith towers and aerodynamic hover-cruisers.](img/hyperlora-sydmead-megacity-1536x1024.jpg) |
+
+| **`Steve McCurry Photography XL` + `Detail Tweaker XL`** (`1024x1536`, **1,708 stacked layers**, **GPU-Baked `k18` `1.61 s`**) | **`Glass Sculptures XL`** (`1024x1536`, 722 rank-32 layers, **GPU-Baked `k18` `0.91 s`**) |
+| :---: | :---: |
+| ![1024x1536 Kodachrome medium-format editorial portrait of a weathered Himalayan eagle hunter in a crimson wool cloak with piercing amber eyes.](img/hyperlora-mccurry-portrait-1024x1536.jpg) | ![1024x1536 hand-blown Murano cobalt and clear crystal snowy owl sculpture in mid-flight casting sapphire caustics onto a black obsidian plinth.](img/hyperlora-glass-owl-1024x1536.jpg) |
+
+### HyperLoRA Execution Modes & Format Coverage (`--lora-exec auto|dynamic|bake`)
+
+| Mode | How It Works on Blackwell GB10 | Best For | Measured GB10 `512x512` (`pixel_art_xl` rank-32, 722 layers) |
+|---|---|---|---:|
+| **`bake`** | Tensor Core `k0 HMMA` + fused `k18 lora_bake_bf16` merges `W_bf16 = (W + s * B @ A) * (DoRA? m : 1)` directly into touched `dfWtVa` tensors once (`139 - 920 ms`), leaving `lgVaHt` empty (`0` runtime LoRA launches); unbakes via **0-ULP bit-exact** re-stream of only touched tensors from immutable `.safetensors` (`rgb_fnv=13358640758113547469` exact, zero extra VRAM) | Batch rendering or high-rank static `flat` + `full`-canvas LoRAs & DoRAs | **`1.67 s` warm** (`0` LoRA launches, `cos_sim=0.999997` vs dynamic; `920 ms` one-time bake) |
+| **`dynamic`** | Keeps `dfWtVa` immutable; runs `(X @ A^T) @ B^T` + fused `k16 lora_spatial_add` / `k17 lora_dora_scale` live per step from lazy `1.5 GiB` LoRA arena | Timestep schedules (`early`/`late`/`bell`/`window`), spatial split-canvas (`left`/`right`/`center`), TIES, rapid single-shot hot-swap | **`1.92 - 2.70 s`** (`7,280 - 9,872` LoRA launches; `124 - 768 ms` sync) |
+| **`auto`** (default) | Picks **`bake`** automatically when every active LoRA is `flat` + `full`-canvas + non-TIES, and falls back to **`dynamic`** automatically whenever any schedule, spatial mask, or `ties` is active | Automatic optimal mode selection | `1.67 s` static / `2.14 s` split-canvas |
+
+- **Universal multi-format loader (`src/lora.om`):** Kohya-LDM, Kohya-Diffusers, HF Diffusers/PEFT (including `.lora_magnitude_vector` DoRA and `I64`/`I32` `.alpha` scalars), LyCORIS (DoRA, LoHa, matrix-free LoKr), Tucker 3x3 Conv, Dual CLIP TE1/TE2 (including OpenCLIP-G `in_proj_weight` Q/K/V row slices), and direct modality-agnostic keys (`F16`, `BF16`, `F32`, `F64`). Verified **16,024 / 16,024 matched layers (`0` unmatched)** across **23 real community SDXL LoRAs, PEFT DoRAs, and LyCORIS LoHa checkpoints**.
+- **Built-in SVD LoRA extractor (`src/lora_extract.om`):** Pure-OM-2 Randomized Subspace-Iteration SVD (`--extract-lora base tuned out [rank] [alpha] [max_layers]`), `--lora-inspect`, inline `<lora:...>` / `<lora-mode:...>` / `<lora-exec:...>` hot-swap (`0.0 ms` cache hit), and `lora_n`/`lora_mode`/`lora_hash` sealed in `oMGa` PNG receipts.
+
+## Live Blackwell GB10 Ultra-HD Photography Gallery (`oMGa --verify PASS`)
+
+Every photograph below was generated directly on DGX Spark NVIDIA Blackwell GB10 (`SM121`, all `2,406` tensors on GPU via hand-emitted `HMMA.16816.F32.BF16` SASS, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `gpu_util_mean=87.81%`, `gpu_W_mean=49.24 W`, `XID_DELTA=0`, receipt `2026-12-24-omdiff-gb10-awe-gallery.json`) with embedded cryptographic `oMGa` receipts (`6/6 VERIFY PASS`):
 
 | Patagonia Alpenglow Sunrise (`1536x1024`, seed `2026`, `omega_ultra`) | Himalayan Snow Leopard (`1536x1024`, seed `4242`, `omega_ultra`) |
 | :---: | :---: |
@@ -30,179 +108,109 @@ Every photograph below was generated directly on DGX Spark NVIDIA Blackwell GB10
 | :---: | :---: |
 | ![768x768 red fox in falling snow rendered on GB10 in 4.17 s.](img/fox-768x768-gb10.jpg) | ![512x512 red sports car parked on a coastal highway at sunset rendered on GB10 in 1.62 s.](img/car-512x512-gb10.jpg) |
 
-Drop one `337 KB` static ARM64 CPU ELF64 binary (`638 KB` on `x86linux`), or one **`365 KB` static ARM64 GB10 GPU ELF64 binary** (`omega-sd-worker-gb10`), compiled straight from Omega's 408-byte seed into a standalone static executable, into `sigmapulsar`'s `bin/sd-worker` slot (or `./bin/omega-sd-worker` with `--worker`). On Grace CPU you get DSLR-grade `512x512` renders in **`34.8 - 35.1 s`** (`454 - 470 MB` RAM, 11x less than `stable-diffusion.cpp`'s `5.1 GB`). On owned DGX Spark NVIDIA Blackwell GB10 (`SM121`), all **2,406 SDXL Turbo tensors** (`586` Dual CLIP + `1,680` UNet + `140` VAE) execute directly via hand-emitted SM121 SASS (`HMMA.16816.F32.BF16` Tensor Cores + `F2FP.BF16.F32.PACK_AB`) over Linux NVRM kernel modules (`580.173.02`, signed NVIDIA GSP firmware) in **`1.62 s`** (`512x512` `omega`), **`1.76 s`** (`omega_pro` Middle-Block Decoder-Only PAG), **`~2.0 s`** (`omega_scout` 3-seed Step-0 K/V-Cached Scouting), **`4.17 - 4.21 s`** (`768x768` `omega_hires` 2-stage Catmull-Rom Hi-Res Refinement), and seamless untiled **`1344x768` / `1536x1024`** Ultra-HD (`omega_ultra` + True CLIP Negative-Prompt CFG) with **cryptographically self-verifying `oMGa` PNG receipts** (`--verify <file.png>`) that catch a 1-bit pixel or metadata tamper in `< 5 ms`.
+## One-Command Standalone Build & Host Verification (`omega-mv` & MIT `omega-compiler`)
 
-## Why It Looks Sharper Than Standard 4-Step SDXL Turbo
-
-Empirical visual A/B testing against `stable-diffusion.cpp` (`0001.png` fox, `0002.png` lighthouse) isolated four concrete causes of "weird" 4-step artifacts (detached tails, smudged jaws, warped fenders) and solved each directly in Pure Seeded OM-2:
-
-1. **SDXL-Turbo Trailing Schedule (`SM_SCHED_TRAILING`: `t=[999, 749, 499, 249]`)**: Replaces `DiscreteScheduler` `[999, 666, 333, 0]`, which wasted Step 4 on `t=0` (`sigma=0.029`) while skipping the `t=749` global-anatomy step SDXL Turbo was distilled on.
-2. **High-Res Aesthetic Micro-Conditioning (`orig_res=1024`) + Exact `+0.5` VAE RGB Rounding**: Signals SDXL's `1024x1024` photographic aesthetic bucket (`cl_adm[1280..1791]`) instead of blurry `512x512` thumbnail crops, while removing `-0.5/255` dark truncation bias in `vae.om`.
-3. **Full Ancestral Manifold Discipline (`eta=1.0` for SDXL Turbo)**: Visual ablations proved deterministic ODE steps (`eta=0.0`, `euler` or `dpmpp_2m`) push 4-step ADD-distilled SDXL Turbo off-manifold into harsh outlines, while `trailing + euler_a (eta=1.0) + orig=1024` stays crisp and photographic (`dpmpp_2m`, `dpmpp_sde`, `ays`, and `cfg > 1.0` remain available for non-Turbo SDXL checkpoints).
-4. **Omega-Exclusive Structural & Provenance Superpowers**:
-   - **`omega_pro` (`omega_pag`)**: Middle-Block (`middle_block.1`) **Decoder-Only Re-entry PAG** snapshots `middle_block.0` into `un_shm_mid`, skips 100% of the UNet Encoder, hits 100% cached cross-attention K/V, and swaps self-attention to `O = V` on Step 0 (`+4-5 s` instead of `+27 s` for full-UNet PAG), rectifying broken anatomy even at `cfg=1.0`.
-   - **`omega_scout`**: Runs `3` derived seeds (`seed`, `seed+1009`, `seed+2017`) through Step 0 only with 100% cached cross-attention K/V, ranks each `x0` latent by scale-invariant center-vs-border salience + dynamic range - burnout penalty, and finishes Steps 1..3 + VAE only on the winner (`~50.3 s` for 3x seed selection vs `~105 s` brute force).
-   - **`omega_hires`**: Composes at `512x512` (zero two-headed duplication), upscales the latent via exact partition-of-unity separable 4-tap **Catmull-Rom bicubic** interpolation, re-noises to `t=499`, and runs 2 trailing refinement steps (`t=[499, 249]`) at full `768x768` / `1024x1024` resolution with a **100% cross-resolution cross-attention K/V cache hit** (`80.6 - 86.9 s`, `984 MB` Max RSS at `768x768`, 5.2x less RAM than `sd.cpp` at `512x512`).
-   - **`omega_freeu`**: Exact 9-mode orthonormal 2D-DFT FreeU (CVPR 2024) in `output_blocks.0..5` (`b1/b2` adaptive backbone + `r <= 1` 2D Fourier skip filter, `0-ULP` deterministic `W=1 == W=16`).
-   - **Self-Verifying `oMGa` PNG Receipts (`omega-sd-worker --verify <file.png>`)**: Every PNG embeds an IEEE-CRC-32-sealed `oMGa` ancillary chunk recording `(version, seed, steps, sched, meth, freeu, pag_x100, orig, scout, hires, prompt_fnv, lat_fnv, rgb_fnv)`. `--verify` streams every chunk verifying IEEE CRC-32, RFC 1950 Adler-32, and exact 64-bit FNV-1a over all pixel bytes in `< 5 ms`, rejecting 1-bit pixel or metadata tampering.
-
-## Head-to-Head CPU Comparison (DGX Spark Grace ARMv9 CPU, SDXL Turbo F16)
-
-Measured on DGX Spark (`sd_xl_turbo_1.0_fp16.safetensors`, `6.94 GB`, 10x Cortex-X925 + 10x Cortex-A725 under live host load):
-
-| Metric | `stable-diffusion.cpp` (`d47b15f`) | `apps/omega-diffusion` (Pure OM-2, Quality + Exclusives) |
-|---|---:|---|
-| Full worker binary size (`a64linux` / `x86linux`, Omega 1.7.1) | `52 MB` (dynamic C++ + `ggml`) | **`337 KB` / `638 KB`** static ELF64 (**158x smaller** on ARM64) |
-| Cold safetensors header index (`2,515` tensors) | `~2,450 ms` | **`1-2 ms`** (`O(1)` FNV-1a hash table) |
-| Dual CLIP + ADM (`586` tensors: CLIP-L + OpenCLIP-G) | `1.43 s` | **`0.75 - 0.84 s`** (**1.8x faster**, `cos_sim >= 0.99999964`, `0-ULP` `W=1 == W=16`) |
-| SDXL UNet (`1,680` F16 tensors, 4 steps, `512x512`) | `24.74 s` (`6.19 s/step`, FP16 NEON) | **`27.27 s`** (`6.82 s/step` avg, cached cross-attn K/V, F32 NEON, `cos_sim=1.00000000`, `0-ULP` `W=1 == W=16`) |
-| SDXL VAE decode (`140` F16 tensors, `512x512`) | `15.21 s` cold / `13.15 s` warm (`1,920 MB` workspace) | **`6.39 - 6.47 s`** (**2.03x-2.38x faster**, `cos_sim=1.00000012`, `0-ULP` `W=1 == W=16`) |
-| PNG encode + `oMGa` provenance chunk | `stb_image_write` (no proof chunk) | **`5 ms`** pure-OM-2 stored DEFLATE + IEEE-CRC-32 `oMGa` (`--verify` `< 5 ms`) |
-| Full `512x512` 4-step CPU render (`omega` default) | `41.37 s` cold / `37.91 s` warm | **`34.79 - 36.31 s`** (`car=34.79 s`, `lighthouse=34.99 s`, `dog=35.47 s`, `fox=35.03 - 36.31 s`) |
-| Live `sigmapulsar` CLI (`"a red fox in snow"`, seed 42) | `42.29 s` cold / `37.92 s` warm (`recipes.tsv`) | **`35.13 s`** (`35,129 ms` in `recipes.tsv`, `402 KB` total Pure-OM-2 stack, bit-exact SHA-256 `ed7c3769...`) |
-| `omega_pro` (Middle-Block Decoder-Only PAG, `512x512`) | Not available (full PAG `~70 s`) | **`39.26 s`** (`455 MB` RSS, faster than `sd.cpp` cold while rectifying anatomy at `cfg=1.0`) |
-| `omega_scout` (3-seed Step-0 K/V-Cached Scout, `512x512`) | Not available (`3x` brute force `~114 s`) | **`50.25 s`** (`457 MB` RSS, 3x seed selection in 1.4x time) |
-| `omega_hires` (`768x768` 2-Stage Catmull-Rom Refiner) | Naive `768x768` duplicates limbs (`> 8 GB` RAM) | **`80.64 - 86.88 s`** (`984 MB` Max RSS, 5.2x less RAM than `sd.cpp` at `512x512`) |
-| Peak Resident RAM (`512x512` Max RSS) | `~5,100 MB` (`~5.1 GB`) | **`454 - 474 MB`** (**11x less RAM** via stateless `pread` + shared `hot_bufs.om`) |
-| GB10 GPU backend (`apps/omega-diffusion/gpu/`, native SM121) | Vulkan `ggml` (not measured here) | **`1.62 s` `512x512` `omega` / `1.76 s` `omega_pro` / `4.17 s` `768x768` `omega_hires`** (`362 KB` static ELF64, Dual CLIP `22-27 ms`, UNet 4-step `791-799 ms`, VAE `793-799 ms`, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-turbo-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`) |
-
-## Physical NVIDIA Blackwell GB10 Silicon Qualification (M4, Native SM121)
-
-Measured on owned DGX Spark NVIDIA GB10 (`PCI 10de:2e12`, `SM 12.1`, 48 SMs, 128 GB unified LPDDR5x, Linux open kernel modules `580.173.02` + NVIDIA signed GSP firmware) under exclusive `spark-window` (`20261224T204119Z-d05517` and `20261224T204502Z-768335`, receipts `/home/drakestapleton/yardsticks/receipts/2026-12-24-omdiff-gb10-v2-e2e.json` and `2026-12-24-omdiff-gb10-final.json`):
-
-- **Static SM121 SASS audit (`test_gb10_parity --audit`):** `16/16` hand-emitted SM121 kernels (`k0..k15` via pinned `om/encoder/bw_enc_sm121.om`) pass `sm121_addresses.om` (`taCheck=0`), `6`-cycle ALU floor, `22`-cycle HMMA drain floor, and GPR ceilings (`k0 bf16_gemm_hmma` `max_gpr=R87 <= R125`; `k1..k15` `max_gpr <= R49 <= R61`).
-- **Live 16-kernel + causal-attention unit parity (`test_gb10_parity --parity`):** `16/16 PASS` (`k0..k15` + causal `k6`, `max_abs_err <= 0.000006`, `XID_DELTA=0`).
-- **Full 2,406-tensor CPU-vs-GB10 numerical parity (`nan_inf=0` across all networks):**
-  - Dual CLIP `cl_context` (`157,696` floats, `586` tensors, 11L CLIP-L + 32L OpenCLIP-G): `cos_sim=0.999995`, `mean_abs=0.004821` (`22 - 27 ms` GPU vs `1,260 ms` CPU = `50x` faster).
-  - Dual CLIP `cl_adm` (`2,816` floats, `ln_final` + transposed `text_projection` + sinusoidal micro-conditioning): `cos_sim=0.999988`, `max_abs=0.058445`, `mean_abs=0.001930`.
-  - SDXL UNet `16x16` (`1,024` floats, `1,680` tensors, 70 transformer blocks): `cos_sim=0.999997`, `max_abs=0.007560`, `mean_abs=0.001083` (`80 ms` GPU).
-  - SDXL VAE `64x64` (`12,288` floats, `140` tensors, `test_gb10_vae`): `cos_sim=0.999947`, `max_abs=0.085859`, `mean_abs=0.002734` (`FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-vae-decode`, `layers=140`, `payload_bytes=98988032`, `512x512` `820 ms`, `XID_DELTA=0`).
-- **End-to-end GB10 render timings & provenance (`test_gb10_e2e` + `omega-sd-worker-gb10`, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-turbo-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`):**
-  - One-time weight upload: `2,399` GPU-resident tensors (`6,671,227,648` bytes in a single GPU-cached UVM arena; `7` small token/pos/post-quant tables streamed directly) in `7.23 - 7.32 s`.
-  - `512x512` 4-step `omega`: **`1,620 - 1,632 ms`** (`clip=24-26 ms`, `unet=791-799 ms`, `vae=796-799 ms`, `8,810 - 8,950` kernel launches in `59 - 60` batches, bit-identical `rgb_fnv=16550332330825013687` across `test_gb10_e2e` and `omega-sd-worker-gb10`, `oMGa --verify PASS`).
-  - `512x512` 4-step `omega_pro` (Middle-Block Decoder-Only PAG): **`1,756 - 1,757 ms`** (`unet=925-932 ms`, `+131 ms` for full anatomical PAG, `oMGa --verify PASS`).
-  - `768x768` `omega_hires` (2-stage Catmull-Rom Hi-Res Refiner): **`4,173 - 4,207 ms`** (`clip=22-25 ms`, `unet=1,977-1,998 ms`, `vae=2,156-2,165 ms`, `19.3x` faster than Grace CPU `80.64 s`, `oMGa --verify PASS`).
-  - Persistent drop-in `omega-sd-worker-gb10` (`365 KB` static ELF64, `not a dynamic executable`): verified 9-column TSV protocol stdout purity (`READY` + `OK` only on stdout; diagnostics on stderr) across 3 warm sequential SDXL Turbo requests (`omega` fox + 3-seed `omega_scout` fox + multi-prompt coastal sports car, `17.46 s` total including `7.23 s` initial load, `3/3` `oMGa --verify PASS`), plus seamless untiled **`1344x768` (16:9 Cinema Widescreen) and `1536x1024` (`1.57 MP` 3:2 Cinema Ultra-HD)** renders on **`RealVisXL V5.0 Lightning`** (`6` steps `omega_ultra` `DPM++ 2M` + True CLIP Negative-Prompt `CFG=2.0` + Middle-Block PAG + 4-step Catmull-Rom HD Refinement, `9 GiB` GPU activation workspace, receipt `/home/drakestapleton/yardsticks/receipts/2026-12-24-omdiff-gb10-realvis-ultrahd.json`, `gpu_util_mean=79.5%`, `3/3` `oMGa --verify PASS`, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`).
-- **Fail-closed host VA safety guard:** Every queued and single-launch kernel pointer is validated on CPU by `dfVaOk` against `[dfWorkVa, dfWorkVa + 9 GiB)` and `[dfWtVa, dfWtVa + 7.5 GiB)` prior to `gbbsubmit`, blocking invalid VAs before they can reach GPU MMU hardware.
-
-## Chronological Progression (Grace CPU & Blackwell GB10)
-
-Legacy `0-ULP` CPU core parity remains intact across every module (`unet_16.f32` golden FNV-64 `9241678956156104098`, VAE `64x64` golden FNV-64 `13727809437606742350`, CLIP golden FNV-64 `7662068684247218372` / `10779259589573983809`):
-
-| Stage | Commit | CLIP (`586`) | UNet `64x64` (1-step / 4-step) | VAE `512x512` | Full E2E `512x512` | Max RSS / Arena | Key Change |
-|---|---|---:|---:|---:|---:|---:|---|
-| M2 + M3a + M3b Initial | `20e1e86946` | `1.96 s` | `33.64 s` / `~134.6 s` | `8.81 s` | `~145 s` est | `~2.7 GB` | Initial `0-ULP` 1,680-tensor UNet + 586-tensor CLIP + 140-tensor Winograd VAE (`W=16`) |
-| UNet Pass 1 | `46685ea255` | `1.96 s` | `13.19 s` (`2.55x`) | `8.81 s` | `~63 s` est | `~2.7 GB` | Hoisted activation reads out of `oc8`, `65,536`-entry L2 `un_f16_lut`, sequential `un_lin_unpack_8rows`, 4x Winograd `oc8` batching |
-| UNet Pass 2 + M3c E2E | `91c288bebc` | `1.79 s` | `10.12 s` / `39.12 s` (`3.32x`) | `8.42 s` | `49.34 s` | `2.69 GB` | Lock-free shared-pipe dynamic work queue (`W=17`), `oc16` linear write batching, register-accumulated `(h, q_blk)` attention, Euler-A sampler + `261 KB` worker |
-| Speed Pass 3 | `dc7a9b5d76` | `1.80 s` | `8.30 s` / `32.89 s` (`4.05x`) | `8.04 - 8.16 s` | `42.86 s` | `2.66 GB` | `hot_bufs.om` AArch64 `X18..X22` pinning, 4-row packed 2x-unrolled `vload+vext` NEON microkernel (`48.2 GFLOP/s` X925), 4-key blocked attention, dynamic Winograd/downsample queue |
-| Speed Pass 4 | `006e932bec` | `0.79 s` | `7.08 s` / `27.27 s` (`4.75x`) | `6.39 - 6.47 s` | `34.53 s` (`34.98 s` CLI) | `464 MB` | `O(1)` FNV-1a `st_find`, unified `hot_bufs.om`, stateless `pread`, sequential 8-row F16 LUT unpack, fused `attn1` QKV, 64-bit-hashed K/V cache, zero-copy `AB_SWAP`, dynamic queues across CLIP/UNet/VAE (`W=19`) |
-| Quality + Dual-Arch SSE2 | `132b3e712d` | `0.79 - 0.84 s` | `~6.8 s` / `~27.3 s` | `6.47 s` | `34.79 - 36.31 s` (`39.26 s` `omega_pro`; `50.25 s` `omega_scout`; `80.64 s` `768x768`) | `454 - 474 MB` | SDXL-Turbo Trailing, AYS, DPM++ 2M/SDE, `orig_res=1024`, Decoder-Only PAG, Coherence Scout, Catmull-Rom `omega_hires`, 2D-DFT FreeU, `oMGa --verify`, `a64linux` NEON + `x86linux` SSE2 SIMD split |
-| M4 Pass 1: GB10 UNet + VAE | local bring-up | `1.26 s` (CPU) | `200 ms` / `801 ms` (`34x`) | `845 - 852 ms` (`7.8x`) | `2.92 s` (`3.09 s` `omega_pro`; `5.59 s` `768x768`) | `4 GiB` + `6 GiB` UVM | First 13-kernel native SM121 bring-up (`HMMA.16816.F32.BF16` GEMM, `1,820` GPU tensors, `dfVaOk` host VA guard, `cos_sim=0.999996` UNet / `0.999959` VAE, `XID_DELTA=0`) |
-| **M4 Pass 2: Full 100% GB10 (Dual CLIP + UNet + VAE)** | **`HEAD`** | **`22 - 27 ms` (`50x`)** | **`198 ms` / `791 - 799 ms` (`34.3x`)** | **`793 - 799 ms` (`8.1x`)** | **`1.62 s`** (`1.76 s` `omega_pro`; **`4.17 s` `768x768`**) | **`4 GiB` + `7.5 GiB` UVM** | All `2,406` SDXL Turbo tensors on GB10 (`clip_gb10.om` causal `k6` + QuickGELU/GELU `k13`), coalesced multi-SM Chan-variance GroupNorm (`k3/k14/k15`), `362 KB` drop-in `omega-sd-worker-gb10`, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-turbo-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0` |
-
-## Build & Verify (from `omega-mv` root)
-
-Resolve the live compiler PIN first (`cat si/release/CURRENT.tsv` and `sha256sum -c seed/out/omc.sha256` or `(cd seed/out && sha256sum -c omc-x86_64.sha256)`), then build with `apps/omega-diffusion/src/hot_bufs.om` **first** after the target header so `omc` pins all 5 hot compute arrays into `X18..X22`. Select `a64` (`target a64linux`, NEON `vfma`) or `x86` (`target x86linux`, SSE2 `vadd`/`vmul`):
+Every binary in `apps/omega-diffusion/` compiles standalone using only `omc` plus the shared MIT `omega-compiler` units (`gpu/tile/{sha256_dyn,sm121_addresses}.om`, `om/encoder/bw_enc_sm121.om`, `gpu/nvidia/native/nvrm/context.om`, `gpu/nvidia/native/blackwell/{vector,launch,batch}.om`).
 
 ```sh
-mkdir -p build/omega-diffusion
+# Build all 6 core Image + HyperLoRA + Video/OMAV01 + 48 kHz Sound + GB10 parity binaries in one command:
+./apps/omega-diffusion/build-standalone.sh
 
-# Set ARCH=a64 TARGET=a64linux OMC=./seed/out/omc (ARM64 Linux)
-# or  ARCH=x86 TARGET=x86linux OMC=./seed/out/omc-x86_64 (x86-64 Linux; ./seed/out/omc also cross-compiles both)
-ARCH=a64; TARGET=a64linux; OMC=./seed/out/omc
+# Build all 21 binaries (core + all host tests + GB10 qualification tools):
+./apps/omega-diffusion/build-standalone.sh --tests
 
-# M1 unit suite (7/7 PASS)
-{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/tests/test_m1.om; } > build/omega-diffusion/test_m1.om
-"$OMC" --out build/omega-diffusion/test_m1 < build/omega-diffusion/test_m1.om && chmod 755 build/omega-diffusion/test_m1
-./build/omega-diffusion/test_m1
+# Build and run all offline/host audits & unit tests (no GPU open; passes --offline-only on machines without local weights):
+./apps/omega-diffusion/build-standalone.sh --check
+./apps/omega-diffusion/build-standalone.sh --check --offline-only
 
-# M2 SDXL VAE decoder (64x64 0-ULP determinism + golden FNV-64 parity + 512x512 bench)
-{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/vae_simd_${ARCH}.om apps/omega-diffusion/tests/test_m2_vae.om; } > build/omega-diffusion/test_m2_vae.om
-"$OMC" --out build/omega-diffusion/test_m2_vae < build/omega-diffusion/test_m2_vae.om && chmod 755 build/omega-diffusion/test_m2_vae
-./build/omega-diffusion/test_m2_vae
-
-# M3a Dual CLIP + BPE + ADM (0-ULP determinism + golden FNV-64 parity)
-{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/tests/test_m3_clip.om; } > build/omega-diffusion/test_m3_clip.om
-"$OMC" --out build/omega-diffusion/test_m3_clip < build/omega-diffusion/test_m3_clip.om && chmod 755 build/omega-diffusion/test_m3_clip
-./build/omega-diffusion/test_m3_clip
-
-# M3b 1,680-tensor SDXL UNet (0-ULP determinism + golden FNV-64 + K/V cache + Exact 2D-DFT FreeU + Middle-Block Decoder-Only PAG)
-{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/unet_simd_${ARCH}.om apps/omega-diffusion/tests/test_m3_unet.om; } > build/omega-diffusion/test_m3_unet.om
-"$OMC" --out build/omega-diffusion/test_m3_unet < build/omega-diffusion/test_m3_unet.om && chmod 755 build/omega-diffusion/test_m3_unet
-./build/omega-diffusion/test_m3_unet
-
-# M3c Unit gate (11 checks: Discrete, Trailing, AYS, DPM++ 2M, Catmull-Rom Bicubic, Coherence Scout, oMGa CRC/Adler/FNV + tamper) + full E2E
-{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/unet_simd_${ARCH}.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/vae_simd_${ARCH}.om apps/omega-diffusion/src/sampler.om apps/omega-diffusion/tests/test_m3_e2e.om; } > build/omega-diffusion/test_m3_e2e.om
-"$OMC" --out build/omega-diffusion/test_m3_e2e < build/omega-diffusion/test_m3_e2e.om && chmod 755 build/omega-diffusion/test_m3_e2e
-./build/omega-diffusion/test_m3_e2e unit
-
-# Drop-in sigmapulsar worker + standalone cryptographic PNG verifier (337 KB a64linux / 638 KB x86linux static ELF64 on Omega 1.7.1)
-{ printf 'target %s\nom2\n' "$TARGET"; grep -hv '^om2$' apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om apps/omega-diffusion/src/clip_simd_${ARCH}.om apps/omega-diffusion/src/unet.om apps/omega-diffusion/src/unet_simd_${ARCH}.om apps/omega-diffusion/src/vae.om apps/omega-diffusion/src/vae_simd_${ARCH}.om apps/omega-diffusion/src/sampler.om apps/omega-diffusion/src/worker.om; } > build/omega-diffusion/omega-sd-worker.om
-"$OMC" --out build/omega-diffusion/omega-sd-worker < build/omega-diffusion/omega-sd-worker.om && chmod 755 build/omega-diffusion/omega-sd-worker
-
-# Render (modes: omega, omega_pro, omega_scout, omega_hires, omega_freeu, trailing, ays, dpmpp_2m, dpmpp_sde, euler, legacy)
-printf 'out.png\t512\t512\t4\t1.0\t42\tomega\t\ta red fox in snow\n' | ./build/omega-diffusion/omega-sd-worker /path/to/sd_xl_turbo_1.0_fp16.safetensors
-printf 'out_768.png\t768\t768\t4\t1.0\t42\tomega_hires\t\ta red fox in snow\n' | ./build/omega-diffusion/omega-sd-worker /path/to/sd_xl_turbo_1.0_fp16.safetensors
-
-# Verify cryptographic oMGa PNG provenance receipt (< 5 ms, catches 1-bit pixel or metadata tamper)
-./build/omega-diffusion/omega-sd-worker --verify out.png
-
-# M4 native Blackwell GB10 GPU builds (a64linux on DGX Spark, Pure Omega)
-COMMON_GPU="gpu/tile/sha256_dyn.om gpu/tile/sm121_addresses.om gpu/nvidia/native/nvrm/context.om gpu/nvidia/native/blackwell/vector.om gpu/nvidia/native/blackwell/launch.om gpu/nvidia/native/blackwell/batch.om om/encoder/bw_enc_sm121.om apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om apps/omega-diffusion/gpu/emit_diff_sm121.om apps/omega-diffusion/gpu/runtime_gb10.om"
-
-# Static SM121 SASS audit (host-only, zero GPU touch) & live 16-kernel parity (inside spark-window)
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' $COMMON_GPU apps/omega-diffusion/gpu/test_gb10_parity.om; } > build/omega-diffusion/test_gb10_parity.om
-./seed/out/omc --out build/omega-diffusion/test_gb10_parity < build/omega-diffusion/test_gb10_parity.om && chmod 755 build/omega-diffusion/test_gb10_parity
-./build/omega-diffusion/test_gb10_parity --audit
-
-# Drop-in native GB10 worker (365 KB static ELF64; same 9-column TSV protocol & --verify CLI)
-{ printf 'target a64linux\nom2\n'; grep -hv '^om2$' $COMMON_GPU apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/png.om apps/omega-diffusion/gpu/vae_gb10.om apps/omega-diffusion/gpu/clip_gb10.om apps/omega-diffusion/gpu/adapter_gb10.om apps/omega-diffusion/gpu/unet_gb10.om apps/omega-diffusion/src/sampler.om apps/omega-diffusion/src/worker.om; } > build/omega-diffusion/omega-sd-worker-gb10.om
-./seed/out/omc --out build/omega-diffusion/omega-sd-worker-gb10 < build/omega-diffusion/omega-sd-worker-gb10.om && chmod 755 build/omega-diffusion/omega-sd-worker-gb10
+# Override compiler path (defaults to seed/out/omc on ARM64, seed/out/omc-x86_64 on x86-64, falling back to omc on PATH):
+OMC=/path/to/omc ./apps/omega-diffusion/build-standalone.sh --out build/omega-diffusion
 ```
+
+### Quick Run Commands
+
+```sh
+# 1. Static SM121 SASS audits (host-only, no GPU open)
+./build/omega-diffusion/test_gb10_parity --audit        # 19/19 SDXL + HyperLoRA SM121 kernels
+./build/omega-diffusion/test_av_gb10_parity --audit     # 17/17 Audio-Video + k16 v2 HMMA FA2 kernels
+./build/omega-diffusion/omega-av-worker-gb10 --audit    # 17/17 AV audit + 10/10 host self-test
+./build/omega-diffusion/omega-av-worker-gb10 --self-test
+
+# 2. Image & HyperLoRA rendering (9-column TSV protocol; CPU omega-sd-worker or GB10 omega-sd-worker-gb10)
+printf 'out.png\t512\t512\t4\t1.0\t42\tomega\t\ta red fox in snow\n' | ./build/omega-diffusion/omega-sd-worker-gb10 /path/to/sd_xl_turbo_1.0_fp16.safetensors
+printf 'out_uhd.png\t1536\t1024\t8\t2.2\t2026\tomega_ultra\t\ta glass sculpture of a royal stag <lora:/path/to/glass_sculptures_xl.safetensors:1.15:flat:all:full> <lora-exec:bake>\n' | ./build/omega-diffusion/omega-sd-worker-gb10 /path/to/RealVisXL_V5.0_Lightning_fp16.safetensors
+./build/omega-diffusion/omega-sd-worker-gb10 --verify out.png
+
+# 3. Cinema Video (OMAV01 + MP4-FLAC) & 48 kHz Stereo Sound rendering on GB10
+./build/omega-diffusion/omega-av-worker-gb10 --mode cinema --width 1024 --height 576 --frames 97 --fps 24 --seed 101 --out build/omega-diffusion/clip --prompt "..."
+./build/omega-diffusion/omega-av-worker-gb10 --mode video-cinema --width 1536 --height 896 --frames 73 --fps 24 --seed 404 --out build/omega-diffusion/fjord --prompt "..."
+./build/omega-diffusion/omega-av-worker-gb10 --mode audio --frames 97 --fps 24 --seed 101 --out build/omega-diffusion/sound --prompt "..."
+./build/omega-diffusion/omega-av-worker-gb10 --verify build/omega-diffusion/clip.mp4
+./build/omega-diffusion/omega-av-worker-gb10 --verify build/omega-diffusion/clip.omav
+
+# 4. Lossless OMAV01 60 fps optical flow, chapter assembly, surgical bit editing, and Merkle verification
+./build/omega-diffusion/omega-omav-tool upfps ch01.omav ch01_60.omav 60
+./build/omega-diffusion/omega-omav-tool concat --xfade-ms 50 film_60s_60fps.omav ch01_60.omav ch02_60.omav
+./build/omega-diffusion/omega-omav-tool verify film_60s_60fps.omav
+```
+
+## Head-to-Head CPU Comparison & Chronological Progression (Grace CPU & Blackwell GB10)
+
+Measured on DGX Spark (`sd_xl_turbo_1.0_fp16.safetensors`, `6.94 GB`, 10x Cortex-X925 + 10x Cortex-A725) and owned Blackwell GB10 (`SM121`, 48 SMs, 128 GB unified LPDDR5x, Linux open kernel modules `580.173.02` + signed GSP firmware):
+
+| Metric | `stable-diffusion.cpp` (`d47b15f`) | `apps/omega-diffusion` (Pure Seeded OM-2) |
+|---|---:|---|
+| Full SDXL CPU worker binary (`a64linux` / `x86linux`) | `52 MB` (dynamic C++ + `ggml`) | **`482 KB` / `918 KB`** static ELF64 (with HyperLoRA + SVD extractor; `337 KB` base) |
+| Cold safetensors header index (`2,515` tensors) | `~2,450 ms` | **`1-2 ms`** (`O(1)` FNV-1a hash table) |
+| Dual CLIP + ADM (`586` tensors, Grace CPU / GB10) | `1.43 s` (CPU) | **`0.75 - 0.84 s`** CPU / **`22 - 27 ms`** GB10 (**50x faster**) |
+| SDXL UNet (`1,680` tensors, 4 steps `512x512`, CPU / GB10) | `24.74 s` (CPU) | **`27.27 s`** CPU / **`791 - 822 ms`** GB10 (**34.3x faster**) |
+| SDXL VAE decode (`140` tensors `512x512`, CPU / GB10) | `15.21 s` cold / `13.15 s` warm | **`6.39 - 6.47 s`** CPU / **`793 - 803 ms`** GB10 (**8.1x faster**) |
+| Full `512x512` 4-step render (CPU / GB10) | `41.37 s` cold / `37.91 s` warm | **`34.79 - 36.31 s`** CPU (`454 - 474 MB` RAM, 11x less) / **`1.62 - 1.66 s`** GB10 |
+| HyperLoRA `512x512` GB10 (722-layer rank-32 / Split-Canvas) | Not available | **`1.67 s`** GPU-baked `k18` (`1.00x` merged speed, 0-ULP unbake) / **`2.14 s`** dynamic split-canvas `k16` |
+| `768x768` `omega_hires` 2-stage Catmull-Rom Refiner | Naive `768x768` duplicates limbs (`> 8 GB` RAM) | **`80.64 s`** CPU (`984 MB` RAM) / **`4.17 s`** GB10 (`19.3x` faster) |
+| Cinema AV (`1024x576x97f`), 1.5K Video (`1536x896x73f`), 48 kHz Sound (`4.01 s`) | Not available | **`405.6 s`** Cinema AV (`k16 v2`) / **`1,012.6 s`** 1.5K tiled-VAE / **`93.35 s`** 48 kHz Sound / **`61.67 s @ 60 fps`** 10-ch film |
+
+| Stage | Commit / Series | Key Deliverable & Verified Silicon Evidence |
+|---|---|---|
+| M1 - M3 + Speed Pass 4 | `20e1e86946` .. `006e932bec` | Complete `0-ULP` CPU SDXL engine (`34.53 s` `512x512`, `464 MB` RSS, `O(1)` `st_find`, unified `hot_bufs.om`, stateless `pread`, in-place `AB_SWAP`) |
+| Quality + Dual-Arch SSE2 | `132b3e712d` | Trailing `[999,749,499,249]`, `orig_res=1024`, Decoder-Only PAG, 3-seed Scout, Catmull-Rom `omega_hires`, 2D-DFT FreeU, `oMGa --verify`, `a64linux` NEON + `x86linux` SSE2 `0-ULP` parity |
+| M4 Blackwell GB10 SDXL + Ultra-HD | `8951a3b7e2` | All `2,406` SDXL tensors on GB10 (`1.62 s` `512x512`, `4.17 s` `768x768`, seamless untiled `1536x1024` `omega_ultra`, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`) |
+| M5 HyperLoRA + Reversible GPU Bake | `e33a437657` | Universal multi-format LoRA/DoRA/LoHa/LoKr/Tucker Conv3x3 (`16,024/16,024` matched across 23 community checkpoints), `19/19` SM121 SASS (`k16`/`k17`/`k18`), `--lora-exec auto\|dynamic\|bake`, Pure-OM-2 SVD `--extract-lora`, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-hyperlora-sm121-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0` |
+| M5b Cinema AV, `k16 v2` HMMA FA2 & `OMAV01` 60 FPS | `cc1d380666` | Full LTX-2.3 22B FP8 + Gemma-3-12B FP8 Cinema Video & 48 kHz Sound (`17/17` AV SM121 SASS, `34/34` live parity, `k16 v2` HMMA FA2, causal tiled 3D Video VAE, unified RoPE, lossless bit-tunable `OMAV01` + `upfps 60` + `concat --xfade-ms 50`, `61.67 s @ 60 fps` 10-ch film, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=ltx23-av-22b-cinema-decode`, `layers=10935`, `payload_bytes=21381529600`, `XID_DELTA=0`) |
+| **Omega 2.0 Unified Standalone Kit** | **`v2.0.0`** | Unified Image + HyperLoRA + Video (`OMAV01` 60 fps / LTX-2.3) + 48 kHz Sound suite with one-command `build-standalone.sh` compiling all 21 binaries strictly from MIT `omega-compiler` units (`57/57` `omega-inspector --strict CLEAN`) |
 
 ## Layout
 
 | File | Role |
 |---|---|
-| `src/hot_bufs.om` | Top-5 multiple-of-65536 compute arrays (`un_x`, `un_w`, `un_f16_lut`, `un_io`, `un_y`) declared first so `omc` pins all 5 base addresses into AArch64 `X18..X22` (`a_rmax = 20`) and shares lazy BSS sequentially across CLIP, UNet, and VAE (up to `1024x1024` with zero extra RSS at `512x512`) |
-| `src/png.om` | Zero-allocation RGB PNG writer + `oMGa` ancillary provenance chunk emitter (IEEE CRC-32, RFC 1950 Adler-32, stored DEFLATE) + standalone streaming cryptographic verifier `png_verify_omga` |
+| `build-standalone.sh` | POSIX standalone one-command builder & offline host verifier (`--core`, `--tests`, `--check`, `--offline-only`, `OMC=${OMC:-seed/out/omc}` with `PATH` fallback) |
+| `src/hot_bufs.om` | Top-5 multiple-of-65536 compute arrays (`un_x`, `un_w`, `un_f16_lut`, `un_io`, `un_y`) pinned into AArch64 `X18..X22` and shared across CLIP, UNet, and VAE |
+| `src/png.om` | Stored-DEFLATE RGB PNG writer + `oMGa` ancillary provenance chunk emitter (IEEE CRC-32, RFC 1950 Adler-32) + streaming verifier `png_verify_omga` |
 | `src/safetensors.om` | Dynamic safetensors header parser, `32,768`-slot `O(1)` FNV-1a tensor index, and `st_pread_tensor` direct positional reads |
 | `src/vae_math.om` | Exact IEEE-754 `vm_f16_to_f32`, `vm_exp_f32`, `vm_silu`, fused `vm_group_norm_silu`, `vm_conv2d_3x3_s1_p1`, `vm_upsample_nearest_2x` |
 | `src/bpe.om` | Pure-OM-2 OpenAI CLIP byte-level BPE tokenizer (`clip_bpe.bin` binary merge table) |
-| `src/clip.om` + `src/clip_simd_{a64,x86}.om` | 586-tensor CLIP-L + OpenCLIP-G + SDXL `adm[2816]` with optional high-res `cl_orig_h`/`cl_orig_w` micro-conditioning, stateless `pread`, sequential F16 LUT unpack, packed-4 2x NEON `vfma` / SSE2 `vadd+vmul` `dot4x8`, and dynamic pipe queue |
-| `src/unet.om` + `src/unet_simd_{a64,x86}.om` | 1,680-tensor F16 SDXL UNet (`128..1024` ready): stateless `pread`, shared-pipe dynamic queue (`W=19`), packed-4 2x NEON/SSE2 `dot4x8`, fused `attn1` QKV, 64-bit-hashed cross-resolution K/V cache, zero-copy `AB_SWAP`, 3-row streaming `UN_OP_DOWNSAMPLE`, Exact 9-mode 2D-DFT FreeU (`output_blocks.0..5`), and Middle-Block Decoder-Only Re-entry PAG (`un_shm_mid`) |
-| `src/vae.om` + `src/vae_simd_{a64,x86}.om` | 140-tensor F16 SDXL VAE decoder (`128..1024` ready): persistent `MAP_SHARED` pool + dynamic queue (`W=19`), packed-4 Winograd `F(2x2, 3x3)` + 2x NEON/SSE2 `dot4x8`, 4-key `mid_attn`, bulk `f64` GroupNorm+SiLU, row-by-row RGB pull with exact `+0.5` rounding |
-| `src/sampler.om` | Discrete, SDXL-Turbo Trailing `[999,749,499,249]`, and NVIDIA AYS schedules; Euler, Euler-A, 2nd-order DPM++ 2M, and DPM++ 2M SDE; CFG `> 1.0`; Step-0 K/V-Cached Latent Coherence Scout; separable 4-tap Catmull-Rom bicubic latent upscaler + 2-stage hi-res refiner; `oMGa` receipt builder |
-| `src/worker.om` | Drop-in `sigmapulsar` 9-column TSV worker (`337 KB` `a64linux` / `638 KB` `x86linux` static ELF64 on Omega 1.7.1, `128..1024`, portable `clip_bpe.bin` lookup, preset router, and `--verify <file.png>` cryptographic audit CLI) |
-| `tests/test_m1.om` | 7-group M1 unit suite (CRC-32, Adler-32, FP16 bits, GroupNorm+SiLU, Conv2d+Upsample, PNG, SDXL Turbo index) |
-| `tests/test_m2_vae.om` | M2 SDXL VAE `64x64` `0-ULP` determinism + dual golden FNV-64 digests (`a64` NEON `vfma`: `13727809437606742350`, `x86` SSE2: `11889213589955149152`) + `512x512` bench |
-| `tests/test_m3_clip.om` | M3a BPE + CLIP-L + OpenCLIP-G + ADM `0-ULP` determinism + dual golden FNV-64 digests (`a64`: `7662068684247218372`/`10779259589573983809`, `x86`: `13253439374490348146`/`7352485223369140994`) |
-| `tests/test_m3_unet.om` | M3b 1,680-tensor SDXL UNet `16x16` `0-ULP` determinism + dual golden FNV-64 (`a64`: `9241678956156104098`, `x86`: `7031783440588855149`) + K/V cache hit/invalidation + Exact 2D-DFT FreeU `0-ULP` + Middle-Block Decoder-Only PAG `0-ULP` |
-| `tests/test_m3_e2e.om` | M3c 11-check unit gate (Discrete, Trailing, AYS, DPM++ 2M, Catmull-Rom Bicubic, Scale-Invariant Coherence Scout, `oMGa` CRC/Adler/FNV + tamper rejection) + full `512x512` `omega` E2E render & verify |
-| `gpu/emit_diff_sm121.om` | 16 hand-emitted Blackwell SM121 SASS kernels via `om/encoder/bw_enc_sm121.om` (`bf16_gemm_hmma` `HMMA.16816.F32.BF16`, `cast_f32_to_bf16`, `im2col_3x3_bf16`, coalesced multi-SM Chan-variance GroupNorm `gn_part`/`gn_merge`/`gn_apply`, `layernorm_f32`, `geglu_f32`, causal/cross `attn_hd64_f32`, VAE `attn_hd512_f32`, `clip_act_f32` QuickGELU/GELU, `emb_add`, `res_add`, `concat`, `upsample2x`, `silu`) |
-| `gpu/runtime_gb10.om` | Direct NVRM runtime (`4 GiB` workspace + `7.5 GiB` weight arena), static `sm121_addresses.om` auditor (`dfAuditKernels`), fail-closed host VA bounds guard (`dfVaOk`), auto-flushing `160`-kernel `gbbsubmit` batcher, single-arena SDXL weight loader (`2,399` GPU tensors), and live `16/16` parity suite |
-| `gpu/clip_gb10.om` | 586-tensor GB10 Dual CLIP (`11L` CLIP-L + `32L` OpenCLIP-G + `ln_final` + transposed `text_projection` + `cl_adm[2816]`, `22 - 27 ms`, drop-in `cl_*` contract) |
-| `gpu/unet_gb10.om` | 1,680-tensor GB10 SDXL UNet (`70` transformer blocks, cached cross-attn K/V, Middle-Block Decoder-Only PAG, `791 - 799 ms` for 4 steps at `512x512`) |
-| `gpu/vae_gb10.om` | 140-tensor GB10 SDXL VAE decoder (`793 - 820 ms` at `512x512`, auto-striped `im2col` + `HMMA` 3x3 conv + `hd=512` `mid_attn`) |
-| `gpu/adapter_gb10.om` | Drop-in `un_*`/`vae_*` backend adapter allowing `src/sampler.om` and `src/worker.om` to compile unchanged into `omega-sd-worker-gb10` (`362 KB` static ELF64, stderr diagnostic routing) |
-| `gpu/test_gb10_{parity,vae,e2e}.om` | Static `--audit` + live `--parity`, `140`-tensor VAE qualification, and `2,406`-tensor full E2E qualification CLIs |
+| `src/clip.om` + `src/clip_simd_{a64,x86}.om` | 586-tensor CLIP-L + OpenCLIP-G + SDXL `adm[2816]` with high-res micro-conditioning, dynamic HyperLoRA dispatch, NEON/SSE2 `dot4x8`, and dynamic pipe queue |
+| `src/unet.om` + `src/unet_simd_{a64,x86}.om` | 1,680-tensor F16 SDXL UNet (`128..1024` ready): stateless `pread`, shared-pipe dynamic queue (`W=19`), packed-4 2x NEON/SSE2 `dot4x8`, fused `attn1` QKV, 64-bit-hashed cross-resolution K/V cache, in-place `AB_SWAP`, dynamic HyperLoRA dispatch, Exact 9-mode 2D-DFT FreeU, and Middle-Block Decoder-Only PAG |
+| `src/vae.om` + `src/vae_simd_{a64,x86}.om` | 140-tensor F16 SDXL VAE decoder (`128..1024` ready): persistent `MAP_SHARED` pool + dynamic queue (`W=19`), packed-4 Winograd `F(2x2, 3x3)`, 4-key `mid_attn`, exact `+0.5` RGB rounding |
+| `src/sampler.om` | Discrete, SDXL-Turbo Trailing `[999,749,499,249]`, and AYS schedules; Euler, Euler-A, DPM++ 2M, DPM++ 2M SDE; True Neg-Prompt CFG; Coherence Scout; Catmull-Rom `omega_hires`/`omega_ultra`; `oMGa` receipt builder |
+| `src/lora.om` + `src/lora_extract.om` | Universal multi-format HyperLoRA/DoRA/LoHa/LoKr/Tucker Conv3x3 engine (8 stacked adapters, `add`/`orth`/`ties`/`spectral`/`omega`, schedules/blocks/C1 Hermite spatial regions, `<lora:...>` parser) + Pure-OM-2 Randomized SVD `--extract-lora` |
+| `src/worker.om` | Drop-in `sigmapulsar` 9-column TSV worker (`128..1536`, portable `clip_bpe.bin` lookup, CLI/inline HyperLoRA + `--lora-exec`, `--lora-inspect`, `--extract-lora`, `--verify <file.png>`) |
+| `src/wav.om` + `src/mp4_av.om` | Pure-OM-2 48 kHz stereo WAV writer + Omega Acoustic Mastering + ISO BMFF `.mp4` muxer (H.264 BT.709 `avc1` + RFC 9639 lossless 48 kHz FLAC `fLaC`/`dfLa` or video-only `na=0`) + `oMGa` provenance verifiers |
+| `src/omav.om` + `src/omav_flow.om` + `src/omav_tool.om` + `docs/OMAV01.md` | Native bit-tunable lossless `OMAV01` (`.omav`) container (`8/10/12/16`-bit RGB or YCoCg-R MSB-to-LSB bitplanes, XOR delta + PackBits RLE, `16,384` frames / `16 GiB`, O(1)-RAM SHA-256 Merkle verify), surgical bit/region/PTS/audio editors, `concat --xfade-ms 50`, C-infinity optical-flow `upfps 60`, and `omega-omav-tool` CLI |
+| `src/spiece.om` | Pure-OM-2 Gemma-3 262,144-token SentencePiece protobuf parser and BPE encoder (`4/4` bit-exact vs HuggingFace `tokenizer.json`) |
+| `gpu/emit_diff_sm121.om` + `gpu/runtime_gb10.om` + `gpu/lora_gb10.om` + `gpu/{clip,unet,vae,adapter}_gb10.om` | 19 hand-emitted SM121 SDXL + HyperLoRA SASS kernels (`k0..k18`, `19/19 taCheck=0`), direct NVRM runtime (`9 GiB` work + `7.5 GiB` weight + lazy `1.5 GiB` LoRA arena), fail-closed `dfVaOk` host VA guard, reversible Tensor Core baker (`k18`) + 0-ULP unbaker, and `omega-sd-worker-gb10` |
+| `gpu/emit_av_sm121.om` + `gpu/runtime_av_gb10.om` + `gpu/weights_av_gb10.om` + `gpu/{gemma3,ltx23_dit_weights,ltx23_dit,ltx23_video_vae,ltx23_audio,omega_av_worker}_gb10.om` | 17 hand-emitted SM121 Audio-Video SASS kernels (`k0..k16` incl. `k16 v2` `Bq=64, Bkv=32` BF16 `HMMA.16816` FlashAttention-2, `17/17 taCheck=0`), direct NVRM AV runtime (`12 GiB` work + `24 GiB` dual-slab weight arena), fail-closed `avVaOk` guard, Gemma-3-12B FP8 + LTX-2.3 22B DiT + `x2` Spatial Upsampler + Causal Tiled 3D Video VAE + Audio VAE + 48 kHz BigVGAN v2 + BWE Vocoder (`omega-av-worker-gb10`) |
+| `tests/test_{m1,m2_vae,m3_clip,m3_unet,m3_e2e,lora,lora_unet_parity,av_media,omav,spiece}.om` | Complete host unit & parity suite covering PNG/safetensors/math (`7/7`), VAE (`0-ULP`), Dual CLIP (`0-ULP`), UNet (`0-ULP` + FreeU + PAG), sampler/`oMGa` (`11/11`), HyperLoRA/DoRA/LoHa/LoKr/Tucker/SVD (`14/14`), 1,680-tensor CPU-vs-GB10 UNet LoRA parity, WAV/MP4-FLAC/video-only (`7/7`), `OMAV01` bit-tuning/`upfps 60`/`concat` (`12/12`), and Gemma-3 SentencePiece (`4/4`) |
+| `gpu/test_gb10_{parity,vae,e2e,lora}.om` + `gpu/test_{av_gb10_parity,gemma3_parity,dit_smoke}.om` | Static `--audit` (19/19 SDXL+LoRA + 17/17 AV SM121 kernels, host-only) and live GB10 qualification suites |
 
 ## Verification & Mutation Controls
 
-- **Static audit:** `omega-inspector scan --strict` exits `0` (`CLEAN`) across all **30 `.om` files** (`21` CPU/shared + `9` GB10 GPU; `0` `zeon_retry_trap`, `0` `unbounded_while`, `0` `nested_new`, `0` `long_ident`, `0` `call_cycles`).
-- **Dual-arch `x86linux` + `a64linux` parity (Omega 1.7.1):** All 2,515 SDXL Turbo weights verified `0-ULP` bit-for-bit identical between `x86linux` (`qemu-x86_64`) and `a64linux` SSE2 (`clip_simd_x86`, `unet_simd_x86`, `vae_simd_x86`), and `cos_sim=1.0000000000` vs `a64linux` NEON `vfma` (`CLIP ctx max_abs=4.91e-5`, `CLIP adm max_abs=4.89e-6`, `UNet max_abs=2.56e-6`, `VAE max_abs=1.35e-5`, `0` NaN/Inf); `x86linux` `test_m1` `7/7`, `test_m3_e2e unit` `11/11`, `omega-sd-worker READY`, and `--verify` `VERIFY PASS` under `qemu-x86_64`.
-- **Mutation self-checks (30/30 killed across M1-M4 + Pass 4 + Quality/Omega Exclusives + Dual-Arch SSE2 + Blackwell GB10 + Ultra-HD `omega_ultra`):**
-  - M1-M3 + Pass 4 (`14/14`): M2 VAE (`3/3`), M3 CLIP/UNet/sampler (`6/6`), and Pass 4 hot paths (`5/5`).
-  - Quality & Omega Exclusives (`7/7`): `Q1` Trailing schedule off-by-one (`test_m3_e2e unit rc=13`), `Q2` DPM++ 2M dropped 2nd-order `c2` term (`rc=21`), `Q3` Catmull-Rom bicubic `w_0` sign bug (`rc=22`, also caught and fixed a real sign bug during test bring-up), `Q4` Coherence Scout inverted burnout sign (`rc=25`, exposed scale-sensitivity and drove upgrading salience to scale-invariant `cm/(cm+bm+0.15)`), `Q5` `png_verify_omga` skipped `rgb_fnv` equality check (`rc=29`), `Q6` Decoder-Only PAG skipped identity `O = V` bypass (`test_m3_unet rc=23`), and `Q7` Exact 2D-DFT FreeU disabled silently (`test_m3_unet rc=19`).
-  - Dual-arch SSE2 (`3/3`): `X1` `clip_simd_x86` lane index shift (`test_m3_clip rc=10`), `X2` `unet_simd_x86` `vadd` accumulator drop (`test_m3_unet rc=15`), `X3` `vae_simd_x86` `vext` lane swap (`test_m2_vae rc=8`).
-  - Blackwell GB10 M4 + Ultra-HD (`6/6`): `G1` dropped `dW0` wait before address-register `R16` reuse in `k15` (`test_gb10_parity --audit` `kernel[15] taCheck=1`, `rc=1`, zero GPU touch), `G2` injected out-of-bounds VA `0x0000deadbeef0000` into `dfParityK0Gemm` (`FAIL_HOST_VA_GUARD kid=0`, `rc=11`, zero GPU launch, `XID_DELTA=0`), `G3` dropped bias add in `k0` `bf16_gemm_hmma` (`parity[0] max_abs_err=0.500000 FAIL`, `rc=11`, `XID_DELTA=0`), `G4` broke causal mask in `k6` `attn_hd64_f32` (`parity[14] max_abs_err=1.586106 FAIL`, `rc=11`, `XID_DELTA=0`), `U1` skipped `sm_neg_ready` restore branch in `sm_cfg_zero_uncond` (`test_m3_e2e unit rc=34`), and `U2` broke `omega_ultra` `DPM++ 2M` switch for `cfg > 1.0` (`test_m3_e2e unit rc=33`).
-- **Host & hardware scope:** `host_cpu_spark_a64=HOST_VERIFIED` (`PASS`), `emulated_x86linux_qemu=EMULATOR_VERIFIED` (`PASS`, `0-ULP` across all 2,515 tensors; native x86-64 host timing `NOT_RUN`), `physical_gb10_gpu=FULL_WORKLOAD_GPU_PASS` (`workload_kind=sdxl-turbo-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`, NVIDIA open kernel modules `580.173.02` + signed GSP firmware).
-
-## Milestones
-
-- **M1 (DONE):** Pure-OM-2 PNG, dynamic safetensors index (`2,515` tensors in `1-2 ms`), fused math, worker scaffold, `7/7` tests.
-- **M2 (DONE):** 140-tensor F16 SDXL VAE decoder (`6.39 - 6.47 s` at `512x512`, `cos_sim=1.00000012`, `0-ULP` `W=1 == W=16`, golden FNV-64 verified).
-- **M3 + Speed Passes 1-4 (DONE):** Complete end-to-end SDXL Turbo CPU engine (`295 KB` -> `334 KB` static ELF64, `454 - 474 MB` Max RSS) beating `stable-diffusion.cpp` both cold (`41.37 s`) and warm (`37.91 s`).
-- **Quality & Omega-Exclusive Pass (DONE):** Eliminated 4-step image artifacts (`trailing [999,749,499,249]`, `orig_res=1024`, `+0.5` VAE rounding) and shipped 5 Omega-exclusive capabilities: Middle-Block Decoder-Only Re-entry PAG (`omega_pro`, `39.26 s`), Step-0 K/V-Cached 3-Seed Coherence Scout (`omega_scout`, `50.25 s`), 2-Stage Cross-Resolution K/V-Cached Catmull-Rom `768x768`/`1024x1024` Hi-Res Refiner (`omega_hires`, `80.64 - 86.88 s`, `984 MB` RSS), Exact 9-mode 2D-DFT FreeU (`omega_freeu`), and self-verifying `oMGa` PNG receipts (`--verify`, `< 5 ms`, catches 1-bit pixel/metadata tamper), `15/15` `omega-inspector` exit `0`, `21/21` mutants killed.
-- **Dual-Arch `x86linux` + `a64linux` SIMD Split on Omega 1.7.1 (DONE):** Split all 25 `vfma` leaf SIMD kernels into target-specific NEON (`*_simd_a64.om`) and SSE2 (`*_simd_x86.om`) files (`337 KB` `a64linux` / `638 KB` `x86linux` static ELF64), replaced hardcoded BPE fallback with portable `<model_dir>/clip_bpe.bin` lookup, verified `0-ULP` cross-architecture parity across all 2,515 SDXL Turbo weights (`cos_sim=1.0000000000` vs NEON `vfma`), `21/21` `omega-inspector --strict CLEAN`, and `3/3` SSE2 Rule 24 mutants killed (`24/24` cumulative).
-- **M4 Native Blackwell GB10 GPU Engine (DONE):** Hand-emitted 16 SM121 SASS kernels (`HMMA.16816.F32.BF16` Tensor Cores, `F2FP.BF16.F32.PACK_AB`, coalesced multi-SM Chan-variance GroupNorm, causal/cross `hd=64` & `hd=512` online-softmax attention, QuickGELU/GELU) executing all **2,406 SDXL Turbo tensors** (`586` Dual CLIP + `1,680` UNet + `140` VAE) directly over NVRM (`580.173.02`) in a `365 KB` static ELF64 drop-in worker (`1.62 s` `512x512` `omega`, `1.76 s` `omega_pro`, `4.17 s` `768x768` `omega_hires`, seamless untiled `1536x1024` `omega_ultra`, `cos_sim >= 0.999947` across all 3 networks, `30/30` `omega-inspector --strict CLEAN`, `6/6` GB10 + Ultra-HD Rule 24 mutants killed = `30/30` cumulative, `FULL_WORKLOAD_GPU_PASS`, `workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`). Next: Vulkan SPIR-V portability + FLUX.3 Image Klein DiT.
+- **Static audit:** `omega-inspector scan --strict` exits `0` (`CLEAN`) across all **57 `.om` files** in `apps/omega-diffusion/` (`0` `zeon_retry_trap`, `0` `unbounded_while`, `0` `nested_new`, `0` `long_ident`, `0` `call_cycles`).
+- **Standalone MIT `omega-compiler` build audit:** `./apps/omega-diffusion/build-standalone.sh --check` compiles all **21 binaries** cleanly using only `omc` + MIT `omega-compiler` units (`gpu/tile/{sha256_dyn,sm121_addresses}.om`, `om/encoder/bw_enc_sm121.om`, `gpu/nvidia/native/nvrm/context.om`, `gpu/nvidia/native/blackwell/{vector,launch,batch}.om`) and passes `test_gb10_parity --audit` (`19/19`), `test_av_gb10_parity --audit` (`17/17`), `omega-av-worker-gb10 --audit` + `--self-test` (`10/10`), `test_m3_e2e unit` (`11/11`), `test_av_media` (`7/7`), `test_omav` (`12/12`), `test_m1` (`7/7`), `test_m2_vae`, `test_m3_clip`, `test_m3_unet`, `test_lora` (`14/14`), and `test_spiece` (`4/4`).
+- **Cumulative mutation self-checks (`83/83` killed across M1-M5b + HyperLoRA + `OMAV01`):** M1-M3 + Pass 4 (`14/14`), Quality & Omega Exclusives (`7/7`), Dual-Arch SSE2 (`3/3`), Blackwell GB10 M4 + Ultra-HD (`6/6`), HyperLoRA + Reversible GPU Bake M5 (`11/11`), Audio-Video M5 (`9/9`), M5b Cinema Overhaul + `k16 v2` HMMA FA2 (`18/18`), and Native `OMAV01` + Optical-Flow `upfps 60` (`15/15`).
+- **Host & hardware scope:**
+  - `host_cpu_spark_a64=HOST_VERIFIED` (`PASS`)
+  - `emulated_x86linux_qemu=EMULATOR_VERIFIED` (`PASS`, `0-ULP` across all 2,515 SDXL tensors + `test_lora` + `--verify PASS`; native x86-64 host timing `NOT_RUN`)
+  - `physical_gb10_sdxl=FULL_WORKLOAD_GPU_PASS` (`workload_kind=sdxl-ultra-hd-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`)
+  - `physical_gb10_hyperlora=FULL_WORKLOAD_GPU_PASS` (`workload_kind=sdxl-hyperlora-sm121-transformer-decode`, `layers=2406`, `payload_bytes=6671227648`, `XID_DELTA=0`)
+  - `physical_gb10_av=FULL_WORKLOAD_GPU_PASS` (`workload_kind=ltx23-av-22b-cinema-decode`, `layers=10935`, `payload_bytes=21381529600`, `XID_DELTA=0`, NVIDIA open kernel modules `580.173.02` + signed GSP firmware)

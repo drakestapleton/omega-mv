@@ -24,8 +24,11 @@ note  12: silu_f32            -- Exact FP32 SiLU: x / (1 + 2^(-x * log2e)) (64 r
 note  13: clip_act_f32        -- FP32 QuickGELU (mode=0) & exact erf GELU (mode=1) for Dual CLIP (64 regs, 0 SMEM)
 note  14: gn_merge_f32        -- Exact Chan parallel-variance merge across GroupNorm chunks (64 regs, 256 B SMEM)
 note  15: gn_apply_f32        -- Coalesced multi-SM GroupNorm apply + affine + opt SiLU (64 regs, 0 SMEM)
+note  16: lora_spatial_add    -- Spatial-temporal gated LoRA accumulate Y += scale*mask[p]*D (64 regs, 0 SMEM)
+note  17: lora_dora_scale     -- Fused DoRA row-norm rescale + opt bias + opt residual (64 regs, 0 SMEM)
+note  18: lora_bake_bf16      -- In-place BF16 weight bake W = (W + scale*D) * (DoRA? Mult[r] : 1) (64 regs, 0 SMEM)
 
-const DF_NUM_KERNELS ulong 16
+const DF_NUM_KERNELS ulong 19
 const DF_Z ulong 255
 global dfPc ulong 1
 global dfGuard ulong 1
@@ -1453,6 +1456,147 @@ dIc 46 DF_Z DF_Z DF_Z sub mGa get dfPc 0 dAlu4
 end
 
 note =========================================================================
+note 16: lora_spatial_add_f32 -- Spatial-temporal gated LoRA accumulate
+note Computes Y[p, c] = Y[p, c] + (scale * (use_mask ? Mask[p] : 1.0)) * D[p, c]
+note Args: Y(0), D(8), Mask(16), M(24), N(28), scale_bits(32), use_mask(36)
+note Grid=(M, ceil(N/256), 1), Block=256 (100% coalesced across channels), SMEM=0.
+note Peak GPR: R28 (<= R61 in 64-reg mode).
+note =========================================================================
+fn dfEmitLoraSpatialAdd to void
+dStart 3
+dParam 20 24
+dParam 21 28
+dParam 22 32
+dParam 23 36
+dMad 24 18 256 14
+dIc 28 DF_Z 24 21 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dLit 25 1
+dIc 28 DF_Z 23 25 0 dCmp
+skNoMask = dBraFwd 2
+dIcImm 9 16 15 4 4 dAlu4
+dIc 11 26 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 22 22 26 0 dAlu4
+dPatch skNoMask 2
+dMadReg 26 15 21 24
+dIcImm 9 16 26 2 4 dAlu4
+dIc 11 27 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 26 0 4 dAlu4
+dIc 11 28 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc4 33 28 22 27 28 dAlu4
+dIc 12 DF_Z 16 28 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 17: lora_dora_scale_f32 -- Fused DoRA row-norm rescale + opt bias + opt residual
+note Computes Y[p, c] = Y[p, c] * Mult[c] + (flags&1 ? Bias[c] : 0) + (flags&2 ? Res[p, c] : 0)
+note Args: Y(0), Mult(8), Bias(16), Res(24), M(32), N(36), flags(40)
+note Grid=(M, ceil(N/256), 1), Block=256 (100% coalesced across channels), SMEM=0.
+note Peak GPR: R30 (<= R61 in 64-reg mode).
+note =========================================================================
+fn dfEmitLoraDoraScale to void
+dStart 4
+dParam 20 32
+dParam 21 36
+dParam 22 40
+dMad 24 18 256 14
+dIc 28 DF_Z 24 21 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dMadReg 25 15 21 24
+dIcImm 9 16 25 0 4 dAlu4
+dIc 11 26 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIcImm 9 16 24 2 4 dAlu4
+dIc 11 27 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 26 26 27 0 dAlu4
+dIc 18 28 22 DF_Z 1 dAlu4
+dLit 29 1
+dIc 28 DF_Z 28 29 0 dCmp
+skNoBias = dBraFwd 2
+dIcImm 9 16 24 4 4 dAlu4
+dIc 11 30 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 26 26 30 0 dAlu4
+dPatch skNoBias 2
+dIc 18 28 22 DF_Z 2 dAlu4
+dLit 29 2
+dIc 28 DF_Z 28 29 0 dCmp
+skNoRes = dBraFwd 2
+dIcImm 9 16 25 6 4 dAlu4
+dIc 11 30 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 30 26 26 30 0 dAlu4
+dPatch skNoRes 2
+dIcImm 9 16 25 0 4 dAlu4
+dIc 12 DF_Z 16 26 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
+note 18: lora_bake_bf16 -- Reversible in-place BF16 GPU weight bake (packed u32 pairs)
+note Computes for each pair (c0, c1) in row r:
+note   w0, w1 = unpack_bf16(W_bf16[r, pair])
+note   if flags & 1: w0 += scale * D_f32[r, 2*pair], w1 += scale * D_f32[r, 2*pair+1]
+note   if flags & 2: w0 *= Mult_f32[r], w1 *= Mult_f32[r]
+note   W_bf16[r, pair] = pack_bf16(w1, w0)  (via native F2FP.BF16.F32.PACK_AB)
+note Args: W_bf16(0), D_f32(8), Mult_f32(16), rows(24), cols_pairs(28), scale_bits(32), flags(36)
+note Grid=(rows, ceil(cols_pairs/256), 1), Block=256 (100% coalesced), SMEM=0.
+note Peak GPR: R32 (<= R61 in 64-reg mode).
+note =========================================================================
+fn dfEmitLoraBakeBf16 to void
+dStart 3
+dParam 20 24
+dParam 21 28
+dParam 22 32
+dParam 23 36
+dMad 24 18 256 14
+dIc 28 DF_Z 24 21 0 dCmp
+put dfGuard 0 1
+dIc 45 DF_Z DF_Z DF_Z 0 dSafe
+dMadReg 25 15 21 24
+dIcImm 9 16 25 0 4 dAlu4
+dIc 11 26 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+note Unpack packed BF16 u32 R26 -> F32 w0=R27 (lo<<16), w1=R28 (hi&0xffff0000)
+dMad 27 26 65536 DF_Z
+dIc 18 28 26 DF_Z 0xffff0000 dAlu4
+note If flags & 1: load D_f32[2*idx, 2*idx+1] via 64-bit LDG into R30:R31 and FMA
+dIc 18 29 23 DF_Z 1 dAlu4
+dLit 32 1
+dIc 28 DF_Z 29 32 0 dCmp
+skNoDelta = dBraFwd 2
+dIcImm 9 16 25 2 8 dAlu4
+dIc 56 30 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc4 33 27 22 30 27 dAlu1
+dIc4 33 28 22 31 28 dAlu4
+dPatch skNoDelta 2
+note If flags & 2: load Mult_f32[row] into R30 and multiply both lanes (exact DoRA)
+dIc 18 29 23 DF_Z 2 dAlu4
+dLit 32 2
+dIc 28 DF_Z 29 32 0 dCmp
+skNoMult = dBraFwd 2
+dIcImm 9 16 15 4 4 dAlu4
+dIc 11 30 16 DF_Z 0 dLd
+dIc 0 DF_Z DF_Z DF_Z 0 dW0
+dIc 32 27 27 30 0 dAlu1
+dIc 32 28 28 30 0 dAlu4
+dPatch skNoMult 2
+note Pack F32 (hi=R28, lo=R27) -> BF16 u32 R26 via F2FP.BF16.F32.PACK_AB and store back
+dIc 61 26 28 27 0 dAlu4
+dIcImm 9 16 25 0 4 dAlu4
+dIc 12 DF_Z 16 26 0 dSt
+dIc 0 DF_Z DF_Z DF_Z 0 dW1
+end
+
+note =========================================================================
 note Kernel metadata & dispatch
 note =========================================================================
 fn dfKernelRegs kid ulong to ulong
@@ -1520,7 +1664,19 @@ else
 if eq kid 15
 dfEmitGnApply
 else
+if eq kid 16
+dfEmitLoraSpatialAdd
+else
+if eq kid 17
+dfEmitLoraDoraScale
+else
+if eq kid 18
+dfEmitLoraBakeBf16
+else
 ret false
+end
+end
+end
 end
 end
 end

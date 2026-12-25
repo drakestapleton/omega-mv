@@ -1,0 +1,395 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/sdk/gpu_doctor_lib.om: Pure Seeded OM-2 read-only host GPU / NVRM / VFIO / ACPI IORT diagnostic library.
+note Library unit for Unified Rung-6 omc (no om2 header, no fn main, portable across a64linux/x86linux/a64macos).
+note Strictly read-only: uses O_PATH (2097152) existence checks on device nodes and O_RDONLY (0) reads on
+note sysfs/proc text files. Performs zero hardware writes and opens zero GPU device drivers.
+
+const GDOC_O_RDONLY int 0
+const GDOC_O_PATH int 2097152
+const GDOC_ROOT_MAX ulong 1024
+const GDOC_PATH_MAX ulong 2048
+
+text gdoc_p_nvctl "/dev/nvidiactl"
+text gdoc_p_nv0 "/dev/nvidia0"
+text gdoc_p_nvuvm "/dev/nvidia-uvm"
+text gdoc_p_vfio "/dev/vfio/vfio"
+text gdoc_p_vfio20 "/dev/vfio/20"
+text gdoc_p_vendor "/sys/bus/pci/devices/000f:01:00.0/vendor"
+text gdoc_p_device "/sys/bus/pci/devices/000f:01:00.0/device"
+text gdoc_p_reset "/sys/bus/pci/devices/000f:01:00.0/reset_method"
+text gdoc_p_iort "/sys/firmware/acpi/tables/IORT"
+text gdoc_p_kfd "/dev/kfd"
+text gdoc_p_dri "/dev/dri/renderD128"
+text gdoc_p_nvver "/proc/driver/nvidia/version"
+text gdoc_p_ostype "/proc/sys/kernel/ostype"
+text gdoc_p_osrel "/proc/sys/kernel/osrelease"
+
+text gdoc_h_title "Omega Spark GPU Doctor (Pure Seeded OM-2, read-only host check)\n"
+text gdoc_h_host "host: "
+text gdoc_h_nvrm "nvrm_version: "
+text gdoc_h_modea "mode_a (NVRM->GSP):\n"
+text gdoc_h_modeb "mode_b (VFIO->GSP):\n"
+text gdoc_h_mv "multi_vendor (AMD KFD / Intel Xe DRI):\n"
+text gdoc_h_pre "  "
+text gdoc_h_sep ": "
+text gdoc_h_sp " "
+text gdoc_h_nl "\n"
+
+text gdoc_s_present "present\n"
+text gdoc_s_empty "present (none configured)\n"
+text gdoc_s_absent "absent\n"
+text gdoc_s_unavail "unavailable\n"
+text gdoc_s_iort_rd "present (readable)\n"
+text gdoc_s_iort_ro "present (root-readable)\n"
+text gdoc_s_nv_ven " (NVIDIA 0x10de)\n"
+text gdoc_s_gb10 " (Blackwell GB10)\n"
+text gdoc_s_ma_ok "  status: READY (all NVRM/UVM device nodes present)\n"
+text gdoc_s_ma_no "  status: STANDBY (NVRM device nodes not all present)\n"
+text gdoc_s_mb_ok "  status: READY (VFIO container + group 20 + NVIDIA PCI fabric present)\n"
+text gdoc_s_mb_sb "  status: STANDBY (VFIO container + NVIDIA PCI fabric + IORT present; group 20 unbound while NVRM active)\n"
+text gdoc_s_mb_no "  status: UNAVAILABLE (VFIO/PCI fabric not detected on this host)\n"
+text gdoc_s_amd_ok "  amd_kfd: READY (/dev/kfd present)\n"
+text gdoc_s_amd_no "  amd_kfd: ABSENT (/dev/kfd not present on this host)\n"
+text gdoc_s_xe_ok "  intel_xe_dri: READY (/dev/dri/renderD128 present)\n"
+text gdoc_s_xe_no "  intel_xe_dri: ABSENT (/dev/dri/renderD128 not present on this host)\n"
+text gdoc_s_ro_note "access: strictly read-only (0 hardware writes, 0 GPU driver opens)\n"
+
+text gdoc_e_io "gpu-doctor: stdout write error\n"
+
+global gdoc_root uchar 1024
+global gdoc_rlen ulong 1
+global gdoc_path uchar 2048
+global gdoc_tmp uchar 1024
+global gdoc_out uchar 512
+global gdoc_opos ulong 1
+global gdoc_st ulong 16
+
+fn gdoc_set_root root view uchar * rlen ulong to void
+  n = rlen
+  if gt n len root
+    n = len root
+  end
+  if gt n GDOC_ROOT_MAX
+    n = GDOC_ROOT_MAX
+  end
+  for i ulong n bound 1024
+    put gdoc_root i get root i
+  end
+  put gdoc_rlen 0 n
+end
+
+fn gdoc_flush to void
+  n = get gdoc_opos 0
+  if eq n 0
+    ret
+  end
+  w = write 1 gdoc_out 0 n
+  put gdoc_opos 0 0
+  if ne w long n
+    put gdoc_st 15 1
+  end
+end
+
+fn gdoc_putc c uchar to void
+  p = get gdoc_opos 0
+  if ge p 512
+    gdoc_flush
+    p = get gdoc_opos 0
+  end
+  if lt p 512
+    put gdoc_out p c
+    put gdoc_opos 0 add p 1
+  end
+end
+
+fn gdoc_puts s view uchar * to void
+  n = len s
+  for i ulong n bound 512
+    gdoc_putc get s i
+  end
+end
+
+fn gdoc_put_tmp n ulong to void
+  for i ulong n bound 1024
+    c = get gdoc_tmp i
+    if or eq c 10 eq c 13
+      break
+    end
+    gdoc_putc c
+  end
+end
+
+fn gdoc_build_path rel view uchar * to ulong
+  rl = get gdoc_rlen 0
+  rn = len rel
+  if gt add rl rn GDOC_PATH_MAX
+    ret 0
+  end
+  for i ulong rl bound 1024
+    put gdoc_path i get gdoc_root i
+  end
+  for j ulong rn bound 1024
+    put gdoc_path add rl j get rel j
+  end
+  ret add rl rn
+end
+
+fn gdoc_path_exists rel view uchar * to ulong
+  plen = gdoc_build_path rel
+  if eq plen 0
+    ret 0
+  end
+  fd = fopen gdoc_path 0 plen GDOC_O_PATH 0
+  if ge fd 0
+    c = fclose int fd
+    ret 1
+  end
+  ret 0
+end
+
+fn gdoc_read_text rel view uchar * to ulong
+  plen = gdoc_build_path rel
+  if eq plen 0
+    ret 0
+  end
+  fd = fopen gdoc_path 0 plen GDOC_O_RDONLY 0
+  if lt fd 0
+    ret 0
+  end
+  got = read int fd gdoc_tmp 0 1024
+  c = fclose int fd
+  if le got 0
+    ret 0
+  end
+  k = ulong got
+  while gt k 0 bound 1024
+    ch = get gdoc_tmp sub k 1
+    if or eq ch 10 or eq ch 13 eq ch 32
+      k = sub k 1
+    else
+      break
+    end
+  end
+  ret k
+end
+
+fn gdoc_tmp_hex n ulong to ulong
+  p = ulong 0
+  if ge n 2
+    if eq get gdoc_tmp 0 48
+      c1 = get gdoc_tmp 1
+      if or eq c1 120 eq c1 88
+        p = ulong 2
+      end
+    end
+  end
+  v = ulong 0
+  while lt p n bound 32
+    c = ulong get gdoc_tmp p
+    if and ge c 48 le c 57
+      v = add mul v 16 sub c 48
+    else
+      if and ge c 97 le c 102
+        v = add mul v 16 add 10 sub c 97
+      else
+        if and ge c 65 le c 70
+          v = add mul v 16 add 10 sub c 65
+        else
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  ret v
+end
+
+fn gdoc_print_node rel view uchar * present ulong to void
+  gdoc_puts gdoc_h_pre
+  gdoc_puts rel
+  gdoc_puts gdoc_h_sep
+  if eq present 1
+    gdoc_puts gdoc_s_present
+  else
+    gdoc_puts gdoc_s_absent
+  end
+end
+
+fn gdoc_check_host_info to void
+  gdoc_puts gdoc_h_host
+  osn = gdoc_read_text gdoc_p_ostype
+  if gt osn 0
+    gdoc_put_tmp osn
+    reln = gdoc_read_text gdoc_p_osrel
+    if gt reln 0
+      gdoc_puts gdoc_h_sp
+      gdoc_put_tmp reln
+    end
+    gdoc_puts gdoc_h_nl
+  else
+    gdoc_puts gdoc_s_unavail
+  end
+  gdoc_puts gdoc_h_nvrm
+  vn = gdoc_read_text gdoc_p_nvver
+  if gt vn 0
+    gdoc_put_tmp vn
+    gdoc_puts gdoc_h_nl
+  else
+    gdoc_puts gdoc_s_unavail
+  end
+end
+
+fn gdoc_check_mode_a to void
+  gdoc_puts gdoc_h_modea
+  p_ctl = gdoc_path_exists gdoc_p_nvctl
+  p_nv0 = gdoc_path_exists gdoc_p_nv0
+  p_uvm = gdoc_path_exists gdoc_p_nvuvm
+  put gdoc_st 0 p_ctl
+  put gdoc_st 1 p_nv0
+  put gdoc_st 2 p_uvm
+  gdoc_print_node gdoc_p_nvctl p_ctl
+  gdoc_print_node gdoc_p_nv0 p_nv0
+  gdoc_print_node gdoc_p_nvuvm p_uvm
+  if and eq p_ctl 1 and eq p_nv0 1 eq p_uvm 1
+    put gdoc_st 8 1
+    gdoc_puts gdoc_s_ma_ok
+  else
+    put gdoc_st 8 0
+    gdoc_puts gdoc_s_ma_no
+  end
+end
+
+fn gdoc_check_pci_and_iort to void
+  vn = gdoc_read_text gdoc_p_vendor
+  gdoc_puts gdoc_h_pre
+  gdoc_puts gdoc_p_vendor
+  gdoc_puts gdoc_h_sep
+  if gt vn 0
+    gdoc_put_tmp vn
+    ven = gdoc_tmp_hex vn
+    if eq ven 4318
+      put gdoc_st 5 1
+      gdoc_puts gdoc_s_nv_ven
+    else
+      gdoc_puts gdoc_h_nl
+    end
+  else
+    gdoc_puts gdoc_s_absent
+  end
+
+  dn = gdoc_read_text gdoc_p_device
+  gdoc_puts gdoc_h_pre
+  gdoc_puts gdoc_p_device
+  gdoc_puts gdoc_h_sep
+  if gt dn 0
+    gdoc_put_tmp dn
+    dev = gdoc_tmp_hex dn
+    if eq dev 11794
+      gdoc_puts gdoc_s_gb10
+    else
+      gdoc_puts gdoc_h_nl
+    end
+  else
+    gdoc_puts gdoc_s_absent
+  end
+
+  rn = gdoc_read_text gdoc_p_reset
+  gdoc_puts gdoc_h_pre
+  gdoc_puts gdoc_p_reset
+  gdoc_puts gdoc_h_sep
+  if gt rn 0
+    put gdoc_st 6 1
+    gdoc_put_tmp rn
+    gdoc_puts gdoc_h_nl
+  else
+    if eq gdoc_path_exists gdoc_p_reset 1
+      put gdoc_st 6 1
+      gdoc_puts gdoc_s_empty
+    else
+      gdoc_puts gdoc_s_absent
+    end
+  end
+
+  p_iort = gdoc_path_exists gdoc_p_iort
+  put gdoc_st 7 p_iort
+  gdoc_puts gdoc_h_pre
+  gdoc_puts gdoc_p_iort
+  gdoc_puts gdoc_h_sep
+  if eq p_iort 1
+    plen = gdoc_build_path gdoc_p_iort
+    fd = fopen gdoc_path 0 plen GDOC_O_RDONLY 0
+    if ge fd 0
+      c = fclose int fd
+      gdoc_puts gdoc_s_iort_rd
+    else
+      gdoc_puts gdoc_s_iort_ro
+    end
+  else
+    gdoc_puts gdoc_s_absent
+  end
+end
+
+fn gdoc_check_mode_b to void
+  gdoc_puts gdoc_h_modeb
+  p_vfio = gdoc_path_exists gdoc_p_vfio
+  p_v20 = gdoc_path_exists gdoc_p_vfio20
+  put gdoc_st 3 p_vfio
+  put gdoc_st 4 p_v20
+  gdoc_print_node gdoc_p_vfio p_vfio
+  gdoc_print_node gdoc_p_vfio20 p_v20
+  gdoc_check_pci_and_iort
+  if and eq p_vfio 1 and eq p_v20 1 eq get gdoc_st 5 1
+    put gdoc_st 9 2
+    gdoc_puts gdoc_s_mb_ok
+  else
+    if and eq p_vfio 1 and eq get gdoc_st 5 1 eq get gdoc_st 7 1
+      put gdoc_st 9 1
+      gdoc_puts gdoc_s_mb_sb
+    else
+      put gdoc_st 9 0
+      gdoc_puts gdoc_s_mb_no
+    end
+  end
+end
+
+fn gdoc_check_multi_vendor to void
+  gdoc_puts gdoc_h_mv
+  p_kfd = gdoc_path_exists gdoc_p_kfd
+  p_dri = gdoc_path_exists gdoc_p_dri
+  put gdoc_st 10 p_kfd
+  put gdoc_st 11 p_dri
+  gdoc_print_node gdoc_p_kfd p_kfd
+  gdoc_print_node gdoc_p_dri p_dri
+  if eq p_kfd 1
+    gdoc_puts gdoc_s_amd_ok
+  else
+    gdoc_puts gdoc_s_amd_no
+  end
+  if eq p_dri 1
+    gdoc_puts gdoc_s_xe_ok
+  else
+    gdoc_puts gdoc_s_xe_no
+  end
+end
+
+note Public entry: run read-only Spark GPU / NVRM / VFIO / ACPI IORT / AMD KFD / Intel DRI check.
+note Performs 0 hardware writes and prints positive-copy Mode A, Mode B, and multi-vendor status to stdout.
+fn gdoc_run to int
+  for i ulong 16
+    put gdoc_st i 0
+  end
+  put gdoc_opos 0 0
+  gdoc_puts gdoc_h_title
+  gdoc_check_host_info
+  gdoc_check_mode_a
+  gdoc_check_mode_b
+  gdoc_check_multi_vendor
+  gdoc_puts gdoc_s_ro_note
+  gdoc_flush
+  if ne get gdoc_st 15 0
+    w = write 2 gdoc_e_io 0 len gdoc_e_io
+    ret 2
+  end
+  ret 0
+end

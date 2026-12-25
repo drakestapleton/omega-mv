@@ -1,0 +1,186 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/test_dit_smoke.om: Live GB10 smoke test of full 48-block
+note LTX-2.3 22B Joint Audio-Video DiT (4,186 tensors, 21.38 GB) + omega_av_lock + omega_av_pro Block-28 STG.
+
+text tdDefDir "models/ltx-2.3-distilled-fp8"
+text tdSGemma "/gemma_3_12B_it_fp8_scaled.safetensors"
+text tdSLtx "/ltx-2.3-22b-distilled-fp8.safetensors"
+text tdSTok "/tokenizer.model"
+global tdDir uchar 384
+global tdDirLen ulong 1
+global tdGemma uchar 528
+global tdLtx uchar 528
+global tdTok uchar 528
+global tdStatBuf uchar 128
+text tdPrompt "A slow-motion close-up of a water droplet hitting a still crystal glass surface, sharp ripples and resonant splash."
+text tdVout "V_VEL rms="
+text tdAout " A_VEL rms="
+text tdOk "PASS: LTX-2.3 22B AV DiT (48 blocks + Block-28 STG + AV-Lock) live GB10 verified.\n"
+text tdBad "FAIL: LTX-2.3 22B AV DiT smoke test failed!\n"
+
+fn tdRms off ulong n ulong to f32
+  wm = get avWorkMap 0
+  if not avReadHostOut wm off n
+    ret -1.0f32
+  end
+  ss = f64 0.0
+  for i ulong n bound 131072
+    x = get avHostOut i
+    if ne x x
+      ret -1.0f32
+    end
+    ss = add ss mul f64 x f64 x
+  end
+  ret f32 fsqrt div ss f64 n
+end
+
+fn tdInitPaths to bool
+  dl = ulong 0
+  if ge ulong argcnt 2
+    r = argread 1 tdDir 0 380
+    if le r 0
+      ret false
+    end
+    dl = ulong r
+    while and gt dl 1 eq get tdDir sub dl 1 47 bound 384
+      dl = sub dl 1
+    end
+  else
+    dl = len tdDefDir
+    for i ulong dl bound 384
+      put tdDir i get tdDefDir i
+    end
+  end
+  put tdDirLen 0 dl
+  for i ulong dl bound 384
+    c = get tdDir i
+    put tdGemma i c
+    put tdLtx i c
+    put tdTok i c
+  end
+  for j ulong len tdSGemma bound 128
+    put tdGemma add dl j get tdSGemma j
+  end
+  put tdGemma add dl len tdSGemma 0
+  for j ulong len tdSLtx bound 128
+    put tdLtx add dl j get tdSLtx j
+  end
+  put tdLtx add dl len tdSLtx 0
+  for j ulong len tdSTok bound 128
+    put tdTok add dl j get tdSTok j
+  end
+  put tdTok add dl len tdSTok 0
+  ret true
+end
+
+fn tdCanReadZ p view uchar * to bool
+  pl = spStrLen p
+  if eq pl 0
+    ret false
+  end
+  note Open with O_RDONLY | O_NONBLOCK (2048) so a FIFO without a writer cannot block before fstat S_ISREG
+  fdl = fopen p 0 pl 2048 0
+  if lt fdl 0
+    ret false
+  end
+  sr = fstat int fdl tdStatBuf 0 128
+  ign = fclose int fdl
+  if ne sr 0
+    ret false
+  end
+  md = or or uint get tdStatBuf 16 shl uint get tdStatBuf 17 8 or shl uint get tdStatBuf 18 16 shl uint get tdStatBuf 19 24
+  if ne and md 61440 32768
+    ret false
+  end
+  ret true
+end
+
+fn main to int
+  put avLogFd 0 1
+  if not tdInitPaths
+    ret 1
+  end
+  if not avAuditKernels
+    ret 1
+  end
+  if or not tdCanReadZ tdGemma or not tdCanReadZ tdLtx not tdCanReadZ tdTok
+    avPrint tdBad
+    ret 2
+  end
+  rc = avGpuInit AV_WT_ARENA_SZ
+  if ne rc 0
+    ret add 10 rc
+  end
+  if not g3EncodePrompt tdGemma tdLtx tdTok tdPrompt
+    avPrint tdBad
+    ign = nvmclose
+    ret 2
+  end
+  if not ditLoadAll tdLtx
+    avPrint tdBad
+    ign = nvmclose
+    ret 3
+  end
+  note Tiny grid for fast 48-block + STG verification: 17 frames (F'=3), 256x384 (H'=8, W'=12 -> Tv=288), Ta=18
+  put ditFLat 0 3
+  put ditHLat 0 8
+  put ditWLat 0 12
+  put ditTv 0 288
+  put ditTa 0 18
+  put ditHasImg 0 0
+  put ditRunV 0 1
+  put ditRunA 0 1
+  put ditUseStgPro 0 1
+  put ditStgScale 0 0.75f32
+  put ditAvLockBoost 0 1.15f32
+  if not ditBuildVideoRope3d 3 8 12 24.0 2.0
+    avPrint tdBad
+    ign = nvmclose
+    ret 4
+  end
+  if not ditBuildCrossAndAudioRope 3 8 12 18
+    avPrint tdBad
+    ign = nvmclose
+    ret 5
+  end
+  if not ditFillGaussGpu DIT_OFF_Z_V mul ulong 288 128 42
+    avPrint tdBad
+    ign = nvmclose
+    ret 6
+  end
+  if not ditFillGaussGpu DIT_OFF_Z_A mul ulong 18 128 7961
+    avPrint tdBad
+    ign = nvmclose
+    ret 7
+  end
+  if not ditForwardStep 1.0f32 1.0f32 true 1.15f32
+    avPrint tdBad
+    ign = nvmclose
+    ret 8
+  end
+  if not avFlush
+    avPrint tdBad
+    ign = nvmclose
+    ret 9
+  end
+  rv = tdRms DIT_OFF_V_OUT mul ulong 288 128
+  ra = tdRms DIT_OFF_A_OUT mul ulong 18 128
+  avPrint tdVout
+  avPrintF32 rv
+  avPrint tdAout
+  avPrintF32 ra
+  avPrint avTxtNl
+  ign = nvmclose
+  if or le rv 0.01f32 le ra 0.01f32
+    avPrint tdBad
+    ret 10
+  end
+  if or gt rv 100.0f32 gt ra 100.0f32
+    avPrint tdBad
+    ret 11
+  end
+  avPrint tdOk
+  ret 0
+end

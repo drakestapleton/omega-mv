@@ -1,0 +1,589 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/omc/uni/uni_uncol.om: Pure Seeded OM-2 UNCOL Multi-Language Front-End Bridge for Unified Rung-6 omc.
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed uu_ / UU_, locals u_*).
+note Composes after: omc-core, bw_enc_sm121, emit_sm121, cubin_pack, uncol_front, uni_cli, uni_dispatch,
+note uni_ir, uni_targets, uni_gpu, uni_mix.
+note Connects --mode c|python|rust|go|zig|js|cuda|lean|custom, --lang-spec <tsv>, --print-langs,
+note --emit-om2, --emit-ir, --emit-evp, --sem-id, faithful CUDA __global__ SM121/WGSL/SPIR-V lowering,
+note all 17 targets, and --cubin inside one standalone omc.
+
+global uu_poff ulong 16
+global uu_st ulong 4
+
+text uu_e_spec "omc: failed to read --lang-spec file\n"
+text uu_e_io "omc: uncol I/O error\n"
+text uu_e_tgt "omc: unsupported --target for this UNCOL input\n"
+text uu_e_evp "omc: --emit-evp requires Lean 4 theorem input\n"
+text uu_e_evp_tgt "omc: Lean 4 theorem output (.evp) cannot be combined with --target, --emit-om2, --emit-ir, --sem-id, or --cubin\n"
+text uu_e_cuda_gpu "omc: unsupported GPU --target for CUDA kernel (supported: sm121, wgsl, spirv)\n"
+text uu_e_cuda_desc "omc: CUDA SM121 kernel descriptor invalid or unsupported\n"
+
+fn uu_mode_to_lang u_m ulong to ulong
+  if eq u_m UC_MODE_C
+    ret UF_LANG_C
+  end
+  if eq u_m UC_MODE_PYTHON
+    ret UF_LANG_PYTHON
+  end
+  if eq u_m UC_MODE_RUST
+    ret UF_LANG_RUST
+  end
+  if eq u_m UC_MODE_GO
+    ret UF_LANG_GO
+  end
+  if eq u_m UC_MODE_ZIG
+    ret UF_LANG_ZIG
+  end
+  if eq u_m UC_MODE_JS
+    ret UF_LANG_JS
+  end
+  if eq u_m UC_MODE_CUDA
+    ret UF_LANG_CUDA
+  end
+  if eq u_m UC_MODE_LEAN
+    ret UF_LANG_LEAN
+  end
+  ret UF_LANG_CUSTOM
+end
+
+fn uu_run_print_langs to int
+  if ne ud_redir_out 0
+    ret 2
+  end
+  ret uf_write_langs 1
+end
+
+fn uu_read_lang_spec to bool
+  u_pl = get uc_st 46
+  if or eq u_pl 0 gt u_pl 1024
+    ret false
+  end
+  u_p = new uchar 1024 0
+  for u_i ulong u_pl bound 1024
+    put u_p u_i get uc_lspec u_i
+  end
+  u_fd0 = fopen u_p 0 u_pl 0 0
+  if lt u_fd0 0
+    ret false
+  end
+  u_fd = int u_fd0
+  u_tot = ulong 0
+  u_ok = true
+  while u_ok bound 1024
+    if not uf_ens_spec add u_tot 4096
+      u_ok = false
+      break
+    end
+    u_r = read u_fd uf_spec_buf u_tot 4096
+    if lt u_r 0
+      u_ok = false
+      break
+    end
+    if eq u_r 0
+      break
+    end
+    u_tot = add u_tot ulong u_r
+  end
+  u_cc = fclose u_fd
+  if not u_ok
+    ret false
+  end
+  if eq u_tot 0
+    ret false
+  end
+  put uf_spec_len 0 u_tot
+  ret true
+end
+
+fn uu_write_uf_out to int
+  if ne ud_redir_out 0
+    ret 2
+  end
+  u_n = get uf_olen 0
+  u_p = ulong 0
+  while lt u_p u_n bound 1000000
+    u_c = sub u_n u_p
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    u_w = write 1 uf_out u_p u_c
+    if le u_w 0
+      u_e = write 2 uu_e_io 0 len uu_e_io
+      ret 2
+    end
+    u_p = add u_p ulong u_w
+  end
+  ret 0
+end
+
+fn uu_copy_out_to_ud_in to void
+  u_n = get uf_olen 0
+  ud_ens_in add u_n 1
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put ud_in u_i get uf_out u_i
+    u_i = add u_i 1
+  end
+  put ud_st 0 u_n
+  put ud_st 2 0
+  put ud_st 4 0
+  put ud_st 5 0
+  put ud_st 6 0
+end
+
+fn uu_config_lower u_lang ulong u_tgt ulong to bool
+  put uf_cfg 0 UF_CUDA_AUTO
+  put uf_cfg 1 UF_LEAN_AUTO
+  if ne get uc_st 49 0
+    put uf_cfg 1 UF_LEAN_EVP
+  end
+  if ne u_lang UF_LANG_CUDA
+    ret true
+  end
+  if ne get uc_st 20 0
+    put uf_cfg 0 UF_CUDA_SCALAR
+    ret true
+  end
+  u_sc = add add get uc_st 48 get uc_st 19 add get uc_st 17 get uc_st 18
+  if or ne u_sc 0 uc_is_m4_target u_tgt
+    put uf_cfg 0 UF_CUDA_SCALAR_INT
+    ret true
+  end
+  if eq u_tgt UC_TGT_SM121
+    put uf_cfg 0 UF_CUDA_SM121
+    ret true
+  end
+  if eq u_tgt UC_TGT_WGSL
+    put uf_cfg 0 UF_CUDA_WGSL
+    ret true
+  end
+  if eq u_tgt UC_TGT_SPIRV
+    put uf_cfg 0 UF_CUDA_SPIRV
+    ret true
+  end
+  if or ug_is_tile_gpu_target u_tgt or eq u_tgt UC_TGT_GFX942 eq u_tgt UC_TGT_SM103
+    u_w = write 2 uu_e_cuda_gpu 0 len uu_e_cuda_gpu
+    ret false
+  end
+  put uf_cfg 0 UF_CUDA_AUTO
+  ret true
+end
+
+fn uu_dispatch_evp to int
+  u_bad = add add get uc_st 20 get uc_st 48 add get uc_st 19 get uc_st 36
+  if ne get uc_st 0 UC_TGT_NONE
+    u_bad = add u_bad 1
+  end
+  if ne u_bad 0
+    u_w = write 2 uu_e_evp_tgt 0 len uu_e_evp_tgt
+    ret 2
+  end
+  ret uu_write_uf_out
+end
+
+fn uu_dispatch_raw to int
+  if ne get uc_st 49 0
+    u_w0 = write 2 uu_e_evp 0 len uu_e_evp
+    ret int UF_RC_REFUSE
+  end
+  if ne get uc_st 36 0
+    u_w1 = write 2 ud_e_cubin_tgt 0 len ud_e_cubin_tgt
+    ret 2
+  end
+  ret uu_write_uf_out
+end
+
+fn uu_cuda_param_sz u_i ulong to ulong
+  if ne ulong get uf_cp_ptr u_i 0
+    ret 8
+  end
+  u_ty = ulong get uf_cp_ty u_i
+  if or eq u_ty UF_T_F64 or eq u_ty UF_T_ULONG eq u_ty UF_T_LONG
+    ret 8
+  end
+  ret 4
+end
+
+fn uu_cuda_operand_ok u_pidx ulong u_isp ulong u_pc ulong to bool
+  if ge u_pidx u_pc
+    ret false
+  end
+  u_pp = ulong get uf_cp_ptr u_pidx
+  if ne u_isp 0
+    ret ne u_pp 0
+  end
+  if ne u_pp 0
+    ret false
+  end
+  ret eq uu_cuda_param_sz u_pidx 4
+end
+
+fn uu_cuda_validate_desc to bool
+  u_op = get uf_cd_meta 0
+  if or lt u_op UF_CDOP_ADD gt u_op UF_CDOP_FMA
+    ret false
+  end
+  u_gm = get uf_cd_meta 1
+  if gt u_gm 2
+    ret false
+  end
+  if gt get uf_cd_meta 12 1
+    ret false
+  end
+  u_et = get uf_cd_meta 3
+  if eq u_et UF_T_F32
+  else
+    if or eq u_et UF_T_UINT eq u_et UF_T_INT
+      if and ne u_op UF_CDOP_ADD ne u_op UF_CDOP_MUL
+        ret false
+      end
+    else
+      ret false
+    end
+  end
+  u_pc = get uf_cd_meta 11
+  if or eq u_pc 0 gt u_pc 16
+    ret false
+  end
+  if ne u_pc get uf_cp_cnt 0
+    ret false
+  end
+  if ne u_gm 0
+    if not uu_cuda_operand_ok get uf_cd_meta 2 0 u_pc
+      ret false
+    end
+  end
+  if not uu_cuda_operand_ok get uf_cd_meta 4 1 u_pc
+    ret false
+  end
+  if not uu_cuda_operand_ok get uf_cd_meta 5 get uf_cd_meta 8 u_pc
+    ret false
+  end
+  if not uu_cuda_operand_ok get uf_cd_meta 6 get uf_cd_meta 9 u_pc
+    ret false
+  end
+  if eq u_op UF_CDOP_FMA
+    if not uu_cuda_operand_ok get uf_cd_meta 7 get uf_cd_meta 10 u_pc
+      ret false
+    end
+  end
+  ret true
+end
+
+fn uu_cuda_layout_params u_pc ulong to bool
+  cb_clear_params
+  u_off = ulong CB_PBASE_121
+  for u_i ulong u_pc bound 16
+    u_isp = ulong get uf_cp_ptr u_i
+    u_sz = uu_cuda_param_sz u_i
+    u_off = cb_al u_off u_sz
+    if ne cb_add_param u_off u_sz u_isp 0
+      ret false
+    end
+    put uu_poff u_i u_off
+    u_off = add u_off u_sz
+  end
+  ret true
+end
+
+fn uu_emit_cuda_prologue u_gm ulong u_gn ulong to void
+  put tm_ninst 0 0
+  put tm_max_reg 0 0
+  put tm_mut_mode 0 0
+  put tm_alu_ctl 0 tm_qcw 6 7 7 0 0
+  put uu_st 0 TM_NONE
+  u_k = tm_emit 4 1 TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE 892 1040896 0
+  u_k = tm_emit 3 9 TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE TM_SR_CTAID_X 926208 0
+  u_k = tm_emit 6 4 TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE 864 926208 1
+  u_k = tm_emit 3 0 TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE TM_SR_TID_X 926208 0
+  if ne u_gm 0
+    u_k = tm_emit 4 8 TM_NONE TM_NONE TM_NONE
+    tm_set_extra u_k TM_NONE get uu_poff u_gn 1040896 0
+  end
+  u_k = tm_emit 8 9 9 TM_NONE 0
+  tm_set_extra u_k 4 0 2083328 1
+  if ne u_gm 0
+    u_k = tm_emit 28 TM_NONE 9 8 TM_NONE
+    put uu_st 0 u_k
+    tm_set_extra u_k TM_NONE 0 2087424 0
+    u_pf = ulong 2
+    if eq u_gm 2
+      u_pf = ulong 6
+    end
+    u_k = tm_emit 45 TM_NONE TM_NONE TM_NONE TM_NONE
+    tm_set_extra u_k TM_NONE 0 1042944 u_pf
+  end
+  u_k = tm_emit 7 4 TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE 856 945664 1
+end
+
+fn uu_emit_cuda_load u_pidx ulong u_isp ulong u_areg ulong u_vreg ulong to void
+  u_off = get uu_poff u_pidx
+  if ne u_isp 0
+    u_k = tm_emit 5 u_areg TM_NONE TM_NONE TM_NONE
+    tm_set_extra u_k TM_NONE u_off 926208 0
+    u_k = tm_emit 9 u_areg 9 TM_NONE u_areg
+    tm_set_extra u_k TM_NONE 4 2083840 0
+    tm_ldg u_vreg u_areg 0
+  else
+    u_k = tm_emit 4 u_vreg TM_NONE TM_NONE TM_NONE
+    tm_set_extra u_k TM_NONE u_off 1040896 0
+  end
+end
+
+fn uu_emit_cuda_alu u_op ulong u_et ulong to bool
+  if eq u_et UF_T_F32
+    if eq u_op UF_CDOP_ADD
+      u_k = tm_emit 30 13 10 11 TM_NONE
+      ret true
+    end
+    if eq u_op UF_CDOP_SUB
+      u_k = tm_emit 31 13 10 11 TM_NONE
+      ret true
+    end
+    if eq u_op UF_CDOP_MUL
+      u_k = tm_emit 32 13 10 11 TM_NONE
+      ret true
+    end
+    if eq u_op UF_CDOP_FMA
+      u_k = tm_emit 33 13 10 11 12
+      ret true
+    end
+    ret false
+  end
+  if eq u_op UF_CDOP_ADD
+    u_k = tm_emit 14 13 10 11 TM_NONE
+    ret true
+  end
+  if eq u_op UF_CDOP_MUL
+    u_k = tm_emit 8 13 10 11 TM_RZ
+    ret true
+  end
+  ret false
+end
+
+fn uu_write_sm121_sass u_nb ulong to int
+  if ne ud_redir_out 0
+    ret 2
+  end
+  u_p = ulong 0
+  while lt u_p u_nb bound 1000000
+    u_c = sub u_nb u_p
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    u_w = write 1 tm_code u_p u_c
+    if le u_w 0
+      u_e = write 2 uu_e_io 0 len uu_e_io
+      ret 2
+    end
+    u_p = add u_p ulong u_w
+  end
+  ret 0
+end
+
+fn uu_pack_cuda_cubin u_nb ulong to int
+  u_nm = new uchar 128 0
+  u_nl = ulong 0
+  if ne get uc_st 23 0
+    u_nl = get uc_st 24
+    for u_i ulong u_nl bound 128
+      put u_nm u_i get uc_fn u_i
+    end
+  else
+    u_nl = get uf_st 5
+    for u_j ulong u_nl bound 64
+      put u_nm u_j get uf_kname u_j
+    end
+  end
+  if ne cb_set_name u_nm u_nl 0
+    ctWriteAll 2 ug_e_cubin_sym
+    ret 2
+  end
+  cb_set_res 16 0
+  u_prc = ulong 0
+  if le u_nb 65536
+    u_prc = ug_pack_cubin_small u_nb
+  else
+    if le u_nb CB_MAX_TEXT
+      u_prc = ug_pack_cubin_large u_nb
+    else
+      ctWriteAll 2 ug_e_cubin_pack
+      ret 2
+    end
+  end
+  if ne u_prc 0
+    if eq u_prc 1
+      ctWriteAll 2 ug_e_cubin_sym
+    else
+      ctWriteAll 2 ug_e_cubin_pack
+    end
+    ret 2
+  end
+  if ne ud_redir_out 0
+    ret 2
+  end
+  ret ug_write_cubin_stdout
+end
+
+fn uu_patch_sm121_s32 u_nb ulong to void
+  if eq get uf_cd_meta 1 0
+    ret
+  end
+  if ne get uf_cd_meta 12 1
+    ret
+  end
+  u_ii = get uu_st 0
+  if eq u_ii TM_NONE
+    ret
+  end
+  u_bo = add mul u_ii 16 9
+  if lt u_bo u_nb
+    u_old = ulong get tm_code u_bo
+    put tm_code u_bo uchar or u_old 2
+  end
+end
+
+fn uu_dispatch_cuda_desc u_tgt ulong to int
+  if ne u_tgt UC_TGT_SM121
+    u_w0 = write 2 uu_e_cuda_gpu 0 len uu_e_cuda_gpu
+    ret int UF_RC_REFUSE
+  end
+  if not uu_cuda_validate_desc
+    u_w1 = write 2 uu_e_cuda_desc 0 len uu_e_cuda_desc
+    ret int UF_RC_REFUSE
+  end
+  if not uu_cuda_layout_params get uf_cd_meta 11
+    u_w2 = write 2 uu_e_cuda_desc 0 len uu_e_cuda_desc
+    ret int UF_RC_REFUSE
+  end
+  uu_emit_cuda_prologue get uf_cd_meta 1 get uf_cd_meta 2
+  u_out = get uf_cd_meta 4
+  u_k = tm_emit 5 6 TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE get uu_poff u_out 926208 0
+  u_k = tm_emit 9 6 9 TM_NONE 6
+  tm_set_extra u_k TM_NONE 4 2083840 0
+  uu_emit_cuda_load get uf_cd_meta 5 get uf_cd_meta 8 2 10
+  uu_emit_cuda_load get uf_cd_meta 6 get uf_cd_meta 9 4 11
+  if eq get uf_cd_meta 0 UF_CDOP_FMA
+    uu_emit_cuda_load get uf_cd_meta 7 get uf_cd_meta 10 14 12
+  end
+  tm_wait_b0
+  if not uu_emit_cuda_alu get uf_cd_meta 0 get uf_cd_meta 3
+    u_w3 = write 2 uu_e_cuda_desc 0 len uu_e_cuda_desc
+    ret int UF_RC_REFUSE
+  end
+  tm_stg 6 13 0
+  tm_wait_b1
+  u_k = tm_emit 45 TM_NONE TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE 0 1042944 0
+  u_k = tm_emit 46 TM_NONE TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE 0 0 0
+  u_nb = tm_encode_buf get tm_ninst 0
+  if eq u_nb 0
+    u_w4 = write 2 uu_e_cuda_desc 0 len uu_e_cuda_desc
+    ret int UF_RC_REFUSE
+  end
+  uu_patch_sm121_s32 u_nb
+  put tm_nbytes 0 u_nb
+  if ne get uc_st 36 0
+    ret uu_pack_cuda_cubin u_nb
+  end
+  ret uu_write_sm121_sass u_nb
+end
+
+fn uu_dispatch_om2 u_tgt ulong to int
+  if ne get uc_st 49 0
+    u_w0 = write 2 uu_e_evp 0 len uu_e_evp
+    ret int UF_RC_REFUSE
+  end
+  if ne get uc_st 36 0
+    u_w1 = write 2 ud_e_cubin_tgt 0 len ud_e_cubin_tgt
+    ret 2
+  end
+  if ne get uc_st 20 0
+    ret uu_write_uf_out
+  end
+  uu_copy_out_to_ud_in
+  if ne get uc_st 48 0
+    ret ut_run_src_target UC_CAP_RAW_IR 0
+  end
+  if ne get uc_st 19 0
+    ret ut_run_src_target UC_CAP_SEM_ID 0
+  end
+  if or uc_is_m4_target u_tgt eq u_tgt UC_TGT_SPIRV
+    ret ut_run_src_target u_tgt 0
+  end
+  if gt u_tgt UC_TGT_X86EFI
+    u_w2 = write 2 uu_e_tgt 0 len uu_e_tgt
+    ret 2
+  end
+  if umx_has_kernel 0
+    ret umx_run true
+  end
+  put ud_st 1 0
+  ud_push_cli_target
+  ud_out_push_in 0 get ud_st 0
+  put ud_st 2 0
+  put ud_st 3 1
+  if ne ud_redir_out 0
+    ret 2
+  end
+  ret rz_omc_main
+end
+
+fn uu_run to int
+  if ne get ud_st 2 0
+    u_w0 = write 2 uu_e_io 0 len uu_e_io
+    ret 2
+  end
+  u_lang = uu_mode_to_lang get uc_st 1
+  if ne get uc_st 45 0
+    if not uu_read_lang_spec
+      u_ws = write 2 uu_e_spec 0 len uu_e_spec
+      ret int UF_RC_REFUSE
+    end
+    u_lrc = uf_load_lang_spec
+    if ne u_lrc UF_OK
+      uf_write_err 2
+      ret int u_lrc
+    end
+    u_lang = UF_LANG_CUSTOM
+  end
+  u_tgt = get uc_st 0
+  if not uu_config_lower u_lang u_tgt
+    ret int UF_RC_REFUSE
+  end
+  u_in = get ud_st 0
+  if not uf_ens_src add u_in 1
+    u_w1 = write 2 uu_e_io 0 len uu_e_io
+    ret int UF_RC_REFUSE
+  end
+  u_i = ulong 0
+  while lt u_i u_in bound 100000000
+    put uf_src u_i get ud_in u_i
+    u_i = add u_i 1
+  end
+  put uf_slen 0 u_in
+  u_rc = uf_lower u_lang
+  if ne u_rc UF_OK
+    uf_write_err 2
+    ret int u_rc
+  end
+  u_kind = get uf_st 2
+  if eq u_kind UF_OUT_EVP
+    ret uu_dispatch_evp
+  end
+  if eq u_kind UF_OUT_RAW
+    ret uu_dispatch_raw
+  end
+  if eq u_kind UF_OUT_CUDA_DESC
+    ret uu_dispatch_cuda_desc u_tgt
+  end
+  ret uu_dispatch_om2 u_tgt
+end

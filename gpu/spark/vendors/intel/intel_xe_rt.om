@@ -1,0 +1,868 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/vendors/intel/intel_xe_rt.om: Pure Seeded OM-2 Intel Arc / Panther Lake (Xe2/Xe3 drm/xe) driver runtime.
+note Source-embeddable library unit for `driver intel-xe` in Unified Rung-6 omc (no om2 header, no fn main).
+note All top-level symbols are prefixed ixe_ / IXE_ for collision-free composition with omc-uni.units.
+note Combines drm/xe wire-record sizing, Xe2 128-bit EU ISA kernel encoders (vadd, fsum16, gemm16,
+note rmsnorm, fp8_gemv, dpas_bf16), CCS COMPUTE_WALKER + PIPE_CONTROL batch builders, and direct
+note Linux `drm/xe` device query, VM, GEM, syncobj, VM_BIND, EXEC_QUEUE, EXEC, and fence ioctls.
+
+const IXE_SLOT ulong 65536
+const IXE_VA_BASE ulong 4294967296
+const IXE_FENCE_MAGIC ulong 0x12345678
+const IXE_CLASS_COMPUTE ushort 4
+const IXE_PAT_SYSMEM_WB ushort 1
+const IXE_CACHING_WB ushort 1
+
+const IXE_KERN_VADD ulong 1
+const IXE_KERN_FSUM16 ulong 2
+const IXE_KERN_GEMM16 ulong 3
+const IXE_KERN_RMSNORM ulong 4
+const IXE_KERN_FP8_GEMV ulong 5
+const IXE_KERN_DPAS_BF16 ulong 6
+
+const IXE_IOCTL_DRM_VERSION ulong 3225445376
+const IXE_IOCTL_DEVICE_QUERY ulong 3223872576
+const IXE_IOCTL_GEM_CREATE ulong 3224921153
+const IXE_IOCTL_GEM_MMAP_OFF ulong 3223872578
+const IXE_IOCTL_VM_CREATE ulong 3223348291
+const IXE_IOCTL_VM_DESTROY ulong 1075340356
+const IXE_IOCTL_VM_BIND ulong 1082680389
+const IXE_IOCTL_QUEUE_CREATE ulong 3224396870
+const IXE_IOCTL_QUEUE_DESTROY ulong 1075340359
+const IXE_IOCTL_EXEC ulong 1077437513
+const IXE_IOCTL_WAIT_FENCE ulong 3225969738
+const IXE_IOCTL_GEM_CLOSE ulong 1074291721
+const IXE_IOCTL_SYNC_CREATE ulong 3221775551
+const IXE_IOCTL_SYNC_DESTROY ulong 3221775552
+const IXE_IOCTL_SYNC_WAIT ulong 3223872707
+
+text ixe_def_drm "/dev/dri/renderD128"
+
+global ixe_kbin uchar 65536
+global ixe_ksize ulong 1
+global ixe_batch uchar 320
+global ixe_qbuf uchar 2048
+note ixe_dev: 0 eng_class, 1 eng_inst, 2 eng_gt, 3 place_mask, 4 vmid, 9 qid, 11 pci_id, 14 ip_ver, 15 qbytes
+global ixe_dev ulong 24
+global ixe_errcnt ulong 2
+
+note ---- 1. Wire-record byte helpers and drm/xe ioctl ABI sizes ----
+
+fn ixe_rec_req_size req ulong to ulong
+  if or eq req IXE_IOCTL_GEM_CLOSE or eq req IXE_IOCTL_SYNC_CREATE eq req IXE_IOCTL_SYNC_DESTROY
+    ret 8
+  end
+  if or eq req IXE_IOCTL_VM_DESTROY eq req IXE_IOCTL_QUEUE_DESTROY
+    ret 24
+  end
+  if eq req IXE_IOCTL_VM_CREATE
+    ret 32
+  end
+  if or eq req IXE_IOCTL_DEVICE_QUERY or eq req IXE_IOCTL_GEM_MMAP_OFF eq req IXE_IOCTL_SYNC_WAIT
+    ret 40
+  end
+  if eq req IXE_IOCTL_QUEUE_CREATE
+    ret 48
+  end
+  if or eq req IXE_IOCTL_GEM_CREATE eq req IXE_IOCTL_EXEC
+    ret 56
+  end
+  if eq req IXE_IOCTL_DRM_VERSION
+    ret 64
+  end
+  if eq req IXE_IOCTL_WAIT_FENCE
+    ret 72
+  end
+  if eq req IXE_IOCTL_VM_BIND
+    ret 136
+  end
+  ret 0
+end
+
+fn ixe_put16 a edit uchar * off ulong v ulong to void
+  put a off uchar and v 255
+  put a add off 1 uchar and shr v 8 255
+end
+
+fn ixe_put32 a edit uchar * off ulong v ulong to void
+  for k ulong 4
+    put a add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ixe_put64 a edit uchar * off ulong v ulong to void
+  for k ulong 8
+    put a add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ixe_get16 a view uchar * off ulong to ulong
+  ret or ulong get a off shl ulong get a add off 1 8
+end
+
+fn ixe_get32 a view uchar * off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get a add off k mul k 8
+  end
+  ret v
+end
+
+fn ixe_get64 a view uchar * off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get a add off k mul k 8
+  end
+  ret v
+end
+
+fn ixe_va slot ulong to ulong
+  ret add IXE_VA_BASE mul slot IXE_SLOT
+end
+
+note ---- 2. Xe2 128-bit EU ISA encoder ----
+
+fn ixe_eu32 off ulong v ulong to void
+  for i ulong 4
+    put ixe_kbin add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn ixe_inst a ulong b ulong c ulong d ulong to void
+  p = get ixe_ksize 0
+  ixe_eu32 p a
+  ixe_eu32 add p 4 b
+  ixe_eu32 add p 8 c
+  ixe_eu32 add p 12 d
+  put ixe_ksize 0 add p 16
+end
+
+fn ixe_lanes dst ulong src ulong bits ulong to void
+  ixe_inst 0x80100969 or shl dst 24 0x058270 or shl src 8 0x05100004 mul bits 65537
+end
+
+fn ixe_addr dst ulong ptr ulong idx ulong to void
+  ixe_inst 0x80100940 or shl dst 24 0x050770 or shl idx 8 0x07100004 add 0x104 mul ptr 32
+end
+
+fn ixe_bcast dst ulong ptr ulong to void
+  ixe_inst 0x80100961 or shl dst 24 0x050770 add 0x104 mul ptr 32 0
+end
+
+fn ixe_stepaddr reg ulong inc ulong to void
+  ixe_inst 0x80100940 or shl reg 24 0x058770 or shl reg 8 0x06100004 inc
+end
+
+fn ixe_waitdst token ulong to void
+  ixe_inst add 0x8001 shl token 8 0x10000 0 0
+end
+
+fn ixe_fetch dst ulong a ulong to void
+  ixe_inst 0x80112031 or shl dst 24 0x0c0000 or shl a 8 0xfb000014 0
+  ixe_waitdst 0
+end
+
+fn ixe_storevec reg ulong to void
+  ixe_inst 0x80112231 0 0xfb080a14 or shl reg 8 12
+  ixe_inst 0xa201 0x10000 0 0
+end
+
+fn ixe_fp op ulong dst ulong x ulong y ulong to void
+  ixe_inst add 0x80100900 op or shl dst 24 0x050aa0 or shl x 8 0x0a100004 or shl y 8 0x00100004
+end
+
+fn ixe_zeroacc to void
+  ixe_inst 0x80100961 0x16054aa0 0 0
+end
+
+fn ixe_plusprod to void
+  ixe_fp 0x41 23 20 21
+  ixe_fp 0x40 22 22 23
+end
+
+fn ixe_isa_vadd to void
+  ixe_inst 0x80101969 0x04058270 0x05100204 0x00020002
+  ixe_inst 0x80101940 0x06050770 0x07100404 0x104
+  ixe_inst 0x80132031 0x140c0000 0xfb000614 0
+  ixe_inst 0x80101940 0x08050770 0x07100404 0x124
+  ixe_inst 0x80132131 0x150c0000 0xfb000814 0
+  ixe_inst 0x80101940 0x0a050770 0x07100404 0x144
+  ixe_waitdst 0
+  ixe_waitdst 1
+  ixe_fp 0x40 22 20 21
+  ixe_storevec 22
+end
+
+fn ixe_isa_reduce rms bool to void
+  ixe_lanes 4 2 2
+  ixe_addr 6 0 4
+  ixe_addr 10 2 4
+  ixe_zeroacc
+  for k ulong 16
+    ixe_fetch 20 6
+    if rms
+      ixe_fp 0x41 20 20 20
+    end
+    ixe_fp 0x40 22 22 20
+    ixe_stepaddr 6 64
+  end
+  if not rms
+    ixe_storevec 22
+    ret
+  end
+  ixe_inst 0x80100941 0x16058aa0 0x0a101604 0x3d800000
+  ixe_inst 0x80100940 0x16058aa0 0x0a101604 0x3727c5ac
+  ixe_inst 0x901 0x10000 0 0
+  ixe_inst 0x8010c338 0x17050aa0 0x50101604 0
+  ixe_waitdst 3
+  ixe_addr 6 0 4
+  ixe_addr 8 1 4
+  for k ulong 16
+    ixe_fetch 20 6
+    ixe_fetch 21 8
+    ixe_fp 0x41 22 20 23
+    ixe_fp 0x41 22 22 21
+    ixe_storevec 22
+    ixe_stepaddr 6 64
+    ixe_stepaddr 8 64
+    ixe_stepaddr 10 64
+  end
+end
+
+fn ixe_isa_gemm to void
+  ixe_lanes 4 2 2
+  ixe_bcast 6 0
+  ixe_addr 10 2 4
+  for row ulong 16
+    ixe_addr 8 1 4
+    ixe_zeroacc
+    for k ulong 16
+      ixe_fetch 20 6
+      ixe_fetch 21 8
+      ixe_plusprod
+      ixe_stepaddr 6 4
+      ixe_stepaddr 8 64
+    end
+    ixe_storevec 22
+    ixe_stepaddr 10 64
+  end
+end
+
+fn ixe_isa_fp8 to void
+  ixe_lanes 4 2 0
+  ixe_addr 6 0 4
+  ixe_bcast 8 1
+  ixe_zeroacc
+  for k ulong 16
+    ixe_inst 0x80112031 0x140c0000 0xf3000614 0x20000
+    ixe_waitdst 0
+    ixe_lanes 12 20 2
+    ixe_addr 14 0 12
+    ixe_stepaddr 14 256
+    ixe_fetch 20 14
+    ixe_fetch 21 8
+    ixe_plusprod
+    ixe_stepaddr 6 16
+    ixe_stepaddr 8 4
+  end
+  ixe_lanes 4 2 2
+  ixe_addr 6 0 4
+  ixe_stepaddr 6 1280
+  ixe_fetch 20 6
+  ixe_fp 0x41 22 22 20
+  ixe_addr 10 2 4
+  ixe_storevec 22
+end
+
+fn ixe_isa_dpas to void
+  ixe_lanes 4 2 2
+  ixe_addr 6 0 4
+  ixe_addr 8 1 4
+  ixe_addr 10 2 4
+  for i ulong 4
+    ixe_fetch add 24 i 6
+    ixe_stepaddr 6 64
+  end
+  for i ulong 8
+    ixe_fetch add 32 i 8
+    ixe_stepaddr 8 64
+    ixe_fetch add 40 i 10
+    ixe_stepaddr 10 64
+  end
+  ixe_inst 0x8010c359 0x38073aa0 0x05052804 0x18042004
+  ixe_waitdst 3
+  ixe_addr 10 2 4
+  for i ulong 8
+    ixe_storevec add 56 i
+    ixe_stepaddr 10 64
+  end
+end
+
+fn ixe_encode_internal k ulong to ulong
+  if or lt k 1 gt k 6
+    ret 0
+  end
+  put ixe_ksize 0 0
+  ixe_inst 0x800c0061 0x02054020 0 0x76543210
+  ixe_inst 0x800c1940 0x02858220 0x02100204 8
+  if eq k IXE_KERN_VADD
+    ixe_isa_vadd
+  end
+  if or eq k IXE_KERN_FSUM16 eq k IXE_KERN_RMSNORM
+    ixe_isa_reduce eq k IXE_KERN_RMSNORM
+  end
+  if eq k IXE_KERN_GEMM16
+    ixe_isa_gemm
+  end
+  if eq k IXE_KERN_FP8_GEMV
+    ixe_isa_fp8
+  end
+  if eq k IXE_KERN_DPAS_BF16
+    ixe_isa_dpas
+  end
+  ixe_inst 0x80100961 0x7f050220 0x00100004 0
+  ixe_inst 0x80012531 4 0x30207f0c 0
+  ret get ixe_ksize 0
+end
+
+fn ixe_encode_kernel k ulong dst edit uchar * to ulong
+  n = ixe_encode_internal k
+  if or eq n 0 gt n len dst
+    ret 0
+  end
+  for i ulong n bound 65536
+    put dst i get ixe_kbin i
+  end
+  ret n
+end
+
+note ---- 3. CCS batch buffer builder and validator ----
+
+fn ixe_gb32 off ulong v ulong to void
+  for k ulong 4
+    put ixe_batch add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ixe_gb64 off ulong v ulong to void
+  for k ulong 8
+    put ixe_batch add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ixe_batch_u32 dw_idx ulong to uint
+  off = mul dw_idx 4
+  v = uint 0
+  for k ulong 4
+    v = or v shl uint get ixe_batch add off k mul uint k 8
+  end
+  ret v
+end
+
+fn ixe_build_batch_internal walker bool kva ulong fva ulong fval ulong to ulong
+  for i ulong 320
+    put ixe_batch i 0
+  end
+  p = ulong 0
+  if walker
+    ixe_gb32 0 0x69040302
+    ixe_gb32 4 0x61010014
+    ixe_gb64 44 or kva 1
+    ixe_gb32 64 0x10001
+    ixe_gb32 92 0x61050001
+    ixe_gb32 96 0x80000000
+    ixe_gb32 100 0x00400040
+    ixe_gb32 104 0x72000004
+    ixe_gb32 116 0x00010000
+    ixe_gb32 128 0x72080026
+    ixe_gb32 144 0x42020000
+    ixe_gb32 148 65535
+    ixe_gb32 152 15
+    for i ulong 3
+      ixe_gb32 add 156 mul i 4 1
+      ixe_gb64 add 256 mul i 8 add ixe_va add i 3 64
+    end
+    ixe_gb32 280 16
+    ixe_gb32 224 1
+    p = ulong 288
+  end
+  ixe_gb32 p 0x7a000a04
+  ixe_gb32 add p 4 0x00104020
+  ixe_gb64 add p 8 fva
+  ixe_gb64 add p 16 fval
+  ixe_gb32 add p 24 0x05000000
+  ret add p 32
+end
+
+fn ixe_build_batch walker bool dst edit uchar * to ulong
+  n = ixe_build_batch_internal walker ixe_va 2 ixe_va 1 IXE_FENCE_MAGIC
+  if gt n len dst
+    ret 0
+  end
+  for i ulong n bound 320
+    put dst i get ixe_batch i
+  end
+  ret n
+end
+
+fn ixe_build_batch_custom kva ulong fva ulong fval ulong dst edit uchar * to ulong
+  n = ixe_build_batch_internal true kva fva fval
+  if gt n len dst
+    ret 0
+  end
+  for i ulong n bound 320
+    put dst i get ixe_batch i
+  end
+  ret n
+end
+
+fn ixe_check_batch buf view uchar * n ulong to bool
+  if and ne n 32 ne n 320
+    ret false
+  end
+  if gt n len buf
+    ret false
+  end
+  nb = ixe_build_batch_internal eq n 320 ixe_va 2 ixe_va 1 IXE_FENCE_MAGIC
+  if ne n nb
+    ret false
+  end
+  for i ulong nb bound 320
+    if ne get buf i get ixe_batch i
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- 4. Linux drm/xe ioctls and device discovery ----
+
+fn ixe_driver fd int to long
+  v = new uchar 64 0
+  name = new uchar 16 0
+  ixe_put64 edit v 16 16
+  rc = kfdctl fd 3225445376 v 0 64 name 0 16
+  if lt rc 0
+    ret rc
+  end
+  if or ne ixe_get64 view v 16 2 or ne get name 0 120 ne get name 1 101
+    ret -19
+  end
+  ret 0
+end
+
+fn ixe_query fd int qkind ulong to long
+  q = new uchar 40 0
+  ixe_put32 edit q 8 qkind
+  ixe_put32 edit q 12 0
+  r = kfdctl fd 3223872576 q 0 40 ixe_qbuf 0 2048
+  if lt r 0
+    ret r
+  end
+  need = ixe_get32 view q 12
+  if or eq need 0 gt need 2048
+    ret -22
+  end
+  r = kfdctl fd 3223872576 q 0 40 ixe_qbuf 0 2048
+  if lt r 0
+    ret r
+  end
+  if or lt need 8 ne ixe_get32 view q 12 need
+    ret -22
+  end
+  put ixe_dev 15 need
+  ret 0
+end
+
+fn ixe_gq16 off ulong to ulong
+  ret or ulong get ixe_qbuf off shl ulong get ixe_qbuf add off 1 8
+end
+
+fn ixe_gq32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get ixe_qbuf add off k mul k 8
+  end
+  ret v
+end
+
+fn ixe_gq64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get ixe_qbuf add off k mul k 8
+  end
+  ret v
+end
+
+fn ixe_records_ok stride ulong to bool
+  n = ixe_gq32 0
+  ret and gt n 0 eq add 8 mul n stride get ixe_dev 15
+end
+
+fn ixe_align_ok a ulong to bool
+  ret and ge a 4096 and le a IXE_SLOT eq and a sub a 1 0
+end
+
+fn ixe_parse_config to bool
+  if or not ixe_records_ok 8 lt ixe_gq32 0 4
+    ret false
+  end
+  if or not ixe_align_ok ixe_gq64 24 lt ixe_gq64 32 34
+    ret false
+  end
+  id = and ixe_gq64 8 65535
+  put ixe_dev 11 id
+  if or eq id 0xe202 or eq id 0xe209 or eq id 0xe20b or eq id 0xe20c eq id 0xe20d
+    put ixe_dev 14 20
+    ret true
+  end
+  if or and ge id 0xe210 le id 0xe212 eq id 0xe216
+    put ixe_dev 14 20
+    ret true
+  end
+  if or eq id 0x6420 or eq id 0x64a0 eq id 0x64b0
+    put ixe_dev 14 20
+    ret true
+  end
+  if or and ge id 0xb080 le id 0xb087 or eq id 0xb08f eq id 0xb090
+    put ixe_dev 14 30
+    ret true
+  end
+  ret false
+end
+
+fn ixe_parse_mem_regions to bool
+  if not ixe_records_ok 88
+    ret false
+  end
+  for i ulong ixe_gq32 0 bound 24
+    b = add 8 mul i 88
+    if eq ixe_gq16 b 0
+      idx = ixe_gq16 add b 2
+      if or ge idx 32 not ixe_align_ok ixe_gq32 add b 4
+        ret false
+      end
+      put ixe_dev 3 shl ulong 1 idx
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ixe_parse_gt to bool
+  if not ixe_records_ok 96
+    ret false
+  end
+  for i ulong ixe_gq32 0 bound 22
+    b = add 8 mul i 96
+    if and eq ixe_gq16 b 0 eq ixe_gq16 add b 32 get ixe_dev 14
+      mem = or ixe_gq64 add b 16 ixe_gq64 add b 24
+      if ne and mem get ixe_dev 3 0
+        put ixe_dev 2 ixe_gq16 add b 4
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ixe_parse_engines to bool
+  neng = ixe_gq32 0
+  if not ixe_records_ok 32
+    ret false
+  end
+  for i ulong neng bound 64
+    base = add 8 mul i 32
+    ec = ixe_gq16 base
+    if and eq ec ulong IXE_CLASS_COMPUTE eq get ixe_dev 2 ixe_gq16 add base 4
+      put ixe_dev 0 ec
+      put ixe_dev 1 ixe_gq16 add base 2
+      put ixe_dev 2 ixe_gq16 add base 4
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ixe_query_dev fd int to bool
+  if ne ixe_driver fd 0
+    ret false
+  end
+  if ne ixe_query fd 2 0
+    ret false
+  end
+  if not ixe_parse_config
+    ret false
+  end
+  if ne ixe_query fd 1 0
+    ret false
+  end
+  if not ixe_parse_mem_regions
+    ret false
+  end
+  if ne ixe_query fd 3 0
+    ret false
+  end
+  if not ixe_parse_gt
+    ret false
+  end
+  if ne ixe_query fd 0 0
+    ret false
+  end
+  ret ixe_parse_engines
+end
+
+fn ixe_open_path path view uchar * plen ulong to long
+  if or eq plen 0 gt plen len path
+    ret -22
+  end
+  fd = fopen path 0 plen 2 0
+  if lt fd 0
+    ret fd
+  end
+  if not ixe_query_dev int fd
+    c = fclose int fd
+    ret -19
+  end
+  ret fd
+end
+
+fn ixe_pci_id to ulong
+  ret get ixe_dev 11
+end
+
+fn ixe_ip_ver to ulong
+  ret get ixe_dev 14
+end
+
+fn ixe_placement_mask to ulong
+  ret get ixe_dev 3
+end
+
+fn ixe_vm_create fd int to long
+  r = new uchar 32 0
+  rc = kfdctl fd 3223348291 r 0 32
+  if lt rc 0
+    ret rc
+  end
+  ret long ixe_get32 view r 12
+end
+
+fn ixe_vm_destroy fd int vmid ulong to long
+  r = new uchar 24 0
+  ixe_put32 edit r 0 vmid
+  ret kfdctl fd 1075340356 r 0 24
+end
+
+fn ixe_gem_create_ex fd int bytes ulong place ulong flags ulong caching ulong to long
+  r = new uchar 56 0
+  ixe_put64 edit r 8 bytes
+  ixe_put32 edit r 16 place
+  ixe_put32 edit r 20 flags
+  ixe_put16 edit r 32 caching
+  rc = kfdctl fd 3224921153 r 0 56
+  if lt rc 0
+    ret rc
+  end
+  ret long ixe_get32 view r 28
+end
+
+fn ixe_gem_create fd int bytes ulong place ulong to long
+  ret ixe_gem_create_ex fd bytes place 0 ulong IXE_CACHING_WB
+end
+
+fn ixe_gem_mmap_off fd int handle ulong to long
+  r = new uchar 40 0
+  ixe_put32 edit r 8 handle
+  rc = kfdctl fd 3223872578 r 0 40
+  if lt rc 0
+    ret rc
+  end
+  ret long ixe_get64 view r 16
+end
+
+fn ixe_gem_close fd int handle ulong to long
+  r = new uchar 8 0
+  ixe_put32 edit r 0 handle
+  ret kfdctl fd 1074291721 r 0 8
+end
+
+fn ixe_sync_create fd int to long
+  r = new uchar 8 0
+  rc = kfdctl fd 3221775551 r 0 8
+  if lt rc 0
+    ret rc
+  end
+  ret long ixe_get32 view r 0
+end
+
+fn ixe_sync_wait fd int handle ulong to long
+  r = new uchar 40 0
+  h = new uchar 4 0
+  ixe_put32 edit h 0 handle
+  ixe_put64 edit r 8 add ulong monons 5000000000
+  ixe_put32 edit r 16 1
+  ret kfdctl fd 3223872707 r 0 40 h 0 4
+end
+
+fn ixe_sync_destroy fd int handle ulong to long
+  r = new uchar 8 0
+  ixe_put32 edit r 0 handle
+  ret kfdctl fd 3221775552 r 0 8
+end
+
+fn ixe_vm_bind fd int vmid ulong obj ulong addr0 ulong handle ulong to long
+  r = new uchar 136 0
+  s = new uchar 48 0
+  ixe_put32 edit r 8 vmid
+  ixe_put32 edit r 20 1
+  ixe_put32 edit r 32 obj
+  ixe_put16 edit r 36 ulong IXE_PAT_SYSMEM_WB
+  ixe_put64 edit r 48 IXE_SLOT
+  ixe_put64 edit r 56 addr0
+  ixe_put32 edit r 108 1
+  ixe_put32 edit s 12 1
+  ixe_put32 edit s 16 handle
+  ret kfdctl fd 1082680389 r 0 136 s 0 48
+end
+
+fn ixe_queue_create fd int vmid ulong to long
+  r = new uchar 48 0
+  eng = new uchar 8 0
+  ixe_put16 edit r 8 1
+  ixe_put16 edit r 10 1
+  ixe_put32 edit r 12 vmid
+  ixe_put16 edit eng 0 get ixe_dev 0
+  ixe_put16 edit eng 2 get ixe_dev 1
+  ixe_put16 edit eng 4 get ixe_dev 2
+  rc = kfdctl fd 3224396870 r 0 48 eng 0 8
+  if lt rc 0
+    ret rc
+  end
+  ret long ixe_get32 view r 20
+end
+
+fn ixe_queue_destroy fd int qid ulong to long
+  r = new uchar 24 0
+  ixe_put32 edit r 0 qid
+  ret kfdctl fd 1075340359 r 0 24
+end
+
+fn ixe_exec fd int qid ulong addr0 ulong handle ulong to long
+  r = new uchar 56 0
+  s = new uchar 48 0
+  ixe_put32 edit r 8 qid
+  ixe_put32 edit r 12 1
+  ixe_put64 edit r 24 addr0
+  ixe_put16 edit r 32 1
+  ixe_put32 edit s 12 1
+  ixe_put32 edit s 16 handle
+  ret kfdctl fd 1077437513 r 0 56 s 0 48
+end
+
+fn ixe_wait_fence fd int qid ulong va ulong val ulong to long
+  r = new uchar 72 0
+  ixe_put64 edit r 8 va
+  ixe_put16 edit r 16 3
+  ixe_put64 edit r 24 val
+  ixe_put64 edit r 32 18446744073709551615
+  ixe_put64 edit r 40 1000000000
+  ixe_put32 edit r 48 qid
+  ret kfdctl fd 3225969738 r 0 72
+end
+
+note ---- 5. Offline host selftest (0 hardware opens) ----
+
+fn ixe_ok_err r long to bool
+  if eq r -9
+    put ixe_errcnt 0 add get ixe_errcnt 0 1
+    ret true
+  end
+  if eq r -25
+    put ixe_errcnt 1 add get ixe_errcnt 1 1
+    ret true
+  end
+  ret false
+end
+
+fn ixe_selftest_ioctls to int
+  put ixe_errcnt 0 0
+  put ixe_errcnt 1 0
+  if not ixe_ok_err ixe_driver -1
+    ret 11
+  end
+  if not ixe_ok_err ixe_query -1 0
+    ret 12
+  end
+  if not ixe_ok_err ixe_vm_create -1
+    ret 13
+  end
+  if not ixe_ok_err ixe_vm_destroy -1 1
+    ret 14
+  end
+  if not ixe_ok_err ixe_gem_create -1 IXE_SLOT 1
+    ret 15
+  end
+  if not ixe_ok_err ixe_gem_mmap_off -1 1
+    ret 16
+  end
+  if not ixe_ok_err ixe_vm_bind -1 1 1 ixe_va 0 1
+    ret 17
+  end
+  if not ixe_ok_err ixe_queue_create -1 1
+    ret 18
+  end
+  if not ixe_ok_err ixe_queue_destroy -1 1
+    ret 19
+  end
+  if not ixe_ok_err ixe_exec -1 1 ixe_va 0 1
+    ret 20
+  end
+  if not ixe_ok_err ixe_wait_fence -1 1 ixe_va 1 1
+    ret 21
+  end
+  if not ixe_ok_err ixe_gem_close -1 1
+    ret 22
+  end
+  if not ixe_ok_err ixe_sync_create -1
+    ret 23
+  end
+  if not ixe_ok_err ixe_sync_wait -1 1
+    ret 24
+  end
+  if not ixe_ok_err ixe_sync_destroy -1 1
+    ret 25
+  end
+  ret 0
+end
+
+fn ixe_selftest to int
+  kb = new uchar 512 0
+  bb = new uchar 320 0
+  fb = new uchar 32 0
+  rc = ixe_selftest_ioctls
+  if ne rc 0
+    ret rc
+  end
+  if or ne ixe_rec_req_size IXE_IOCTL_VM_BIND 136 ne ixe_rec_req_size IXE_IOCTL_WAIT_FENCE 72
+    ret 26
+  end
+  kn = ixe_encode_kernel IXE_KERN_VADD edit kb
+  if ne kn 240
+    ret 27
+  end
+  bn = ixe_build_batch true edit bb
+  if or ne bn 320 not ixe_check_batch view bb bn
+    ret 28
+  end
+  fn0 = ixe_build_batch false edit fb
+  if or ne fn0 32 not ixe_check_batch view fb fn0
+    ret 29
+  end
+  put fb 16 0
+  if ixe_check_batch view fb fn0
+    ret 30
+  end
+  ret 0
+end

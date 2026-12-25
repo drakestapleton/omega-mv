@@ -1,0 +1,2096 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/spark/spark_nvrm_rt.om: Pure Seeded OM-2 DGX Spark NVRM/UVM -> GSP runtime,
+note QMDv5 kernel launcher, batched command dispatcher, and verified SM121 vecadd emitter.
+note Library unit for Unified Rung-6 omc and standalone OM-2 programs (no bare om2 header, no fn main).
+note Public API uses spark_*; internal helpers, globals, texts, and constants use spk_* / SPK_*.
+note Targets NVIDIA Linux open-gpu-kernel-modules ABI 580.173.02 on Blackwell GB10 (sm_121).
+
+const SPK_MAX_ALLOCS ulong 96
+const SPK_MAX_CODE ulong 67108864
+const SPK_MAX_ALLOC ulong 68719476736
+const SPK_MAX_ARGS ulong 32
+const SPK_MAX_REGS uint 128
+const SPK_MAX_SMEM uint 102400
+const SPK_MAX_BX uint 1024
+const SPK_MAX_GX uint 2147483647
+const SPK_MAX_GYZ uint 65535
+const SPK_MAX_BATCH ulong 512
+const SPK_MAX_BUDGET ulong 30000000000
+const SPK_DEF_BUDGET ulong 5000000000
+const SPK_PKT_BYTES ulong 1048576
+const SPK_PKT_SAFE ulong 1048476
+const SPK_U64_MAX ulong 18446744073709551615
+
+text spk_nvctl "/dev/nvidiactl"
+text spk_nvdev "/dev/nvidia0"
+text spk_nvuvm "/dev/nvidia-uvm"
+
+global spk_fd int 4
+global spk_obj uint 16
+global spk_hdr uchar 32
+global spk_par uchar 16384
+global spk_card uchar 4608
+global spk_seq uint 1
+global spk_err long 1
+global spk_stage uint 1
+global spk_devid uint 1
+global spk_inst uint 1
+global spk_sm uint 1
+global spk_cls uint 3
+global spk_uuid uchar 16
+global spk_reg uchar 2
+note Context phases: 0 closed, 1 driver resources live, 2 fds closed with CPU map cleanup pending.
+global spk_state uchar 1
+global spk_open_ok uchar 1
+global spk_mm uint 1
+global spk_fault uchar 1
+global spk_next ulong 1
+global spk_bar long 1
+global spk_fifo long 1
+global spk_notify long 1
+global spk_chva long 1
+global spk_unpub long 1
+global spk_token uint 1
+global spk_chreg uchar 1
+global spk_sched uchar 1
+global spk_put ulong 1
+global spk_ret ulong 1
+global spk_mobj uint 96
+global spk_mmap long 96
+global spk_maddr ulong 96
+global spk_mlen ulong 96
+global spk_mflag uchar 96
+note Internal handles: 0 cmd, 1 cb, 2 qmd, 3 mark, 4 code, 5 batch pkt.
+global spk_imem long 8
+global spk_code_cap ulong 1
+global spk_code_ok uchar 1
+global spk_icache uchar 1
+global spk_q0 uint 96
+global spk_q1 uint 96
+global spk_cb uint 224
+global spk_cmd uchar 65536
+global spk_used ulong 1
+note Launch config: 0 gx, 1 gy, 2 gz, 3 bx, 4 regs, 5 smem.
+global spk_cfg uint 8
+global spk_args uint 32
+note Arg state: 0 argc, 1 overflow flag.
+global spk_arg_st ulong 2
+note Batch state: 0 expected, 1 recorded, 2 bytes, 3 phase(0 idle,1 rec,2 in-flight,3 poison),
+note 4 bad index, 5 bad caller id, 6 kicks, 7 waits.
+global spk_bst ulong 8
+global spk_bids ulong 512
+
+note ---- Low-level wire packing helpers ----
+
+fn spk_lo v ulong to uint
+  ret uint and v 4294967295
+end
+
+fn spk_hi v ulong to uint
+  ret uint shr v 32
+end
+
+fn spk_hput off ulong v uint to void
+  for i ulong 4
+    put spk_hdr add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn spk_hget off ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get spk_hdr add off i mul i 8
+  end
+  ret v
+end
+
+fn spk_pput off ulong v uint to void
+  for i ulong 4
+    put spk_par add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn spk_pget off ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get spk_par add off i mul i 8
+  end
+  ret v
+end
+
+fn spk_pp64 off ulong v ulong to void
+  for i ulong 8
+    put spk_par add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn spk_pg64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get spk_par add off i mul i 8
+  end
+  ret v
+end
+
+fn spk_cget off ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get spk_card add off i mul i 8
+  end
+  ret v
+end
+
+fn spk_hzero to void
+  for i ulong len spk_hdr
+    put spk_hdr i 0
+  end
+end
+
+fn spk_pzero to void
+  for i ulong len spk_par
+    put spk_par i 0
+  end
+end
+
+fn spk_puuid to void
+  spk_pzero
+  for i ulong 16
+    put spk_par i get spk_uuid i
+  end
+end
+
+fn spk_os r long status uint to bool
+  if ne r 0
+    put spk_err 0 r
+    ret false
+  end
+  if ne status 0
+    put spk_err 0 long status
+    ret false
+  end
+  ret true
+end
+
+note ---- NVRM / UVM ioctl primitives (ABI 580.173.02) ----
+
+fn spk_alc parent uint cls uint n ulong to uint
+  spk_hzero
+  spk_hput 0 get spk_obj 0
+  spk_hput 4 parent
+  if ne cls 65
+    if eq get spk_seq 0 4294967295
+      put spk_err 0 neg long 75
+      ret 0
+    end
+    spk_hput 8 get spk_seq 0
+    put spk_seq 0 add get spk_seq 0 1
+  end
+  spk_hput 12 cls
+  r = devcall get spk_fd 0 uint 3223340587 spk_hdr 0 32 spk_par 0 n
+  if not spk_os r spk_hget 28
+    ret 0
+  end
+  ret spk_hget 8
+end
+
+fn spk_ctrl obj uint cmd uint n ulong to bool
+  spk_hzero
+  spk_hput 0 get spk_obj 0
+  spk_hput 4 obj
+  spk_hput 8 cmd
+  r = devcall get spk_fd 0 uint 3223340586 spk_hdr 0 32 spk_par 0 n
+  ret spk_os r spk_hget 28
+end
+
+fn spk_rmfree parent uint obj uint to bool
+  if eq obj 0
+    ret true
+  end
+  spk_hzero
+  spk_hput 0 get spk_obj 0
+  spk_hput 4 parent
+  spk_hput 8 obj
+  r = devctl get spk_fd 0 uint 3222292009 spk_hdr 0 16
+  ret spk_os r spk_hget 12
+end
+
+fn spk_find m long to ulong
+  if le m 0
+    ret SPK_MAX_ALLOCS
+  end
+  for i ulong SPK_MAX_ALLOCS bound 96
+    if eq get spk_mmap i m
+      ret i
+    end
+  end
+  ret SPK_MAX_ALLOCS
+end
+
+fn spk_is_internal m long to bool
+  if or eq m get spk_fifo 0 eq m get spk_notify 0
+    ret true
+  end
+  for i ulong 8 bound 8
+    if eq m get spk_imem i
+      ret true
+    end
+  end
+  ret false
+end
+
+fn spk_mrel slot ulong to bool
+  f = get spk_mflag slot
+  if ne and f 4 0
+    spk_pzero
+    spk_pp64 0 get spk_maddr slot
+    spk_pp64 8 get spk_mlen slot
+    r = uvmctl get spk_fd 2 uint 34 spk_par 0 24
+    if not spk_os r spk_pget 16
+      put spk_fault 0 1
+      ret false
+    end
+    f = and f 251
+    put spk_mflag slot f
+  end
+  if ne and f 8 0
+    spk_pzero
+    spk_pput 0 get spk_obj 0
+    spk_pput 4 get spk_obj 1
+    spk_pput 8 get spk_obj 3
+    spk_pput 12 get spk_mobj slot
+    spk_pp64 24 get spk_maddr slot
+    spk_pp64 32 get spk_mlen slot
+    r = devctl get spk_fd 0 uint 3224389208 spk_par 0 48
+    if not spk_os r spk_pget 40
+      put spk_fault 0 1
+      ret false
+    end
+    f = and f 247
+    put spk_mflag slot f
+  end
+  if ne and f 1 0
+    if not spk_rmfree get spk_obj 1 get spk_mobj slot
+      put spk_fault 0 1
+      ret false
+    end
+    f = and f 254
+    put spk_mflag slot f
+  end
+  if ne and f 2 0
+    r = mapdrop get spk_mmap slot
+    if not spk_os r 0
+      put spk_fault 0 1
+      ret false
+    end
+  end
+  put spk_mflag slot 0
+  put spk_mobj slot 0
+  put spk_mmap slot 0
+  put spk_maddr slot 0
+  put spk_mlen slot 0
+  ret true
+end
+
+fn spk_mclose to bool
+  ok = true
+  for i ulong SPK_MAX_ALLOCS bound 96
+    if ne get spk_mflag i 0
+      if not spk_mrel i
+        ok = false
+      end
+    end
+  end
+  ret ok
+end
+
+fn spk_mforce to bool
+  if ne get spk_state 0 2
+    put spk_err 0 neg long 16
+    ret false
+  end
+  ok = true
+  for i ulong SPK_MAX_ALLOCS bound 96
+    put spk_mflag i and get spk_mflag i 2
+    put spk_mobj i 0
+    if ne and get spk_mflag i 2 0
+      r = mapdrop get spk_mmap i
+      if ne r 0
+        put spk_err 0 r
+        ok = false
+      else
+        put spk_mflag i 0
+        put spk_mmap i 0
+        put spk_maddr i 0
+        put spk_mlen i 0
+      end
+    else
+      put spk_mmap i 0
+      put spk_maddr i 0
+      put spk_mlen i 0
+    end
+  end
+  ret ok
+end
+
+fn spk_chstop to bool
+  if ne get spk_chreg 0 0
+    spk_puuid
+    spk_pput 16 get spk_obj 0
+    spk_pput 20 get spk_obj 8
+    r = uvmctl get spk_fd 2 uint 28 spk_par 0 28
+    if not spk_os r spk_pget 24
+      put spk_fault 0 1
+      ret false
+    end
+    put spk_chreg 0 0
+  end
+  for i ulong 4 bound 4
+    obj = sub 9 i
+    parent = ulong 6
+    if eq obj 9
+      parent = ulong 8
+    end
+    if eq obj 6
+      parent = ulong 1
+    end
+    if ne get spk_obj obj 0
+      if not spk_rmfree get spk_obj parent get spk_obj obj
+        put spk_fault 0 1
+        ret false
+      end
+      put spk_obj obj 0
+    end
+  end
+  if gt get spk_chva 0 0
+    r = mapdrop get spk_chva 0
+    if not spk_os r 0
+      put spk_fault 0 1
+      ret false
+    end
+    put spk_chva 0 0
+  end
+  put spk_sched 0 0
+  put spk_put 0 0
+  put spk_ret 0 0
+  put spk_fifo 0 0
+  put spk_notify 0 0
+  ret true
+end
+
+fn spk_reset_runtime_state to void
+  for i ulong len spk_obj bound 16
+    put spk_obj i 0
+  end
+  for i ulong len spk_reg bound 2
+    put spk_reg i 0
+  end
+  for i ulong 8 bound 8
+    put spk_imem i 0
+    put spk_bst i 0
+  end
+  put spk_chreg 0 0
+  put spk_put 0 0
+  put spk_ret 0 0
+  put spk_fifo 0 0
+  put spk_notify 0 0
+  put spk_open_ok 0 0
+  put spk_sm 0 0
+  put spk_code_cap 0 0
+  put spk_code_ok 0 0
+  put spk_icache 0 0
+  put spk_arg_st 0 0
+  put spk_arg_st 1 0
+  put spk_state 0 0
+end
+
+fn spk_mapfinish to bool
+  if ne get spk_state 0 2
+    put spk_err 0 neg long 16
+    ret false
+  end
+  ok = true
+  if gt get spk_unpub 0 0
+    r = mapdrop get spk_unpub 0
+    if ne r 0
+      put spk_err 0 r
+      ok = false
+    else
+      put spk_unpub 0 0
+    end
+  end
+  if gt get spk_bar 0 0
+    r = mapdrop get spk_bar 0
+    if ne r 0
+      put spk_err 0 r
+      ok = false
+    else
+      put spk_bar 0 0
+    end
+  end
+  if gt get spk_chva 0 0
+    r = mapdrop get spk_chva 0
+    if ne r 0
+      put spk_err 0 r
+      ok = false
+    else
+      put spk_chva 0 0
+    end
+  end
+  if not spk_mforce
+    ok = false
+  end
+  if not ok
+    put spk_fault 0 1
+    ret false
+  end
+  spk_reset_runtime_state
+  ret true
+end
+
+fn spk_stop_objs to bool
+  ok = true
+  if ne get spk_obj 5 0
+    if not spk_rmfree get spk_obj 2 get spk_obj 5
+      ok = false
+    end
+    put spk_obj 5 0
+  end
+  if ne get spk_reg 1 0
+    spk_puuid
+    r = uvmctl get spk_fd 2 uint 26 spk_par 0 20
+    if not spk_os r spk_pget 16
+      ok = false
+    end
+    put spk_reg 1 0
+  end
+  if ne get spk_reg 0 0
+    spk_puuid
+    r = uvmctl get spk_fd 2 uint 38 spk_par 0 20
+    if not spk_os r spk_pget 16
+      ok = false
+    end
+    put spk_reg 0 0
+  end
+  if ne get spk_obj 4 0
+    if not spk_rmfree get spk_obj 1 get spk_obj 4
+      ok = false
+    end
+    put spk_obj 4 0
+  end
+  if ne get spk_obj 3 0
+    if not spk_rmfree get spk_obj 1 get spk_obj 3
+      ok = false
+    end
+    put spk_obj 3 0
+  end
+  if ne get spk_obj 2 0
+    if not spk_rmfree get spk_obj 1 get spk_obj 2
+      ok = false
+    end
+    put spk_obj 2 0
+  end
+  if ne get spk_obj 1 0
+    if not spk_rmfree get spk_obj 0 get spk_obj 1
+      ok = false
+    end
+    put spk_obj 1 0
+  end
+  if ne get spk_obj 0 0
+    if not spk_rmfree get spk_obj 0 get spk_obj 0
+      ok = false
+    end
+    put spk_obj 0 0
+  end
+  ret ok
+end
+
+fn spk_stop to bool
+  if eq get spk_state 0 0
+    ret true
+  end
+  if eq get spk_state 0 2
+    ret spk_mapfinish
+  end
+  put spk_open_ok 0 0
+  ok = true
+  if spk_chstop
+    if not spk_mclose
+      ok = false
+    end
+  else
+    ok = false
+  end
+  if gt get spk_bar 0 0
+    r = mapdrop get spk_bar 0
+    if ne r 0
+      put spk_err 0 r
+      ok = false
+    else
+      put spk_bar 0 0
+    end
+  end
+  if not spk_stop_objs
+    ok = false
+  end
+  for j ulong 4 bound 4
+    i = sub 3 j
+    if ge get spk_fd i 0
+      if ne fclose get spk_fd i 0
+        ok = false
+      end
+      put spk_fd i neg int 1
+    end
+  end
+  put spk_state 0 2
+  put spk_sched 0 0
+  if not spk_mapfinish
+    ok = false
+  end
+  if not ok
+    put spk_fault 0 1
+  end
+  ret ok
+end
+
+note ---- Device open, UVM address space, memory allocation, channel ----
+
+fn spk_start_classes to bool
+  put spk_stage 0 8
+  spk_pzero
+  if not spk_ctrl get spk_obj 1 8389266 804
+    ret false
+  end
+  n = spk_pget 0
+  if gt n 200
+    put spk_err 0 neg long 75
+    ret false
+  end
+  for i ulong 3 bound 3
+    put spk_cls i 0
+  end
+  for i ulong ulong n bound 200
+    c = spk_pget add 4 mul i 4
+    if eq c 52928
+      put spk_cls 0 c
+    end
+    if eq c 51567
+      put spk_cls 1 c
+    end
+    if eq c 50017
+      put spk_cls 2 c
+    end
+  end
+  for i ulong 3 bound 3
+    if eq get spk_cls i 0
+      put spk_err 0 neg long 19
+      ret false
+    end
+  end
+  put spk_stage 0 9
+  spk_pzero
+  spk_pput 0 1
+  spk_pput 4 12
+  if not spk_ctrl get spk_obj 2 545264168 488
+    ret false
+  end
+  put spk_sm 0 spk_pget 8
+  note RM reports SM10.04 (2564) on Blackwell GB10 (target sm_121).
+  if ne get spk_sm 0 2564
+    put spk_err 0 neg long 19
+    ret false
+  end
+  put spk_stage 0 10
+  ret true
+end
+
+fn spk_start to bool
+  if ne get spk_fault 0 0
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if ne get spk_state 0 0
+    put spk_err 0 neg long 16
+    ret false
+  end
+  put spk_state 0 1
+  put spk_next 0 68719476736
+  for i ulong 4 bound 4
+    put spk_fd i neg int 1
+  end
+  for i ulong 16 bound 16
+    put spk_obj i 0
+  end
+  put spk_seq 0 3472883713
+  put spk_err 0 0
+  put spk_stage 0 1
+  r = fopen spk_nvctl 0 len spk_nvctl 524290 0
+  if lt r 0
+    put spk_err 0 r
+    ret false
+  end
+  put spk_fd 0 int r
+  put spk_stage 0 2
+  spk_pzero
+  root = spk_alc 0 65 0
+  if eq root 0
+    ret false
+  end
+  put spk_obj 0 root
+  put spk_stage 0 3
+  for i ulong len spk_card bound 4608
+    put spk_card i 0
+  end
+  r = devctl get spk_fd 0 uint 3523233480 spk_card 0 4608
+  if not spk_os r 0
+    ret false
+  end
+  found = uint 0
+  for i ulong 64 bound 64
+    off = mul i 72
+    if ne get spk_card off 0
+      found = add found 1
+      if ne spk_cget add off 56 0
+        put spk_err 0 neg long 19
+        ret false
+      end
+      put spk_devid 0 spk_cget add off 16
+    end
+  end
+  if ne found 1
+    put spk_err 0 neg long 19
+    ret false
+  end
+  put spk_stage 0 4
+  r = fopen spk_nvdev 0 len spk_nvdev 524290 0
+  if lt r 0
+    put spk_err 0 r
+    ret false
+  end
+  put spk_fd 1 int r
+  spk_pzero
+  spk_pput 0 uint get spk_fd 0
+  r = devctl get spk_fd 1 uint 3221505737 spk_par 0 4
+  if not spk_os r 0
+    ret false
+  end
+  put spk_stage 0 5
+  spk_pzero
+  spk_pput 0 get spk_devid 0
+  if not spk_ctrl root 517 32
+    ret false
+  end
+  put spk_inst 0 spk_pget 8
+  put spk_stage 0 6
+  spk_pzero
+  spk_pput 0 get spk_inst 0
+  spk_pput 4 root
+  dev = spk_alc root 128 56
+  if eq dev 0
+    ret false
+  end
+  put spk_obj 1 dev
+  put spk_stage 0 7
+  spk_pzero
+  subd = spk_alc dev 8320 4
+  if eq subd 0
+    ret false
+  end
+  put spk_obj 2 subd
+  ret spk_start_classes
+end
+
+fn spk_cpumap obj uint size ulong system bool flags uint to long
+  if or ne get spk_fault 0 0 ne get spk_state 0 1
+    put spk_err 0 neg long 5
+    ret neg long 1
+  end
+  fd = neg long 1
+  if system
+    fd = fopen spk_nvctl 0 len spk_nvctl 524290 0
+  else
+    fd = fopen spk_nvdev 0 len spk_nvdev 524290 0
+  end
+  if lt fd 0
+    put spk_err 0 fd
+    ret fd
+  end
+  if not system
+    spk_pzero
+    spk_pput 0 uint get spk_fd 0
+    r = devctl int fd uint 3221505737 spk_par 0 4
+    if not spk_os r 0
+      c0 = fclose int fd
+      ret neg long 1
+    end
+  end
+  spk_pzero
+  spk_pput 0 get spk_obj 0
+  spk_pput 4 get spk_obj 1
+  spk_pput 8 obj
+  spk_pp64 24 size
+  spk_pput 44 flags
+  spk_pput 48 uint fd
+  r = devctl get spk_fd 0 uint 3224913486 spk_par 0 56
+  if not spk_os r spk_pget 40
+    c1 = fclose int fd
+    ret neg long 1
+  end
+  m = neg long 1
+  if system
+    if gt get spk_next 0 sub 1099511627776 size
+      put spk_err 0 neg long 75
+      c2 = fclose int fd
+      ret neg long 1
+    end
+    m = maphold get spk_next 0 size
+    if gt m 0
+      put spk_next 0 add get spk_next 0 size
+      r = mapbind m int fd 0 3
+      if ne r 0
+        m = r
+      end
+    end
+  else
+    m = mapnew int fd 0 size 3 1
+  end
+  c3 = fclose int fd
+  if ne c3 0
+    put spk_err 0 c3
+    put spk_fault 0 1
+    if gt m 0
+      dr = mapdrop m
+      if ne dr 0
+        put spk_unpub 0 m
+      end
+    end
+    ret neg long 1
+  end
+  if lt m 0
+    put spk_err 0 m
+  end
+  ret m
+end
+
+fn spk_alloc_zero m long size ulong to void
+  spk_pzero
+  off = ulong 0
+  while lt off size bound 4194305
+    n = sub size off
+    if gt n 16384
+      n = ulong 16384
+    end
+    r = mapwrite m off spk_par 0 n
+    off = add off n
+  end
+end
+
+fn spk_alloc_uvm want ulong cached bool to long
+  if or eq want 0 gt want SPK_MAX_ALLOC
+    put spk_err 0 neg long 22
+    ret neg long 1
+  end
+  if or eq get spk_reg 1 0 ne get spk_fault 0 0
+    put spk_err 0 neg long 5
+    ret neg long 1
+  end
+  size = mul div add want 4095 4096 4096
+  slot = SPK_MAX_ALLOCS
+  for i ulong SPK_MAX_ALLOCS bound 96
+    if eq slot SPK_MAX_ALLOCS
+      if eq get spk_mflag i 0
+        slot = i
+      end
+    end
+  end
+  if eq slot SPK_MAX_ALLOCS
+    put spk_err 0 neg long 24
+    ret neg long 1
+  end
+  put spk_stage 0 21
+  spk_pzero
+  spk_pput 0 get spk_obj 0
+  spk_pput 8 49409
+  spk_pput 24 436207616
+  attr = uint 9
+  if cached
+    attr = 5
+  end
+  spk_pput 28 attr
+  spk_pput 32 6
+  spk_pp64 64 size
+  spk_pp64 72 4096
+  spk_pp64 88 sub size 1
+  h = spk_alc get spk_obj 1 62 128
+  if eq h 0
+    put spk_fault 0 1
+    ret neg long 1
+  end
+  put spk_mobj slot h
+  put spk_mlen slot size
+  put spk_mflag slot 1
+  put spk_stage 0 22
+  m = spk_cpumap h size true 0
+  if le m 0
+    put spk_fault 0 1
+    ret neg long 1
+  end
+  put spk_mmap slot m
+  put spk_maddr slot mapaddr m
+  put spk_mflag slot 3
+  va = get spk_maddr slot
+  if or ne and va 4095 0 gt va sub 562949869535232 size
+    put spk_err 0 neg long 75
+    put spk_fault 0 1
+    ret neg long 1
+  end
+  put spk_stage 0 23
+  spk_pzero
+  spk_pp64 0 va
+  spk_pp64 8 size
+  r = uvmctl get spk_fd 2 uint 73 spk_par 0 24
+  if not spk_os r spk_pget 16
+    put spk_fault 0 1
+    ret neg long 1
+  end
+  put spk_mflag slot 7
+  put spk_stage 0 24
+  spk_pzero
+  spk_pput 0 get spk_obj 0
+  spk_pput 4 get spk_obj 1
+  spk_pput 8 get spk_obj 3
+  spk_pput 12 h
+  spk_pp64 24 size
+  spk_pput 32 33040
+  spk_pp64 48 va
+  r = devctl get spk_fd 0 uint 3225437783 spk_par 0 64
+  if not spk_os r spk_pget 56
+    put spk_fault 0 1
+    ret neg long 1
+  end
+  put spk_mflag slot 15
+  if ne spk_pg64 48 va
+    put spk_err 0 neg long 22
+    put spk_fault 0 1
+    ret neg long 1
+  end
+  put spk_stage 0 25
+  spk_pzero
+  spk_pp64 0 va
+  spk_pp64 8 size
+  for i ulong 16 bound 16
+    put spk_par add i 24 get spk_uuid i
+  end
+  spk_pput 40 1
+  spk_pp64 9240 1
+  spk_pput 9248 uint get spk_fd 0
+  spk_pput 9252 get spk_obj 0
+  spk_pput 9256 h
+  r = uvmctl get spk_fd 2 uint 33 spk_par 0 9264
+  if not spk_os r spk_pget 9260
+    put spk_fault 0 1
+    ret neg long 1
+  end
+  spk_alloc_zero m size
+  put spk_stage 0 26
+  ret m
+end
+
+fn spk_full to bool
+  if not spk_start
+    ret false
+  end
+  put spk_stage 0 11
+  for i ulong 2 bound 2
+    r = fopen spk_nvuvm 0 len spk_nvuvm 524290 0
+    if lt r 0
+      put spk_err 0 r
+      ret false
+    end
+    put spk_fd add i 2 int r
+  end
+  spk_pzero
+  r = uvmctl get spk_fd 2 uint 805306369 spk_par 0 16
+  if not spk_os r spk_pget 8
+    ret false
+  end
+  put spk_stage 0 12
+  spk_pzero
+  spk_pput 0 uint get spk_fd 2
+  r = uvmctl get spk_fd 3 uint 75 spk_par 0 8
+  if ne r 0
+    put spk_err 0 r
+    ret false
+  end
+  put spk_mm 0 spk_pget 4
+  if and ne get spk_mm 0 0 ne get spk_mm 0 65542
+    put spk_err 0 long get spk_mm 0
+    ret false
+  end
+  put spk_stage 0 13
+  spk_pzero
+  spk_pp64 8 562949953421311
+  v = spk_alc get spk_obj 1 112 24
+  if eq v 0
+    ret false
+  end
+  put spk_obj 3 v
+  put spk_stage 0 14
+  spk_pzero
+  spk_pput 4 72
+  spk_pp64 8 562949869535232
+  spk_pp64 40 4096
+  v = spk_alc get spk_obj 1 37105 56
+  if eq v 0
+    ret false
+  end
+  put spk_obj 4 v
+  put spk_stage 0 15
+  spk_pzero
+  spk_pput 4 2
+  spk_pput 8 16
+  if not spk_ctrl get spk_obj 2 545259850 268
+    ret false
+  end
+  if ne spk_pget 8 16
+    put spk_err 0 neg long 22
+    ret false
+  end
+  for i ulong 16 bound 16
+    put spk_uuid i get spk_par add i 12
+  end
+  spk_puuid
+  spk_pput 24 4294967295
+  r = uvmctl get spk_fd 2 uint 37 spk_par 0 40
+  if not spk_os r spk_pget 36
+    ret false
+  end
+  put spk_reg 0 1
+  put spk_stage 0 16
+  spk_puuid
+  spk_pput 16 uint get spk_fd 0
+  spk_pput 20 get spk_obj 0
+  spk_pput 24 get spk_obj 4
+  r = uvmctl get spk_fd 2 uint 25 spk_par 0 32
+  if not spk_os r spk_pget 28
+    ret false
+  end
+  put spk_reg 1 1
+  put spk_stage 0 17
+  ret true
+end
+
+fn spk_alloc_compute f uint to uint
+  k = uint 0
+  for attempt ulong 51 bound 51
+    spk_pzero
+    k = spk_alc f 52928 0
+    if ne k 0
+      break
+    end
+    if or ne get spk_err 0 81 ge attempt 50
+      ret 0
+    end
+    r = sleepns long 100000000
+    if ne r 0
+      put spk_err 0 r
+      ret 0
+    end
+  end
+  ret k
+end
+
+fn spk_chan to bool
+  if or eq get spk_reg 1 0 ne get spk_fault 0 0
+    put spk_err 0 neg long 16
+    ret false
+  end
+  if or ne get spk_obj 6 0 ne get spk_obj 5 0
+    put spk_err 0 neg long 16
+    ret false
+  end
+  put spk_stage 0 31
+  spk_pzero
+  u = spk_alc get spk_obj 2 50017 0
+  if eq u 0
+    ret false
+  end
+  put spk_obj 5 u
+  m = spk_cpumap u 65536 false 0
+  if le m 0
+    ret false
+  end
+  put spk_bar 0 m
+  put spk_stage 0 32
+  spk_pzero
+  spk_pput 12 1
+  g = spk_alc get spk_obj 1 41068 20
+  if eq g 0
+    ret false
+  end
+  put spk_obj 6 g
+  put spk_stage 0 33
+  spk_pzero
+  spk_pput 0 get spk_obj 4
+  spk_pput 4 1
+  c = spk_alc g 36967 12
+  if eq c 0
+    ret false
+  end
+  put spk_obj 7 c
+  m = spk_alloc_uvm 65536 false
+  if le m 0
+    ret false
+  end
+  put spk_fifo 0 m
+  m = spk_alloc_uvm 1048576 true
+  if le m 0
+    ret false
+  end
+  put spk_notify 0 m
+  put spk_stage 0 34
+  spk_pzero
+  spk_pput 0 get spk_mobj spk_find get spk_notify 0
+  spk_pput 4 get spk_mobj spk_find get spk_fifo 0
+  spk_pp64 8 mapaddr get spk_fifo 0
+  spk_pput 16 1024
+  spk_pput 24 c
+  spk_pput 32 get spk_mobj spk_find get spk_fifo 0
+  spk_pp64 64 8192
+  f = spk_alc g 51567 368
+  if eq f 0
+    ret false
+  end
+  put spk_obj 8 f
+  put spk_stage 0 35
+  k = spk_alloc_compute f
+  if eq k 0
+    ret false
+  end
+  put spk_obj 9 k
+  put spk_err 0 0
+  put spk_stage 0 36
+  spk_pzero
+  spk_pput 0 4294967295
+  if not spk_ctrl f 3278831880 4
+    ret false
+  end
+  put spk_token 0 spk_pget 0
+  put spk_stage 0 37
+  if gt get spk_next 0 1099444518912
+    put spk_err 0 neg long 75
+    ret false
+  end
+  v = maphold get spk_next 0 67108864
+  if le v 0
+    put spk_err 0 v
+    ret false
+  end
+  put spk_chva 0 v
+  put spk_next 0 add get spk_next 0 67108864
+  spk_puuid
+  spk_pput 16 uint get spk_fd 0
+  spk_pput 20 get spk_obj 0
+  spk_pput 24 f
+  spk_pp64 32 mapaddr v
+  spk_pp64 40 67108864
+  r = uvmctl get spk_fd 2 uint 27 spk_par 0 56
+  if not spk_os r spk_pget 48
+    ret false
+  end
+  put spk_chreg 0 1
+  put spk_stage 0 38
+  spk_pzero
+  put spk_par 0 1
+  if not spk_ctrl g 2691432705 3
+    ret false
+  end
+  put spk_sched 0 1
+  put spk_stage 0 39
+  ret true
+end
+
+note ---- GPFIFO doorbell submit and sleep-polling completion wait ----
+
+fn spk_push p ulong entry ulong to bool
+  r = mapset get spk_fifo 0 mul rem p 1024 8 8 entry
+  p = add p 1
+  put spk_put 0 p
+  r = mapset get spk_fifo 0 8332 4 rem p 1024
+  r = mapset get spk_bar 0 144 4 ulong get spk_token 0
+  ret true
+end
+
+fn spk_send m long off ulong words uint to bool
+  if or ne get spk_fault 0 0 eq get spk_sched 0 0
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if ne get spk_put 0 get spk_ret 0
+    put spk_err 0 neg long 16
+    ret false
+  end
+  s = spk_find m
+  if eq s SPK_MAX_ALLOCS
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if or or eq words 0 gt words 2097151 ne and off 3 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  size = get spk_mlen s
+  if gt off size
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if gt mul ulong words 4 sub size off
+    put spk_err 0 neg long 22
+    ret false
+  end
+  va = add get spk_maddr s off
+  if ge va 1099511627776
+    put spk_err 0 neg long 75
+    ret false
+  end
+  p = get spk_put 0
+  if eq p SPK_U64_MAX
+    put spk_err 0 neg long 75
+    ret false
+  end
+  entry = or or va shl ulong words 42 2199023255552
+  ret spk_push p entry
+end
+
+fn spk_wait m long off ulong value uint budget ulong to bool
+  if or ne get spk_fault 0 0 eq get spk_sched 0 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if eq get spk_put 0 get spk_ret 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  s = spk_find m
+  if or eq s SPK_MAX_ALLOCS or eq budget 0 gt budget SPK_MAX_BUDGET
+    put spk_err 0 neg long 22
+    ret false
+  end
+  size = get spk_mlen s
+  if or gt off sub size 4 ne and off 3 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  start = monons
+  if lt start 0
+    put spk_err 0 start
+    put spk_fault 0 1
+    ret false
+  end
+  for iter ulong 600000 bound 600000
+    if eq mapget m off 4 ulong value
+      put spk_ret 0 get spk_put 0
+      ret true
+    end
+    now = monons
+    if lt now start
+      put spk_err 0 neg long 110
+      put spk_fault 0 1
+      ret false
+    end
+    if ge sub now start long budget
+      put spk_err 0 neg long 110
+      put spk_fault 0 1
+      ret false
+    end
+    r = sleepns long 100000
+    if ne r 0
+      put spk_err 0 r
+      put spk_fault 0 1
+      ret false
+    end
+  end
+  put spk_err 0 neg long 110
+  put spk_fault 0 1
+  ret false
+end
+
+note ---- QMDv5, CB0 driver template, and GPFIFO command packet builders ----
+
+fn spk_emit w uint to void
+  pos = get spk_used 0
+  if gt add pos 4 65536
+    ret
+  end
+  for i ulong 4
+    put spk_cmd add pos i uchar and shr w mul i 8 255
+  end
+  put spk_used 0 add pos 4
+end
+
+fn spk_mth subc uint method uint count uint to void
+  spk_emit or or or uint 536870912 shl count 16 shl subc 13 shr method 2
+end
+
+fn spk_ptr va ulong to void
+  spk_emit spk_hi va
+  spk_emit spk_lo va
+end
+
+fn spk_driver_cb cb ulong to void
+  for i ulong 224 bound 224
+    put spk_cb i 0
+  end
+  put spk_cb 0 641859584
+  put spk_cb 1 3
+  put spk_cb 48 2499697920
+  put spk_cb 49 3893478299
+  put spk_cb 62 1048575
+  put spk_cb 64 536870912
+  put spk_cb 65 3
+  put spk_cb 66 570425344
+  put spk_cb 67 3
+  put spk_cb 68 spk_hi cb
+  put spk_cb 69 spk_lo cb
+  put spk_cb 70 604045312
+  put spk_cb 71 3
+  put spk_cb 80 1
+  put spk_cb 82 67158016
+  put spk_cb 83 2
+  put spk_cb 91 1024
+  put spk_cb 108 79311560
+  put spk_cb 114 1
+  put spk_cb 118 288
+  put spk_cb 126 632711424
+  put spk_cb 127 3
+  for i ulong 3
+    put spk_cb add 128 i 1
+    put spk_cb add 132 i 1065353216
+  end
+  put spk_cb 135 1024
+  for i ulong 4
+    put spk_cb add 136 i 1
+  end
+  put spk_cb 148 79311560
+  put spk_cb 154 1
+  put spk_cb 158 288
+  put spk_cb 166 632711424
+  put spk_cb 167 3
+  for i ulong 3
+    put spk_cb add 168 i 1
+    put spk_cb add 172 i 1065353216
+  end
+  put spk_cb 175 1024
+  for i ulong 4
+    put spk_cb add 176 i 1
+  end
+  put spk_cb 180 48
+  put spk_cb 183 16777216
+  put spk_cb 185 59840
+  put spk_cb 189 59840
+  put spk_cb 190 16777216
+  put spk_cb 191 59839
+  put spk_cb 210 spk_hi add cb 896
+  put spk_cb 211 spk_lo add cb 896
+  put spk_cb 217 1
+  put spk_cb 218 1
+  put spk_cb 223 16776640
+end
+
+fn spk_smem_word sm uint to uint
+  s7 = ulong 8
+  if ne sm 0
+    s7 = div add ulong sm 127 128
+  end
+  sc = ulong 9
+  if gt sm 32768
+    sc = ulong 17
+  end
+  if gt sm 65536
+    sc = ulong 26
+  end
+  ret uint or or or shl sc 23 shl ulong 26 17 shl sc 11 s7
+end
+
+fn spk_prep_qmd code_off ulong to void
+  q = mapaddr get spk_imem 2
+  cb = mapaddr get spk_imem 1
+  a = add mapaddr get spk_imem 4 code_off
+  scratch = add q 16384
+  for i ulong 96 bound 96
+    put spk_q0 i 0
+    put spk_q1 i 0
+  end
+  put spk_q0 4 8388610
+  put spk_q0 10 2293760
+  put spk_q0 12 spk_lo shr add q 4096 8
+  put spk_q0 14 5243392
+  put spk_q0 34 65537
+  put spk_q0 35 2049
+  put spk_q1 4 20905984
+  put spk_q1 9 3
+  put spk_q1 10 1638400
+  put spk_q1 12 spk_lo shr q 8
+  put spk_q1 14 793772964
+  put spk_q1 15 spk_lo add q 8192
+  put spk_q1 16 spk_hi add q 8192
+  put spk_q1 17 6
+  put spk_q1 19 2172715008
+  put spk_q1 20 56
+  put spk_q1 22 67108864
+  put spk_q1 32 spk_lo shr a 4
+  put spk_q1 33 or uint and shr a 36 2097151 20971520
+  put spk_q1 34 or uint 65536 get spk_cfg 3
+  put spk_q1 35 or uint 131073 shl get spk_cfg 4 8
+  put spk_q1 36 spk_smem_word get spk_cfg 5
+  put spk_q1 37 0
+  put spk_q1 39 get spk_cfg 0
+  put spk_q1 40 get spk_cfg 1
+  put spk_q1 41 get spk_cfg 2
+  put spk_q1 42 spk_lo shr cb 6
+  put spk_q1 43 or uint and shr cb 38 524287 33554432
+  put spk_q1 44 spk_lo shr scratch 6
+  put spk_q1 45 or uint and shr scratch 38 524287 75497472
+  put spk_q1 52 spk_lo shr add cb 768 6
+  put spk_q1 53 or uint and shr add cb 768 38 524287 8388608
+  put spk_q1 56 spk_lo shr scratch 6
+  put spk_q1 57 or uint and shr scratch 38 524287 2147483648
+  put spk_q1 58 271581201
+  put spk_q1 59 spk_lo shr a 8
+  spk_driver_cb cb
+  words = get spk_arg_st 0
+  endva = add cb add 896 mul words 4
+  put spk_cb 212 spk_hi endva
+  put spk_cb 213 spk_lo endva
+  put spk_cb 216 get spk_cfg 3
+  put spk_cb 220 get spk_cfg 0
+  put spk_cb 221 get spk_cfg 1
+  put spk_cb 222 get spk_cfg 2
+end
+
+fn spk_setup to void
+  spk_emit 536944737
+  spk_emit 52928
+  spk_emit 536944786
+  spk_emit 1
+  spk_emit 536944808
+  spk_emit 15
+  spk_emit 536946013
+  spk_emit 3
+  spk_emit 536946014
+  spk_emit 536870912
+  spk_emit 536946015
+  spk_emit 1048575
+  spk_emit 536946007
+  spk_emit 3
+  spk_emit 536946008
+  spk_emit 570425344
+  spk_emit 536946009
+  spk_emit 0
+end
+
+fn spk_dma va ulong count uint to void
+  spk_mth 1 392 2
+  spk_ptr va
+  spk_mth 1 384 2
+  spk_emit mul count 4
+  spk_emit 1
+  spk_mth 1 432 1
+  spk_emit 65
+  spk_emit or uint 1610621037 shl count 16
+end
+
+fn spk_inline va ulong which bool to void
+  spk_mth 1 792 98
+  spk_emit or uint 1073741824 uint and shr va 40 511
+  spk_emit spk_lo shr va 8
+  for i ulong 96 bound 96
+    if which
+      spk_emit get spk_q1 i
+    else
+      spk_emit get spk_q0 i
+    end
+  end
+end
+
+fn spk_rel va ulong value uint to void
+  spk_mth 0 92 5
+  spk_emit spk_lo va
+  spk_emit spk_hi va
+  spk_emit value
+  spk_emit 0
+  spk_emit 1048577
+end
+
+fn spk_l2_inv to void
+  spk_mth 0 40 4
+  spk_emit 0
+  spk_emit 0
+  spk_emit 0
+  spk_emit 2281701376
+end
+
+fn spk_l2_flush to void
+  spk_mth 0 40 4
+  spk_emit 0
+  spk_emit 0
+  spk_emit 0
+  spk_emit 2147483648
+end
+
+fn spk_invall to void
+  spk_mth 1 540 1
+  spk_emit 4113
+end
+
+fn spk_build_body code_off ulong first_sub bool to void
+  spk_prep_qmd code_off
+  put spk_used 0 0
+  spk_setup
+  if first_sub
+    spk_l2_inv
+  end
+  if ne get spk_icache 0 0
+    spk_invall
+    put spk_icache 0 0
+  end
+  cb = mapaddr get spk_imem 1
+  q = mapaddr get spk_imem 2
+  spk_dma cb 224
+  for j ulong 224 bound 224
+    spk_emit get spk_cb j
+  end
+  words = get spk_arg_st 0
+  if gt words 0
+    spk_dma add cb 896 uint words
+    for j ulong words bound 32
+      spk_emit get spk_args j
+    end
+  end
+  spk_inline q false
+  spk_dma add q 8192 1
+  spk_emit 1
+  spk_inline add q 4096 true
+end
+
+fn spk_tail to void
+  mark = mapaddr get spk_imem 3
+  spk_rel mark 1145324612
+  spk_l2_flush
+  spk_rel add mark 16 1179010630
+end
+
+note ---- Input guards shared by single launch and batch record ----
+
+fn spk_chk_cfg code_off ulong to bool
+  gx = get spk_cfg 0
+  gy = get spk_cfg 1
+  gz = get spk_cfg 2
+  bx = get spk_cfg 3
+  regs = get spk_cfg 4
+  smem = get spk_cfg 5
+  if or eq gx 0 gt gx SPK_MAX_GX
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if or eq gy 0 gt gy SPK_MAX_GYZ
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if or eq gz 0 gt gz SPK_MAX_GYZ
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if or eq bx 0 gt bx SPK_MAX_BX
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if or eq regs 0 gt regs SPK_MAX_REGS
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if gt smem SPK_MAX_SMEM
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if or ne get spk_arg_st 1 0 gt get spk_arg_st 0 SPK_MAX_ARGS
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if ne and code_off 255 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  ret true
+end
+
+fn spk_is_open to bool
+  if eq get spk_open_ok 0 0
+    ret false
+  end
+  if ne get spk_state 0 1
+    ret false
+  end
+  if ne get spk_fault 0 0
+    ret false
+  end
+  ret true
+end
+
+fn spk_chk_ready code_off ulong to bool
+  if not spk_chk_cfg code_off
+    ret false
+  end
+  if not spk_is_open
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if ne get spk_put 0 get spk_ret 0
+    put spk_err 0 neg long 16
+    ret false
+  end
+  if eq get spk_code_ok 0 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  cap = get spk_code_cap 0
+  if or lt cap 16 gt code_off sub cap 16
+    put spk_err 0 neg long 22
+    ret false
+  end
+  ret true
+end
+
+note ---- Batch helpers ----
+
+fn spk_berr idx ulong id ulong err long to bool
+  put spk_bst 4 idx
+  put spk_bst 5 id
+  put spk_bst 3 3
+  put spk_err 0 err
+  ret false
+end
+
+fn spk_bcopy to bool
+  n = get spk_used 0
+  base = get spk_bst 2
+  r = mapwrite get spk_imem 5 base spk_cmd 0 n
+  if ne r long n
+    ret spk_berr get spk_bst 1 0 neg long 5
+  end
+  put spk_bst 2 add base n
+  ret true
+end
+
+fn spk_bcheck to bool
+  n = get spk_bst 0
+  if gt n 1
+    for i ulong n bound 512
+      if ne mapget get spk_imem 3 add ulong 32 mul i 4 4 6
+        put spk_bst 4 i
+        put spk_bst 5 get spk_bids i
+        ret false
+      end
+    end
+  end
+  if ne mapget get spk_imem 2 8192 4 6
+    last = ulong 0
+    if gt n 1
+      last = sub n 1
+    end
+    put spk_bst 4 last
+    put spk_bst 5 get spk_bids last
+    ret false
+  end
+  put spk_bst 4 n
+  put spk_bst 5 0
+  ret true
+end
+
+note ---- Verified 512-byte SM121 vecadd SASS emitter helpers ----
+
+fn spk_vw dst edit uchar * pos ulong v uint to ulong
+  for j ulong 4
+    put dst add pos j uchar and shr v mul j 8 255
+  end
+  ret add pos 4
+end
+
+fn spk_vinsn dst edit uchar * pos ulong a uint b uint to ulong
+  p = spk_vw dst pos a
+  ret spk_vw dst p b
+end
+
+note ---- Public API (all signatures <= 5 parameters) ----
+
+fn spark_has_device to bool
+  st = new uchar 128 0
+  if ne stat spk_nvctl 0 len spk_nvctl st 0 128 0
+    ret false
+  end
+  if ne stat spk_nvdev 0 len spk_nvdev st 0 128 0
+    ret false
+  end
+  if ne stat spk_nvuvm 0 len spk_nvuvm st 0 128 0
+    ret false
+  end
+  ret true
+end
+
+fn spark_last_err to long
+  ret get spk_err 0
+end
+
+fn spark_last_stage to uint
+  ret get spk_stage 0
+end
+
+fn spark_sm_id to uint
+  ret get spk_sm 0
+end
+
+fn spark_close to bool
+  ret spk_stop
+end
+
+fn spk_open_fail to bool
+  err = get spk_err 0
+  stg = get spk_stage 0
+  z = spk_stop
+  put spk_err 0 err
+  put spk_stage 0 stg
+  ret false
+end
+
+fn spk_open_imem code_cap ulong to bool
+  for i ulong 6 bound 6
+    sz = ulong 4096
+    if or eq i 0 eq i 2
+      sz = ulong 65536
+    end
+    if eq i 4
+      sz = code_cap
+    end
+    if eq i 5
+      sz = SPK_PKT_BYTES
+    end
+    m = spk_alloc_uvm sz false
+    if le m 0
+      ret false
+    end
+    put spk_imem i m
+  end
+  ret true
+end
+
+fn spark_open code_bytes ulong to bool
+  if or lt code_bytes 16 gt code_bytes SPK_MAX_CODE
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if ne get spk_fault 0 0
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if ne get spk_state 0 0
+    put spk_err 0 neg long 16
+    ret false
+  end
+  code_cap = mul div add code_bytes 4095 4096 4096
+  if not spk_full
+    ret spk_open_fail
+  end
+  if not spk_chan
+    ret spk_open_fail
+  end
+  if not spk_open_imem code_cap
+    ret spk_open_fail
+  end
+  put spk_code_cap 0 code_cap
+  put spk_code_ok 0 0
+  put spk_icache 0 1
+  put spk_cfg 0 1
+  put spk_cfg 1 1
+  put spk_cfg 2 1
+  put spk_cfg 3 64
+  put spk_cfg 4 32
+  put spk_cfg 5 0
+  put spk_arg_st 0 0
+  put spk_arg_st 1 0
+  for i ulong 8 bound 8
+    put spk_bst i 0
+  end
+  put spk_open_ok 0 1
+  ret true
+end
+
+fn spark_alloc bytes ulong cached bool to long
+  if or eq bytes 0 gt bytes SPK_MAX_ALLOC
+    put spk_err 0 neg long 22
+    ret neg long 1
+  end
+  if not spk_is_open
+    put spk_err 0 neg long 5
+    ret neg long 1
+  end
+  ret spk_alloc_uvm bytes cached
+end
+
+fn spark_addr h long to ulong
+  s = spk_find h
+  if eq s SPK_MAX_ALLOCS
+    put spk_err 0 neg long 22
+    ret 0
+  end
+  ret get spk_maddr s
+end
+
+fn spark_free h long to bool
+  if le h 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if not spk_is_open
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if ne get spk_put 0 get spk_ret 0
+    put spk_err 0 neg long 16
+    ret false
+  end
+  if or eq get spk_bst 3 1 eq get spk_bst 3 2
+    put spk_err 0 neg long 16
+    ret false
+  end
+  if spk_is_internal h
+    put spk_err 0 neg long 16
+    ret false
+  end
+  s = spk_find h
+  if eq s SPK_MAX_ALLOCS
+    put spk_err 0 neg long 22
+    ret false
+  end
+  ret spk_mrel s
+end
+
+fn spark_load_sass_at off ulong code view uchar * n ulong to bool
+  if or eq n 0 or gt n len code ne and n 15 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if ne and off 255 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if not spk_is_open
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if or ne get spk_put 0 get spk_ret 0 or eq get spk_bst 3 1 eq get spk_bst 3 2
+    put spk_err 0 neg long 16
+    ret false
+  end
+  cap = get spk_code_cap 0
+  if or gt off cap gt n sub cap off
+    put spk_err 0 neg long 22
+    ret false
+  end
+  r = mapwrite get spk_imem 4 off code 0 n
+  if ne r long n
+    if lt r 0
+      put spk_err 0 r
+    else
+      put spk_err 0 neg long 5
+    end
+    ret false
+  end
+  put spk_code_ok 0 1
+  put spk_icache 0 1
+  ret true
+end
+
+fn spark_load_sass code view uchar * n ulong to bool
+  ret spark_load_sass_at 0 code n
+end
+
+fn spark_set_grid gx uint gy uint gz uint bx uint to void
+  put spk_cfg 0 gx
+  put spk_cfg 1 gy
+  put spk_cfg 2 gz
+  put spk_cfg 3 bx
+end
+
+fn spark_set_cfg regs uint smem uint to void
+  put spk_cfg 4 regs
+  put spk_cfg 5 smem
+end
+
+fn spark_arg_reset to void
+  put spk_arg_st 0 0
+  put spk_arg_st 1 0
+end
+
+fn spark_arg u uint to void
+  n = get spk_arg_st 0
+  if ge n SPK_MAX_ARGS
+    put spk_arg_st 1 1
+    put spk_err 0 neg long 22
+    ret
+  end
+  put spk_args n u
+  put spk_arg_st 0 add n 1
+end
+
+fn spark_arg_ptr va ulong to void
+  n = get spk_arg_st 0
+  if gt add n 2 SPK_MAX_ARGS
+    put spk_arg_st 1 1
+    put spk_err 0 neg long 22
+    ret
+  end
+  put spk_args n spk_lo va
+  put spk_args add n 1 spk_hi va
+  put spk_arg_st 0 add n 2
+end
+
+fn spark_launch_at code_off ulong to bool
+  if not spk_chk_ready code_off
+    spark_arg_reset
+    ret false
+  end
+  if or eq get spk_bst 3 1 eq get spk_bst 3 2
+    put spk_err 0 neg long 16
+    spark_arg_reset
+    ret false
+  end
+  put spk_stage 0 40
+  spk_build_body code_off true
+  spk_tail
+  spark_arg_reset
+  r0 = mapset get spk_imem 2 8192 4 0
+  r1 = mapset get spk_imem 3 0 4 0
+  r2 = mapset get spk_imem 3 16 4 0
+  nb = get spk_used 0
+  rw = mapwrite get spk_imem 0 0 spk_cmd 0 nb
+  if ne rw long nb
+    put spk_err 0 neg long 5
+    ret false
+  end
+  put spk_stage 0 41
+  if not spk_send get spk_imem 0 0 uint div nb 4
+    ret false
+  end
+  put spk_stage 0 42
+  if not spk_wait get spk_imem 3 16 1179010630 SPK_DEF_BUDGET
+    ret false
+  end
+  put spk_stage 0 43
+  if ne mapget get spk_imem 3 0 4 1145324612
+    put spk_err 0 neg long 5
+    put spk_fault 0 1
+    ret false
+  end
+  if ne mapget get spk_imem 2 8192 4 6
+    put spk_err 0 neg long 5
+    put spk_fault 0 1
+    ret false
+  end
+  ret true
+end
+
+fn spark_launch gx uint bx uint regs uint smem uint to bool
+  spark_set_grid gx 1 1 bx
+  spark_set_cfg regs smem
+  ret spark_launch_at 0
+end
+
+fn spark_batch_begin count ulong to bool
+  if eq count 0
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if gt count SPK_MAX_BATCH
+    put spk_err 0 neg long 75
+    ret false
+  end
+  if not spk_is_open
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if or eq get spk_bst 3 1 eq get spk_bst 3 2
+    put spk_err 0 neg long 16
+    ret false
+  end
+  if le get spk_imem 5 0
+    ret spk_berr 0 0 neg long 22
+  end
+  put spk_bst 0 count
+  put spk_bst 1 0
+  put spk_bst 2 0
+  put spk_bst 3 1
+  put spk_bst 4 SPK_U64_MAX
+  put spk_bst 5 0
+  put spk_bst 6 0
+  put spk_bst 7 0
+  ret true
+end
+
+fn spark_batch_record id ulong code_off ulong to bool
+  idx = get spk_bst 1
+  if not spk_chk_ready code_off
+    err = get spk_err 0
+    spark_arg_reset
+    if eq get spk_bst 3 1
+      ret spk_berr idx id err
+    end
+    ret false
+  end
+  if ne get spk_bst 3 1
+    put spk_err 0 neg long 22
+    spark_arg_reset
+    ret false
+  end
+  if ge idx get spk_bst 0
+    spark_arg_reset
+    ret spk_berr idx id neg long 75
+  end
+  spk_build_body code_off eq idx 0
+  spark_arg_reset
+  n = get spk_used 0
+  if or or eq n 0 gt n 65536 ne rem n 4 0
+    ret spk_berr idx id neg long 22
+  end
+  if gt add n get spk_bst 2 SPK_PKT_SAFE
+    ret spk_berr idx id neg long 75
+  end
+  if not spk_bcopy
+    ret false
+  end
+  put spk_bids idx id
+  if gt get spk_bst 0 1
+    put spk_used 0 0
+    va = add mapaddr get spk_imem 3 add ulong 32 mul idx 4
+    spk_rel va 6
+    spk_invall
+    if not spk_bcopy
+      ret false
+    end
+  end
+  put spk_bst 1 add idx 1
+  ret true
+end
+
+fn spark_batch_submit budget_ns ulong to bool
+  if or eq budget_ns 0 gt budget_ns SPK_MAX_BUDGET
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if not spk_is_open
+    put spk_err 0 neg long 5
+    ret false
+  end
+  if ne get spk_bst 3 1
+    put spk_err 0 neg long 22
+    ret false
+  end
+  if ne get spk_bst 1 get spk_bst 0
+    ret spk_berr get spk_bst 1 0 neg long 22
+  end
+  put spk_used 0 0
+  spk_tail
+  if not spk_bcopy
+    ret false
+  end
+  r0 = mapset get spk_imem 2 8192 4 0
+  r1 = mapset get spk_imem 3 0 4 0
+  r2 = mapset get spk_imem 3 16 4 0
+  for i ulong get spk_bst 0 bound 512
+    rs = mapset get spk_imem 3 add ulong 32 mul i 4 4 0
+  end
+  n = get spk_bst 2
+  put spk_bst 3 2
+  put spk_stage 0 41
+  if not spk_send get spk_imem 5 0 uint div n 4
+    put spk_fault 0 1
+    put spk_bst 3 3
+    ret false
+  end
+  put spk_bst 6 1
+  put spk_bst 7 1
+  put spk_stage 0 42
+  if not spk_wait get spk_imem 3 16 1179010630 budget_ns
+    z0 = spk_bcheck
+    put spk_fault 0 1
+    put spk_bst 3 3
+    ret false
+  end
+  ok = spk_bcheck
+  if or not ok ne mapget get spk_imem 3 0 4 1145324612
+    put spk_fault 0 1
+    put spk_bst 3 3
+    put spk_err 0 neg long 5
+    ret false
+  end
+  put spk_bst 3 0
+  put spk_bst 4 SPK_U64_MAX
+  put spk_stage 0 43
+  ret true
+end
+
+note Emit the verified 512-byte SM121 vecadd SASS kernel into dst[0..511].
+note Returns 512 on success, or 0 (setting spark_last_err = -22) if len dst < 512.
+fn spark_vecadd_emit dst edit uchar * to ulong
+  if lt len dst 512
+    put spk_err 0 neg long 22
+    ret 0
+  end
+  p = ulong 0
+  p = spk_vinsn dst p 4278287234 57088
+  p = spk_vinsn dst p 2048 1040896
+  p = spk_vinsn dst p 620825 0
+  p = spk_vinsn dst p 9472 926208
+  p = spk_vinsn dst p 4278482860 27648
+  p = spk_vinsn dst p 134219776 926208
+  p = spk_vinsn dst p 31001 0
+  p = spk_vinsn dst p 8448 926208
+  p = spk_vinsn dst p 4278548396 29440
+  p = spk_vinsn dst p 134219776 942592
+  p = spk_vinsn dst p 151616548 4
+  p = spk_vinsn dst p 260964864 2083328
+  p = spk_vinsn dst p 151026700 5
+  p = spk_vinsn dst p 200302704 3136000
+  p = spk_vinsn dst p 2381 0
+  p = spk_vinsn dst p 58720256 1042944
+  p = spk_vinsn dst p 4278352770 57344
+  p = spk_vinsn dst p 2560 926208
+  p = spk_vinsn dst p 4278482860 27392
+  p = spk_vinsn dst p 134220288 945664
+  p = spk_vinsn dst p 4278483842 57856
+  p = spk_vinsn dst p 2560 962560
+  p = spk_vinsn dst p 4278614914 58368
+  p = spk_vinsn dst p 2560 975360
+  p = spk_vinsn dst p 151156773 4
+  p = spk_vinsn dst p 126746626 2083840
+  p = spk_vinsn dst p 33716609 4
+  p = spk_vinsn dst p 203299072 3088896
+  p = spk_vinsn dst p 151287845 4
+  p = spk_vinsn dst p 126746628 5229568
+  p = spk_vinsn dst p 67467649 4
+  p = spk_vinsn dst p 203299072 991744
+  p = spk_vinsn dst p 151418917 4
+  p = spk_vinsn dst p 126746630 9429504
+  p = spk_vinsn dst p 34173456 5
+  p = spk_vinsn dst p 134209791 17811968
+  p = spk_vinsn dst p 100694406 9
+  p = spk_vinsn dst p 202381572 1040896
+  p = spk_vinsn dst p 31053 0
+  p = spk_vinsn dst p 58720256 1042944
+  p = spk_vinsn dst p 16546119 4294967292
+  p = spk_vinsn dst p 58982399 1032192
+  for i ulong 11 bound 11
+    p = spk_vinsn dst p 31000 0
+    p = spk_vinsn dst p 0 1032192
+  end
+  ret p
+end

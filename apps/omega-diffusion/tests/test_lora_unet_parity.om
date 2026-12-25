@@ -1,0 +1,503 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/tests/test_lora_unet_parity.om: Pure Seeded OM-2 CPU 16x16 SDXL UNet
+note HyperLoRA Reference & CPU-vs-Blackwell-GB10 Numerical Parity Verifier.
+note Runs CPU UNet (1,680 tensors) on:
+note   1. Base (0 LoRA)
+note   2. watercolor_v1_sdxl.safetensors (560 F16 attention layers, weight=1.0)
+note   3. cinematic_lighting_slider.safetensors (346 BF16 layers incl. 38 Conv3x3, weight=1.5)
+note Compares directly against <gpu_ref_dir>/unet16_{base,water,cin}_gb10.f32 (cos_sim >= 0.9999).
+note Usage: test_lora_unet_parity [models_dir [gpu_ref_dir]]
+note Exit codes: 0 = PASS (all 3 exact-size GPU ref dumps verified), 3 = NOT_RUN (all 3 GPU ref dumps confirmed absent),
+note             11 = FAIL (corrupt/truncated/oversized/non-regular/incomplete GPU ref dumps),
+note             12 = FAIL (invalid/non-directory/inaccessible gpu_ref_dir or ref-file access error),
+note             13 = FAIL (model reopen failure), other nonzero = FAIL.
+
+text lpDefRoot "models"
+text lpDefRef "/tmp/omdiff-gb10-lora"
+text lpSufModel "/sdxl-turbo/sd_xl_turbo_1.0_fp16.safetensors"
+text lpSufBpe "/sdxl-turbo/clip_bpe.bin"
+text lpSufWater "/sdxl-loras/watercolor_v1_sdxl.safetensors"
+text lpSufCin "/sdxl-loras/cinematic_lighting_slider.safetensors"
+text lpSufGBase "/unet16_base_gb10.f32"
+text lpSufGWater "/unet16_water_gb10.f32"
+text lpSufGCin "/unet16_cin_gb10.f32"
+global lpRoot uchar 384
+global lpRootLen ulong 1
+global lpRefDir uchar 384
+global lpRefDirLen ulong 1
+global lpTmp uchar 512
+global lpModel uchar 512
+global lpModelLen ulong 1
+global lpBpe uchar 512
+global lpBpeLen ulong 1
+global lpWater uchar 512
+global lpWaterLen ulong 1
+global lpCin uchar 512
+global lpCinLen ulong 1
+global lpGpuBase uchar 512
+global lpGpuBaseLen ulong 1
+global lpGpuWater uchar 512
+global lpGpuWaterLen ulong 1
+global lpGpuCin uchar 512
+global lpGpuCinLen ulong 1
+text lpPrompt "a red fox in snow, masterpiece"
+text lpHdr "=== OMEGA-DIFFUSION CPU-VS-GB10 HYPERLORA NUMERICAL PARITY (1,680 UNET TENSORS) ===\n"
+text lpLblBase "  [base 0-LoRA]      "
+text lpLblWater "  [watercolor F16]   "
+text lpLblCin "  [cinematic BF16+C3]"
+text lpCos " cos_sim="
+text lpMax " max_abs="
+text lpMean " mean_abs="
+text lpDlt " cpu_delta_vs_base="
+text lpPass " PASS\n"
+text lpFail " FAIL\n"
+text lpDot "."
+text lpMinus "-"
+text lpAllOk "PASS: CPU-vs-GB10 HyperLoRA full-UNet numerical parity verified (cos_sim >= 0.9999)!\n"
+text lpNotRun "NOT_RUN: CPU-vs-GB10 HyperLoRA parity skipped (GPU reference dumps absent; run test_gb10_lora first).\n"
+text lpCorrupt "FAIL: corrupt, wrong-size, non-finite, or incomplete GPU reference dumps.\n"
+text lpBadDir "FAIL: invalid, non-directory, or inaccessible GPU reference directory or files.\n"
+
+global lpBaseCpu f32 1024
+global lpGpuBuf f32 1024
+global lpIo uchar 4096
+global lpProbe uchar 8
+global lpStatBuf uchar 128
+
+fn lpPrint s view uchar * to void
+ign = write 1 s 0 len s
+end
+
+fn lpPrintU v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+ign = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+i = ulong 0
+while lt i n bound 32
+ign = write 1 b sub sub n 1 i 1
+i = add i 1
+end
+end
+
+fn lpPrintF64 x f64 to void
+v = x
+if lt v 0.0f64
+lpPrint lpMinus
+v = sub 0.0f64 v
+end
+iv = ulong v
+lpPrintU iv
+lpPrint lpDot
+fr = ulong add mul sub v f64 iv 1000000.0f64 0.5f64
+if ge fr 1000000
+fr = 999999
+end
+b = new uchar 6 48
+for i ulong 6
+put b sub 5 i uchar add 48 rem fr 10
+fr = div fr 10
+end
+ign = write 1 b 0 6
+end
+
+fn lpFillDetLat to void
+s = ulong 42
+for i ulong 1024
+s = add mul s 6364136223846793005 1442695040888963407
+r = rem shr s 33 2001
+put un_lat_in i div sub f32 r 1000.0f32 1000.0f32
+end
+end
+
+fn lpStatMode to uint
+ret or or uint get lpStatBuf 16 shl uint get lpStatBuf 17 8 or shl uint get lpStatBuf 18 16 shl uint get lpStatBuf 19 24
+end
+
+fn lpLoadGpuDump path view uchar * plen ulong to int
+note Open with O_RDONLY | O_NONBLOCK (2048) so a FIFO without a writer cannot block before fstat S_ISREG
+fdl = fopen path 0 plen 2048 0
+if eq fdl -2
+lsr = lstat path 0 plen lpStatBuf 0 128
+if eq lsr -2
+ret 1
+end
+ret 2
+end
+if lt fdl 0
+ret 3
+end
+fd = int fdl
+sr = fstat fd lpStatBuf 0 128
+if ne sr 0
+ign = fclose fd
+ret 3
+end
+md = lpStatMode
+if ne and md 61440 32768
+ign = fclose fd
+ret 2
+end
+done = ulong 0
+while lt done 4096 bound 64
+k = read fd lpIo done sub 4096 done
+if eq k -4
+continue
+end
+if le k 0
+ign = fclose fd
+ret 2
+end
+done = add done ulong k
+end
+note Reject oversized dumps: must reach EOF right after byte 4096
+extra = read fd lpProbe 0 1
+ign = fclose fd
+if ne extra 0
+ret 2
+end
+for i ulong 1024
+o = mul i 4
+u = or or uint get lpIo o shl uint get lpIo add o 1 8 or shl uint get lpIo add o 2 16 shl uint get lpIo add o 3 24
+fv = bitcast f32 u
+if or ne fv fv or lt fv -1000000.0f32 gt fv 1000000.0f32
+ret 2
+end
+put lpGpuBuf i fv
+end
+ret 0
+end
+
+fn lpPreflightRefDumps to int
+dsr = stat lpRefDir 0 get lpRefDirLen 0 lpStatBuf 0 128
+if eq dsr -2
+lsr = lstat lpRefDir 0 get lpRefDirLen 0 lpStatBuf 0 128
+if eq lsr -2
+lpPrint lpNotRun
+ret 3
+end
+lpPrint lpBadDir
+ret 12
+end
+if lt dsr 0
+lpPrint lpBadDir
+ret 12
+end
+dmd = lpStatMode
+if ne and dmd 61440 16384
+lpPrint lpBadDir
+ret 12
+end
+r0 = lpLoadGpuDump lpGpuBase get lpGpuBaseLen 0
+r1 = lpLoadGpuDump lpGpuWater get lpGpuWaterLen 0
+r2 = lpLoadGpuDump lpGpuCin get lpGpuCinLen 0
+if or eq r0 3 or eq r1 3 eq r2 3
+lpPrint lpBadDir
+ret 12
+end
+if or eq r0 2 or eq r1 2 eq r2 2
+lpPrint lpCorrupt
+ret 11
+end
+if and eq r0 1 and eq r1 1 eq r2 1
+lpPrint lpNotRun
+ret 3
+end
+if or ne r0 0 or ne r1 0 ne r2 0
+lpPrint lpCorrupt
+ret 11
+end
+ret 0
+end
+
+fn lpCompareAndReport label view uchar * gpuPath view uchar * gpuLen ulong isBase ulong to int
+dot = 0.0f64
+na = 0.0f64
+nb = 0.0f64
+mx = 0.0f64
+sm = 0.0f64
+dlt = 0.0f64
+for i ulong 1024
+c = f64 get un_lat_out i
+cd = sub c f64 get lpBaseCpu i
+if lt cd 0.0f64
+cd = sub 0.0f64 cd
+end
+dlt = add dlt cd
+end
+dlt = div dlt 1024.0f64
+
+lpPrint label
+lpPrint lpDlt
+lpPrintF64 dlt
+if ne lpLoadGpuDump gpuPath gpuLen 0
+lpPrint lpFail
+ret 11
+end
+for i ulong 1024
+c = f64 get un_lat_out i
+g = f64 get lpGpuBuf i
+dot = add dot mul c g
+na = add na mul c c
+nb = add nb mul g g
+df = sub c g
+if lt df 0.0f64
+df = sub 0.0f64 df
+end
+if gt df mx
+mx = df
+end
+sm = add sm df
+end
+cos = div dot fsqrt add mul na nb 1.0e-18f64
+mn = div sm 1024.0f64
+lpPrint lpCos
+lpPrintF64 cos
+lpPrint lpMax
+lpPrintF64 mx
+lpPrint lpMean
+lpPrintF64 mn
+if and eq isBase 0 lt dlt 0.001f64
+lpPrint lpFail
+ret 1
+end
+if lt cos 0.9999f64
+lpPrint lpFail
+ret 2
+end
+lpPrint lpPass
+ret 0
+end
+
+fn lpModelBytes to ulong
+mx = ulong 0
+cnt = get st_count 0
+i = ulong 0
+while lt i cnt bound 20000
+e = get st_doff_end i
+if gt e mx
+mx = e
+end
+i = add i 1
+end
+ret add get st_data_base 0 mx
+end
+
+fn lpJoinSlot slot ulong suf view uchar * to ulong
+rl = get lpRootLen 0
+sl = len suf
+for i ulong rl bound 384
+put lpTmp i get lpRoot i
+end
+for j ulong sl bound 128
+put lpTmp add rl j get suf j
+end
+tot = add rl sl
+put lpTmp tot 0
+for i ulong add tot 1 bound 512
+c = get lpTmp i
+if eq slot 0
+put lpModel i c
+end
+if eq slot 1
+put lpBpe i c
+end
+if eq slot 2
+put lpWater i c
+end
+if eq slot 3
+put lpCin i c
+end
+end
+ret tot
+end
+
+fn lpJoinRefSlot slot ulong suf view uchar * to ulong
+rl = get lpRefDirLen 0
+sl = len suf
+for i ulong rl bound 384
+put lpTmp i get lpRefDir i
+end
+for j ulong sl bound 128
+put lpTmp add rl j get suf j
+end
+tot = add rl sl
+put lpTmp tot 0
+for i ulong add tot 1 bound 512
+c = get lpTmp i
+if eq slot 0
+put lpGpuBase i c
+end
+if eq slot 1
+put lpGpuWater i c
+end
+if eq slot 2
+put lpGpuCin i c
+end
+end
+ret tot
+end
+
+fn lpInitPaths to int
+rl = ulong 0
+if ge ulong argcnt 2
+r = argread 1 lpRoot 0 380
+if or le r 0 ge r 380
+ret 1
+end
+rl = ulong r
+while and gt rl 1 eq get lpRoot sub rl 1 47 bound 384
+rl = sub rl 1
+end
+else
+rl = len lpDefRoot
+for i ulong rl bound 384
+put lpRoot i get lpDefRoot i
+end
+end
+put lpRootLen 0 rl
+gl = ulong 0
+if ge ulong argcnt 3
+r2 = argread 2 lpRefDir 0 380
+if or le r2 0 ge r2 380
+ret 1
+end
+gl = ulong r2
+while and gt gl 1 eq get lpRefDir sub gl 1 47 bound 384
+gl = sub gl 1
+end
+else
+gl = len lpDefRef
+for i ulong gl bound 384
+put lpRefDir i get lpDefRef i
+end
+end
+put lpRefDirLen 0 gl
+put lpModelLen 0 lpJoinSlot 0 lpSufModel
+put lpBpeLen 0 lpJoinSlot 1 lpSufBpe
+put lpWaterLen 0 lpJoinSlot 2 lpSufWater
+put lpCinLen 0 lpJoinSlot 3 lpSufCin
+put lpGpuBaseLen 0 lpJoinRefSlot 0 lpSufGBase
+put lpGpuWaterLen 0 lpJoinRefSlot 1 lpSufGWater
+put lpGpuCinLen 0 lpJoinRefSlot 2 lpSufGCin
+ret 0
+end
+
+fn main to int
+lpPrint lpHdr
+if ne lpInitPaths 0
+ret 1
+end
+preRc = lpPreflightRefDumps
+if ne preRc 0
+ret preRc
+end
+if ne st_open lpModel get lpModelLen 0 0
+ret 1
+end
+if ne bpe_load lpBpe get lpBpeLen 0 0
+ret 2
+end
+fdl = fopen lpModel 0 get lpModelLen 0 0 0
+if lt fdl 0
+ret 13
+end
+fd = int fdl
+mbytes = lpModelBytes
+mshm = mapnew fd 0 mbytes 1 1
+if le mshm 0
+ign = fclose fd
+ret 4
+end
+
+put cl_model_fd 0 fd
+put cl_model_fd_ok 0 1
+put cl_nworkers 0 16
+put cl_orig_h 0 0
+put cl_orig_w 0 0
+lora_reset
+eos = bpe_encode lpPrompt len lpPrompt
+if ne cl_encode_tokens mshm eos 512 512 0
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 5
+end
+
+put un_model_fd 0 fd
+put un_model_fd_ok 0 1
+if ne un_open mshm 16 0
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 6
+end
+
+note 1. Base 0-LoRA
+lpFillDetLat
+put un_pag_scale 0 0.0f32
+lora_set_timestep 999.0f32
+un_forward 16 16 999.0f32
+for i ulong 1024
+put lpBaseCpu i get un_lat_out i
+end
+rc0 = lpCompareAndReport lpLblBase lpGpuBase get lpGpuBaseLen 0 1
+
+note 2. Watercolor F16 LoRA (560 attn layers, weight=1.0)
+lora_reset
+if ne lora_load_file lpWater get lpWaterLen 0 1.0f32 LR_SCHED_FLAT LR_BLK_ALL LR_REG_FULL 0
+un_close
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 7
+end
+rcf = lora_finalize fd
+if or ne rcf 0 ne get lr_count 0 1
+un_close
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 7
+end
+lpFillDetLat
+lora_set_timestep 999.0f32
+un_forward 16 16 999.0f32
+rc1 = lpCompareAndReport lpLblWater lpGpuWater get lpGpuWaterLen 0 0
+
+note 3. Cinematic Lighting BF16 LoRA (346 layers incl. 38 Conv3x3, weight=1.5)
+lora_reset
+if ne lora_load_file lpCin get lpCinLen 0 1.5f32 LR_SCHED_FLAT LR_BLK_ALL LR_REG_FULL 0
+un_close
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 8
+end
+rcf2 = lora_finalize fd
+if or ne rcf2 0 ne get lr_count 0 1
+un_close
+ign = mapdrop mshm
+ign2 = fclose fd
+ret 8
+end
+lpFillDetLat
+lora_set_timestep 999.0f32
+un_forward 16 16 999.0f32
+rc2 = lpCompareAndReport lpLblCin lpGpuCin get lpGpuCinLen 0 0
+
+un_close
+ign = mapdrop mshm
+ign2 = fclose fd
+if or ne rc0 0 or ne rc1 0 ne rc2 0
+ret 10
+end
+lpPrint lpAllOk
+ret 0
+end

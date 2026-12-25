@@ -1,0 +1,2697 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/omav_flow.om: Pure Seeded OM-2 Multi-GiB Streaming Cinema Engine
+note for OMAV01 (.omav):
+note   - Multi-chapter streaming concat/assemble (up to 16,384 frames / 256 chapters, < 32 MiB RAM)
+note   - Exact cumulative rational PTS + zero-drift equal-power cosine/sine 48 kHz audio crossfade
+note   - Streaming single-pass lossless raw RGB24/RGB48 (stdout pipe or file), PPMs, and WAV export
+note   - 3-level hierarchical bidirectional block-matching + half-pixel refinement + vector median
+note     + forward-backward occlusion-aware optical-flow upfps (30->60, 24->60, scene-cut guarded)
+note Composes after gpu/tile/sha256_dyn.om and apps/omega-diffusion/src/omav.om.
+
+const OMAV_CAT_MAX_CLIPS ulong 256
+
+note ---- Streaming Concat State (isolated from omav_verify_fd scratch) ----
+global omav_cat_xfade_ms ulong 1
+global omav_cat_nclips ulong 1
+global omav_cat_has_audio ulong 1
+global omav_cat_w ulong 1
+global omav_cat_h ulong 1
+global omav_cat_bd ulong 1
+global omav_cat_cs ulong 1
+global omav_cat_cm ulong 1
+global omav_cat_fps_n ulong 1
+global omav_cat_fps_d ulong 1
+global omav_cat_sr ulong 1
+global omav_cat_ach ulong 1
+global omav_cat_abps ulong 1
+global omav_cat_acodec ulong 1
+global omav_cat_nf ulong 1
+global omav_cat_na ulong 1
+global omav_cat_tot_samp ulong 1
+global omav_cat_cum_pn ulong 1
+global omav_cat_cum_pd ulong 1
+
+global omav_cat_seed ulong 1
+global omav_cat_mode ulong 1
+global omav_cat_scout ulong 1
+global omav_cat_stg ulong 1
+global omav_cat_smq16 ulong 1
+global omav_cat_alq16 ulong 1
+global omav_cat_prompt uchar 4096
+global omav_cat_plen ulong 1
+global omav_cat_tag uchar 256
+global omav_cat_tlen ulong 1
+global omav_cat_sigmas f32 128
+global omav_cat_nsigmas ulong 1
+global omav_cat_lat uchar 32
+
+global omav_cat_paths uchar 131072
+global omav_cat_path_len ulong 256
+global omav_cat_fdir uchar *
+global omav_cat_adir uchar *
+global omav_cat_fsrc_clip ulong 16384
+global omav_cat_fsrc_off ulong 16384
+global omav_cat_asrc_clip ulong 16384
+global omav_cat_asrc_off ulong 16384
+
+global omav_cat_pcm uchar *
+global omav_cat_pcm_len ulong 1
+global omav_cat_ch_pcm uchar *
+global omav_cat_tail uchar *
+global omav_cat_tail_len ulong 1
+
+note ---- Bidirectional Multi-Scale Optical-Flow (upfps) Working Buffers ----
+global omav_fl_fa uchar *
+global omav_fl_fb uchar *
+global omav_fl_fout uchar *
+global omav_fl_fa16 ushort *
+global omav_fl_fb16 ushort *
+global omav_fl_y0_a uchar *
+global omav_fl_y0_b uchar *
+global omav_fl_y1_a uchar *
+global omav_fl_y1_b uchar *
+global omav_fl_y2_a uchar *
+global omav_fl_y2_b uchar *
+global omav_fl_bx ulong 1
+global omav_fl_by ulong 1
+global omav_fl_u2 short *
+global omav_fl_v2 short *
+global omav_fl_u1 short *
+global omav_fl_v1 short *
+global omav_fl_uf short *
+global omav_fl_vf short *
+global omav_fl_ub short *
+global omav_fl_vb short *
+global omav_fl_utmp short *
+global omav_fl_vtmp short *
+global omav_fl_in_fdir uchar *
+global omav_fl_in_adir uchar *
+global omav_fl_in_nf ulong 1
+global omav_fl_in_na ulong 1
+global omav_fl_in_pay_off ulong 1
+global omav_fl_out_fdir uchar *
+global omav_fl_out_mk uchar *
+global omav_fl_cur_disk ulong 1
+global omav_fl_pay_base ulong 1
+global omav_fl_cur_in ulong 1
+global omav_fl_have_pair ulong 1
+global omav_fl_pair_i0 ulong 1
+global omav_fl_pair_cut ulong 1
+global omav_fl_in_fps_n ulong 1
+global omav_fl_in_fps_d ulong 1
+global omav_fl_out_nf ulong 1
+
+note =========================================================================
+note Exact Rational Arithmetic and Deterministic Equal-Power Trig (cos/sin)
+note =========================================================================
+fn omav_gcd a ulong b ulong to ulong
+  x = a
+  y = b
+  while gt y 0 bound 128
+    r = rem x y
+    x = y
+    y = r
+  end
+  if eq x 0
+    ret 1
+  end
+  ret x
+end
+
+fn omav_rat_add_cat dn ulong dd ulong to void
+  if eq dd 0
+    ret
+  end
+  cn = get omav_cat_cum_pn 0
+  cd = get omav_cat_cum_pd 0
+  if eq cd 0
+    cd = 1
+  end
+  if eq cd dd
+    nn = add cn dn
+    g = omav_gcd nn cd
+    put omav_cat_cum_pn 0 div nn g
+    put omav_cat_cum_pd 0 div cd g
+    ret
+  end
+  g0 = omav_gcd cd dd
+  m1 = div dd g0
+  m2 = div cd g0
+  nn = add mul cn m1 mul dn m2
+  nd = mul m2 dd
+  g1 = omav_gcd nn nd
+  put omav_cat_cum_pn 0 div nn g1
+  put omav_cat_cum_pd 0 div nd g1
+end
+
+note Deterministic Taylor cos(x) on [0, pi/2] (accurate to < 1e-8).
+fn omav_cos_q1 x f64 to f64
+  x2 = mul x x
+  t = f64 1.0
+  s = f64 1.0
+  t = div mul neg t x2 2.0
+  s = add s t
+  t = div mul neg t x2 12.0
+  s = add s t
+  t = div mul neg t x2 30.0
+  s = add s t
+  t = div mul neg t x2 56.0
+  s = add s t
+  t = div mul neg t x2 90.0
+  s = add s t
+  t = div mul neg t x2 132.0
+  s = add s t
+  if lt s 0.0
+    ret 0.0
+  end
+  if gt s 1.0
+    ret 1.0
+  end
+  ret s
+end
+
+note Deterministic Taylor sin(x) on [0, pi/2] (accurate to < 1e-9).
+fn omav_sin_q1 x f64 to f64
+  x2 = mul x x
+  t = x
+  s = x
+  t = div mul neg t x2 6.0
+  s = add s t
+  t = div mul neg t x2 20.0
+  s = add s t
+  t = div mul neg t x2 42.0
+  s = add s t
+  t = div mul neg t x2 72.0
+  s = add s t
+  t = div mul neg t x2 110.0
+  s = add s t
+  t = div mul neg t x2 156.0
+  s = add s t
+  if lt s 0.0
+    ret 0.0
+  end
+  if gt s 1.0
+    ret 1.0
+  end
+  ret s
+end
+
+fn omav_cat_fdir_ensure nf ulong to int
+  need = mul nf OMAV_FDIR_SZ
+  if le need len omav_cat_fdir
+    ret 0
+  end
+  nc = mul len omav_cat_fdir 2
+  if lt nc 32768
+    nc = 32768
+  end
+  if lt nc need
+    nc = need
+  end
+  er = enlarge omav_cat_fdir nc
+  ret int er
+end
+
+fn omav_cat_adir_ensure na ulong to int
+  need = mul na OMAV_ADIR_SZ
+  if le need len omav_cat_adir
+    ret 0
+  end
+  nc = mul len omav_cat_adir 2
+  if lt nc 32768
+    nc = 32768
+  end
+  if lt nc need
+    nc = need
+  end
+  er = enlarge omav_cat_adir nc
+  ret int er
+end
+
+fn omav_cat_fdir_put64 off ulong v ulong to void
+  for k ulong 8
+    put omav_cat_fdir add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn omav_cat_adir_put64 off ulong v ulong to void
+  for k ulong 8
+    put omav_cat_adir add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn omav_cat_pcm_ensure need_b ulong to int
+  cur = len omav_cat_pcm
+  if le need_b cur
+    ret 0
+  end
+  nc = mul cur 2
+  if lt nc 1048576
+    nc = 1048576
+  end
+  if lt nc need_b
+    nc = add need_b 1048576
+  end
+  er = enlarge omav_cat_pcm nc
+  ret int er
+end
+
+note =========================================================================
+note Streaming Frame/Audio Readers from Open File Descriptor (Zero Full-File Load)
+note =========================================================================
+note Read one frame or audio chunk payload from fd at disk_off into omav_pay[0..psz).
+fn omav_pread_pay_slice fd int disk_off ulong psz ulong to int
+  if ne omav_pay_ensure psz 0
+    ret 1
+  end
+  done = ulong 0
+  while lt done psz bound 262144
+    take = sub psz done
+    if gt take 65536
+      take = 65536
+    end
+    if ne omav_pread_io_tmp fd add disk_off done take 0
+      ret 2
+    end
+    for i ulong take bound 65536
+      put omav_pay add done i get omav_io_tmp i
+    end
+    done = add done take
+  end
+  put omav_pay_len 0 psz
+  ret 0
+end
+
+note Stream-copy exact n bytes from in_fd@src_off to out_fd while feeding SHA-256.
+fn omav_stream_copy_hash in_fd int src_off ulong out_fd int n ulong to int
+  done = ulong 0
+  while lt done n bound 262144
+    take = sub n done
+    if gt take 65536
+      take = 65536
+    end
+    if ne omav_pread_io_tmp in_fd add src_off done take 0
+      ret 1
+    end
+    omav_sha_feed_io_tmp take
+    if ne omav_write_io_tmp out_fd take 0
+      ret 2
+    end
+    done = add done take
+  end
+  ret 0
+end
+
+note Write n zero placeholder bytes to fd (advances fd to payload start).
+fn omav_write_zeros_fd fd int n ulong to int
+  for i ulong 65536
+    put omav_io_tmp i 0
+  end
+  done = ulong 0
+  while lt done n bound 65536
+    take = sub n done
+    if gt take 65536
+      take = 65536
+    end
+    if ne omav_write_io_tmp fd take 0
+      ret 1
+    end
+    done = add done take
+  end
+  ret 0
+end
+
+note Decode all audio chunks of an open verified .omav fd into omav_cat_ch_pcm (interleaved S16LE).
+fn omav_decode_fd_all_audio_to_cat fd int to int
+  na = get omav_na 0
+  tot = get omav_tot_samp 0
+  ch = get omav_ach 0
+  if or eq na 0 eq tot 0
+    ret 0
+  end
+  raw_tot = mul mul tot ch 2
+  er1 = enlarge omav_cat_ch_pcm raw_tot
+  if ne er1 0
+    ret 1
+  end
+  er2 = enlarge omav_pcm_out raw_tot
+  if ne er2 0
+    ret 1
+  end
+  off = ulong 0
+  for a ulong na bound 16384
+    ab = mul a OMAV_ADIR_SZ
+    doff = omav_adir_get64 ab
+    psz = omav_adir_get64 add ab 8
+    ns = omav_adir_get32 add ab 40
+    if ne omav_pread_pay_slice fd doff psz 0
+      ret 2
+    end
+    put omav_a_rel_off a 0
+    if ne omav_decode_audio_chunk a off 0
+      ret 3
+    end
+    off = add off mul mul ns ch 2
+  end
+  for i ulong raw_tot bound 134217728
+    put omav_cat_ch_pcm i get omav_pcm_out i
+  end
+  ret 0
+end
+
+fn omav_cat_s16_ch idx ulong ch_i ulong nch ulong to long
+  po = mul add mul idx nch ch_i 2
+  lo = ulong get omav_cat_ch_pcm po
+  hi = ulong get omav_cat_ch_pcm add po 1
+  u = or lo shl hi 8
+  if ge u 32768
+    ret sub long u 65536
+  end
+  ret long u
+end
+
+fn omav_cat_s16_tail idx ulong ch_i ulong nch ulong to long
+  po = mul add mul idx nch ch_i 2
+  lo = ulong get omav_cat_tail po
+  hi = ulong get omav_cat_tail add po 1
+  u = or lo shl hi 8
+  if ge u 32768
+    ret sub long u 65536
+  end
+  ret long u
+end
+
+fn omav_cat_put_pcm_s16 idx ulong ch_i ulong nch ulong val long to void
+  v = val
+  if lt v -32768
+    v = -32768
+  end
+  if gt v 32767
+    v = 32767
+  end
+  u = and bitcast ulong v 65535
+  po = mul add mul idx nch ch_i 2
+  put omav_cat_pcm po uchar and u 255
+  put omav_cat_pcm add po 1 uchar and shr u 8 255
+end
+
+fn omav_cat_put_tail_s16 idx ulong ch_i ulong nch ulong val long to void
+  v = val
+  if lt v -32768
+    v = -32768
+  end
+  if gt v 32767
+    v = 32767
+  end
+  u = and bitcast ulong v 65535
+  po = mul add mul idx nch ch_i 2
+  put omav_cat_tail po uchar and u 255
+  put omav_cat_tail add po 1 uchar and shr u 8 255
+end
+
+note Fetch sample k from current chapter omav_cat_ch_pcm (length ctot_s).
+note Past ctot_s, smoothly mirrors room-tone tail avoiding 5ms edge taper.
+fn omav_cat_sample_bridge k ulong ctot_s ulong ch_i ulong nch ulong to long
+  if eq ctot_s 0
+    ret 0
+  end
+  if lt k ctot_s
+    ret omav_cat_s16_ch k ch_i nch
+  end
+  anchor = sub ctot_s 1
+  if gt ctot_s 512
+    anchor = sub ctot_s 256
+  end
+  over = sub k ctot_s
+  span = anchor
+  if eq span 0
+    ret omav_cat_s16_ch 0 ch_i nch
+  end
+  cyc = rem over mul span 2
+  src = ulong 0
+  if lt cyc span
+    src = sub anchor cyc
+  else
+    src = sub cyc span
+  end
+  if ge src ctot_s
+    src = sub ctot_s 1
+  end
+  ret omav_cat_s16_ch src ch_i nch
+end
+
+note =========================================================================
+note Multi-GiB Streaming Concat / Assemble (Exact Rational PTS + Equal-Power Xfade)
+note =========================================================================
+fn omav_cat_begin xfade_ms ulong to void
+  omav_reset
+  put omav_cat_xfade_ms 0 xfade_ms
+  put omav_cat_nclips 0 0
+  put omav_cat_has_audio 0 0
+  put omav_cat_nf 0 0
+  put omav_cat_na 0 0
+  put omav_cat_tot_samp 0 0
+  put omav_cat_cum_pn 0 0
+  put omav_cat_cum_pd 0 1
+  put omav_cat_pcm_len 0 0
+  put omav_cat_tail_len 0 0
+  put omav_cat_plen 0 0
+  put omav_cat_tlen 0 0
+  put omav_cat_nsigmas 0 0
+end
+
+fn omav_cat_mix_chapter_audio s_start ulong s_end ulong ctot_s ulong to int
+  nch = get omav_cat_ach 0
+  sr = get omav_cat_sr 0
+  xf_ms = get omav_cat_xfade_ms 0
+  dur_s = ulong 0
+  if gt s_end s_start
+    dur_s = sub s_end s_start
+  end
+  if eq dur_s 0
+    ret 0
+  end
+  xf_n = div mul sr xf_ms 1000
+  if gt xf_n div dur_s 2
+    xf_n = div dur_s 2
+  end
+  if gt xf_n div ctot_s 2
+    xf_n = div ctot_s 2
+  end
+
+  need_b = mul mul s_end nch 2
+  if ne omav_cat_pcm_ensure need_b 0
+    ret 1
+  end
+  er_t = enlarge omav_cat_tail mul mul add xf_n 16 nch 2
+  if ne er_t 0
+    ret 2
+  end
+
+  prev_tn = get omav_cat_tail_len 0
+  mix_n = prev_tn
+  if gt mix_n xf_n
+    mix_n = xf_n
+  end
+  if gt mix_n dur_s
+    mix_n = dur_s
+  end
+  if gt mix_n ctot_s
+    mix_n = ctot_s
+  end
+
+  half_pi = f64 1.5707963267948966
+  for k ulong dur_s bound 33554432
+    dst_s = add s_start k
+    if lt k mix_n
+      u = div add f64 k 0.5 f64 mix_n
+      th = mul u half_pi
+      wo = omav_cos_q1 th
+      wi = omav_sin_q1 th
+      for c ulong nch bound 4
+        so = omav_cat_s16_tail k c nch
+        si = omav_cat_s16_ch k c nch
+        fv = add mul f64 so wo mul f64 si wi
+        iv = long 0
+        if ge fv 0.0
+          iv = long add fv 0.5
+        else
+          iv = long sub fv 0.5
+        end
+        omav_cat_put_pcm_s16 dst_s c nch iv
+      end
+    else
+      for c ulong nch bound 4
+        si = omav_cat_sample_bridge k ctot_s c nch
+        omav_cat_put_pcm_s16 dst_s c nch si
+      end
+    end
+  end
+
+  note Prepare outgoing tail for the next chapter seam at s_end
+  for k ulong xf_n bound 1048576
+    src_k = add dur_s k
+    for c ulong nch bound 4
+      sv = omav_cat_sample_bridge src_k ctot_s c nch
+      omav_cat_put_tail_s16 k c nch sv
+    end
+  end
+  put omav_cat_tail_len 0 xf_n
+  put omav_cat_pcm_len 0 s_end
+  ret 0
+end
+
+fn omav_cat_copy_prov_first to void
+  put omav_cat_seed 0 get omav_seed 0
+  put omav_cat_mode 0 get omav_gen_mode 0
+  put omav_cat_scout 0 get omav_scout_n 0
+  put omav_cat_stg 0 get omav_stg_pro 0
+  put omav_cat_smq16 0 get omav_slowmo_q16 0
+  put omav_cat_alq16 0 get omav_avlock_q16 0
+  pl = get omav_prompt_len 0
+  tl = get omav_tag_len 0
+  ns = get omav_nsigmas 0
+  put omav_cat_plen 0 pl
+  put omav_cat_tlen 0 tl
+  put omav_cat_nsigmas 0 ns
+  for i ulong pl bound 4096
+    put omav_cat_prompt i get omav_prompt i
+  end
+  for i ulong tl bound 256
+    put omav_cat_tag i get omav_tag i
+  end
+  for i ulong ns bound 128
+    put omav_cat_sigmas i get omav_sigmas i
+  end
+  for i ulong 32
+    put omav_cat_lat i get omav_lat_sha i
+  end
+end
+
+fn omav_cat_add_file path view uchar * plen ulong to int
+  cidx = get omav_cat_nclips 0
+  if or ge cidx OMAV_CAT_MAX_CLIPS or eq plen 0 gt plen 512
+    ret 10
+  end
+  fdl = fopen path 0 plen OMAV_O_RDONLY 0
+  if lt fdl 0
+    ret 1
+  end
+  fd = int fdl
+  vrc = omav_verify_fd fd
+  if ne vrc 0
+    ign = fclose fd
+    ret vrc
+  end
+
+  cnf = get omav_nf 0
+  cna = get omav_na 0
+  if eq cnf 0
+    ign = fclose fd
+    ret 11
+  end
+  if gt add get omav_cat_nf 0 cnf OMAV_MAX_FRAMES
+    ign = fclose fd
+    ret 14
+  end
+  note Verify Frame 0 of chapter is a KEY frame so chapter boundaries stay clean!
+  if eq and omav_fdir_get32 56 1 0
+    ign = fclose fd
+    ret 13
+  end
+
+  if eq cidx 0
+    put omav_cat_w 0 get omav_w 0
+    put omav_cat_h 0 get omav_h 0
+    put omav_cat_bd 0 get omav_bd 0
+    put omav_cat_cs 0 get omav_cs 0
+    put omav_cat_cm 0 get omav_cm 0
+    put omav_cat_fps_n 0 get omav_fps_n 0
+    put omav_cat_fps_d 0 get omav_fps_d 0
+    put omav_cat_sr 0 get omav_sr 0
+    put omav_cat_ach 0 get omav_ach 0
+    put omav_cat_abps 0 get omav_abps 0
+    put omav_cat_acodec 0 get omav_acodec 0
+    if gt cna 0
+      put omav_cat_has_audio 0 1
+    else
+      put omav_cat_has_audio 0 0
+    end
+    put omav_cat_cum_pn 0 0
+    fn_v = get omav_fps_n 0
+    if eq fn_v 0
+      fn_v = 24
+    end
+    put omav_cat_cum_pd 0 fn_v
+    omav_cat_copy_prov_first
+  else
+    if or ne get omav_w 0 get omav_cat_w 0 or ne get omav_h 0 get omav_cat_h 0 ne get omav_bd 0 get omav_cat_bd 0
+      ign = fclose fd
+      ret 11
+    end
+    if or ne get omav_cs 0 get omav_cat_cs 0 or ne get omav_cm 0 get omav_cat_cm 0 or ne get omav_fps_n 0 get omav_cat_fps_n 0 ne get omav_fps_d 0 get omav_cat_fps_d 0
+      ign = fclose fd
+      ret 11
+    end
+    ha = ulong 0
+    if gt cna 0
+      ha = 1
+    end
+    if ne ha get omav_cat_has_audio 0
+      ign = fclose fd
+      ret 12
+    end
+    if eq ha 1
+      if or ne get omav_sr 0 get omav_cat_sr 0 or ne get omav_ach 0 get omav_cat_ach 0 ne get omav_abps 0 get omav_cat_abps 0
+        ign = fclose fd
+        ret 12
+      end
+    end
+  end
+
+  note Save chapter path for Pass 2 direct payload streaming
+  pbase = mul cidx 512
+  for i ulong plen bound 512
+    put omav_cat_paths add pbase i get path i
+  end
+  put omav_cat_path_len cidx plen
+
+  note Append all cnf video frame descriptors with exact cumulative rational PTS
+  base_f = get omav_cat_nf 0
+  if ne omav_cat_fdir_ensure add base_f cnf 0
+    ign = fclose fd
+    ret 14
+  end
+  ch_start_pn = get omav_cat_cum_pn 0
+  ch_start_pd = get omav_cat_cum_pd 0
+  for f ulong cnf bound 16384
+    sb = mul f OMAV_FDIR_SZ
+    df = add base_f f
+    db = mul df OMAV_FDIR_SZ
+    for j ulong OMAV_FDIR_SZ bound 128
+      put omav_cat_fdir add db j get omav_fdir add sb j
+    end
+    src_off = omav_fdir_get64 sb
+    dn = omav_fdir_get64 add sb 32
+    dd = omav_fdir_get64 add sb 40
+    omav_cat_fdir_put64 add db 16 get omav_cat_cum_pn 0
+    omav_cat_fdir_put64 add db 24 get omav_cat_cum_pd 0
+    omav_cat_fdir_put64 add db 32 dn
+    omav_cat_fdir_put64 add db 40 dd
+    omav_rat_add_cat dn dd
+    put omav_cat_fsrc_clip df cidx
+    put omav_cat_fsrc_off df src_off
+  end
+  put omav_cat_nf 0 add base_f cnf
+
+  note Handle chapter audio (xfade_ms==0: verbatim chunks; xfade_ms>0: zero-drift equal-power mix)
+  if eq get omav_cat_has_audio 0 1
+    if eq get omav_cat_xfade_ms 0 0
+      base_a = get omav_cat_na 0
+      if gt add base_a cna OMAV_MAX_AUDIO
+        ign = fclose fd
+        ret 15
+      end
+      if ne omav_cat_adir_ensure add base_a cna 0
+        ign = fclose fd
+        ret 15
+      end
+      prev_ts = get omav_cat_tot_samp 0
+      sr_v = get omav_cat_sr 0
+      for a ulong cna bound 16384
+        sb = mul a OMAV_ADIR_SZ
+        da = add base_a a
+        db = mul da OMAV_ADIR_SZ
+        for j ulong OMAV_ADIR_SZ bound 96
+          put omav_cat_adir add db j get omav_adir add sb j
+        end
+        src_off = omav_adir_get64 sb
+        rel_s = omav_adir_get64 add sb 16
+        ns_s = add prev_ts rel_s
+        omav_cat_adir_put64 add db 16 ns_s
+        omav_cat_adir_put64 add db 24 ns_s
+        omav_cat_adir_put64 add db 32 sr_v
+        put omav_cat_asrc_clip da cidx
+        put omav_cat_asrc_off da src_off
+      end
+      put omav_cat_na 0 add base_a cna
+      put omav_cat_tot_samp 0 add prev_ts get omav_tot_samp 0
+    else
+      if ne omav_decode_fd_all_audio_to_cat fd 0
+        ign = fclose fd
+        ret 16
+      end
+      sr_v = get omav_cat_sr 0
+      s0 = div add mul ch_start_pn sr_v div ch_start_pd 2 ch_start_pd
+      epn = get omav_cat_cum_pn 0
+      epd = get omav_cat_cum_pd 0
+      s1 = div add mul epn sr_v div epd 2 epd
+      if ne omav_cat_mix_chapter_audio s0 s1 get omav_tot_samp 0 0
+        ign = fclose fd
+        ret 17
+      end
+    end
+  end
+
+  ign = fclose fd
+  put omav_cat_nclips 0 add cidx 1
+  ret 0
+end
+
+fn omav_cat_open_clip cidx ulong to int
+  p = new uchar 512 0
+  pl = get omav_cat_path_len cidx
+  base = mul cidx 512
+  for i ulong pl bound 512
+    put p i get omav_cat_paths add base i
+  end
+  fdl = fopen p 0 pl OMAV_O_RDONLY 0
+  ret int fdl
+end
+
+fn omav_cat_restore_master_meta to void
+  omav_reset
+  put omav_w 0 get omav_cat_w 0
+  put omav_h 0 get omav_cat_h 0
+  put omav_tile_w 0 get omav_cat_w 0
+  put omav_tile_h 0 get omav_cat_h 0
+  put omav_bd 0 get omav_cat_bd 0
+  put omav_cs 0 get omav_cat_cs 0
+  put omav_cm 0 get omav_cat_cm 0
+  put omav_fps_n 0 get omav_cat_fps_n 0
+  put omav_fps_d 0 get omav_cat_fps_d 0
+  put omav_nf 0 get omav_cat_nf 0
+  put omav_sr 0 get omav_cat_sr 0
+  put omav_ach 0 get omav_cat_ach 0
+  put omav_abps 0 get omav_cat_abps 0
+  put omav_acodec 0 get omav_cat_acodec 0
+  put omav_seed 0 get omav_cat_seed 0
+  put omav_gen_mode 0 get omav_cat_mode 0
+  put omav_scout_n 0 get omav_cat_scout 0
+  put omav_stg_pro 0 get omav_cat_stg 0
+  put omav_slowmo_q16 0 get omav_cat_smq16 0
+  put omav_avlock_q16 0 get omav_cat_alq16 0
+  pl = get omav_cat_plen 0
+  tl = get omav_cat_tlen 0
+  ns = get omav_cat_nsigmas 0
+  put omav_prompt_len 0 pl
+  put omav_tag_len 0 tl
+  put omav_nsigmas 0 ns
+  for i ulong pl bound 4096
+    put omav_prompt i get omav_cat_prompt i
+  end
+  for i ulong tl bound 256
+    put omav_tag i get omav_cat_tag i
+  end
+  for i ulong ns bound 128
+    put omav_sigmas i get omav_cat_sigmas i
+  end
+  for i ulong 32
+    put omav_lat_sha i get omav_cat_lat i
+  end
+end
+
+fn omav_cat_pack_xfade_audio to int
+  tot_s = get omav_cat_pcm_len 0
+  if eq tot_s 0
+    ret 0
+  end
+  sr = get omav_sr 0
+  nch = get omav_ach 0
+  fps_n = get omav_fps_n 0
+  chk = ulong 2000
+  if and gt sr 0 gt fps_n 0
+    chk = div sr fps_n
+  end
+  if eq chk 0
+    chk = 2000
+  end
+  while gt div add tot_s sub chk 1 chk OMAV_MAX_AUDIO bound 16
+    chk = mul chk 2
+  end
+  pos = ulong 0
+  while lt pos tot_s bound 16384
+    take = sub tot_s pos
+    if gt take chk
+      take = chk
+    end
+    if ne omav_ensure_pcm_in take nch 0
+      ret 1
+    end
+    src_b = mul mul pos nch 2
+    n_b = mul mul take nch 2
+    for i ulong n_b bound 16777216
+      put omav_pcm_in i get omav_cat_pcm add src_b i
+    end
+    if ne omav_push_audio_chunk take 0
+      ret 2
+    end
+    pos = add pos take
+  end
+  ret 0
+end
+
+fn omav_cat_seal_and_write_hdr fd int pay_base ulong total_disk ulong to int
+  nf = get omav_nf 0
+  na = get omav_na 0
+  plen_p = get omav_prov_len 0
+  fdir_off = OMAV_HDR_SZ
+  adir_off = add fdir_off mul nf OMAV_FDIR_SZ
+  prov_off = add adir_off mul na OMAV_ADIR_SZ
+
+  omav_sha_begin
+  omav_sha_feed_view omav_t_dom_pr 0 len omav_t_dom_pr
+  omav_sha_feed_prov 0 plen_p
+  omav_sha_end
+  for j ulong 32
+    put omav_p_sha j get omav_tmp_dig j
+  end
+
+  for i ulong OMAV_HDR_SZ bound 256
+    put omav_hdr_buf i 0
+  end
+  for i ulong 6
+    put omav_hdr_buf i get omav_t_magic i
+  end
+  omav_hdr_put32 8 1
+  fl = get omav_hdr_flags 0
+  if gt nf 0
+    fl = or fl 9
+  end
+  if gt na 0
+    fl = or fl 2
+  end
+  fl = or fl 4
+  put omav_hdr_flags 0 fl
+  omav_hdr_put32 12 fl
+  omav_hdr_put32 16 get omav_w 0
+  omav_hdr_put32 20 get omav_h 0
+  omav_hdr_put16 24 get omav_bd 0
+  omav_hdr_put16 26 get omav_cs 0
+  omav_hdr_put16 28 get omav_cm 0
+  vch = ulong 0
+  if gt nf 0
+    vch = 3
+  end
+  omav_hdr_put16 30 vch
+  omav_hdr_put32 32 get omav_tile_w 0
+  omav_hdr_put32 36 get omav_tile_h 0
+  omav_hdr_put32 40 get omav_fps_n 0
+  omav_hdr_put32 44 get omav_fps_d 0
+  omav_hdr_put32 48 nf
+  omav_hdr_put32 52 na
+  omav_hdr_put32 56 get omav_sr 0
+  omav_hdr_put16 60 get omav_ach 0
+  omav_hdr_put16 62 get omav_abps 0
+  omav_hdr_put64 64 get omav_tot_samp 0
+  omav_hdr_put64 72 fdir_off
+  omav_hdr_put64 80 adir_off
+  omav_hdr_put64 88 prov_off
+  omav_hdr_put64 96 plen_p
+  omav_hdr_put64 104 pay_base
+  omav_hdr_put64 112 total_disk
+  omav_hdr_put64 120 0
+
+  for j ulong 32
+    put omav_hdr_buf add 128 j get omav_v_root j
+    put omav_hdr_buf add 160 j get omav_a_root j
+    put omav_hdr_buf add 192 j get omav_p_sha j
+  end
+  omav_sha_begin
+  omav_sha_feed_view omav_t_dom_rt 0 len omav_t_dom_rt
+  for j ulong 224
+    omav_sha_byte get omav_hdr_buf j
+  end
+  omav_sha_end
+  for j ulong 32
+    d = get omav_tmp_dig j
+    put omav_s_root j d
+    put omav_hdr_buf add 224 j d
+  end
+
+  sk = fseek fd 0 0
+  if lt sk 0
+    ret 1
+  end
+  for i ulong 256
+    put omav_io_tmp i get omav_hdr_buf i
+  end
+  if ne omav_write_io_tmp fd 256 0
+    ret 2
+  end
+  if gt nf 0
+    if ne omav_write_fdir_all fd mul nf OMAV_FDIR_SZ 0
+      ret 3
+    end
+  end
+  if gt na 0
+    if ne omav_write_adir_all fd mul na OMAV_ADIR_SZ 0
+      ret 4
+    end
+  end
+  if ne omav_write_prov_all fd plen_p 0
+    ret 5
+  end
+  ret 0
+end
+
+fn omav_cat_finish path view uchar * plen ulong to int
+  nclips = get omav_cat_nclips 0
+  nf = get omav_cat_nf 0
+  if or eq nclips 0 eq nf 0
+    ret 1
+  end
+  omav_cat_restore_master_meta
+  if ne omav_fdir_ensure nf 0
+    ret 2
+  end
+  fb = mul nf OMAV_FDIR_SZ
+  for i ulong fb bound 4194304
+    put omav_fdir i get omav_cat_fdir i
+  end
+
+  xf_ms = get omav_cat_xfade_ms 0
+  has_a = get omav_cat_has_audio 0
+  if eq has_a 1
+    if eq xf_ms 0
+      na = get omav_cat_na 0
+      put omav_na 0 na
+      put omav_tot_samp 0 get omav_cat_tot_samp 0
+      if ne omav_adir_ensure na 0
+        ret 3
+      end
+      ab = mul na OMAV_ADIR_SZ
+      for i ulong ab bound 4194304
+        put omav_adir i get omav_cat_adir i
+      end
+    else
+      if ne omav_cat_pack_xfade_audio 0
+        ret 4
+      end
+    end
+  end
+
+  omav_link_frame_audio
+  omav_log_edit_clear
+  omav_log_edit_put32 0 OMAV_EDIT_CONCAT
+  omav_log_edit_put32 4 nclips
+  omav_log_edit_put32 20 xf_ms
+  omav_log_edit_put32 24 nf
+  omav_log_edit_commit
+  if ne omav_build_prov 0
+    ret 5
+  end
+
+  na = get omav_na 0
+  plen_p = get omav_prov_len 0
+  pay_base = add add add OMAV_HDR_SZ mul nf OMAV_FDIR_SZ mul na OMAV_ADIR_SZ plen_p
+
+  flags = or OMAV_O_WRONLY or OMAV_O_CREAT OMAV_O_TRUNC
+  fdl = fopen path 0 plen flags OMAV_MODE_0644
+  if lt fdl 0
+    ret 6
+  end
+  out_fd = int fdl
+  if ne omav_write_zeros_fd out_fd pay_base 0
+    ign = fclose out_fd
+    ret 7
+  end
+
+  mk_need = nf
+  if gt na mk_need
+    mk_need = na
+  end
+  if lt mk_need 1
+    mk_need = 1
+  end
+  er_m = enlarge omav_mk_buf mul mk_need 32
+  if ne er_m 0
+    ign = fclose out_fd
+    ret 8
+  end
+
+  note Stream video frame payloads chapter-by-chapter directly from source fds to out_fd
+  cur_disk = pay_base
+  open_c = ulong 999999
+  in_fd = int -1
+  for f ulong nf bound 16384
+    c = get omav_cat_fsrc_clip f
+    if ne c open_c
+      if ge in_fd 0
+        ign_c = fclose in_fd
+      end
+      in_fd = omav_cat_open_clip c
+      if lt in_fd 0
+        ign = fclose out_fd
+        ret 9
+      end
+      open_c = c
+    end
+    eb = mul f OMAV_FDIR_SZ
+    fsz = omav_fdir_get64 add eb 8
+    src_off = get omav_cat_fsrc_off f
+    omav_fdir_put64 eb cur_disk
+    omav_sha_begin
+    omav_sha_feed_view omav_t_dom_vf 0 len omav_t_dom_vf
+    omav_sha_feed_fdir eb 96
+    if ne omav_stream_copy_hash in_fd src_off out_fd fsz 0
+      ign1 = fclose in_fd
+      ign2 = fclose out_fd
+      ret 10
+    end
+    omav_sha_end
+    for j ulong 32
+      d = get omav_tmp_dig j
+      put omav_fdir add eb add 96 j d
+      put omav_mk_buf add mul f 32 j d
+    end
+    cur_disk = add cur_disk fsz
+  end
+  if ge in_fd 0
+    ign_c = fclose in_fd
+    in_fd = -1
+    open_c = 999999
+  end
+  omav_merkle_reduce nf 0
+  for j ulong 32
+    put omav_v_root j get omav_tmp_dig j
+  end
+
+  note Stream audio chunks (from source fds if xfade==0, else from omav_pay)
+  for a ulong na bound 16384
+    ab = mul a OMAV_ADIR_SZ
+    asz = omav_adir_get64 add ab 8
+    omav_adir_put64 ab cur_disk
+    omav_sha_begin
+    omav_sha_feed_view omav_t_dom_ac 0 len omav_t_dom_ac
+    omav_sha_feed_adir ab 64
+    if eq xf_ms 0
+      c = get omav_cat_asrc_clip a
+      if ne c open_c
+        if ge in_fd 0
+          ign_c = fclose in_fd
+        end
+        in_fd = omav_cat_open_clip c
+        if lt in_fd 0
+          ign = fclose out_fd
+          ret 11
+        end
+        open_c = c
+      end
+      src_off = get omav_cat_asrc_off a
+      if ne omav_stream_copy_hash in_fd src_off out_fd asz 0
+        ign1 = fclose in_fd
+        ign2 = fclose out_fd
+        ret 12
+      end
+    else
+      rel = get omav_a_rel_off a
+      omav_sha_feed_pay rel asz
+      if ne omav_write_pay_slice out_fd rel asz 0
+        ign = fclose out_fd
+        ret 13
+      end
+    end
+    omav_sha_end
+    for j ulong 32
+      d = get omav_tmp_dig j
+      put omav_adir add ab add 64 j d
+      put omav_mk_buf add mul a 32 j d
+    end
+    cur_disk = add cur_disk asz
+  end
+  if ge in_fd 0
+    ign_c = fclose in_fd
+  end
+  omav_merkle_reduce na 1
+  for j ulong 32
+    put omav_a_root j get omav_tmp_dig j
+  end
+
+  if ne omav_cat_seal_and_write_hdr out_fd pay_base cur_disk 0
+    ign = fclose out_fd
+    ret 14
+  end
+  ign = fclose out_fd
+  ret 0
+end
+
+note =========================================================================
+note Streaming Multi-GiB Raw RGB, Multi-PPM, and WAV Exporters (< 32 MiB RAM)
+note =========================================================================
+fn omav_write_cur_rgb_fd out_fd int apply_t ulong fidx ulong to int
+  rgb = new long 3 0
+  w = get omav_w 0
+  h = get omav_h 0
+  bd = get omav_bd 0
+  npix = mul w h
+  maxv = long sub shl ulong 1 bd 1
+  do_t = ulong 0
+  if ne apply_t 0
+    fl = omav_fdir_get32 add mul fidx OMAV_FDIR_SZ 56
+    if ne and fl 2 0
+      do_t = 1
+    end
+  end
+  if eq bd 8
+    er = enlarge omav_rgb_out mul npix 3
+    if ne er 0
+      ret 1
+    end
+    for i ulong npix bound 67108864
+      omav_ch_pixel_to_rgb i npix rgb
+      if eq do_t 1
+        omav_apply_tune_rgb fidx rgb
+      end
+      pi = mul i 3
+      for c ulong 3
+        uv = omav_clamp_long get rgb c maxv
+        put omav_rgb_out add pi c uchar and uv 255
+      end
+    end
+    tot = mul npix 3
+    done = ulong 0
+    while lt done tot bound 65536
+      take = sub tot done
+      if gt take 65536
+        take = 65536
+      end
+      for i ulong take bound 65536
+        put omav_io_tmp i get omav_rgb_out add done i
+      end
+      if ne omav_write_io_tmp out_fd take 0
+        ret 2
+      end
+      done = add done take
+    end
+    ret 0
+  end
+  er2 = enlarge omav_rgb16_out mul npix 3
+  if ne er2 0
+    ret 1
+  end
+  for i ulong npix bound 67108864
+    omav_ch_pixel_to_rgb i npix rgb
+    if eq do_t 1
+      omav_apply_tune_rgb fidx rgb
+    end
+    pi = mul i 3
+    for c ulong 3
+      uv = omav_clamp_long get rgb c maxv
+      put omav_rgb16_out add pi c ushort and uv 65535
+    end
+  end
+  tot = mul npix 3
+  done = ulong 0
+  while lt done tot bound 65536
+    take = sub tot done
+    if gt take 32768
+      take = 32768
+    end
+    for i ulong take bound 32768
+      uv = ulong get omav_rgb16_out add done i
+      put omav_io_tmp mul i 2 uchar and uv 255
+      put omav_io_tmp add mul i 2 1 uchar and shr uv 8 255
+    end
+    if ne omav_write_io_tmp out_fd mul take 2 0
+      ret 2
+    end
+    done = add done take
+  end
+  ret 0
+end
+
+note Single-pass streaming raw RGB24 (or RGB48LE) export of all frames.
+note Pass out_path="-" to pipe directly to stdout (e.g. ffmpeg -f rawvideo -i -).
+fn omav_export_raw_file in_p view uchar * out_p view uchar * to int
+  in_l = len in_p
+  out_l = len out_p
+  omav_pop_init
+  fdl = fopen in_p 0 in_l OMAV_O_RDONLY 0
+  if lt fdl 0
+    ret 1
+  end
+  in_fd = int fdl
+  vrc = omav_verify_fd in_fd
+  if ne vrc 0
+    ign = fclose in_fd
+    ret vrc
+  end
+  nf = get omav_nf 0
+  if eq nf 0
+    ign = fclose in_fd
+    ret 2
+  end
+  npix = mul get omav_w 0 get omav_h 0
+  er_c = enlarge omav_ch_cur mul npix 3
+  if ne er_c 0
+    ign = fclose in_fd
+    ret 3
+  end
+
+  to_stdout = ulong 0
+  if eq out_l 1
+    if eq get out_p 0 45
+      to_stdout = 1
+    end
+  end
+  out_fd = int 1
+  if eq to_stdout 0
+    flags = or OMAV_O_WRONLY or OMAV_O_CREAT OMAV_O_TRUNC
+    odl = fopen out_p 0 out_l flags OMAV_MODE_0644
+    if lt odl 0
+      ign = fclose in_fd
+      ret 4
+    end
+    out_fd = int odl
+  end
+
+  for f ulong nf bound 16384
+    eb = mul f OMAV_FDIR_SZ
+    doff = omav_fdir_get64 eb
+    psz = omav_fdir_get64 add eb 8
+    fl = omav_fdir_get32 add eb 56
+    if ne omav_pread_pay_slice in_fd doff psz 0
+      ign1 = fclose in_fd
+      if eq to_stdout 0
+        ign2 = fclose out_fd
+      end
+      ret 5
+    end
+    put omav_f_rel_off f 0
+    xor_m = ulong 1
+    if ne and fl 1 0
+      xor_m = 0
+    end
+    if ne omav_apply_frame_payload f xor_m 0
+      ign1 = fclose in_fd
+      if eq to_stdout 0
+        ign2 = fclose out_fd
+      end
+      ret 6
+    end
+    if ne omav_write_cur_rgb_fd out_fd 1 f 0
+      ign1 = fclose in_fd
+      if eq to_stdout 0
+        ign2 = fclose out_fd
+      end
+      ret 7
+    end
+  end
+
+  ign1 = fclose in_fd
+  if eq to_stdout 0
+    ign2 = fclose out_fd
+  end
+  ret 0
+end
+
+note Streaming lossless WAV export directly from an arbitrarily large .omav file (< 16 MiB RAM).
+fn omav_export_wav_file in_p view uchar * out_p view uchar * to int
+  wh = new uchar 44 0
+  in_l = len in_p
+  out_l = len out_p
+  omav_pop_init
+  fdl = fopen in_p 0 in_l OMAV_O_RDONLY 0
+  if lt fdl 0
+    ret 1
+  end
+  in_fd = int fdl
+  vrc = omav_verify_fd in_fd
+  if ne vrc 0
+    ign = fclose in_fd
+    ret vrc
+  end
+  na = get omav_na 0
+  tot = get omav_tot_samp 0
+  sr = get omav_sr 0
+  ch = get omav_ach 0
+  if or eq na 0 or eq tot 0 or eq sr 0 eq ch 0
+    ign = fclose in_fd
+    ret 2
+  end
+
+  data_b = mul mul tot ch 2
+  riff_sz = add 36 data_b
+  for i ulong 4
+    put wh i get omav_t_riff i
+    put wh add 8 i get omav_t_wave i
+    put wh add 12 i get omav_t_fmt i
+    put wh add 36 i get omav_t_data i
+  end
+  omav_buf_put32 wh 4 riff_sz
+  omav_buf_put32 wh 16 16
+  omav_buf_put16 wh 20 1
+  omav_buf_put16 wh 22 ch
+  omav_buf_put32 wh 24 sr
+  omav_buf_put32 wh 28 mul mul sr ch 2
+  omav_buf_put16 wh 32 mul ch 2
+  omav_buf_put16 wh 34 16
+  omav_buf_put32 wh 40 data_b
+
+  flags = or OMAV_O_WRONLY or OMAV_O_CREAT OMAV_O_TRUNC
+  odl = fopen out_p 0 out_l flags OMAV_MODE_0644
+  if lt odl 0
+    ign = fclose in_fd
+    ret 3
+  end
+  out_fd = int odl
+  if ne omav_write_all_fd out_fd part wh 0 44 44 0
+    ign1 = fclose in_fd
+    ign2 = fclose out_fd
+    ret 4
+  end
+
+  for a ulong na bound 16384
+    ab = mul a OMAV_ADIR_SZ
+    doff = omav_adir_get64 ab
+    psz = omav_adir_get64 add ab 8
+    ns = omav_adir_get32 add ab 40
+    cb = mul mul ns ch 2
+    if ne omav_pread_pay_slice in_fd doff psz 0
+      ign1 = fclose in_fd
+      ign2 = fclose out_fd
+      ret 5
+    end
+    er_p = enlarge omav_pcm_out cb
+    if ne er_p 0
+      ign1 = fclose in_fd
+      ign2 = fclose out_fd
+      ret 6
+    end
+    put omav_a_rel_off a 0
+    if ne omav_decode_audio_chunk a 0 0
+      ign1 = fclose in_fd
+      ign2 = fclose out_fd
+      ret 7
+    end
+    done = ulong 0
+    while lt done cb bound 65536
+      take = sub cb done
+      if gt take 65536
+        take = 65536
+      end
+      for i ulong take bound 65536
+        put omav_io_tmp i get omav_pcm_out add done i
+      end
+      if ne omav_write_io_tmp out_fd take 0
+        ign1 = fclose in_fd
+        ign2 = fclose out_fd
+        ret 8
+      end
+      done = add done take
+    end
+  end
+
+  ign1 = fclose in_fd
+  ign2 = fclose out_fd
+  ret 0
+end
+
+note =========================================================================
+note Pure Seeded OM-2 Bidirectional Multi-Scale Optical-Flow Engine (upfps)
+note 3-Level Pyramid (W/4 -> W/2 -> W), Half-Pixel Refinement, 5-Tap Vector
+note Median Filter, Forward-Backward Cycle Consistency & Occlusion Blending
+note =========================================================================
+fn omav_fl_build_luma_a w ulong h ulong to void
+  npix = mul w h
+  for i ulong npix bound 67108864
+    pi = mul i 3
+    rv = ulong get omav_fl_fa pi
+    gv = ulong get omav_fl_fa add pi 1
+    bv = ulong get omav_fl_fa add pi 2
+    yv = shr add add mul 77 rv mul 150 gv add mul 29 bv 128 8
+    put omav_fl_y0_a i uchar yv
+  end
+  w1 = div w 2
+  h1 = div h 2
+  for y ulong h1 bound 4096
+    for x ulong w1 bound 4096
+      p0 = add mul mul y 2 w mul x 2
+      p1 = add p0 w
+      s = add add ulong get omav_fl_y0_a p0 ulong get omav_fl_y0_a add p0 1 add ulong get omav_fl_y0_a p1 ulong get omav_fl_y0_a add p1 1
+      put omav_fl_y1_a add mul y w1 x uchar shr add s 2 2
+    end
+  end
+  w2 = div w1 2
+  h2 = div h1 2
+  for y ulong h2 bound 2048
+    for x ulong w2 bound 2048
+      p0 = add mul mul y 2 w1 mul x 2
+      p1 = add p0 w1
+      s = add add ulong get omav_fl_y1_a p0 ulong get omav_fl_y1_a add p0 1 add ulong get omav_fl_y1_a p1 ulong get omav_fl_y1_a add p1 1
+      put omav_fl_y2_a add mul y w2 x uchar shr add s 2 2
+    end
+  end
+end
+
+fn omav_fl_build_luma_b w ulong h ulong to void
+  npix = mul w h
+  for i ulong npix bound 67108864
+    pi = mul i 3
+    rv = ulong get omav_fl_fb pi
+    gv = ulong get omav_fl_fb add pi 1
+    bv = ulong get omav_fl_fb add pi 2
+    yv = shr add add mul 77 rv mul 150 gv add mul 29 bv 128 8
+    put omav_fl_y0_b i uchar yv
+  end
+  w1 = div w 2
+  h1 = div h 2
+  for y ulong h1 bound 4096
+    for x ulong w1 bound 4096
+      p0 = add mul mul y 2 w mul x 2
+      p1 = add p0 w
+      s = add add ulong get omav_fl_y0_b p0 ulong get omav_fl_y0_b add p0 1 add ulong get omav_fl_y0_b p1 ulong get omav_fl_y0_b add p1 1
+      put omav_fl_y1_b add mul y w1 x uchar shr add s 2 2
+    end
+  end
+  w2 = div w1 2
+  h2 = div h1 2
+  for y ulong h2 bound 2048
+    for x ulong w2 bound 2048
+      p0 = add mul mul y 2 w1 mul x 2
+      p1 = add p0 w1
+      s = add add ulong get omav_fl_y1_b p0 ulong get omav_fl_y1_b add p0 1 add ulong get omav_fl_y1_b p1 ulong get omav_fl_y1_b add p1 1
+      put omav_fl_y2_b add mul y w2 x uchar shr add s 2 2
+    end
+  end
+end
+
+fn omav_fl_clamp_i v long hi ulong to ulong
+  if lt v 0
+    ret 0
+  end
+  if ge ulong v hi
+    ret sub hi 1
+  end
+  ret ulong v
+end
+
+fn omav_fl_get_y lvl ulong is_b ulong x long y long w ulong h ulong to ulong
+  cx = omav_fl_clamp_i x w
+  cy = omav_fl_clamp_i y h
+  idx = add mul cy w cx
+  if eq lvl 0
+    if eq is_b 0
+      ret ulong get omav_fl_y0_a idx
+    end
+    ret ulong get omav_fl_y0_b idx
+  end
+  if eq lvl 1
+    if eq is_b 0
+      ret ulong get omav_fl_y1_a idx
+    end
+    ret ulong get omav_fl_y1_b idx
+  end
+  if eq is_b 0
+    ret ulong get omav_fl_y2_a idx
+  end
+  ret ulong get omav_fl_y2_b idx
+end
+
+note Compute SAD of 4x4 block at pyramid level lvl (1 or 2). dir=0: A->B, dir=1: B->A.
+note Compute SAD of 4x4 block at pyramid level lvl (1 or 2) with interior fast path.
+fn omav_fl_sad4 lvl ulong dir ulong x0 long y0 long dx long dy long to ulong
+  w = get omav_w 0
+  h = get omav_h 0
+  if eq lvl 1
+    w = div w 2
+    h = div h 2
+  else
+    w = div w 4
+    h = div h 4
+  end
+  tx0 = add x0 dx
+  ty0 = add y0 dy
+  acc = ulong 0
+  if and ge x0 0 and ge y0 0 and le add x0 4 long w and le add y0 4 long h and ge tx0 0 and ge ty0 0 and le add tx0 4 long w le add ty0 4 long h
+    sb = add mul ulong y0 w ulong x0
+    db = add mul ulong ty0 w ulong tx0
+    for r ulong 4
+      sr = add sb mul r w
+      dr = add db mul r w
+      for c ulong 4
+        va = ulong 0
+        vb = ulong 0
+        if eq lvl 1
+          if eq dir 0
+            va = ulong get omav_fl_y1_a add sr c
+            vb = ulong get omav_fl_y1_b add dr c
+          else
+            va = ulong get omav_fl_y1_b add sr c
+            vb = ulong get omav_fl_y1_a add dr c
+          end
+        else
+          if eq dir 0
+            va = ulong get omav_fl_y2_a add sr c
+            vb = ulong get omav_fl_y2_b add dr c
+          else
+            va = ulong get omav_fl_y2_b add sr c
+            vb = ulong get omav_fl_y2_a add dr c
+          end
+        end
+        if ge va vb
+          acc = add acc sub va vb
+        else
+          acc = add acc sub vb va
+        end
+      end
+    end
+    ret acc
+  end
+  for r ulong 4
+    sy = add y0 long r
+    ty = add sy dy
+    for c ulong 4
+      sx = add x0 long c
+      tx = add sx dx
+      va = omav_fl_get_y lvl dir sx sy w h
+      vb = omav_fl_get_y lvl xor dir 1 tx ty w h
+      if ge va vb
+        acc = add acc sub va vb
+      else
+        acc = add acc sub vb va
+      end
+    end
+  end
+  ret acc
+end
+
+note Fast interior integer 8x8 SAD with early-exit ceiling lim (falls back to clamped border path).
+fn omav_fl_sad8_int dir ulong x0 long y0 long dx long dy long lim ulong to ulong
+  w = get omav_w 0
+  h = get omav_h 0
+  tx0 = add x0 dx
+  ty0 = add y0 dy
+  acc = ulong 0
+  if and ge x0 0 and ge y0 0 and le add x0 8 long w and le add y0 8 long h and ge tx0 0 and ge ty0 0 and le add tx0 8 long w le add ty0 8 long h
+    sb = add mul ulong y0 w ulong x0
+    db = add mul ulong ty0 w ulong tx0
+    for r ulong 8
+      sr = add sb mul r w
+      dr = add db mul r w
+      for c ulong 8
+        va = ulong 0
+        vb = ulong 0
+        if eq dir 0
+          va = ulong get omav_fl_y0_a add sr c
+          vb = ulong get omav_fl_y0_b add dr c
+        else
+          va = ulong get omav_fl_y0_b add sr c
+          vb = ulong get omav_fl_y0_a add dr c
+        end
+        if ge va vb
+          acc = add acc sub va vb
+        else
+          acc = add acc sub vb va
+        end
+      end
+      if ge acc lim
+        ret acc
+      end
+    end
+    ret acc
+  end
+  for r ulong 8
+    sy = add y0 long r
+    ty = add sy dy
+    for c ulong 8
+      sx = add x0 long c
+      tx = add sx dx
+      va = omav_fl_get_y 0 dir sx sy w h
+      vb = omav_fl_get_y 0 xor dir 1 tx ty w h
+      if ge va vb
+        acc = add acc sub va vb
+      else
+        acc = add acc sub vb va
+      end
+    end
+    if ge acc lim
+      ret acc
+    end
+  end
+  ret acc
+end
+
+note Compute SAD of 8x8 block at full-res level 0 with half-pixel Q1 displacement (hx, hy) + interior fast path.
+fn omav_fl_sad8_q1 dir ulong x0 long y0 long hx long hy long to ulong
+  w = get omav_w 0
+  h = get omav_h 0
+  src_b = dir
+  dst_b = xor dir 1
+  dx = shr hx 1
+  dy = shr hy 1
+  fx = and hx 1
+  fy = and hy 1
+  tx0 = add x0 dx
+  ty0 = add y0 dy
+  acc = ulong 0
+  if and ge x0 0 and ge y0 0 and le add x0 8 long w and le add y0 8 long h and ge tx0 0 and ge ty0 0 and le add tx0 9 long w le add ty0 9 long h
+    sb = add mul ulong y0 w ulong x0
+    db = add mul ulong ty0 w ulong tx0
+    for r ulong 8
+      sr = add sb mul r w
+      dr = add db mul r w
+      for c ulong 8
+        va = ulong 0
+        vb = ulong 0
+        if eq dir 0
+          va = ulong get omav_fl_y0_a add sr c
+          if and eq fx 0 eq fy 0
+            vb = ulong get omav_fl_y0_b add dr c
+          else
+            if and eq fx 1 eq fy 0
+              vb = shr add add ulong get omav_fl_y0_b add dr c ulong get omav_fl_y0_b add add dr c 1 1 1
+            else
+              if and eq fx 0 eq fy 1
+                vb = shr add add ulong get omav_fl_y0_b add dr c ulong get omav_fl_y0_b add add dr c w 1 1
+              else
+                p = add dr c
+                vb = shr add add add ulong get omav_fl_y0_b p ulong get omav_fl_y0_b add p 1 add ulong get omav_fl_y0_b add p w ulong get omav_fl_y0_b add add p w 1 2 2
+              end
+            end
+          end
+        else
+          va = ulong get omav_fl_y0_b add sr c
+          if and eq fx 0 eq fy 0
+            vb = ulong get omav_fl_y0_a add dr c
+          else
+            if and eq fx 1 eq fy 0
+              vb = shr add add ulong get omav_fl_y0_a add dr c ulong get omav_fl_y0_a add add dr c 1 1 1
+            else
+              if and eq fx 0 eq fy 1
+                vb = shr add add ulong get omav_fl_y0_a add dr c ulong get omav_fl_y0_a add add dr c w 1 1
+              else
+                p = add dr c
+                vb = shr add add add ulong get omav_fl_y0_a p ulong get omav_fl_y0_a add p 1 add ulong get omav_fl_y0_a add p w ulong get omav_fl_y0_a add add p w 1 2 2
+              end
+            end
+          end
+        end
+        if ge va vb
+          acc = add acc sub va vb
+        else
+          acc = add acc sub vb va
+        end
+      end
+    end
+    ret acc
+  end
+  for r ulong 8
+    sy = add y0 long r
+    ty = add sy dy
+    for c ulong 8
+      sx = add x0 long c
+      tx = add sx dx
+      va = omav_fl_get_y 0 src_b sx sy w h
+      vb = ulong 0
+      if and eq fx 0 eq fy 0
+        vb = omav_fl_get_y 0 dst_b tx ty w h
+      else
+        if and eq fx 1 eq fy 0
+          v0 = omav_fl_get_y 0 dst_b tx ty w h
+          v1 = omav_fl_get_y 0 dst_b add tx 1 ty w h
+          vb = shr add add v0 v1 1 1
+        else
+          if and eq fx 0 eq fy 1
+            v0 = omav_fl_get_y 0 dst_b tx ty w h
+            v1 = omav_fl_get_y 0 dst_b tx add ty 1 w h
+            vb = shr add add v0 v1 1 1
+          else
+            v00 = omav_fl_get_y 0 dst_b tx ty w h
+            v10 = omav_fl_get_y 0 dst_b add tx 1 ty w h
+            v01 = omav_fl_get_y 0 dst_b tx add ty 1 w h
+            v11 = omav_fl_get_y 0 dst_b add tx 1 add ty 1 w h
+            vb = shr add add add v00 v10 add v01 v11 2 2
+          end
+        end
+      end
+      if ge va vb
+        acc = add acc sub va vb
+      else
+        acc = add acc sub vb va
+      end
+    end
+  end
+  ret acc
+end
+
+fn omav_abs_diff_l a long b long to ulong
+  if ge a b
+    ret ulong sub a b
+  end
+  ret ulong sub b a
+end
+
+note Run 3-level coarse-to-fine search for one direction (dir=0 -> omav_fl_uf/vf, dir=1 -> ub/vb).
+note Output flow vectors stored in half-pixel (Q1) units!
+fn omav_fl_estimate_dir dir ulong to void
+  bx = get omav_fl_bx 0
+  by = get omav_fl_by 0
+  w2 = div get omav_w 0 4
+  h2 = div get omav_h 0 4
+
+  note Level 2 (W/4 x H/4): 2-step search (radius +/-8 step 2, then +/-1 step 1) -> +/-32 full-res px
+  if and ge w2 4 ge h2 4
+    for gy ulong by bound 1024
+      y2 = mul long gy 2
+      for gx ulong bx bound 1024
+        x2 = mul long gx 2
+        best_c = ulong 999999999
+        best_x = long 0
+        best_y = long 0
+        dy = long -8
+        while le dy 8 bound 12
+          dx = long -8
+          while le dx 8 bound 12
+            c = add omav_fl_sad4 2 dir x2 y2 dx dy mul add omav_abs_diff_l dx 0 omav_abs_diff_l dy 0 1
+            if lt c best_c
+              best_c = c
+              best_x = dx
+              best_y = dy
+            end
+            dx = add dx 2
+          end
+          dy = add dy 2
+        end
+        cx = best_x
+        cy = best_y
+        dy = sub cy 1
+        while le dy add cy 1 bound 4
+          dx = sub cx 1
+          while le dx add cx 1 bound 4
+            c = add omav_fl_sad4 2 dir x2 y2 dx dy mul add omav_abs_diff_l dx 0 omav_abs_diff_l dy 0 1
+            if lt c best_c
+              best_c = c
+              best_x = dx
+              best_y = dy
+            end
+            dx = add dx 1
+          end
+          dy = add dy 1
+        end
+        bi = add mul gy bx gx
+        put omav_fl_u2 bi short best_x
+        put omav_fl_v2 bi short best_y
+      end
+    end
+  else
+    nb = mul bx by
+    for i ulong nb bound 1048576
+      put omav_fl_u2 i 0
+      put omav_fl_v2 i 0
+    end
+  end
+
+  note Level 1 (W/2 x H/2): refine +/-2 around 2*L2 and (0, 0)
+  w1 = div get omav_w 0 2
+  h1 = div get omav_h 0 2
+  if and ge w1 4 ge h1 4
+    for gy ulong by bound 1024
+      y1 = mul long gy 4
+      for gx ulong bx bound 1024
+        x1 = mul long gx 4
+        bi = add mul gy bx gx
+        px = mul long get omav_fl_u2 bi 2
+        py = mul long get omav_fl_v2 bi 2
+        best_c = omav_fl_sad4 1 dir x1 y1 0 0
+        best_x = long 0
+        best_y = long 0
+        dy = sub py 2
+        while le dy add py 2 bound 6
+          dx = sub px 2
+          while le dx add px 2 bound 6
+            pen = mul add omav_abs_diff_l dx px omav_abs_diff_l dy py 2
+            c = add omav_fl_sad4 1 dir x1 y1 dx dy pen
+            if lt c best_c
+              best_c = c
+              best_x = dx
+              best_y = dy
+            end
+            dx = add dx 1
+          end
+          dy = add dy 1
+        end
+        put omav_fl_u1 bi short best_x
+        put omav_fl_v1 bi short best_y
+      end
+    end
+  else
+    nb = mul bx by
+    for i ulong nb bound 1048576
+      put omav_fl_u1 i 0
+      put omav_fl_v1 i 0
+    end
+  end
+
+  note Level 0 (W x H): integer +/-2 around 2*L1 + neighbor/zero, then 8-neighbor half-pixel Q1 refinement!
+  for gy ulong by bound 1024
+    y0 = mul long gy 8
+    for gx ulong bx bound 1024
+      x0 = mul long gx 8
+      bi = add mul gy bx gx
+      px = mul long get omav_fl_u1 bi 2
+      py = mul long get omav_fl_v1 bi 2
+      best_c = omav_fl_sad8_int dir x0 y0 0 0 999999999
+      best_x = long 0
+      best_y = long 0
+      dy = sub py 2
+      while le dy add py 2 bound 6
+        dx = sub px 2
+        while le dx add px 2 bound 6
+          pen = mul add omav_abs_diff_l dx px omav_abs_diff_l dy py 2
+          if lt pen best_c
+            c = add omav_fl_sad8_int dir x0 y0 dx dy sub best_c pen pen
+            if lt c best_c
+              best_c = c
+              best_x = dx
+              best_y = dy
+            end
+          end
+          dx = add dx 1
+        end
+        dy = add dy 1
+      end
+      note Half-pixel refinement around (2*best_x, 2*best_y)
+      chx = mul best_x 2
+      chy = mul best_y 2
+      bhx = chx
+      bhy = chy
+      hdy = long -1
+      while le hdy 1 bound 4
+        hdx = long -1
+        while le hdx 1 bound 4
+          if or ne hdx 0 ne hdy 0
+            c = omav_fl_sad8_q1 dir x0 y0 add chx hdx add chy hdy
+            if lt c best_c
+              best_c = c
+              bhx = add chx hdx
+              bhy = add chy hdy
+            end
+          end
+          hdx = add hdx 1
+        end
+        hdy = add hdy 1
+      end
+      if eq dir 0
+        put omav_fl_uf bi short bhx
+        put omav_fl_vf bi short bhy
+      else
+        put omav_fl_ub bi short bhx
+        put omav_fl_vb bi short bhy
+      end
+    end
+  end
+end
+
+fn omav_med5 a long b long c long d long e long to short
+  t = new long 5 0
+  put t 0 a
+  put t 1 b
+  put t 2 c
+  put t 3 d
+  put t 4 e
+  for i ulong 4
+    for j ulong sub 4 i bound 4
+      v0 = get t j
+      v1 = get t add j 1
+      if gt v0 v1
+        put t j v1
+        put t add j 1 v0
+      end
+    end
+  end
+  ret short get t 2
+end
+
+note 5-tap cross spatial median filter on flow grid (dir=0: uf/vf, dir=1: ub/vb).
+fn omav_fl_median_filter dir ulong to void
+  bx = get omav_fl_bx 0
+  by = get omav_fl_by 0
+  for gy ulong by bound 1024
+    yn = gy
+    if gt gy 0
+      yn = sub gy 1
+    end
+    ys = gy
+    if lt add gy 1 by
+      ys = add gy 1
+    end
+    for gx ulong bx bound 1024
+      xw = gx
+      if gt gx 0
+        xw = sub gx 1
+      end
+      xe = gx
+      if lt add gx 1 bx
+        xe = add gx 1
+      end
+      ic = add mul gy bx gx
+      in_i = add mul yn bx gx
+      is_i = add mul ys bx gx
+      iw = add mul gy bx xw
+      ie = add mul gy bx xe
+      if eq dir 0
+        put omav_fl_utmp ic omav_med5 long get omav_fl_uf ic long get omav_fl_uf in_i long get omav_fl_uf is_i long get omav_fl_uf iw long get omav_fl_uf ie
+        put omav_fl_vtmp ic omav_med5 long get omav_fl_vf ic long get omav_fl_vf in_i long get omav_fl_vf is_i long get omav_fl_vf iw long get omav_fl_vf ie
+      else
+        put omav_fl_utmp ic omav_med5 long get omav_fl_ub ic long get omav_fl_ub in_i long get omav_fl_ub is_i long get omav_fl_ub iw long get omav_fl_ub ie
+        put omav_fl_vtmp ic omav_med5 long get omav_fl_vb ic long get omav_fl_vb in_i long get omav_fl_vb is_i long get omav_fl_vb iw long get omav_fl_vb ie
+      end
+    end
+  end
+  nb = mul bx by
+  for i ulong nb bound 1048576
+    if eq dir 0
+      put omav_fl_uf i get omav_fl_utmp i
+      put omav_fl_vf i get omav_fl_vtmp i
+    else
+      put omav_fl_ub i get omav_fl_utmp i
+      put omav_fl_vb i get omav_fl_vtmp i
+    end
+  end
+end
+
+note Bilinear RGB24 sample from omav_fl_fa (is_b=0) or omav_fl_fb (is_b=1) at float (fx, fy).
+fn omav_fl_sample_rgb is_b ulong fx f32 fy f32 out_c edit f32 3 to void
+  w = get omav_w 0
+  h = get omav_h 0
+  sx = fx
+  sy = fy
+  if lt sx 0.0f32
+    sx = 0.0f32
+  end
+  if lt sy 0.0f32
+    sy = 0.0f32
+  end
+  mx = f32 sub w 1
+  my = f32 sub h 1
+  if gt sx mx
+    sx = mx
+  end
+  if gt sy my
+    sy = my
+  end
+  x0 = ulong sx
+  y0 = ulong sy
+  x1 = add x0 1
+  if ge x1 w
+    x1 = sub w 1
+  end
+  y1 = add y0 1
+  if ge y1 h
+    y1 = sub h 1
+  end
+  wx = sub sx f32 x0
+  wy = sub sy f32 y0
+  w00 = mul sub 1.0f32 wx sub 1.0f32 wy
+  w10 = mul wx sub 1.0f32 wy
+  w01 = mul sub 1.0f32 wx wy
+  w11 = mul wx wy
+  p00 = mul add mul y0 w x0 3
+  p10 = mul add mul y0 w x1 3
+  p01 = mul add mul y1 w x0 3
+  p11 = mul add mul y1 w x1 3
+  for c ulong 3
+    v00 = f32 0.0
+    v10 = f32 0.0
+    v01 = f32 0.0
+    v11 = f32 0.0
+    if eq is_b 0
+      v00 = f32 get omav_fl_fa add p00 c
+      v10 = f32 get omav_fl_fa add p10 c
+      v01 = f32 get omav_fl_fa add p01 c
+      v11 = f32 get omav_fl_fa add p11 c
+    else
+      v00 = f32 get omav_fl_fb add p00 c
+      v10 = f32 get omav_fl_fb add p10 c
+      v01 = f32 get omav_fl_fb add p01 c
+      v11 = f32 get omav_fl_fb add p11 c
+    end
+    put out_c c add add mul w00 v00 mul w10 v10 add mul w01 v01 mul w11 v11
+  end
+end
+
+note Bilinearly sample half-pixel flow field (dir=0: fwd, dir=1: bwd) at pixel (px, py) into out_uv[0..1] (in pixels).
+fn omav_fl_sample_uv dir ulong px f32 py f32 out_uv edit f32 2 to void
+  bx = get omav_fl_bx 0
+  by = get omav_fl_by 0
+  gx = sub mul px 0.125f32 0.5f32
+  gy = sub mul py 0.125f32 0.5f32
+  if lt gx 0.0f32
+    gx = 0.0f32
+  end
+  if lt gy 0.0f32
+    gy = 0.0f32
+  end
+  mgx = f32 sub bx 1
+  mgy = f32 sub by 1
+  if gt gx mgx
+    gx = mgx
+  end
+  if gt gy mgy
+    gy = mgy
+  end
+  x0 = ulong gx
+  y0 = ulong gy
+  x1 = add x0 1
+  if ge x1 bx
+    x1 = sub bx 1
+  end
+  y1 = add y0 1
+  if ge y1 by
+    y1 = sub by 1
+  end
+  wx = sub gx f32 x0
+  wy = sub gy f32 y0
+  w00 = mul sub 1.0f32 wx sub 1.0f32 wy
+  w10 = mul wx sub 1.0f32 wy
+  w01 = mul sub 1.0f32 wx wy
+  w11 = mul wx wy
+  i00 = add mul y0 bx x0
+  i10 = add mul y0 bx x1
+  i01 = add mul y1 bx x0
+  i11 = add mul y1 bx x1
+  if eq dir 0
+    u = add add mul w00 f32 get omav_fl_uf i00 mul w10 f32 get omav_fl_uf i10 add mul w01 f32 get omav_fl_uf i01 mul w11 f32 get omav_fl_uf i11
+    v = add add mul w00 f32 get omav_fl_vf i00 mul w10 f32 get omav_fl_vf i10 add mul w01 f32 get omav_fl_vf i01 mul w11 f32 get omav_fl_vf i11
+    put out_uv 0 mul u 0.5f32
+    put out_uv 1 mul v 0.5f32
+  else
+    u = add add mul w00 f32 get omav_fl_ub i00 mul w10 f32 get omav_fl_ub i10 add mul w01 f32 get omav_fl_ub i01 mul w11 f32 get omav_fl_ub i11
+    v = add add mul w00 f32 get omav_fl_vb i00 mul w10 f32 get omav_fl_vb i10 add mul w01 f32 get omav_fl_vb i01 mul w11 f32 get omav_fl_vb i11
+    put out_uv 0 mul u 0.5f32
+    put out_uv 1 mul v 0.5f32
+  end
+end
+
+note Check if (omav_fl_fa, omav_fl_fb) is an abrupt scene cut (returns true if mean luma L1 > 46/255).
+fn omav_fl_is_scene_cut w ulong h ulong to bool
+  npix = mul w h
+  if eq npix 0
+    ret false
+  end
+  acc = ulong 0
+  for i ulong npix bound 67108864
+    a = ulong get omav_fl_y0_a i
+    b = ulong get omav_fl_y0_b i
+    if ge a b
+      acc = add acc sub a b
+    else
+      acc = add acc sub b a
+    end
+  end
+  ret gt div acc npix 46
+end
+
+note Smooth C-infinity inverse-quartic weight for soft multi-hypothesis fusion (sharp on rigid edges,
+note zero binary contour seams, 32768 (~13.5^4) noise floor so 8-bit grain never speckles!).
+note Combines photometric match error err_p, temporal-envelope overshoot ov (zero on all rigid edges,
+note huge when non-rigid fire teleports dark bezel/brick into bright flame!), and cycle inconsistency.
+fn omav_fl_hyp_weight err_p f32 ov f32 cyc f32 to f32
+  c = add err_p mul ov 4.0f32
+  if gt cyc 2.5f32
+    c = add c mul sub cyc 2.5f32 40.0f32
+  end
+  c2 = mul c c
+  ret div 1.0f32 add mul c2 c2 32768.0f32
+end
+
+note Synthesize intermediate frame at alpha in (0, 1) into omav_rgb_in using purely smooth C-infinity
+note 3-hypothesis (forward warp, backward warp, stationary blend) inverse-quartic fusion with temporal
+note envelope overshoot suppression and exact t=1.0/t=0.0 forward-backward cycle checks.
+fn omav_fl_synth_frame alpha f32 to void
+  uvf = new f32 2 0.0f32
+  uvb = new f32 2 0.0f32
+  chk = new f32 2 0.0f32
+  p0f = new f32 3 0.0f32
+  p1f = new f32 3 0.0f32
+  p0b = new f32 3 0.0f32
+  p1b = new f32 3 0.0f32
+  vs_rgb = new f32 3 0.0f32
+  lo_rgb = new f32 3 0.0f32
+  hi_rgb = new f32 3 0.0f32
+  w = get omav_w 0
+  h = get omav_h 0
+  oma = sub 1.0f32 alpha
+
+  for y ulong h bound 8192
+    fy = f32 y
+    for x ulong w bound 8192
+      fx = f32 x
+      pi = mul add mul y w x 3
+      omav_fl_sample_uv 0 fx fy uvf
+      omav_fl_sample_uv 1 fx fy uvb
+      ufx = get uvf 0
+      ufy = get uvf 1
+      ubx = get uvb 0
+      uby = get uvb 1
+
+      note Direct stationary blend vs_rgb, temporal envelope [lo_rgb, hi_rgb], and e0 = |F0 - F1|_L1
+      e0 = f32 0.0
+      for c ulong 3
+        sa = f32 get omav_fl_fa add pi c
+        sb = f32 get omav_fl_fb add pi c
+        put vs_rgb c add mul oma sa mul alpha sb
+        put lo_rgb c fmin sa sb
+        put hi_rgb c fmax sa sb
+        e0 = add e0 fabs sub sa sb
+      end
+
+      note Fast stationary path: if both flows are zero, direct blend without warping!
+      m_mag = add add fabs ufx fabs ufy add fabs ubx fabs uby
+      if lt m_mag 0.05f32
+        for c ulong 3
+          put omav_rgb_in add pi c uchar ulong add get vs_rgb c 0.5f32
+        end
+        continue
+      end
+
+      note Forward hypothesis (anchored on F0 -> F1 flow)
+      omav_fl_sample_rgb 0 sub fx mul alpha ufx sub fy mul alpha ufy p0f
+      omav_fl_sample_rgb 1 add fx mul oma ufx add fy mul oma ufy p1f
+      ef = f32 0.0
+      ov_f = f32 0.0
+      for c ulong 3
+        a0 = get p0f c
+        a1 = get p1f c
+        ef = add ef fabs sub a0 a1
+        vf_c = add mul oma a0 mul alpha a1
+        if lt vf_c get lo_rgb c
+          ov_f = add ov_f sub get lo_rgb c vf_c
+        end
+        if gt vf_c get hi_rgb c
+          ov_f = add ov_f sub vf_c get hi_rgb c
+        end
+      end
+
+      note Backward hypothesis (anchored on F1 -> F0 flow)
+      omav_fl_sample_rgb 0 add fx mul alpha ubx add fy mul alpha uby p0b
+      omav_fl_sample_rgb 1 sub fx mul oma ubx sub fy mul oma uby p1b
+      eb = f32 0.0
+      ov_b = f32 0.0
+      for c ulong 3
+        b0 = get p0b c
+        b1 = get p1b c
+        eb = add eb fabs sub b0 b1
+        vb_c = add mul oma b0 mul alpha b1
+        if lt vb_c get lo_rgb c
+          ov_b = add ov_b sub get lo_rgb c vb_c
+        end
+        if gt vb_c get hi_rgb c
+          ov_b = add ov_b sub vb_c get hi_rgb c
+        end
+      end
+
+      note Forward-backward cycle consistency checks at EXACT t=1.0 (p1f) and t=0.0 (p0b) endpoints!
+      omav_fl_sample_uv 1 add fx mul oma ufx add fy mul oma ufy chk
+      cyc_f = add fabs add ufx get chk 0 fabs add ufy get chk 1
+      omav_fl_sample_uv 0 add fx mul alpha ubx add fy mul alpha uby chk
+      cyc_b = add fabs add ubx get chk 0 fabs add uby get chk 1
+
+      note Smooth 3-way inverse-quartic fusion (zero hard binary step jumps!)
+      wf = omav_fl_hyp_weight ef ov_f cyc_f
+      wb = omav_fl_hyp_weight eb ov_b cyc_b
+      cs = add e0 18.0f32
+      cs2 = mul cs cs
+      ws = div 1.0f32 add mul cs2 cs2 32768.0f32
+      wsum = add add wf wb ws
+
+      for c ulong 3
+        vf = add mul oma get p0f c mul alpha get p1f c
+        vb = add mul oma get p0b c mul alpha get p1b c
+        vs = get vs_rgb c
+        v = div add add mul wf vf mul wb vb mul ws vs wsum
+        if lt v 0.0f32
+          v = 0.0f32
+        end
+        if gt v 255.0f32
+          v = 255.0f32
+        end
+        put omav_rgb_in add pi c uchar ulong add v 0.5f32
+      end
+    end
+  end
+end
+
+fn omav_fl_alloc_bufs w ulong h ulong to int
+  npix = mul w h
+  bx = shr add w 7 3
+  by = shr add h 7 3
+  if eq bx 0
+    bx = 1
+  end
+  if eq by 0
+    by = 1
+  end
+  put omav_fl_bx 0 bx
+  put omav_fl_by 0 by
+  nb = mul bx by
+  e1 = enlarge omav_fl_fa mul npix 3
+  e2 = enlarge omav_fl_fb mul npix 3
+  e3 = enlarge omav_fl_y0_a npix
+  e4 = enlarge omav_fl_y0_b npix
+  e5 = enlarge omav_fl_y1_a add div npix 4 64
+  e6 = enlarge omav_fl_y1_b add div npix 4 64
+  e7 = enlarge omav_fl_y2_a add div npix 16 64
+  e8 = enlarge omav_fl_y2_b add div npix 16 64
+  e9 = enlarge omav_fl_u2 nb
+  e10 = enlarge omav_fl_v2 nb
+  e11 = enlarge omav_fl_u1 nb
+  e12 = enlarge omav_fl_v1 nb
+  e13 = enlarge omav_fl_uf nb
+  e14 = enlarge omav_fl_vf nb
+  e15 = enlarge omav_fl_ub nb
+  e16 = enlarge omav_fl_vb nb
+  e17 = enlarge omav_fl_utmp nb
+  e18 = enlarge omav_fl_vtmp nb
+  if or ne e1 0 or ne e2 0 or ne e3 0 or ne e4 0 or ne e5 0 or ne e6 0 or ne e7 0 ne e8 0
+    ret 1
+  end
+  if or ne e9 0 or ne e10 0 or ne e11 0 or ne e12 0 or ne e13 0 or ne e14 0 or ne e15 0 or ne e16 0 or ne e17 0 ne e18 0
+    ret 2
+  end
+  ret 0
+end
+
+note Decode next sequential input frame idx from in_fd into omav_ch_cur, then write RGB24 into omav_fl_fb.
+fn omav_fl_decode_in_frame in_fd int fidx ulong to int
+  rgb = new long 3 0
+  eb = mul fidx OMAV_FDIR_SZ
+  doff = ulong 0
+  psz = ulong 0
+  fl = ulong 0
+  for k ulong 8
+    doff = or doff shl ulong get omav_fl_in_fdir add eb k mul k 8
+    psz = or psz shl ulong get omav_fl_in_fdir add eb add 8 k mul k 8
+  end
+  for k ulong 4
+    fl = or fl shl ulong get omav_fl_in_fdir add eb add 56 k mul k 8
+  end
+  if ne omav_pread_pay_slice in_fd doff psz 0
+    ret 1
+  end
+  note Copy input fdir entry into omav_fdir[0] temporarily for omav_apply_frame_payload
+  if ne omav_fdir_ensure 1 0
+    ret 2
+  end
+  for j ulong OMAV_FDIR_SZ bound 128
+    put omav_fdir j get omav_fl_in_fdir add eb j
+  end
+  put omav_f_rel_off 0 0
+  xor_m = ulong 1
+  if ne and fl 1 0
+    xor_m = 0
+  end
+  if ne omav_apply_frame_payload 0 xor_m 0
+    ret 3
+  end
+  npix = mul get omav_w 0 get omav_h 0
+  bd = get omav_bd 0
+  sh = sub bd 8
+  maxv = long sub shl ulong 1 bd 1
+  for i ulong npix bound 67108864
+    omav_ch_pixel_to_rgb i npix rgb
+    pi = mul i 3
+    for c ulong 3
+      uv = omav_clamp_long get rgb c maxv
+      if gt sh 0
+        uv = shr uv sh
+      end
+      put omav_fl_fb add pi c uchar and uv 255
+    end
+  end
+  ret 0
+end
+
+fn omav_fl_is_in_key fidx ulong to bool
+  eb = mul fidx OMAV_FDIR_SZ
+  fl = ulong 0
+  for k ulong 4
+    fl = or fl shl ulong get omav_fl_in_fdir add eb add 56 k mul k 8
+  end
+  ret ne and fl 1 0
+end
+
+fn omav_fl_find_achunk asamp ulong in_na ulong to ulong
+  for a ulong in_na bound 16384
+    ab = mul a OMAV_ADIR_SZ
+    a0 = ulong 0
+    an = ulong 0
+    for k ulong 8
+      a0 = or a0 shl ulong get omav_fl_in_adir add ab add 16 k mul k 8
+    end
+    for k ulong 4
+      an = or an shl ulong get omav_fl_in_adir add ab add 40 k mul k 8
+    end
+    if ge asamp a0
+      if lt asamp add a0 an
+        ret a
+      end
+    end
+  end
+  ret 4294967295
+end
+
+fn omav_upfps_prepare target_fps ulong to int
+  in_nf = get omav_nf 0
+  in_na = get omav_na 0
+  w = get omav_w 0
+  h = get omav_h 0
+  in_fps_n = get omav_fps_n 0
+  in_fps_d = get omav_fps_d 0
+  if or eq in_nf 0 or eq in_fps_n 0 ne get omav_bd 0 8
+    ret 11
+  end
+  put omav_fl_in_nf 0 in_nf
+  put omav_fl_in_na 0 in_na
+  put omav_fl_in_fps_n 0 in_fps_n
+  put omav_fl_in_fps_d 0 in_fps_d
+  out_nf = div add mul mul in_nf target_fps in_fps_d div in_fps_n 2 in_fps_n
+  if eq out_nf 0
+    out_nf = 1
+  end
+  if gt out_nf OMAV_MAX_FRAMES
+    ret 12
+  end
+  put omav_fl_out_nf 0 out_nf
+
+  er_if = enlarge omav_fl_in_fdir mul in_nf OMAV_FDIR_SZ
+  if ne er_if 0
+    ret 13
+  end
+  for i ulong mul in_nf OMAV_FDIR_SZ bound 4194304
+    put omav_fl_in_fdir i get omav_fdir i
+  end
+  if gt in_na 0
+    er_ia = enlarge omav_fl_in_adir mul in_na OMAV_ADIR_SZ
+    if ne er_ia 0
+      ret 13
+    end
+    for i ulong mul in_na OMAV_ADIR_SZ bound 4194304
+      put omav_fl_in_adir i get omav_adir i
+    end
+  end
+
+  if ne omav_fl_alloc_bufs w h 0
+    ret 14
+  end
+  rgb_b = mul mul w h 3
+  e1 = enlarge omav_ch_cur rgb_b
+  e2 = enlarge omav_ch_prev rgb_b
+  e3 = enlarge omav_ch_next rgb_b
+  e4 = enlarge omav_ch_cmp rgb_b
+  e5 = omav_ensure_rgb8_in w h
+  if or ne e1 0 or ne e2 0 or ne e3 0 or ne e4 0 ne e5 0
+    ret 14
+  end
+  e6 = enlarge omav_fl_out_fdir mul out_nf OMAV_FDIR_SZ
+  e7 = enlarge omav_fl_out_mk mul out_nf 32
+  if or ne e6 0 ne e7 0
+    ret 15
+  end
+  put omav_fps_n 0 target_fps
+  put omav_fps_d 0 1
+  omav_log_edit_clear
+  omav_log_edit_put32 0 OMAV_EDIT_UPFPS
+  omav_log_edit_put32 4 in_fps_n
+  omav_log_edit_put32 20 target_fps
+  omav_log_edit_put32 24 out_nf
+  omav_log_edit_commit
+  if ne omav_build_prov 0
+    ret 16
+  end
+  plen_p = get omav_prov_len 0
+  pb = add add add OMAV_HDR_SZ mul out_nf OMAV_FDIR_SZ mul in_na OMAV_ADIR_SZ plen_p
+  put omav_fl_pay_base 0 pb
+  put omav_fl_cur_disk 0 pb
+  ret 0
+end
+
+fn omav_upfps_advance in_fd int target_i1 ulong to int
+  rgb_b = mul mul get omav_w 0 get omav_h 0 3
+  while lt get omav_fl_cur_in 0 target_i1 bound 16384
+    for i ulong rgb_b bound 201326592
+      put omav_fl_fa i get omav_fl_fb i
+      put omav_ch_cur i get omav_ch_cmp i
+    end
+    nxt = add get omav_fl_cur_in 0 1
+    put omav_fl_cur_in 0 nxt
+    if ne omav_fl_decode_in_frame in_fd nxt 0
+      ret 1
+    end
+    for i ulong rgb_b bound 201326592
+      put omav_ch_cmp i get omav_ch_cur i
+    end
+    put omav_fl_have_pair 0 0
+  end
+  ret 0
+end
+
+fn omav_upfps_build_frame i0 ulong i1 ulong rem_pos ulong den_map ulong to void
+  w = get omav_w 0
+  h = get omav_h 0
+  rgb_b = mul mul w h 3
+  if eq rem_pos 0
+    if eq i0 get omav_fl_cur_in 0
+      for i ulong rgb_b bound 201326592
+        put omav_rgb_in i get omav_fl_fb i
+      end
+    else
+      for i ulong rgb_b bound 201326592
+        put omav_rgb_in i get omav_fl_fa i
+      end
+    end
+    ret
+  end
+  if or eq get omav_fl_have_pair 0 0 ne get omav_fl_pair_i0 0 i0
+    omav_fl_build_luma_a w h
+    omav_fl_build_luma_b w h
+    pcut = ulong 0
+    if and gt i1 0 omav_fl_is_in_key i1
+      if eq get omav_cm 0 OMAV_CODEC_DELTA_RLE
+        pcut = 1
+      end
+    end
+    if eq pcut 0
+      if omav_fl_is_scene_cut w h
+        pcut = 1
+      end
+    end
+    if eq pcut 0
+      omav_fl_estimate_dir 0
+      omav_fl_estimate_dir 1
+      omav_fl_median_filter 0
+      omav_fl_median_filter 1
+    end
+    put omav_fl_pair_cut 0 pcut
+    put omav_fl_pair_i0 0 i0
+    put omav_fl_have_pair 0 1
+  end
+  alpha = div f32 rem_pos f32 den_map
+  if ne get omav_fl_pair_cut 0 0
+    if lt alpha 0.5f32
+      for i ulong rgb_b bound 201326592
+        put omav_rgb_in i get omav_fl_fa i
+      end
+    else
+      for i ulong rgb_b bound 201326592
+        put omav_rgb_in i get omav_fl_fb i
+      end
+    end
+    ret
+  end
+  omav_fl_synth_frame alpha
+end
+
+fn omav_upfps_emit_one out_fd int j ulong target_fps ulong to int
+  rgb_b = mul mul get omav_w 0 get omav_h 0 3
+  if ne omav_rgb8_to_ch_cur 0
+    ret 1
+  end
+  for i ulong rgb_b bound 201326592
+    put omav_ch_prev i get omav_ch_next i
+  end
+  is_key = ulong 1
+  mot = ulong 0
+  if gt j 0
+    mot = omav_compute_motion_l1
+    if and eq get omav_cm 0 OMAV_CODEC_DELTA_RLE ne rem j 60 0
+      is_key = 0
+    end
+  end
+  if ne omav_fdir_ensure 1 0
+    ret 2
+  end
+  omav_init_fdir_entry 0 is_key 0 mot
+  omav_fdir_put64 16 j
+  omav_fdir_put64 24 target_fps
+  omav_fdir_put64 32 1
+  omav_fdir_put64 40 target_fps
+  asamp = ulong 0
+  if gt get omav_sr 0 0
+    asamp = div mul j get omav_sr 0 target_fps
+  end
+  omav_fdir_put64 48 asamp
+  omav_fdir_put32 60 omav_fl_find_achunk asamp get omav_fl_in_na 0
+  put omav_pay_len 0 0
+  if ne omav_encode_frame_payload 0 is_key 0
+    ret 3
+  end
+  fsz = omav_fdir_get64 8
+  cd = get omav_fl_cur_disk 0
+  omav_fdir_put64 0 cd
+  omav_sha_begin
+  omav_sha_feed_view omav_t_dom_vf 0 len omav_t_dom_vf
+  omav_sha_feed_fdir 0 96
+  omav_sha_feed_pay 0 fsz
+  omav_sha_end
+  if ne omav_write_pay_slice out_fd 0 fsz 0
+    ret 4
+  end
+  ob = mul j OMAV_FDIR_SZ
+  for k ulong 96
+    put omav_fl_out_fdir add ob k get omav_fdir k
+  end
+  for k ulong 32
+    d = get omav_tmp_dig k
+    put omav_fl_out_fdir add ob add 96 k d
+    put omav_fl_out_mk add mul j 32 k d
+  end
+  for i ulong rgb_b bound 201326592
+    put omav_ch_next i get omav_ch_cur i
+  end
+  put omav_fl_cur_disk 0 add cd fsz
+  ret 0
+end
+
+fn omav_upfps_finalize in_fd int out_fd int to int
+  out_nf = get omav_fl_out_nf 0
+  in_na = get omav_fl_in_na 0
+  er_mk = enlarge omav_mk_buf mul out_nf 32
+  if ne er_mk 0
+    ret 1
+  end
+  for i ulong mul out_nf 32 bound 1048576
+    put omav_mk_buf i get omav_fl_out_mk i
+  end
+  omav_merkle_reduce out_nf 0
+  for k ulong 32
+    put omav_v_root k get omav_tmp_dig k
+  end
+
+  put omav_nf 0 out_nf
+  put omav_na 0 in_na
+  if ne omav_fdir_ensure out_nf 0
+    ret 2
+  end
+  for i ulong mul out_nf OMAV_FDIR_SZ bound 4194304
+    put omav_fdir i get omav_fl_out_fdir i
+  end
+  cur_disk = get omav_fl_cur_disk 0
+  if gt in_na 0
+    if ne omav_adir_ensure in_na 0
+      ret 3
+    end
+    for i ulong mul in_na OMAV_ADIR_SZ bound 4194304
+      put omav_adir i get omav_fl_in_adir i
+    end
+    er_mka = enlarge omav_mk_buf mul in_na 32
+    if ne er_mka 0
+      ret 4
+    end
+    for a ulong in_na bound 16384
+      ab = mul a OMAV_ADIR_SZ
+      src_off = omav_adir_get64 ab
+      asz = omav_adir_get64 add ab 8
+      omav_adir_put64 ab cur_disk
+      omav_sha_begin
+      omav_sha_feed_view omav_t_dom_ac 0 len omav_t_dom_ac
+      omav_sha_feed_adir ab 64
+      if ne omav_stream_copy_hash in_fd src_off out_fd asz 0
+        ret 5
+      end
+      omav_sha_end
+      for k ulong 32
+        d = get omav_tmp_dig k
+        put omav_adir add ab add 64 k d
+        put omav_mk_buf add mul a 32 k d
+      end
+      cur_disk = add cur_disk asz
+    end
+  end
+  omav_merkle_reduce in_na 1
+  for k ulong 32
+    put omav_a_root k get omav_tmp_dig k
+  end
+  ret omav_cat_seal_and_write_hdr out_fd get omav_fl_pay_base 0 cur_disk
+end
+
+note Streaming multi-GiB upfps: synthesizes target_fps (e.g. 60) from in_p -> out_p with < 48 MiB RAM.
+fn omav_upfps_file in_p view uchar * out_p view uchar * target_fps ulong to int
+  if or eq target_fps 0 gt target_fps 240
+    ret 10
+  end
+  omav_pop_init
+  fdl = fopen in_p 0 len in_p OMAV_O_RDONLY 0
+  if lt fdl 0
+    ret 1
+  end
+  in_fd = int fdl
+  vrc = omav_verify_fd in_fd
+  if ne vrc 0
+    ign = fclose in_fd
+    ret vrc
+  end
+  prc = omav_upfps_prepare target_fps
+  if ne prc 0
+    ign = fclose in_fd
+    ret prc
+  end
+
+  flags = or OMAV_O_WRONLY or OMAV_O_CREAT OMAV_O_TRUNC
+  odl = fopen out_p 0 len out_p flags OMAV_MODE_0644
+  if lt odl 0
+    ign = fclose in_fd
+    ret 17
+  end
+  out_fd = int odl
+  if ne omav_write_zeros_fd out_fd get omav_fl_pay_base 0 0
+    ign1 = fclose in_fd
+    ign2 = fclose out_fd
+    ret 18
+  end
+
+  rgb_b = mul mul get omav_w 0 get omav_h 0 3
+  if ne omav_fl_decode_in_frame in_fd 0 0
+    ign1 = fclose in_fd
+    ign2 = fclose out_fd
+    ret 19
+  end
+  for i ulong rgb_b bound 201326592
+    put omav_fl_fa i get omav_fl_fb i
+    put omav_ch_cmp i get omav_ch_cur i
+  end
+  put omav_fl_cur_in 0 0
+  put omav_fl_have_pair 0 0
+  put omav_fl_pair_i0 0 0
+  put omav_fl_pair_cut 0 0
+
+  out_nf = get omav_fl_out_nf 0
+  in_nf = get omav_fl_in_nf 0
+  in_fn = get omav_fl_in_fps_n 0
+  den_map = mul target_fps get omav_fl_in_fps_d 0
+
+  for j ulong out_nf bound 16384
+    num_pos = mul j in_fn
+    i0 = div num_pos den_map
+    rem_pos = rem num_pos den_map
+    if ge i0 in_nf
+      i0 = sub in_nf 1
+      rem_pos = 0
+    end
+    i1 = add i0 1
+    if ge i1 in_nf
+      i1 = sub in_nf 1
+      rem_pos = 0
+    end
+    if ne omav_upfps_advance in_fd i1 0
+      ign1 = fclose in_fd
+      ign2 = fclose out_fd
+      ret 21
+    end
+    omav_upfps_build_frame i0 i1 rem_pos den_map
+    if ne omav_upfps_emit_one out_fd j target_fps 0
+      ign1 = fclose in_fd
+      ign2 = fclose out_fd
+      ret 24
+    end
+  end
+
+  frc = omav_upfps_finalize in_fd out_fd
+  ign1 = fclose in_fd
+  ign2 = fclose out_fd
+  ret frc
+end

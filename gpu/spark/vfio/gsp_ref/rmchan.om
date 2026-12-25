@@ -1,0 +1,2734 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note chan/rmchan.om: async RM object and channel allocation, scheduling, drain, rollback, and free
+note state machine for Blackwell GPFIFO channels over GSP-RM RPCs.
+note Layout source of record: NVIDIA open-gpu-kernel-modules 580.173.02 clc96f.h,
+note cla06c.h, nvos.h:3062-3173, ctrl0080dma.h:781-860, kernel_channel.c:2665-2846.
+note Library unit, no main. Prefix rm / RM.
+note
+note RM object hierarchy:
+note Client -> Device; Device owns Subdevice, VASpace, ChannelGroup and (under Profile A) ChannelGPFIFO.
+note ChannelGroup owns ContextShare and (under Profile B / v6 TSG profile) ChannelGPFIFO.
+note ChannelGPFIFO owns Compute (0xcec0 on GB20B).
+note
+note Schedule control:
+note   NVA06C_CTRL_CMD_GPFIFO_SCHEDULE (PACMSCH 2691432705): bEnable 1 (start) / 0 (disable).
+note
+note Teardown / rollback order (driven by confirmed ownership bitmap rmown):
+note   Disable Schedule -> Free Compute -> Free Channel -> Free CtxShare -> Free ChannelGroup ->
+note   RPC 79 UNSET_PAGE_DIRECTORY (if confirmed installed) -> Free VASpace -> Free Subdev ->
+note   Free Device -> Free Client.
+note
+note Pure protocol:
+note   rminit -> long                               resets only unbound IDLE/DONE policy, refuses retained epoch
+note   rmcfg cli dev sub vas tsg ctx -> void        configures handles (latches rmcfgerr on bad state/range)
+note   rmcfgch chan chid tree pid -> void           configures channel ID, tree mode, process ID
+note   rmcfg20 gb20b hcmp -> long                   checked GB20B compute profile config (frozen once bound)
+note   rmcfgretry maxret -> long                    checked 0x51 compute alloc retry cap (0..64)
+note   rmcfgrbud totbud -> long                     checked unified retry poll budget (0 = auto)
+note   rmcfgrmaxns maxns -> long                    checked monotonic wall-clock retry deadline ns (0 = 30s default)
+note   rmcfgvas mode -> long                        explicit VASpace mode (RMVASEXT/RMVASSH/RMVASRM/RMVASEXTPD)
+note   rmcfgimppd pdpa bak pgen -> long             imported pre-existing VASpace PD identity (rmtree==0 ONLY)
+note   rmcfgvarange rb rl eb el -> long             explicit RM [rb,rl) vs external [eb,el) VA partition
+note   rmcfgpdbak bytes -> long                     root page-directory backing size in bytes (8..4096)
+note   rmcfgpd pdpa nument -> long                  checked RPC 54/79 PD config (GMMU v3 57-bit root 1..2 entries)
+note   rmcfgchprof prof -> long                     channel profile: RMCHPROF_DIRECT_DEV (0) or RMCHPROF_V6_TSG (1)
+note   rmcfgchv6 herr huserd uoff priv -> long      Profile B (v6 TSG) error/USERD/privilege descriptors
+note   rmcfgchv6m mpa msz epa esz uca eca -> long   Profile B (v6 TSG) method-buf & error-notifier descriptors
+note   rmcfgramfc allow -> long                     explicit RAMFC==instanceMem aliasing declaration
+note   rmsetprom pdb chobj bgen ep -> long          confirm subctx PDB & promote in RMSPROM before 0xcec0 compute
+note   rmpromfail chobj bgen ep rc -> long          definite promotion refusal in RMSPROM (preserves rmown for rollback)
+note   rmpromunk chobj bgen ep -> long              uncertain promotion outcome in RMSPROM (quarantines, blocks rollback)
+note   rmcfgmem gpa gn upa ipa rpa -> void          validated channel-memory descriptors (frozen once bound)
+note   rmstart budget -> long                       validates complete profile and initiates allocation sequence
+note   rmstep -> long                               steps state machine (0 wait, 1 ok, 2 event, <0 err)
+note   rmcmppoll -> long                            checks monotonic wall-clock retry deadline without spinning rmstep
+note   rmstate -> ulong                             returns current rmst after evaluating monotonic retry expiry
+note   rmcmpkick pgen -> long                       resumes compute retry from RMSACMPW on observed RPC 10 FREE bfreeseq
+note   rmsched budget -> long                       initiates channel group schedule enable
+note   rmdis budget -> long                         initiates channel group schedule disable
+note   rmdrain c budget -> long                     bounded mapped semaphore progress ONLY, not engine/cache idle
+note   rmfree budget -> long                        object RPC teardown (RMSDRND bound, RMSPDIS protocol-only)
+note   rmrollback budget -> long                    definite-failure reverse rollback of confirmed rmown
+note
+note Typed mapped effect adapter:
+note   rmbind c gen -> long                         binds live mapped slot/epoch + per-buffer allocation gens
+note   rmpub gen -> long                            publishes DMA window after full generation validation
+note   rmlose gen -> long                           quarantines channel buffers and DMA window on timeout/error
+note   rmsub c pb off n -> long                     active bound submission with exact trailing release marker
+note The pinned hosted effects are not an Omega kernel, DMA/coherency qualification, or production gate.
+note
+note Status codes: 0 RMOK, -1 RMEINVAL, -2 RMERANGE, -3 RMESTATE, -4 RMENOMEM, -5 RMEBIND,
+note -6 RMECAP, -10 RMEGEN, -11 RMETIME, -12 RMEFAIL, -13 RMECORR, -14 RMEQUAR, -15 RMERETRY
+const RMOK long 0
+const RMEINVAL long -1
+const RMERANGE long -2
+const RMESTATE long -3
+const RMENOMEM long -4
+const RMEBIND long -5
+const RMECAP long -6
+const RMEGEN long -10
+const RMETIME long -11
+const RMEFAIL long -12
+const RMECORR long -13
+const RMEQUAR long -14
+const RMERETRY long -15
+note State machine states (0..30 preserved for differential trace parity; 31 retry wait; 32 protocol-only disabled)
+const RMSIDLE   ulong 0
+const RMSAROOT  ulong 1
+const RMSADEV   ulong 2
+const RMSASUB   ulong 3
+const RMSAVAS   ulong 4
+const RMSATSG   ulong 5
+const RMSACTX   ulong 6
+const RMSACHAN  ulong 7
+const RMSREADY  ulong 8
+const RMSSCHED  ulong 9
+const RMSACTV   ulong 10
+const RMSDIS    ulong 11
+const RMSDRAIN  ulong 12
+const RMSDRND   ulong 13
+const RMSFCHAN  ulong 14
+const RMSFCTX   ulong 15
+const RMSFTSG   ulong 16
+const RMSFVAS   ulong 17
+const RMSFSUB   ulong 18
+const RMSFDEV   ulong 19
+const RMSFROOT  ulong 20
+const RMSDONE   ulong 21
+const RMSTOUT   ulong 22
+const RMSERR    ulong 23
+const RMSQUAR   ulong 24
+const RMSACMP   ulong 25
+const RMSWST    ulong 26
+const RMSFCMP   ulong 27
+const RMSACLS   ulong 28
+const RMSSETPD  ulong 29
+const RMSUNSPD  ulong 30
+const RMSACMPW  ulong 31
+const RMSPDIS   ulong 32
+const RMSPROM   ulong 33
+note Confirmed RM ownership bitmap bits (set only upon correlated RPC confirmation)
+const RMOWNROOT ulong 1
+const RMOWNDEV  ulong 2
+const RMOWNSUB  ulong 4
+const RMOWNVAS  ulong 8
+const RMOWNPD   ulong 16
+const RMOWNTSG  ulong 32
+const RMOWNCTX  ulong 64
+const RMOWNCHAN ulong 128
+const RMOWNCMP  ulong 256
+const RMOWNSCH  ulong 512
+note VASpace ownership modes (reconciled against NVIDIA 580.173.02 vaspace_api.c:688-691 & gpu_vaspace.c:3109)
+note RMVASEXT=0:   IS_EXTERNALLY_OWNED|ENABLE_PAGE_FAULTING (72); requires RPC 54 PD or explicit rmprepd=1
+note RMVASSH=1:    SHARED_MANAGEMENT (4, no ENABLE_PAGE_FAULTING), RPC 54/79 with ALL_CHANNELS + disjoint VA partition
+note RMVASRM=2:    RM-owned (0), incompatible with RPC 54
+note RMVASEXTPD=3: IS_EXTERNALLY_OWNED|ENABLE_PAGE_FAULTING (72) with mandatory single-shot RPC 54 before channel
+const RMVASEXT   ulong 0
+const RMVASSH    ulong 1
+const RMVASRM    ulong 2
+const RMVASEXTPD ulong 3
+note GMMU v3 57-bit root geometry (gmmu_bm.om:176-218): lv=0 bit [56:56] = 2 entries, 8 B each, 2^56 (64 PiB) stride
+const RMPTFMT57    ulong 1
+const RMROOTSTRIDE ulong 72057594037927936
+const RMVALIM57    ulong 144115188075855872
+const RMROOTMAX57  ulong 2
+const RMEXTBASEDEF ulong 8589934592
+const RMEXTLIMDEF  ulong 1099511627776
+const RMPDBAKDEF   ulong 4096
+note Explicit channel allocation profiles (H10: Profile A direct hDev vs Profile B vfio_compute_v6 TSG-parent)
+const RMCHPROF_DIRECT_DEV ulong 0
+const RMCHPROF_V6_TSG     ulong 1
+const RMCMPRDEF ulong 8
+const RMCMPRMAX ulong 64
+const RMCMPRMAXNSDEF ulong 30000000000
+global rmst ulong 1
+global rmrc long 1
+global rmcfgerr long 1
+global rmbudget ulong 1
+global rmepoch ulong 1
+global rmbgen ulong 1
+global rmtree ulong 1
+global rmchid ulong 1
+global rmhcli ulong 1
+global rmhdev ulong 1
+global rmhsub ulong 1
+global rmhvas ulong 1
+global rmhtsg ulong 1
+global rmhctx ulong 1
+global rmhchan ulong 1
+global rmgb20b ulong 1
+global rmhcmp ulong 1
+global rmtok ulong 1
+global rmchcls ulong 1
+global rmvasmode ulong 1
+global rmvascust uchar 1
+global rmimppd ulong 1
+global rmimpbak ulong 1
+global rmimpgen ulong 1
+global rmimpcli ulong 1
+global rmimpdev ulong 1
+global rmimpvas ulong 1
+global rmimpbgen ulong 1
+global rmimpeb ulong 1
+global rmimpel ulong 1
+global rmptfmt ulong 1
+global rmvabase ulong 1
+global rmvalim ulong 1
+global rmextbase ulong 1
+global rmextlim ulong 1
+global rmvacust uchar 1
+global rmpdpa ulong 1
+global rmpdent ulong 1
+global rmpdbak ulong 1
+global rmpdset ulong 1
+global rmchprof ulong 1
+global rmherr ulong 1
+global rmhuserd ulong 1
+global rmuoff ulong 1
+global rmpriv ulong 1
+global rmmpa ulong 1
+global rmmsz ulong 1
+global rmepa ulong 1
+global rmesz ulong 1
+global rmuca ulong 1
+global rmeca ulong 1
+global rmprom uchar 1
+global rmprompdb ulong 1
+global rmpromt0 long 1
+global rmramfcalias uchar 1
+global rmramfcset uchar 1
+global rmcmpret ulong 1
+global rmcmptry ulong 1
+global rmcmpbudcfg ulong 1
+global rmcmpbud ulong 1
+global rmcmpused ulong 1
+global rmcmpatt ulong 1
+global rmprogseen ulong 1
+global rmfailseq ulong 1
+global rmcmprmaxns ulong 1
+global rmcmpt0 long 1
+global rmcmpst ulong 65
+global rmcmpout ulong 65
+global rmown ulong 1
+global rmexp ulong 1
+global rmunknown uchar 1
+global rmrb uchar 1
+global rmrbrc long 1
+global rmgpa ulong 1
+global rmgn ulong 1
+global rmupa ulong 1
+global rmipa ulong 1
+global rmrpa ulong 1
+global rmpid ulong 1
+global rmslot ulong 1
+global rmigp ulong 1
+global rmiud ulong 1
+global rmiin ulong 1
+global rmgpgen ulong 1
+global rmudgen ulong 1
+global rmingen ulong 1
+fn rmclrimppd to void
+put rmimppd 0 0
+put rmimpbak 0 0
+put rmimpgen 0 0
+put rmimpcli 0 0
+put rmimpdev 0 0
+put rmimpvas 0 0
+put rmimpbgen 0 0
+put rmimpeb 0 0
+put rmimpel 0 0
+end
+fn rminit to long
+s = get rmst 0
+if and ne s RMSIDLE ne s RMSDONE
+ret RMESTATE
+end
+if ne get rmepoch 0 0
+ret RMESTATE
+end
+put rmst 0 RMSIDLE
+put rmrc 0 RMOK
+put rmcfgerr 0 RMOK
+put rmbudget 0 0
+put rmepoch 0 0
+put rmbgen 0 0
+put rmtree 0 0
+put rmchid 0 0
+put rmhcli 0 0
+put rmhdev 0 0
+put rmhsub 0 0
+put rmhvas 0 0
+put rmhtsg 0 0
+put rmhctx 0 0
+put rmhchan 0 0
+put rmgb20b 0 0
+put rmhcmp 0 0
+put rmtok 0 0
+put rmchcls 0 0
+put rmvasmode 0 RMVASEXT
+put rmvascust 0 0
+rmclrimppd
+put rmptfmt 0 RMPTFMT57
+put rmvabase 0 RMEXTBASEDEF
+put rmvalim 0 RMEXTLIMDEF
+put rmextbase 0 RMEXTBASEDEF
+put rmextlim 0 RMEXTLIMDEF
+put rmvacust 0 0
+put rmpdpa 0 0
+put rmpdent 0 0
+put rmpdbak 0 RMPDBAKDEF
+put rmpdset 0 0
+put rmchprof 0 RMCHPROF_DIRECT_DEV
+put rmherr 0 0
+put rmhuserd 0 0
+put rmuoff 0 0
+put rmpriv 0 0
+put rmmpa 0 0
+put rmmsz 0 0
+put rmepa 0 0
+put rmesz 0 0
+put rmuca 0 0
+put rmeca 0 0
+put rmprom 0 0
+put rmprompdb 0 0
+put rmpromt0 0 -1
+put rmramfcalias 0 0
+put rmramfcset 0 0
+put rmcmpret 0 0
+put rmcmptry 0 0
+put rmcmpbudcfg 0 0
+put rmcmpbud 0 0
+put rmcmpused 0 0
+put rmcmpatt 0 0
+put rmprogseen 0 0
+put rmfailseq 0 0
+put rmcmprmaxns 0 RMCMPRMAXNSDEF
+put rmcmpt0 0 -1
+for i ulong 65
+put rmcmpst i 0
+put rmcmpout i 0
+end
+put rmown 0 0
+put rmexp 0 0
+put rmunknown 0 0
+put rmrb 0 0
+put rmrbrc 0 RMOK
+put rmgpa 0 0
+put rmgn 0 0
+put rmupa 0 0
+put rmipa 0 0
+put rmrpa 0 0
+put rmpid 0 0
+put rmslot 0 GMNONE
+put rmigp 0 GMNONE
+put rmiud 0 GMNONE
+put rmiin 0 GMNONE
+put rmgpgen 0 0
+put rmudgen 0 0
+put rmingen 0 0
+ret RMOK
+end
+fn rmcfgfail code long to long
+put rmrc 0 code
+put rmcfgerr 0 code
+ret code
+end
+note H5: Freeze ALL configuration setters once bound (rmepoch != 0), even while RMSIDLE.
+fn rmcanmut to bool
+if ne get rmst 0 RMSIDLE
+ret false
+end
+ret eq get rmepoch 0 0
+end
+fn rmcfg cli ulong dev ulong sdev ulong vas ulong tsg ulong ctx ulong to void
+if not rmcanmut
+r = rmcfgfail RMESTATE
+ret
+end
+if not paf4 cli dev sdev vas
+r = rmcfgfail RMERANGE
+ret
+end
+if not paf4 tsg ctx 0 0
+r = rmcfgfail RMERANGE
+ret
+end
+put rmhcli 0 cli
+put rmhdev 0 dev
+put rmhsub 0 sdev
+put rmhvas 0 vas
+put rmhtsg 0 tsg
+put rmhctx 0 ctx
+rmclrimppd
+end
+fn rmcfgch chan ulong chid ulong tree ulong pid ulong to void
+if not rmcanmut
+r = rmcfgfail RMESTATE
+ret
+end
+if gt chan PAU32
+r = rmcfgfail RMERANGE
+ret
+end
+if gt chid PACHMAX
+r = rmcfgfail RMERANGE
+ret
+end
+if gt tree 1
+r = rmcfgfail RMERANGE
+ret
+end
+if gt pid PAU32
+r = rmcfgfail RMERANGE
+ret
+end
+put rmhchan 0 chan
+put rmchid 0 chid
+put rmtree 0 tree
+put rmpid 0 pid
+rmclrimppd
+end
+note Configure GB20B compute profile (CLASSLIST_V2 verify + 0xca6f channel + 0xcec0 compute + bit-30 token).
+fn rmcfg20 gb20b bool hcmp ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if gt hcmp PAU32
+ret rmcfgfail RMERANGE
+end
+if gb20b
+if eq hcmp 0
+ret rmcfgfail RMEINVAL
+end
+put rmchcls 0 0
+put rmcmptry 0 0
+put rmgb20b 0 1
+put rmcmpret 0 RMCMPRDEF
+put rmhcmp 0 hcmp
+ret RMOK
+end
+if ne hcmp 0
+ret rmcfgfail RMEINVAL
+end
+put rmchcls 0 0
+put rmcmptry 0 0
+put rmgb20b 0 0
+put rmcmpret 0 0
+put rmhcmp 0 0
+ret RMOK
+end
+note Configure bounded retry count (0..64) for NV_ERR_NO_MEMORY (0x51) on 0xcec0 compute alloc.
+fn rmcfgretry maxret ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if gt maxret RMCMPRMAX
+ret rmcfgfail RMERANGE
+end
+put rmcmpret 0 maxret
+put rmcmptry 0 0
+ret RMOK
+end
+note Configure unified poll budget across initial 0xcec0 alloc, RMSACMPW waits, and retries (0 = auto).
+fn rmcfgrbud totbud ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+put rmcmpbudcfg 0 totbud
+ret RMOK
+end
+note M11: Configure monotonic wall-clock retry deadline in nanoseconds (0 = default 30s).
+fn rmcfgrmaxns maxns ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if eq maxns 0
+put rmcmprmaxns 0 RMCMPRMAXNSDEF
+ret RMOK
+end
+put rmcmprmaxns 0 maxns
+ret RMOK
+end
+note Apply default disjoint 57-bit SHARED_MANAGEMENT partition: RM=[2^56,2^57), external=[8GiB,2^56).
+fn rmsetshdef to void
+if not rmcanmut
+ret
+end
+if eq get rmvacust 0 0
+put rmvabase 0 PAVASSHBASE
+put rmvalim 0 PAVASSHLIM
+put rmextbase 0 RMEXTBASEDEF
+put rmextlim 0 PAVASSHBASE
+end
+end
+note Configure FERMI_VASPACE_A ownership mode explicitly.
+fn rmcfgvas mode ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if gt mode RMVASEXTPD
+ret rmcfgfail RMERANGE
+end
+put rmvasmode 0 mode
+put rmvascust 0 1
+if eq mode RMVASSH
+rmsetshdef
+end
+ret RMOK
+end
+note C2 + R4-N3: Bind explicit imported external PD identity to complete owner tuple, VA range, and boot/window gen.
+note Valid ONLY for imported pre-existing VASpaces (rmtree == 0); invalidated on any rmcfg/rmcfgch/rmcfgvarange change.
+fn rmcfgimppd pdpa ulong bak ulong pgen ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if ne get rmtree 0 0
+ret rmcfgfail RMESTATE
+end
+cli = get rmhcli 0
+dev = get rmhdev 0
+vas = get rmhvas 0
+if or eq cli 0 eq dev 0
+ret rmcfgfail RMESTATE
+end
+if or eq vas 0 eq cli dev
+ret rmcfgfail RMESTATE
+end
+bg = get bgen 0
+if eq bg 0
+ret rmcfgfail RMESTATE
+end
+if or eq pdpa 0 or ne and pdpa 4095 0 ge pdpa MMPALIM
+ret rmcfgfail RMEINVAL
+end
+if or lt bak 16 gt bak RMPDBAKDEF
+ret rmcfgfail RMERANGE
+end
+if ne and bak 7 0
+ret rmcfgfail RMEINVAL
+end
+if eq pgen 0
+ret rmcfgfail RMEINVAL
+end
+eb = get rmextbase 0
+el = get rmextlim 0
+if or ge eb el gt el RMVALIM57
+ret rmcfgfail RMERANGE
+end
+nent = div bak 8
+cov = RMVALIM57
+if lt nent RMROOTMAX57
+cov = mul nent RMROOTSTRIDE
+end
+if gt el cov
+ret rmcfgfail RMERANGE
+end
+put rmimppd 0 pdpa
+put rmimpbak 0 bak
+put rmimpgen 0 pgen
+put rmimpcli 0 cli
+put rmimpdev 0 dev
+put rmimpvas 0 vas
+put rmimpbgen 0 bg
+put rmimpeb 0 eb
+put rmimpel 0 el
+ret RMOK
+end
+note Explicitly configure RM [rb, rl) and external [eb, el) VA intervals for SHARED_MANAGEMENT.
+fn rmcfgvarange rb ulong rl ulong eb ulong el ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if or ge rb rl gt rl RMVALIM57
+ret rmcfgfail RMERANGE
+end
+if or ge eb el gt el RMVALIM57
+ret rmcfgfail RMERANGE
+end
+put rmvabase 0 rb
+put rmvalim 0 rl
+put rmextbase 0 eb
+put rmextlim 0 el
+put rmvacust 0 1
+rmclrimppd
+ret RMOK
+end
+note Configure root page-directory backing extent in bytes (8..4096, 8-byte aligned).
+fn rmcfgpdbak bytes ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if or lt bytes 8 gt bytes RMPDBAKDEF
+ret rmcfgfail RMERANGE
+end
+if ne and bytes 7 0
+ret rmcfgfail RMEINVAL
+end
+put rmpdbak 0 bytes
+ret RMOK
+end
+note Configure GPU page-directory PA and GMMU v3 57-bit root numEntries (1..2) for RPC 54 / RPC 79.
+note Requires rmtree==1 when pdpa!=0; auto-selects SHARED_MANAGEMENT with disjoint [2^56,2^57) RM VA range.
+fn rmcfgpd pdpa ulong nument ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if eq pdpa 0
+if ne nument 0
+ret rmcfgfail RMEINVAL
+end
+put rmpdpa 0 0
+put rmpdent 0 0
+ret RMOK
+end
+if ne get rmtree 0 1
+put rmpdpa 0 0
+put rmpdent 0 0
+ret rmcfgfail RMESTATE
+end
+if eq get rmvasmode 0 RMVASRM
+put rmpdpa 0 0
+put rmpdent 0 0
+ret rmcfgfail RMESTATE
+end
+if ne and pdpa 4095 0
+put rmpdpa 0 0
+put rmpdent 0 0
+ret rmcfgfail RMEINVAL
+end
+if ge pdpa MMPALIM
+put rmpdpa 0 0
+put rmpdent 0 0
+ret rmcfgfail RMEINVAL
+end
+if or eq nument 0 gt nument RMROOTMAX57
+put rmpdpa 0 0
+put rmpdent 0 0
+ret rmcfgfail RMERANGE
+end
+if gt mul nument 8 get rmpdbak 0
+put rmpdpa 0 0
+put rmpdent 0 0
+ret rmcfgfail RMERANGE
+end
+put rmpdpa 0 pdpa
+put rmpdent 0 nument
+if eq get rmvasmode 0 RMVASEXT
+put rmvasmode 0 RMVASSH
+put rmvascust 0 1
+rmsetshdef
+end
+ret RMOK
+end
+note Configure explicit channel allocation profile: RMCHPROF_DIRECT_DEV (0) or RMCHPROF_V6_TSG (1).
+fn rmcfgchprof prof ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if gt prof RMCHPROF_V6_TSG
+ret rmcfgfail RMERANGE
+end
+put rmchprof 0 prof
+put rmprom 0 0
+put rmprompdb 0 0
+ret RMOK
+end
+note Configure Profile B (vfio_compute_v6 TSG-parent) error, USERD handle/offset, and privilege level (0..2).
+fn rmcfgchv6 herr ulong huserd ulong uoff ulong priv ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if or eq herr 0 gt herr PAU32
+ret rmcfgfail RMEINVAL
+end
+if or eq huserd 0 gt huserd PAU32
+ret rmcfgfail RMEINVAL
+end
+if ne and uoff 511 0
+ret rmcfgfail RMEINVAL
+end
+if gt priv 2
+ret rmcfgfail RMERANGE
+end
+put rmherr 0 herr
+put rmhuserd 0 huserd
+put rmuoff 0 uoff
+put rmpriv 0 priv
+ret RMOK
+end
+note Configure Profile B (vfio_compute_v6 TSG-parent) method-buffer and error-notifier memory descriptors.
+fn rmcfgchv6m mpa ulong msz ulong epa ulong esz ulong uca ulong eca ulong to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+if or eq mpa 0 ne and mpa 4095 0
+ret rmcfgfail RMEINVAL
+end
+if or ge mpa MMPALIM or eq msz 0 gt msz PAU32
+ret rmcfgfail RMERANGE
+end
+if gt msz sub MMPALIM mpa
+ret rmcfgfail RMERANGE
+end
+if or eq epa 0 ne and epa 3 0
+ret rmcfgfail RMEINVAL
+end
+if or ge epa MMPALIM or lt esz 16 gt esz PAU32
+ret rmcfgfail RMERANGE
+end
+if gt esz sub MMPALIM epa
+ret rmcfgfail RMERANGE
+end
+if or gt uca 1 gt eca 1
+ret rmcfgfail RMERANGE
+end
+put rmmpa 0 mpa
+put rmmsz 0 msz
+put rmepa 0 epa
+put rmesz 0 esz
+put rmuca 0 uca
+put rmeca 0 eca
+ret RMOK
+end
+note H5: Explicitly declare RAMFC == instanceMem aliasing for protocol-only channel memory descriptors.
+fn rmcfgramfc allow bool to long
+if not rmcanmut
+ret rmcfgfail RMESTATE
+end
+put rmramfcset 0 1
+if allow
+put rmramfcalias 0 1
+else
+put rmramfcalias 0 0
+end
+ret RMOK
+end
+note R3-N3 + R4-N4: Confirm subcontext PDB & context promotion in RMSPROM (after channel alloc, BEFORE 0xcec0 compute).
+note Verifies channel handle, boot gen, epoch, deadline, and bound PDB identity, then initiates 0xcec0 compute alloc.
+fn rmsetprom subctx_pdb ulong ch_obj ulong bgen_in ulong ch_ep ulong to long
+if ne get rmchprof 0 RMCHPROF_V6_TSG
+ret RMESTATE
+end
+if ne get rmst 0 RMSPROM
+ret RMESTATE
+end
+if eq and get rmown 0 RMOWNCHAN 0
+ret RMESTATE
+end
+if ne get bstate 0 9
+ret RMESTATE
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+if rmpromexpired
+ret rmerr RMETIME
+end
+if ne ch_obj get rmhchan 0
+ret RMEINVAL
+end
+if or eq bgen_in 0 ne bgen_in get rmbgen 0
+ret RMEGEN
+end
+if ne ch_ep get rmepoch 0
+ret RMEGEN
+end
+if or eq subctx_pdb 0 or ne and subctx_pdb 4095 0 ge subctx_pdb MMPALIM
+ret RMEINVAL
+end
+if ne get rmpdpa 0 0
+if ne get rmpdset 0 1
+ret RMESTATE
+end
+if ne subctx_pdb get rmpdpa 0
+ret RMEINVAL
+end
+end
+if ne get rmimppd 0 0
+if ne subctx_pdb get rmimppd 0
+ret RMEINVAL
+end
+end
+if ne get rmepoch 0 0
+if ne subctx_pdb get mmroot 0
+ret RMEINVAL
+end
+if not mminwin subctx_pdb 4096
+ret RMERANGE
+end
+end
+put rmprom 0 1
+put rmprompdb 0 subctx_pdb
+r = rmbegincmp get rmbudget 0
+if lt r 0
+ret r
+end
+ret RMOK
+end
+note R4-N4: Definite promotion refusal in RMSPROM; preserves confirmed rmown (incl. RMOWNCHAN) with rmunknown==0 for rmrollback.
+fn rmpromfail ch_obj ulong bgen_in ulong ch_ep ulong rc long to long
+if ne get rmchprof 0 RMCHPROF_V6_TSG
+ret RMESTATE
+end
+if ne get rmst 0 RMSPROM
+ret RMESTATE
+end
+if eq and get rmown 0 RMOWNCHAN 0
+ret RMESTATE
+end
+if ne get bstate 0 9
+ret RMESTATE
+end
+if or ge rc 0 eq rc RMETIME
+ret RMEINVAL
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+if ne ch_obj get rmhchan 0
+ret RMEINVAL
+end
+if or eq bgen_in 0 ne bgen_in get rmbgen 0
+ret RMEGEN
+end
+if ne ch_ep get rmepoch 0
+ret RMEGEN
+end
+ret rmerr rc
+end
+note R4-N4: Uncertain promotion outcome in RMSPROM; latches rmunknown==1 and quarantines, blocking rmrollback.
+fn rmpromunk ch_obj ulong bgen_in ulong ch_ep ulong to long
+if ne get rmchprof 0 RMCHPROF_V6_TSG
+ret RMESTATE
+end
+if ne get rmst 0 RMSPROM
+ret RMESTATE
+end
+if eq and get rmown 0 RMOWNCHAN 0
+ret RMESTATE
+end
+if ne ch_obj get rmhchan 0
+ret RMEINVAL
+end
+if or eq bgen_in 0 ne bgen_in get rmbgen 0
+ret RMEGEN
+end
+if ne ch_ep get rmepoch 0
+ret RMEGEN
+end
+ret rmerr RMETIME
+end
+note Fill pain[0..13] for RPC 54 SET_PAGE_DIRECTORY: APERTURE_SYSMEM_COH (1) | ALL_CHANNELS (8), chId=0.
+fn rmfillpd to void
+for i ulong 16
+put pain i 0
+end
+put pain 0 get rmhcli 0
+put pain 1 get rmhdev 0
+put pain 2 0
+put pain 3 get rmpdpa 0
+put pain 4 get rmpdent 0
+put pain 5 PAPDAPCOH
+put pain 6 0
+put pain 7 get rmhvas 0
+put pain 8 0
+put pain 9 0
+put pain 10 0
+put pain 11 1
+put pain 12 0
+put pain 13 0
+end
+note H5: Reject overlap with protected root PD backing (rmpdpa/rmimppd/mmroot) or bound GP ring physical backing.
+fn rmchkpdgp pa ulong sz ulong to bool
+pd = get rmpdpa 0
+if ne pd 0
+if rmvaover pa add pa sz pd add pd get rmpdbak 0
+ret true
+end
+end
+ipd = get rmimppd 0
+if ne ipd 0
+if rmvaover pa add pa sz ipd add ipd get rmimpbak 0
+ret true
+end
+end
+if ne get rmepoch 0 0
+mr = get mmroot 0
+if ne mr 0
+if rmvaover pa add pa sz mr add mr 4096
+ret true
+end
+end
+gp = get rmigp 0
+if lt gp GMMAXB
+gpa0 = get gmbpa gp
+gpsz = get gmbsz gp
+if and ne gpa0 0 ne gpsz 0
+if rmvaover pa add pa sz gpa0 add gpa0 gpsz
+ret true
+end
+end
+end
+end
+ret false
+end
+fn rmchkmem gpa ulong gn ulong upa ulong ipa ulong rpa ulong to long
+if or lt gn 2 gt gn 65536
+ret RMEINVAL
+end
+if ne and gn sub gn 1 0
+ret RMEINVAL
+end
+if or eq gpa 0 ne and gpa 7 0
+ret RMEINVAL
+end
+if ge gpa CHVALIM
+ret RMERANGE
+end
+if gt mul gn 8 sub CHVALIM gpa
+ret RMERANGE
+end
+if or eq upa 0 ne and upa 511 0
+ret RMEINVAL
+end
+if or ge upa MMPALIM gt 512 sub MMPALIM upa
+ret RMERANGE
+end
+if or eq ipa 0 ne and ipa 4095 0
+ret RMEINVAL
+end
+if or ge ipa MMPALIM gt 4096 sub MMPALIM ipa
+ret RMERANGE
+end
+if or eq rpa 0 ne and rpa 511 0
+ret RMEINVAL
+end
+if or ge rpa MMPALIM gt 512 sub MMPALIM rpa
+ret RMERANGE
+end
+if rmvaover upa add upa 512 ipa add ipa 4096
+ret RMEINVAL
+end
+if rmvaover upa add upa 512 rpa add rpa 512
+ret RMEINVAL
+end
+if rmvaover rpa add rpa 512 ipa add ipa 4096
+if ne rpa ipa
+ret RMEINVAL
+end
+if ne get rmramfcalias 0 1
+ret RMEINVAL
+end
+end
+if rmchkpdgp upa 512
+ret RMEINVAL
+end
+if rmchkpdgp ipa 4096
+ret RMEINVAL
+end
+if rmchkpdgp rpa 512
+ret RMEINVAL
+end
+if ne get rmepoch 0 0
+if not mminwin upa 512
+ret RMERANGE
+end
+if not mminwin ipa 4096
+ret RMERANGE
+end
+if not mminwin rpa 512
+ret RMERANGE
+end
+end
+ret RMOK
+end
+note Validate and store channel memory descriptors; frozen once bound to a live channel/epoch.
+fn rmcfgmem gpa ulong gn ulong upa ulong ipa ulong rpa ulong to void
+if not rmcanmut
+r = rmcfgfail RMESTATE
+ret
+end
+rc = rmchkmem gpa gn upa ipa rpa
+if ne rc RMOK
+r = rmcfgfail rc
+ret
+end
+put rmgpa 0 gpa
+put rmgn 0 gn
+put rmupa 0 upa
+put rmipa 0 ipa
+put rmrpa 0 rpa
+end
+note Populate NV_CHANNEL_ALLOC_PARAMS pain[] using NV_ADDRESS_SPACE PAASSYS (1, NOT GMMU HW aperture 2).
+fn rmfillin to void
+for i ulong 48
+put pain i 0
+end
+if eq get rmchprof 0 RMCHPROF_V6_TSG
+put pain 0 get rmherr 0
+put pain 1 get rmgpa 0
+put pain 2 get rmgn 0
+put pain 3 0
+put pain 4 get rmhctx 0
+put pain 5 0
+put pain 6 get rmhuserd 0
+put pain 7 get rmuoff 0
+put pain 8 0
+put pain 9 0
+put pain 10 0
+put pain 11 0
+put pain 12 PANOTMEM
+put pain 13 PAECCNONE
+put pain 14 get rmpriv 0
+put pain 15 get rmchid 0
+put pain 16 get rmipa 0
+put pain 17 4096
+put pain 18 PAASSYS
+put pain 19 0
+put pain 20 get rmupa 0
+put pain 21 512
+put pain 22 PAASSYS
+put pain 23 get rmuca 0
+put pain 24 get rmrpa 0
+put pain 25 512
+put pain 26 PAASSYS
+put pain 27 0
+put pain 28 get rmmpa 0
+put pain 29 get rmmsz 0
+put pain 30 PAASSYS
+put pain 31 0
+put pain 32 get rmepa 0
+put pain 33 get rmesz 0
+put pain 34 PAASSYS
+put pain 35 get rmeca 0
+put pain 36 get rmpid 0
+ret
+end
+put pain 0 0
+put pain 1 get rmgpa 0
+put pain 2 get rmgn 0
+put pain 3 0
+put pain 4 get rmhctx 0
+put pain 5 get rmhvas 0
+put pain 6 0
+put pain 7 get rmupa 0
+put pain 8 PAENGGR
+put pain 9 0
+put pain 10 0
+put pain 11 get rmhtsg 0
+put pain 12 0
+put pain 13 0
+put pain 14 0
+put pain 15 get rmchid 0
+put pain 16 get rmipa 0
+put pain 17 4096
+put pain 18 PAASSYS
+put pain 19 0
+put pain 20 get rmupa 0
+put pain 21 512
+put pain 22 PAASSYS
+put pain 23 0
+put pain 24 get rmrpa 0
+put pain 25 512
+put pain 26 PAASSYS
+put pain 27 0
+put pain 36 get rmpid 0
+end
+note Revalidate boot gen, window gen, channel epoch, and individual GPFIFO/USERD/instance allocation gens (M10).
+fn rmgenchk allowquar bool to long
+if ne get rmbgen 0 0
+if ne get bgen 0 get rmbgen 0
+ret RMEGEN
+end
+end
+ep = get rmepoch 0
+if eq ep 0
+ret RMOK
+end
+if ne get mmwgen 0 ep
+ret RMEGEN
+end
+if not allowquar
+if eq get mmwst 0 MMWQUAR
+ret RMEQUAR
+end
+end
+c = get rmslot 0
+if ge c CHSLOTS
+ret RMEBIND
+end
+if ne get chepoch c ep
+ret RMEGEN
+end
+gp = get rmigp 0
+ud = get rmiud 0
+in = get rmiin 0
+if ge gp GMMAXB
+ret RMEBIND
+end
+if ge ud GMMAXB
+ret RMEBIND
+end
+if ge in GMMAXB
+ret RMEBIND
+end
+if ne get chgp c gp
+ret RMEBIND
+end
+if ne get chud c ud
+ret RMEBIND
+end
+if ne get chin c in
+ret RMEBIND
+end
+if ne ulong get gmbgen gp get rmgpgen 0
+ret RMEGEN
+end
+if ne ulong get gmbgen ud get rmudgen 0
+ret RMEGEN
+end
+if ne ulong get gmbgen in get rmingen 0
+ret RMEGEN
+end
+if not allowquar
+if not gmlive gp
+ret RMEBIND
+end
+if not gmlive ud
+ret RMEBIND
+end
+if not gmlive in
+ret RMEBIND
+end
+end
+ret RMOK
+end
+note Sticky-publish DMA window BEFORE transmitting the first RPC exposing device-visible memory (RPC 54 or channel alloc).
+fn rmexpub to long
+ep = get rmepoch 0
+if eq ep 0
+ret RMOK
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+r = mmwpublish ep
+if ne r MMOK
+if eq r MMEGEN
+ret RMEGEN
+end
+ret RMESTATE
+end
+put rmexp 0 1
+ret RMOK
+end
+fn rmvasflags to ulong
+m = get rmvasmode 0
+if eq m RMVASSH
+ret PAVASSHARED
+end
+if eq m RMVASRM
+ret PAVASNONE
+end
+ret or PAVASEXT PAVASFAULT
+end
+fn rmvaover a0 ulong a1 ulong b0 ulong b1 ulong to bool
+ret and lt a0 b1 lt b0 a1
+end
+fn rmvalpdgeom to long
+pdpa = get rmpdpa 0
+nent = get rmpdent 0
+bak = get rmpdbak 0
+if ne get rmtree 0 1
+ret RMESTATE
+end
+if or ne and pdpa 4095 0 ge pdpa MMPALIM
+ret RMEINVAL
+end
+if or eq nent 0 gt nent RMROOTMAX57
+ret RMERANGE
+end
+if or lt bak mul nent 8 gt bak RMPDBAKDEF
+ret RMERANGE
+end
+if ne get rmepoch 0 0
+if not mminwin pdpa bak
+ret RMERANGE
+end
+if ne pdpa get mmroot 0
+ret RMEINVAL
+end
+end
+ret RMOK
+end
+fn rmvalshva to long
+rb = get rmvabase 0
+rl = get rmvalim 0
+eb = get rmextbase 0
+el = get rmextlim 0
+cov = mul get rmpdent 0 RMROOTSTRIDE
+if or ge rb rl gt rl RMVALIM57
+ret RMERANGE
+end
+if gt rl cov
+ret RMERANGE
+end
+if or ne rem rb RMROOTSTRIDE 0 ne rem rl RMROOTSTRIDE 0
+ret RMEINVAL
+end
+if or ge eb el gt el cov
+ret RMERANGE
+end
+if rmvaover rb rl eb el
+ret RMERANGE
+end
+gp0 = get rmgpa 0
+gp1 = add gp0 mul get rmgn 0 8
+if or lt gp0 eb gt gp1 el
+ret RMERANGE
+end
+if rmvaover gp0 gp1 rb rl
+ret RMERANGE
+end
+if gt get gmpages 0 0
+a0 = get gmvab 0
+a1 = add a0 mul get gmpages 0 4096
+if or lt a0 eb gt a1 el
+ret RMERANGE
+end
+if rmvaover a0 a1 rb rl
+ret RMERANGE
+end
+end
+if ne get rmepoch 0 0
+ud = get rmiud 0
+in = get rmiin 0
+if rmvaover get gmbva ud add get gmbva ud get gmbsz ud rb rl
+ret RMERANGE
+end
+if rmvaover get gmbva in add get gmbva in get gmbsz in rb rl
+ret RMERANGE
+end
+end
+ret RMOK
+end
+note C2 + R4-N3 (gpu_vaspace.c:3091-3101): enforce root VA coverage (numEntries * 2^56 >= vaLimit) on RMVASEXTPD/external PD.
+fn rmvalextva to long
+cov = mul get rmpdent 0 RMROOTSTRIDE
+eb = get rmextbase 0
+el = get rmextlim 0
+rb = get rmvabase 0
+rl = get rmvalim 0
+if or ge eb el gt el RMVALIM57
+ret RMERANGE
+end
+if gt el cov
+ret RMERANGE
+end
+if or ge rb rl gt rl RMVALIM57
+ret RMERANGE
+end
+if gt rl cov
+ret RMERANGE
+end
+gp0 = get rmgpa 0
+gp1 = add gp0 mul get rmgn 0 8
+if or lt gp0 eb gt gp1 el
+ret RMERANGE
+end
+if gt gp1 cov
+ret RMERANGE
+end
+if gt get gmpages 0 0
+a0 = get gmvab 0
+a1 = add a0 mul get gmpages 0 4096
+if or lt a0 eb gt a1 el
+ret RMERANGE
+end
+if gt a1 cov
+ret RMERANGE
+end
+end
+ret RMOK
+end
+fn rmvalimppd to long
+ipd = get rmimppd 0
+ibak = get rmimpbak 0
+igen = get rmimpgen 0
+if or eq ipd 0 eq igen 0
+ret RMESTATE
+end
+if eq get rmimpcli 0 0
+ret RMESTATE
+end
+if or eq get rmimpdev 0 0 eq get rmimpvas 0 0
+ret RMESTATE
+end
+if ne get rmimpcli 0 get rmhcli 0
+ret RMESTATE
+end
+if ne get rmimpdev 0 get rmhdev 0
+ret RMESTATE
+end
+if ne get rmimpvas 0 get rmhvas 0
+ret RMESTATE
+end
+if eq get rmimpbgen 0 0
+ret RMEGEN
+end
+if ne get rmimpbgen 0 get bgen 0
+ret RMEGEN
+end
+eb = get rmextbase 0
+el = get rmextlim 0
+if ne get rmimpeb 0 eb
+ret RMESTATE
+end
+if ne get rmimpel 0 el
+ret RMESTATE
+end
+if or ne and ipd 4095 0 ge ipd MMPALIM
+ret RMEINVAL
+end
+if or lt ibak 16 gt ibak RMPDBAKDEF
+ret RMERANGE
+end
+if or ge eb el gt el RMVALIM57
+ret RMERANGE
+end
+nent = div ibak 8
+cov = RMVALIM57
+if lt nent RMROOTMAX57
+cov = mul nent RMROOTSTRIDE
+end
+if gt el cov
+ret RMERANGE
+end
+gp0 = get rmgpa 0
+gp1 = add gp0 mul get rmgn 0 8
+if or lt gp0 eb gt gp1 el
+ret RMERANGE
+end
+if ne get rmepoch 0 0
+if ne igen get rmepoch 0
+ret RMEGEN
+end
+if not mminwin ipd ibak
+ret RMERANGE
+end
+if ne ipd get mmroot 0
+ret RMEINVAL
+end
+else
+if ne igen get bgen 0
+ret RMEGEN
+end
+end
+ret RMOK
+end
+fn rmvalvas to long
+if and ne get rmtree 0 0 ne get rmimppd 0 0
+ret RMESTATE
+end
+m = get rmvasmode 0
+pdpa = get rmpdpa 0
+if eq m RMVASSH
+if eq pdpa 0
+ret RMESTATE
+end
+r = rmvalpdgeom
+if ne r RMOK
+ret r
+end
+ret rmvalshva
+end
+if eq m RMVASEXTPD
+if eq pdpa 0
+ret RMESTATE
+end
+r = rmvalpdgeom
+if ne r RMOK
+ret r
+end
+ret rmvalextva
+end
+if eq m RMVASRM
+if or ne pdpa 0 ne get rmimppd 0 0
+ret RMESTATE
+end
+ret RMOK
+end
+if ne pdpa 0
+r = rmvalpdgeom
+if ne r RMOK
+ret r
+end
+ret rmvalextva
+end
+if eq get rmtree 0 0
+ret rmvalimppd
+end
+if or eq get rmgb20b 0 1 ne get rmvascust 0 0
+ret RMESTATE
+end
+ret RMOK
+end
+fn rmvalv6 to long
+if ne get rmchprof 0 RMCHPROF_V6_TSG
+ret RMOK
+end
+if lt get rmgn 0 8
+ret RMEINVAL
+end
+if ne get rmrpa 0 get rmipa 0
+ret RMEINVAL
+end
+if or eq get rmherr 0 0 eq get rmhuserd 0 0
+ret RMEINVAL
+end
+if or ne and get rmuoff 0 511 0 gt get rmpriv 0 2
+ret RMEINVAL
+end
+if or eq get rmmpa 0 0 eq get rmmsz 0 0
+ret RMEINVAL
+end
+if or eq get rmepa 0 0 lt get rmesz 0 16
+ret RMEINVAL
+end
+if or gt get rmuca 0 1 gt get rmeca 0 1
+ret RMERANGE
+end
+mpa = get rmmpa 0
+msz = get rmmsz 0
+epa = get rmepa 0
+esz = get rmesz 0
+upa = get rmupa 0
+ipa = get rmipa 0
+rpa = get rmrpa 0
+if rmvaover mpa add mpa msz epa add epa esz
+ret RMEINVAL
+end
+if rmvaover mpa add mpa msz upa add upa 512
+ret RMEINVAL
+end
+if rmvaover mpa add mpa msz ipa add ipa 4096
+ret RMEINVAL
+end
+if rmvaover mpa add mpa msz rpa add rpa 512
+ret RMEINVAL
+end
+if rmvaover epa add epa esz upa add upa 512
+ret RMEINVAL
+end
+if rmvaover epa add epa esz ipa add ipa 4096
+ret RMEINVAL
+end
+if rmvaover epa add epa esz rpa add rpa 512
+ret RMEINVAL
+end
+if or rmchkpdgp mpa msz rmchkpdgp epa esz
+ret RMEINVAL
+end
+if ne get rmepoch 0 0
+if not mminwin mpa msz
+ret RMERANGE
+end
+if not mminwin epa esz
+ret RMERANGE
+end
+end
+ret RMOK
+end
+note Validate complete requested profile, handles, memory descriptors, VASpace partition, and channel profile before any RPC.
+fn rmvalcfg to long
+if ne get rmcfgerr 0 RMOK
+ret get rmcfgerr 0
+end
+if eq get rmgb20b 0 1
+if eq get rmhcmp 0 0
+ret RMEINVAL
+end
+end
+if or eq get rmhcli 0 0 eq get rmhdev 0 0
+ret RMEINVAL
+end
+if or eq get rmhvas 0 0 eq get rmhtsg 0 0
+ret RMEINVAL
+end
+if or eq get rmhctx 0 0 eq get rmhchan 0 0
+ret RMEINVAL
+end
+if eq get rmtree 0 1
+if eq get rmhsub 0 0
+ret RMEINVAL
+end
+end
+if eq get rmhcli 0 get rmhdev 0
+ret RMEINVAL
+end
+if eq get rmhtsg 0 get rmhctx 0
+ret RMEINVAL
+end
+if eq get rmhchan 0 get rmhtsg 0
+ret RMEINVAL
+end
+if eq get rmgb20b 0 1
+if eq get rmhcmp 0 get rmhchan 0
+ret RMEINVAL
+end
+end
+r = rmchkmem get rmgpa 0 get rmgn 0 get rmupa 0 get rmipa 0 get rmrpa 0
+if ne r RMOK
+ret r
+end
+r = rmvalvas
+if ne r RMOK
+ret r
+end
+ret rmvalv6
+end
+fn rmstart budget ulong to long
+if ne get rmst 0 RMSIDLE
+ret RMESTATE
+end
+if ne get bstate 0 9
+ret RMESTATE
+end
+if eq budget 0
+ret RMEINVAL
+end
+if eq get rmgb20b 0 1
+if eq get rmcmpbudcfg 0 0
+attcap = add get rmcmpret 0 1
+if gt budget div not ulong 0 attcap
+ret RMERANGE
+end
+end
+end
+if ne get rmepoch 0 0
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+c = get rmslot 0
+if ne get chopen c 2
+ret RMEBIND
+end
+end
+vc = rmvalcfg
+if ne vc RMOK
+ret vc
+end
+if eq get rmepoch 0 0
+put rmbgen 0 get bgen 0
+end
+put rmbudget 0 budget
+put rmown 0 0
+put rmpdset 0 0
+put rmprom 0 0
+put rmprompdb 0 0
+put rmunknown 0 0
+put rmrb 0 0
+put rmrbrc 0 RMOK
+if eq get rmtree 0 1
+r = paroot get rmhcli 0 get rmpid 0
+if lt r 0
+ret r
+end
+r = brmalloc get rmhcli 0 0 get rmhcli 0 PACROOT budget
+if lt r 0
+ret r
+end
+put rmst 0 RMSAROOT
+ret RMOK
+end
+if eq get rmgb20b 0 1
+r = paclsreq
+if lt r 0
+ret r
+end
+r = brmctrl get rmhcli 0 get rmhdev 0 PACMCLS budget
+if lt r 0
+ret r
+end
+put rmst 0 RMSACLS
+ret RMOK
+end
+r = patsg 0 0 get rmhvas 0 PAENGGR
+if lt r 0
+ret r
+end
+r = brmalloc get rmhcli 0 get rmhdev 0 get rmhtsg 0 PACTSG budget
+if lt r 0
+ret r
+end
+put rmst 0 RMSATSG
+ret RMOK
+end
+fn rmsched budget ulong to long
+st = get rmst 0
+if ne st RMSREADY
+ret RMESTATE
+end
+if eq get rmchprof 0 RMCHPROF_V6_TSG
+if or ne get rmprom 0 1 eq get rmprompdb 0 0
+ret RMESTATE
+end
+end
+if ne get bstate 0 9
+ret RMESTATE
+end
+if eq budget 0
+ret RMEINVAL
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+put rmbudget 0 budget
+r = pasched 1 0 0
+if lt r 0
+ret r
+end
+r = brmctrl get rmhcli 0 get rmhtsg 0 PACMSCH budget
+if lt r 0
+ret r
+end
+put rmst 0 RMSSCHED
+ret RMOK
+end
+fn rmdis budget ulong to long
+st = get rmst 0
+if and ne st RMSACTV ne st RMSREADY
+ret RMESTATE
+end
+if ne get bstate 0 9
+ret RMESTATE
+end
+if eq budget 0
+ret RMEINVAL
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+put rmbudget 0 budget
+r = pasched 0 0 0
+if lt r 0
+ret r
+end
+r = brmctrl get rmhcli 0 get rmhtsg 0 PACMSCH budget
+if lt r 0
+ret r
+end
+put rmst 0 RMSDIS
+ret RMOK
+end
+fn rmdrain c ulong budget uint to long
+if ge c CMSLOTS
+ret RMEINVAL
+end
+if ne c get rmslot 0
+ret RMEINVAL
+end
+if ne get rmepoch 0 get mmwgen 0
+ret RMEGEN
+end
+if ne get rmst 0 RMSDRAIN
+ret RMESTATE
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+rc = cmdrain c budget
+if ne rc CMOK
+put rmrc 0 rc
+put rmunknown 0 1
+put rmst 0 RMSTOUT
+r = rmlose get rmepoch 0
+ret RMETIME
+end
+put rmst 0 RMSDRND
+ret RMOK
+end
+note Emit the next reverse-order teardown/rollback RPC for the highest confirmed bit in rmown.
+fn rmnextfree b ulong to long
+ow = get rmown 0
+if ne and ow RMOWNSCH 0
+r = pasched 0 0 0
+if lt r 0
+ret r
+end
+r = brmctrl get rmhcli 0 get rmhtsg 0 PACMSCH b
+if lt r 0
+ret r
+end
+put rmst 0 RMSDIS
+ret 1
+end
+if ne and ow RMOWNCMP 0
+r = brmfree get rmhcli 0 get rmhcmp 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFCMP
+ret 1
+end
+if ne and ow RMOWNCHAN 0
+r = brmfree get rmhcli 0 get rmhchan 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFCHAN
+ret 1
+end
+if ne and ow RMOWNCTX 0
+r = brmfree get rmhcli 0 get rmhctx 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFCTX
+ret 1
+end
+if ne and ow RMOWNTSG 0
+r = brmfree get rmhcli 0 get rmhtsg 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFTSG
+ret 1
+end
+if ne and ow RMOWNPD 0
+if ne get rmpdset 0 1
+ret RMESTATE
+end
+r = paunsetpd get rmhcli 0 get rmhdev 0 get rmhvas 0 0
+if lt r 0
+ret r
+end
+r = bunsetpd b
+if lt r 0
+ret r
+end
+put rmst 0 RMSUNSPD
+ret 1
+end
+if ne and ow RMOWNVAS 0
+r = brmfree get rmhcli 0 get rmhvas 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFVAS
+ret 1
+end
+if ne and ow RMOWNSUB 0
+r = brmfree get rmhcli 0 get rmhsub 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFSUB
+ret 1
+end
+if ne and ow RMOWNDEV 0
+r = brmfree get rmhcli 0 get rmhdev 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFDEV
+ret 1
+end
+if ne and ow RMOWNROOT 0
+r = brmfree get rmhcli 0 get rmhcli 0 b
+if lt r 0
+ret r
+end
+put rmst 0 RMSFROOT
+ret 1
+end
+if eq get rmrb 0 1
+put rmrb 0 0
+if or ne get rmepoch 0 0 ne get rmexp 0 0
+put rmst 0 RMSQUAR
+else
+put rmst 0 RMSDONE
+end
+ret 1
+end
+put rmst 0 RMSDONE
+ret 1
+end
+fn rmfree budget ulong to long
+st = get rmst 0
+if ne get rmepoch 0 0
+if ne st RMSDRND
+ret RMESTATE
+end
+else
+if and ne st RMSPDIS ne st RMSDRND
+ret RMESTATE
+end
+end
+if ne get bstate 0 9
+ret RMESTATE
+end
+if eq budget 0
+ret RMEINVAL
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+if eq get rmown 0 0
+put rmst 0 RMSDONE
+ret RMOK
+end
+put rmbudget 0 budget
+put rmrb 0 0
+r = rmnextfree budget
+if lt r 0
+ret r
+end
+ret RMOK
+end
+note Definite-failure reverse rollback of confirmed rmown objects. Refuses unknown outcomes (timeout/quarantined transport).
+note Confirmed retry exhaustion (RMERETRY) keeps rmunknown==0 so rollback frees confirmed parent handles cleanly.
+fn rmrollback budget ulong to long
+st = get rmst 0
+if eq st RMSTOUT
+ret RMEQUAR
+end
+if and ne st RMSERR ne st RMSQUAR
+ret RMESTATE
+end
+if ne get rmunknown 0 0
+ret RMEQUAR
+end
+if ne get bstate 0 9
+ret RMEQUAR
+end
+if eq budget 0
+ret RMEINVAL
+end
+if eq get rmown 0 0
+ret RMESTATE
+end
+g = rmgenchk true
+if ne g RMOK
+ret g
+end
+put rmbudget 0 budget
+put rmrb 0 1
+put rmrbrc 0 get rmrc 0
+r = rmnextfree budget
+if lt r 0
+put rmrb 0 0
+ret r
+end
+ret RMOK
+end
+fn rmerr rc long to long
+put rmrc 0 rc
+put rmrb 0 0
+if or eq rc RMETIME eq get bstate 0 12
+put rmunknown 0 1
+end
+put rmst 0 RMSERR
+if eq rc RMETIME
+put rmst 0 RMSTOUT
+end
+if ne get rmepoch 0 0
+if eq get mmwgen 0 get rmepoch 0
+r = rmlose get rmepoch 0
+else
+put rmst 0 RMSQUAR
+end
+end
+ret rc
+end
+note H6: strict retry eligibility for definite NV_ERR_NO_MEMORY (0x51) refusal on exact 0xcec0 compute alloc.
+fn rmcanretry r long to bool
+if ne r -12
+ret false
+end
+if ne get bstate 0 9
+ret false
+end
+if ne get binvalid 0 1
+ret false
+end
+if ne get bfunc 0 PARALLOC
+ret false
+end
+if ne get bhead 0 get rmhcli 0
+ret false
+end
+if ne get bhead 1 get rmhchan 0
+ret false
+end
+if ne get bhead 2 get rmhcmp 0
+ret false
+end
+if ne get bhead 3 PACCMP
+ret false
+end
+if ne get bresult 0 PANOMEM
+ret false
+end
+ret or eq get bouter 0 0 eq get bouter 0 PANOMEM
+end
+fn rmreccmp outst ulong inst ulong to void
+att = get rmcmpatt 0
+if lt att 65
+put rmcmpout att outst
+put rmcmpst att inst
+put rmcmpatt 0 add att 1
+end
+end
+note R4-N2 + R4-N5: Target-portable monotonic clock check via rmnowns (ns >= 0; <0 or backwards fails closed).
+fn rmcmpexpired to bool
+t0 = get rmcmpt0 0
+mx = get rmcmprmaxns 0
+if or lt t0 0 eq mx 0
+ret false
+end
+now = rmnowns
+if or lt now 0 lt now t0
+ret true
+end
+ret ge ulong sub now t0 mx
+end
+note R4-N4: Monotonic expiry check for RMSPROM promotion window.
+fn rmpromexpired to bool
+t0 = get rmpromt0 0
+mx = get rmcmprmaxns 0
+if or lt t0 0 eq mx 0
+ret false
+end
+now = rmnowns
+if or lt now 0 lt now t0
+ret true
+end
+ret ge ulong sub now t0 mx
+end
+note R4-N5: Wrap-safe 32-bit modular RPC sequence forward comparison (0 < (cur - base) mod 2^32 < 2^31).
+fn rmseqafter cur ulong base ulong to bool
+d = and sub cur base RQU32
+ret and ne d 0 lt d 2147483648
+end
+note M11 + R4-N4: Check monotonic wall-clock deadline even without spinning rmstep.
+fn rmcmppoll to long
+s = get rmst 0
+if eq s RMSACMPW
+if rmcmpexpired
+ret rmerr RMERETRY
+end
+end
+if eq s RMSACMP
+if rmcmpexpired
+ret rmerr RMETIME
+end
+end
+if eq s RMSPROM
+if rmpromexpired
+ret rmerr RMETIME
+end
+end
+ret RMOK
+end
+fn rmstate to ulong
+s = get rmst 0
+if or eq s RMSACMPW or eq s RMSACMP eq s RMSPROM
+r = rmcmppoll
+end
+ret get rmst 0
+end
+fn rmissuecmp to long
+if rmcmpexpired
+ret rmerr RMERETRY
+end
+if ge get rmcmpused 0 get rmcmpbud 0
+ret rmerr RMERETRY
+end
+remb = sub get rmcmpbud 0 get rmcmpused 0
+cbud = get rmbudget 0
+if gt cbud remb
+cbud = remb
+end
+r2 = paempty
+if lt r2 0
+ret rmerr r2
+end
+r2 = brmalloc get rmhcli 0 get rmhchan 0 get rmhcmp 0 PACCMP cbud
+if lt r2 0
+ret rmerr r2
+end
+ret 1
+end
+fn rmbegincmp b ulong to long
+if eq get rmgb20b 0 1
+if eq get rmhcmp 0 0
+ret rmerr RMEINVAL
+end
+put rmcmpused 0 0
+put rmcmpatt 0 0
+put rmprogseen 0 get bfreeseq 0
+put rmfailseq 0 get bseq 0
+t0 = rmnowns
+if lt t0 0
+ret rmerr RMESTATE
+end
+put rmcmpt0 0 t0
+tot = get rmcmpbudcfg 0
+if eq tot 0
+attcap = add get rmcmpret 0 1
+if gt b div not ulong 0 attcap
+ret rmerr RMERANGE
+end
+tot = mul attcap b
+end
+put rmcmpbud 0 tot
+r = rmissuecmp
+if lt r 0
+ret r
+end
+put rmst 0 RMSACMP
+ret 1
+end
+put rmst 0 RMSREADY
+ret 1
+end
+note M11 + R4-N5: Resume compute retry from RMSACMPW ONLY upon observed successful RPC 10 FREE completion
+note in boot.om (bfreeseq == pgen > rmprogseen AND wrap-safe bseq after rmfailseq) within monotonic deadline.
+fn rmcmpkick pgen ulong to long
+if ne get rmst 0 RMSACMPW
+ret RMESTATE
+end
+if ne get bstate 0 9
+ret RMEQUAR
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+if rmcmpexpired
+ret rmerr RMERETRY
+end
+cur = get bfreeseq 0
+if or eq pgen 0 ne pgen cur
+ret RMEGEN
+end
+if le cur get rmprogseen 0
+ret RMEGEN
+end
+if not rmseqafter get bseq 0 get rmfailseq 0
+ret RMEGEN
+end
+if ge get rmcmptry 0 get rmcmpret 0
+ret rmerr RMERETRY
+end
+if ge get rmcmpused 0 get rmcmpbud 0
+ret rmerr RMERETRY
+end
+put rmprogseen 0 cur
+put rmcmptry 0 add get rmcmptry 0 1
+r = rmissuecmp
+if lt r 0
+ret r
+end
+put rmst 0 RMSACMP
+ret RMOK
+end
+fn rmsetopen v uchar to long
+if eq get rmepoch 0 0
+ret RMOK
+end
+c = get rmslot 0
+if ge c CHSLOTS
+ret RMEBIND
+end
+if ne get chepoch c get rmepoch 0
+ret RMEGEN
+end
+put chopen c v
+ret RMOK
+end
+fn rmstepdone s ulong b ulong to long
+if eq s RMSFCMP
+put rmown 0 and get rmown 0 not RMOWNCMP
+ret rmnextfree b
+end
+if eq s RMSFCHAN
+put rmown 0 and get rmown 0 not RMOWNCHAN
+put rmprom 0 0
+put rmprompdb 0 0
+ret rmnextfree b
+end
+if eq s RMSFCTX
+put rmown 0 and get rmown 0 not RMOWNCTX
+ret rmnextfree b
+end
+if eq s RMSFTSG
+put rmown 0 and get rmown 0 not RMOWNTSG
+ret rmnextfree b
+end
+if eq s RMSUNSPD
+put rmown 0 and get rmown 0 not RMOWNPD
+put rmpdset 0 0
+ret rmnextfree b
+end
+if eq s RMSFVAS
+put rmown 0 and get rmown 0 not RMOWNVAS
+ret rmnextfree b
+end
+if eq s RMSFSUB
+put rmown 0 and get rmown 0 not RMOWNSUB
+ret rmnextfree b
+end
+if eq s RMSFDEV
+put rmown 0 and get rmown 0 not RMOWNDEV
+ret rmnextfree b
+end
+if eq s RMSFROOT
+put rmown 0 and get rmown 0 not RMOWNROOT
+ret rmnextfree b
+end
+ret 0
+end
+fn rmstepfwd s ulong b ulong to long
+if eq s RMSAROOT
+put rmown 0 or get rmown 0 RMOWNROOT
+r = padevice 0 get rmhcli 0 3 2 1099511627776
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhcli 0 get rmhdev 0 PACDEV b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSADEV
+ret 1
+end
+if eq s RMSADEV
+put rmown 0 or get rmown 0 RMOWNDEV
+if eq get rmgb20b 0 1
+r = paclsreq
+if lt r 0
+ret rmerr r
+end
+r = brmctrl get rmhcli 0 get rmhdev 0 PACMCLS b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSACLS
+ret 1
+end
+r = pasubdev 0
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhdev 0 get rmhsub 0 PACSUB b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSASUB
+ret 1
+end
+if eq s RMSACLS
+if ne get brepok 0 1
+ret rmerr RMECORR
+end
+if or ne get brepfn 0 PARCTRL ne get brepcmd 0 PACMCLS
+ret rmerr RMECORR
+end
+cls = paclsver true get breplen 0
+if lt cls 0
+ret rmerr RMECORR
+end
+put rmchcls 0 ulong cls
+if eq get rmtree 0 1
+r = pasubdev 0
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhdev 0 get rmhsub 0 PACSUB b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSASUB
+ret 1
+end
+r = patsg 0 0 get rmhvas 0 PAENGGR
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhdev 0 get rmhtsg 0 PACTSG b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSATSG
+ret 1
+end
+if eq s RMSASUB
+put rmown 0 or get rmown 0 RMOWNSUB
+note R3-N1 (vaspace_api.c:351-420): serialize vaSize = rmvalim - rmvabase (2^56 for [2^56,2^57)), NOT endpoint.
+vasz = sub get rmvalim 0 get rmvabase 0
+r = pavaspace 0 rmvasflags vasz get rmvabase 0 65536
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhdev 0 get rmhvas 0 PACVAS b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSAVAS
+ret 1
+end
+if eq s RMSAVAS
+put rmown 0 or get rmown 0 RMOWNVAS
+if ne get rmpdpa 0 0
+if ne and get rmown 0 or RMOWNSCH RMOWNCHAN 0
+ret rmerr RMESTATE
+end
+if ne get rmpdset 0 0
+ret rmerr RMESTATE
+end
+ep = rmexpub
+if lt ep 0
+ret rmerr ep
+end
+rmfillpd
+r = pasetpd
+if lt r 0
+ret rmerr r
+end
+r = bsetpd b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSSETPD
+ret 1
+end
+m = get rmvasmode 0
+if or eq m RMVASSH eq m RMVASEXTPD
+ret rmerr RMESTATE
+end
+if eq m RMVASEXT
+if or eq get rmgb20b 0 1 ne get rmvascust 0 0
+ret rmerr RMESTATE
+end
+end
+r = patsg 0 0 get rmhvas 0 PAENGGR
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhdev 0 get rmhtsg 0 PACTSG b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSATSG
+ret 1
+end
+if eq s RMSSETPD
+put rmown 0 or get rmown 0 RMOWNPD
+put rmpdset 0 1
+r = patsg 0 0 get rmhvas 0 PAENGGR
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhdev 0 get rmhtsg 0 PACTSG b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSATSG
+ret 1
+end
+if eq s RMSATSG
+put rmown 0 or get rmown 0 RMOWNTSG
+r = pactxsh get rmhvas 0 PACTXAS 0
+if lt r 0
+ret rmerr r
+end
+r = brmalloc get rmhcli 0 get rmhtsg 0 get rmhctx 0 PACCTX b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSACTX
+ret 1
+end
+if eq s RMSACTX
+put rmown 0 or get rmown 0 RMOWNCTX
+ep = rmexpub
+if lt ep 0
+ret rmerr ep
+end
+rmfillin
+r = pachanchk
+if lt r 0
+ret rmerr r
+end
+chc = get rmchcls 0
+if eq chc 0
+chc = pacgpcls eq get rmgb20b 0 1
+end
+par = get rmhdev 0
+if eq get rmchprof 0 RMCHPROF_V6_TSG
+par = get rmhtsg 0
+end
+r = brmalloc get rmhcli 0 par get rmhchan 0 chc b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSACHAN
+ret 1
+end
+if eq s RMSACHAN
+put rmown 0 or get rmown 0 RMOWNCHAN
+if eq get rmchprof 0 RMCHPROF_V6_TSG
+t0 = rmnowns
+if lt t0 0
+ret rmerr RMESTATE
+end
+put rmpromt0 0 t0
+put rmst 0 RMSPROM
+ret 1
+end
+ret rmbegincmp b
+end
+if eq s RMSACMP
+rmreccmp 0 0
+put rmown 0 or get rmown 0 RMOWNCMP
+if rmcmpexpired
+ret rmerr RMERETRY
+end
+put rmst 0 RMSREADY
+ret 1
+end
+ret 0
+end
+fn rmstepact s ulong b ulong to long
+if eq s RMSSCHED
+put rmown 0 or get rmown 0 RMOWNSCH
+if eq get rmgb20b 0 1
+r = pawstreq
+if lt r 0
+ret rmerr r
+end
+r = brmctrl get rmhcli 0 get rmhchan 0 PACMWST b
+if lt r 0
+ret rmerr r
+end
+put rmst 0 RMSWST
+ret 1
+end
+ro = rmsetopen 1
+if ne ro RMOK
+ret rmerr ro
+end
+put rmst 0 RMSACTV
+ret 1
+end
+if eq s RMSWST
+if ne get brepok 0 1
+ret rmerr RMECORR
+end
+if or ne get brepfn 0 PARCTRL ne get brepcmd 0 PACMWST
+ret rmerr RMECORR
+end
+tok = pawstdec get breplen 0
+if lt tok 0
+ret rmerr RMECORR
+end
+tu = ulong tok
+if eq and tu ulong CHDBEN 0
+ret rmerr RMECORR
+end
+rl = and shr tu 16 127
+if ge rl ulong CHRLINV
+ret rmerr RMECORR
+end
+put rmtok 0 tu
+if ne get rmepoch 0 0
+c = get rmslot 0
+if ge c CHSLOTS
+ret rmerr RMEBIND
+end
+if ne chsettok c uint tu CHOK
+ret rmerr RMEBIND
+end
+ro = rmsetopen 1
+if ne ro RMOK
+ret rmerr ro
+end
+end
+put rmst 0 RMSACTV
+ret 1
+end
+if eq s RMSDIS
+put rmown 0 and get rmown 0 not RMOWNSCH
+ro = rmsetopen 2
+if ne ro RMOK
+if eq get rmrb 0 0
+ret rmerr ro
+end
+end
+if eq get rmrb 0 1
+r = rmnextfree b
+if lt r 0
+ret rmerr r
+end
+ret 1
+end
+if eq get rmepoch 0 0
+put rmst 0 RMSPDIS
+else
+put rmst 0 RMSDRAIN
+end
+ret 1
+end
+ret 0
+end
+fn rmisidle s ulong to bool
+if or eq s RMSIDLE or eq s RMSREADY eq s RMSACTV
+ret true
+end
+if or eq s RMSDRAIN or eq s RMSDRND or eq s RMSDONE eq s RMSPDIS
+ret true
+end
+ret or eq s RMSTOUT or eq s RMSERR eq s RMSQUAR
+end
+fn rmisfree s ulong to bool
+if or eq s RMSFCMP or eq s RMSFCHAN or eq s RMSFCTX eq s RMSFTSG
+ret true
+end
+if or eq s RMSUNSPD or eq s RMSFVAS eq s RMSFSUB
+ret true
+end
+ret or eq s RMSFDEV eq s RMSFROOT
+end
+fn rmstep to long
+s = get rmst 0
+if rmisidle s
+ret 0
+end
+if eq s RMSPROM
+g = rmgenchk false
+if ne g RMOK
+ret rmerr g
+end
+if rmpromexpired
+ret rmerr RMETIME
+end
+ret 0
+end
+if eq s RMSACMPW
+g = rmgenchk false
+if ne g RMOK
+ret rmerr g
+end
+if rmcmpexpired
+ret rmerr RMERETRY
+end
+put rmcmpused 0 add get rmcmpused 0 1
+if ge get rmcmpused 0 get rmcmpbud 0
+ret rmerr RMERETRY
+end
+ret 0
+end
+g = rmgenchk eq get rmrb 0 1
+if ne g RMOK
+ret rmerr g
+end
+if eq get bstate 0 11
+ret 2
+end
+b0 = get bbudget 0
+r = bpoll
+if eq s RMSACMP
+if gt b0 get bbudget 0
+put rmcmpused 0 add get rmcmpused 0 sub b0 get bbudget 0
+end
+end
+if eq r 0
+if eq s RMSACMP
+if rmcmpexpired
+ret rmerr RMETIME
+end
+end
+ret 0
+end
+if eq r 2
+if eq s RMSACMP
+if rmcmpexpired
+ret rmerr RMETIME
+end
+end
+ret 2
+end
+if lt r 0
+if eq s RMSACMP
+if eq get binvalid 0 1
+rmreccmp get bouter 0 get bresult 0
+end
+if rmcanretry r
+if ge get rmcmptry 0 get rmcmpret 0
+ret rmerr RMERETRY
+end
+if ge get rmcmpused 0 get rmcmpbud 0
+ret rmerr RMERETRY
+end
+if rmcmpexpired
+ret rmerr RMERETRY
+end
+put rmprogseen 0 get bfreeseq 0
+put rmfailseq 0 get bseq 0
+put rmst 0 RMSACMPW
+ret 1
+end
+end
+ret rmerr r
+end
+b = get rmbudget 0
+if rmisfree s
+r2 = rmstepdone s b
+if lt r2 0
+ret rmerr r2
+end
+ret 1
+end
+if eq s RMSSCHED
+ret rmstepact s b
+end
+if eq s RMSWST
+ret rmstepact s b
+end
+if eq s RMSDIS
+ret rmstepact s b
+end
+ret rmstepfwd s b
+end
+fn rmbind c ulong gen ulong to long
+if ge c CMSLOTS
+ret RMEINVAL
+end
+if or ne get rmst 0 RMSIDLE ne get rmepoch 0 0
+ret RMESTATE
+end
+if ne get mmwkind 0 1
+ret RMECAP
+end
+if or lt get mmwst 0 MMWDMA ge get mmwst 0 MMWQUAR
+ret RMESTATE
+end
+if ne get mmwgen 0 gen
+ret RMEGEN
+end
+if or ne get chopen c 2 ne get chepoch c gen
+ret RMEBIND
+end
+in = get chin c
+ud = get chud c
+gp = get chgp c
+if or or ge in GMMAXB ge ud GMMAXB ge gp GMMAXB
+ret RMEINVAL
+end
+if or or not gmlive in not gmlive ud not gmlive gp
+ret RMECAP
+end
+if or ne get rqdead 0 0 ne get bstate 0 9
+ret RMECAP
+end
+if and eq get rmramfcset 0 1 eq get rmramfcalias 0 0
+ret RMEINVAL
+end
+put rmslot 0 c
+put rmepoch 0 gen
+put rmbgen 0 get bgen 0
+put rmigp 0 gp
+put rmiud 0 ud
+put rmiin 0 in
+put rmgpgen 0 ulong get gmbgen gp
+put rmudgen 0 ulong get gmbgen ud
+put rmingen 0 ulong get gmbgen in
+note Vendor mem_utils_gm107.c:1232 uses a GPU virtual address, not backing PA.
+put rmgpa 0 get gmbva gp
+put rmgn 0 ulong get chent c
+put rmupa 0 get gmbpa ud
+put rmipa 0 get gmbpa in
+put rmrpa 0 get gmbpa in
+if eq get rmramfcset 0 0
+put rmramfcalias 0 1
+end
+put rmchid 0 ulong get chchid c
+ret RMOK
+end
+fn rmpub gen ulong to long
+if ne gen get rmepoch 0
+ret RMEGEN
+end
+st = get rmst 0
+if and ne st RMSACTV eq get rmexp 0 0
+ret RMESTATE
+end
+if or eq st RMSQUAR or eq st RMSTOUT eq st RMSERR
+ret RMESTATE
+end
+g = rmgenchk false
+if ne g RMOK
+ret g
+end
+r = mmwpublish gen
+if eq r MMOK
+put rmexp 0 1
+end
+ret r
+end
+fn rmlose gen ulong to long
+if ne gen get rmepoch 0
+ret RMEGEN
+end
+if eq get mmwgen 0 gen
+c = get rmslot 0
+if lt c CHSLOTS
+if eq get chepoch c gen
+in = get rmiin 0
+ud = get rmiud 0
+gp = get rmigp 0
+if lt in GMMAXB
+if eq ulong get gmbgen in get rmingen 0
+if gmlive in
+r = gmquar in
+end
+end
+end
+if lt ud GMMAXB
+if eq ulong get gmbgen ud get rmudgen 0
+if gmlive ud
+r = gmquar ud
+end
+end
+end
+if lt gp GMMAXB
+if eq ulong get gmbgen gp get rmgpgen 0
+if gmlive gp
+r = gmquar gp
+end
+end
+end
+if lt c CMSLOTS
+if and ne get cmst c CMSNONE eq get cmgen c gen
+r = cmquar c gen
+end
+end
+end
+end
+ws = get mmwst 0
+if or eq ws MMWPUB or eq ws MMWDMA ne get rmexp 0 0
+r = mmwquar gen
+end
+end
+put rmst 0 RMSQUAR
+ret RMOK
+end
+fn rmsub c ulong pb ulong off uint n uint to long
+if ge c CMSLOTS
+ret RMEINVAL
+end
+if ne c get rmslot 0
+ret RMEINVAL
+end
+if ne get rmst 0 RMSACTV
+ret RMESTATE
+end
+if ne get rmepoch 0 get mmwgen 0
+ret RMEGEN
+end
+if ne rmgenchk false RMOK
+ret RMEGEN
+end
+if ne get mmwst 0 MMWPUB
+ret RMESTATE
+end
+if ne get chopen c 1
+ret RMESTATE
+end
+if ne get chepoch c get mmwgen 0
+ret RMESTATE
+end
+st = get cmst c
+if and and ne st CMSBIND ne st CMSACTV ne st CMSIDLE
+ret RMESTATE
+end
+if ne get cmgen c get mmwgen 0
+ret RMEGEN
+end
+if not gmlive get cmbuf c
+ret RMEBIND
+end
+if ne get cmbgen c ulong get gmbgen get cmbuf c
+ret RMEGEN
+end
+if not gmlive pb
+ret RMEBIND
+end
+ent = get chent c
+p = get cmput c
+if lt ent 2
+ret RMEBIND
+end
+if ge sub p get cmret c sub ent 1
+ret RMEBIND
+end
+if ne p get chput c
+ret RMEBIND
+end
+if ne get cmret c get chret c
+ret RMEBIND
+end
+r = rmtail c pb off n
+if ne r RMOK
+ret r
+end
+r = chsubmit c pb off n
+if ne r CHOK
+ret r
+end
+note No fallible checks after publication: the preflight proves cmsub(c,1)'s predicates.
+put cmput c add p uint 1
+put cmst c CMSACTV
+ret RMOK
+end
+note Pure submission preflight; immutable backing is read before the ring entry is published.
+fn rmtail c ulong pb ulong off uint n uint to long
+if or ne and off 3 0 lt n uint CMCWDS
+ret RMEINVAL
+end
+if gt n CHLENMX
+ret RMERANGE
+end
+bytes = mul ulong n 4
+if gt add ulong off bytes get gmbsz pb
+ret RMERANGE
+end
+va = add get gmbva pb ulong off
+if ge va CHVALIM
+ret RMERANGE
+end
+r = cmrel 0 get cmva c add get cmput c uint 1
+if ne r long CMCWDS
+ret RMEBIND
+end
+va = add get gmbpa pb ulong off
+va = add va bytes
+va = sub va mul CMCWDS 4
+for i ulong CMCWDS
+if ne uint mmrd32 add va mul i 4 get cmwds i
+ret RMEBIND
+end
+end
+ret RMOK
+end

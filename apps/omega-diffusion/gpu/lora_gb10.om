@@ -1,0 +1,883 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/lora_gb10.om: Pure Seeded OM-2 Blackwell GB10 (SM121)
+note HyperLoRA GPU Runtime & Tensor Core Dynamic Adapter Dispatcher.
+note   - Zero base-weight duplication: 6.67 GB base checkpoint stays immutable in dfWtVa
+note   - Lazy 1.5 GiB GPU-cached LoRA arena (0 bytes allocated when lr_count == 0)
+note   - Native SM121 HMMA.16816.F32.BF16 Tensor Core execution for BOTH Linear & 3x3 Conv LoRAs
+note     (3x3 Conv lora_down reordered into exact tap-major im2col layout!)
+note   - Fused SM121 SASS k16 (lora_spatial_add_f32) for zero-overhead C1 Hermite spatial regions
+note   - Fused SM121 SASS k17 (lora_dora_scale_f32) for exact in-place DoRA row-norm rescaling
+note   - O(1) VA hash table mapping (base_weight_va) -> active LoRAs with 0 overhead when idle.
+note Composes after gpu/runtime_gb10.om and src/lora.om. All symbols prefixed lg_.
+
+note Scratch regions inside unused upper 491 MiB of DF_W_EXTRA (0x41000000 .. 0x5dffffff)
+const LG_SCR_H_F32  ulong 0x41000000
+const LG_SCR_H_BF16 ulong 0x43000000
+const LG_SCR_D_F32  ulong 0x44000000
+const LG_SCR_X_BF16 ulong 0x54000000
+const LG_SCR_MASK   ulong 0x5c000000
+
+const LG_HT_SIZE ulong 8192
+const LG_HT_MASK ulong 8191
+
+global lgLayerAVa ulong 8192
+global lgLayerBVa ulong 8192
+global lgLayerDoraVa ulong 8192
+global lgLayerRPad ulong 8192
+global lgLayerKPad ulong 8192
+
+global lgVaHtKey ulong 8192
+global lgVaHtBase long 8192
+global lgVaHtRow ulong 8192
+
+global lgMaskHash ulong 1
+global lgMaskH0 ulong 1
+global lgMaskW0 ulong 1
+global lgMaskVaArr ulong 24
+global lgMaskHArr ulong 24
+global lgMaskWArr ulong 24
+
+global lgStripeOn ulong 1
+global lgStripeY0 ulong 1
+global lgStripeHout ulong 1
+global lgStripeWout ulong 1
+global lgCurRowOff ulong 1
+global lgGpuLaunches ulong 1
+global lgBakedMask uchar 4096
+global lgBakedCount ulong 1
+global lgActiveExec ulong 1
+
+text lgTxtSync "GB10_HYPERLORA synced layers="
+text lgTxtBytes " arena_bytes="
+text lgTxtMs " sync_ms="
+text lgTxtBake "GB10_HYPERLORA baked layers="
+text lgTxtTens " tensors="
+text lgTxtBMs " bake_ms="
+text lgTxtUnbake "GB10_HYPERLORA unbaked tensors="
+text lgTxtUMs " restore_ms="
+
+fn lgEx off ulong to ulong
+ret add dfW DF_W_EXTRA off
+end
+
+fn lgAlign16 v ulong to ulong
+ret mul div add v 15 16 16
+end
+
+fn lgVaHtReset to void
+i = ulong 0
+while lt i LG_HT_SIZE bound 8193
+put lgVaHtKey i 0
+put lgVaHtBase i -1
+put lgVaHtRow i 0
+i = add i 1
+end
+end
+
+fn lgVaHtInsert wVa ulong bidx ulong rowOff ulong to void
+if eq wVa 0
+ret
+end
+slot = and mul shr wVa 8 11400714819323198485 LG_HT_MASK
+pr = ulong 0
+while lt pr LG_HT_SIZE bound 8193
+k = get lgVaHtKey slot
+if eq k 0
+put lgVaHtKey slot wVa
+put lgVaHtBase slot long bidx
+put lgVaHtRow slot rowOff
+ret
+end
+if eq k wVa
+ret
+end
+slot = and add slot 1 LG_HT_MASK
+pr = add pr 1
+end
+end
+
+fn lgVaHtFind wVa ulong outRow edit ulong 1 to long
+if or eq wVa 0 eq get lr_count 0 0
+ret -1
+end
+slot = and mul shr wVa 8 11400714819323198485 LG_HT_MASK
+pr = ulong 0
+while lt pr LG_HT_SIZE bound 8193
+k = get lgVaHtKey slot
+if eq k 0
+ret -1
+end
+if eq k wVa
+put outRow 0 get lgVaHtRow slot
+ret get lgVaHtBase slot
+end
+slot = and add slot 1 LG_HT_MASK
+pr = add pr 1
+end
+ret -1
+end
+
+fn lgUploadMatBf16 srcOff ulong rows ulong cols ulong rPad ulong cPad ulong to ulong
+m = get dfLoraMap 0
+pos = dfAlign256 get dfLoraPos 0
+nBytes = mul mul rPad cPad 2
+if gt add pos nBytes DF_LORA_ARENA_SZ
+ret 0
+end
+va = add get dfLoraVa 0 pos
+rowB = mul cPad 2
+maxRows = div 2097152 rowB
+if eq maxRows 0
+ret 0
+end
+r0 = ulong 0
+while lt r0 rPad bound 16384
+rcnt = sub rPad r0
+if gt rcnt maxRows
+rcnt = maxRows
+end
+totB = mul rcnt rowB
+z = ulong 0
+while lt z totB bound 2097152
+put dfConvTmp z 0
+z = add z 1
+end
+ri = ulong 0
+while lt ri rcnt bound 16384
+rr = add r0 ri
+if lt rr rows
+srcRow = add srcOff mul rr cols
+dstRow = mul ri rowB
+c = ulong 0
+while lt c cols bound 16384
+bf = dfF32ToBf16Bits get lr_pool add srcRow c
+p2 = add dstRow mul c 2
+put dfConvTmp p2 uchar and bf 255
+put dfConvTmp add p2 1 uchar and shr bf 8 255
+c = add c 1
+end
+end
+ri = add ri 1
+end
+if ne mapwrite m add pos mul r0 rowB dfConvTmp 0 totB long totB
+ret 0
+end
+r0 = add r0 rcnt
+end
+put dfLoraPos 0 add pos nBytes
+ret va
+end
+
+note Upload 3x3 Conv lora_down[r, cin, 3, 3] reordered into exact tap-major [rPad, tap*cin + ic] BF16!
+fn lgUploadConv3ABf16 srcOff ulong rows ulong cin ulong rPad ulong kPad ulong to ulong
+m = get dfLoraMap 0
+pos = dfAlign256 get dfLoraPos 0
+nBytes = mul mul rPad kPad 2
+if gt add pos nBytes DF_LORA_ARENA_SZ
+ret 0
+end
+va = add get dfLoraVa 0 pos
+rowB = mul kPad 2
+maxRows = div 2097152 rowB
+if eq maxRows 0
+ret 0
+end
+inFlat = mul cin 9
+r0 = ulong 0
+while lt r0 rPad bound 1024
+rcnt = sub rPad r0
+if gt rcnt maxRows
+rcnt = maxRows
+end
+totB = mul rcnt rowB
+z = ulong 0
+while lt z totB bound 2097152
+put dfConvTmp z 0
+z = add z 1
+end
+ri = ulong 0
+while lt ri rcnt bound 1024
+rr = add r0 ri
+if lt rr rows
+srcRow = add srcOff mul rr inFlat
+dstRow = mul ri rowB
+ic = ulong 0
+while lt ic cin bound 4096
+tap = ulong 0
+while lt tap 9 bound 16
+bf = dfF32ToBf16Bits get lr_pool add srcRow add mul ic 9 tap
+col = add mul tap cin ic
+p2 = add dstRow mul col 2
+put dfConvTmp p2 uchar and bf 255
+put dfConvTmp add p2 1 uchar and shr bf 8 255
+tap = add tap 1
+end
+ic = add ic 1
+end
+end
+ri = add ri 1
+end
+if ne mapwrite m add pos mul r0 rowB dfConvTmp 0 totB long totB
+ret 0
+end
+r0 = add r0 rcnt
+end
+put dfLoraPos 0 add pos nBytes
+ret va
+end
+
+fn lgUploadVecF32 srcOff ulong n ulong to ulong
+m = get dfLoraMap 0
+pos = dfAlign256 get dfLoraPos 0
+nBytes = mul n 4
+if gt add pos nBytes DF_LORA_ARENA_SZ
+ret 0
+end
+va = add get dfLoraVa 0 pos
+done = ulong 0
+while lt done n bound 65536
+cnt = sub n done
+if gt cnt 16384
+cnt = 16384
+end
+i = ulong 0
+while lt i cnt bound 16384
+u = bitcast uint get lr_pool add add srcOff done i
+p4 = mul i 4
+put dfIoScratch p4 uchar and u 255
+put dfIoScratch add p4 1 uchar and shr u 8 255
+put dfIoScratch add p4 2 uchar and shr u 16 255
+put dfIoScratch add p4 3 uchar and shr u 24 255
+i = add i 1
+end
+nb = mul cnt 4
+if ne mapwrite m add pos mul done 4 dfIoScratch 0 nb long nb
+ret 0
+end
+done = add done cnt
+end
+put dfLoraPos 0 add pos nBytes
+ret va
+end
+
+fn lgUploadMatTransposeBf16 srcOff ulong rows ulong cols ulong rPad ulong cPad ulong to ulong
+note Upload A[rows, cols] transposed -> A_T[cPad, rPad] BF16 for Tensor Core B @ A_T^T baking!
+m = get dfLoraMap 0
+pos = dfAlign256 get dfLoraPos 0
+nBytes = mul mul cPad rPad 2
+if gt add pos nBytes DF_LORA_ARENA_SZ
+ret 0
+end
+va = add get dfLoraVa 0 pos
+rowB = mul rPad 2
+maxRows = div 2097152 rowB
+if eq maxRows 0
+ret 0
+end
+c0 = ulong 0
+while lt c0 cPad bound 32768
+ccnt = sub cPad c0
+if gt ccnt maxRows
+ccnt = maxRows
+end
+totB = mul ccnt rowB
+z = ulong 0
+while lt z totB bound 2097152
+put dfConvTmp z 0
+z = add z 1
+end
+ci = ulong 0
+while lt ci ccnt bound 32768
+cc = add c0 ci
+if lt cc cols
+dstRow = mul ci rowB
+rr = ulong 0
+while lt rr rows bound 256
+bf = dfF32ToBf16Bits get lr_pool add srcOff add mul rr cols cc
+p2 = add dstRow mul rr 2
+put dfConvTmp p2 uchar and bf 255
+put dfConvTmp add p2 1 uchar and shr bf 8 255
+rr = add rr 1
+end
+end
+ci = add ci 1
+end
+if ne mapwrite m add pos mul c0 rowB dfConvTmp 0 totB long totB
+ret 0
+end
+c0 = add c0 ccnt
+end
+put dfLoraPos 0 add pos nBytes
+ret va
+end
+
+fn lgUploadConv3ATransposeBf16 srcOff ulong rows ulong cin ulong rPad ulong kPad ulong to ulong
+note Upload Conv3x3 lora_down[rows, cin, 9] in tap-major transposed layout A_T[kPad, rPad] BF16!
+m = get dfLoraMap 0
+pos = dfAlign256 get dfLoraPos 0
+nBytes = mul mul kPad rPad 2
+if gt add pos nBytes DF_LORA_ARENA_SZ
+ret 0
+end
+va = add get dfLoraVa 0 pos
+rowB = mul rPad 2
+maxRows = div 2097152 rowB
+if eq maxRows 0
+ret 0
+end
+inFlat = mul cin 9
+c0 = ulong 0
+while lt c0 kPad bound 32768
+ccnt = sub kPad c0
+if gt ccnt maxRows
+ccnt = maxRows
+end
+totB = mul ccnt rowB
+z = ulong 0
+while lt z totB bound 2097152
+put dfConvTmp z 0
+z = add z 1
+end
+ci = ulong 0
+while lt ci ccnt bound 32768
+cc = add c0 ci
+if lt cc inFlat
+tap = div cc cin
+ic = rem cc cin
+srcCol = add mul ic 9 tap
+dstRow = mul ci rowB
+rr = ulong 0
+while lt rr rows bound 256
+bf = dfF32ToBf16Bits get lr_pool add srcOff add mul rr inFlat srcCol
+p2 = add dstRow mul rr 2
+put dfConvTmp p2 uchar and bf 255
+put dfConvTmp add p2 1 uchar and shr bf 8 255
+rr = add rr 1
+end
+end
+ci = add ci 1
+end
+if ne mapwrite m add pos mul c0 rowB dfConvTmp 0 totB long totB
+ret 0
+end
+c0 = add c0 ccnt
+end
+put dfLoraPos 0 add pos nBytes
+ret va
+end
+
+fn lgUnbakeAll fd int to bool
+if eq get lgBakedCount 0 0
+ret true
+end
+t0 = monons
+nt = get st_count 0
+if gt nt 4096
+nt = 4096
+end
+restored = ulong 0
+i = ulong 0
+while lt i nt bound 4096
+if ne get lgBakedMask i 0
+if not dfRestoreBaseTensor fd i
+ret false
+end
+put lgBakedMask i 0
+restored = add restored 1
+end
+i = add i 1
+end
+put lgBakedCount 0 0
+put dfDirty 0 1
+t1 = monons
+ms = ulong 0
+if gt t1 t0
+ms = ulong div sub t1 t0 1000000
+end
+dfPrint lgTxtUnbake
+dfPrintU restored
+dfPrint lgTxtUMs
+dfPrintU ms
+dfPrint dfTxtNl
+ret true
+end
+
+fn lgBakeStack to bool
+t0 = monons
+if le get dfLoraMap 0 0
+lm = nvalloc DF_LORA_ARENA_SZ true
+if le lm 0
+ret false
+end
+put dfLoraMap 0 lm
+put dfLoraVa 0 mapaddr lm
+end
+put dfLoraPos 0 0
+lgVaHtReset
+nl = get lr_layer_count 0
+bakedL = ulong 0
+bakedT = ulong 0
+vaD = dfW DF_W_A
+put dfQueueMode 0 1
+li = ulong 0
+while lt li nl bound 8192
+bidx = get lr_l_base_idx li
+wBaseVa = get dfTensorVa bidx
+if ne wBaseVa 0
+sc = lora_layer_eff_scale li
+kind = get lr_l_kind li
+if or gt lr_abs_f32 sc 1.0e-9f32 eq kind LR_KIND_DORA
+rk = get lr_l_rank li
+inD = get lr_l_in_dim li
+outD = get lr_l_out_dim li
+kh = get lr_l_kh li
+rowOff = get lr_l_row_off li
+rPad = lgAlign16 rk
+kPad = lgAlign16 inD
+outPad = lgAlign16 outD
+needB = add add mul mul outPad rPad 2 mul mul kPad rPad 2 add mul outD 4 4096
+if gt add get dfLoraPos 0 needB DF_LORA_ARENA_SZ
+if not dfFlush
+put dfQueueMode 0 0
+ret false
+end
+put dfLoraPos 0 0
+end
+bVa = lgUploadMatBf16 get lr_l_b_off li outD rk outPad rPad
+atVa = ulong 0
+if eq kh 3
+cin = div inD 9
+atVa = lgUploadConv3ATransposeBf16 get lr_l_a_off li rk cin rPad kPad
+else
+atVa = lgUploadMatTransposeBf16 get lr_l_a_off li rk inD rPad kPad
+end
+if or eq bVa 0 eq atVa 0
+put dfQueueMode 0 0
+ret false
+end
+doraVa = ulong 0
+bFlags = ulong 1
+if eq kind LR_KIND_DORA
+doraVa = lgUploadVecF32 get lr_l_dora_mult_off li outD
+if eq doraVa 0
+put dfQueueMode 0 0
+ret false
+end
+bFlags = 3
+end
+put dfDirty 0 1
+note 1. Tensor Core HMMA: D_f32[outD, kPad] = B_bf16[outD, rPad] @ A_T_bf16[kPad, rPad]^T
+dfSetGemm bVa atVa vaD 0 0
+if not dfOpGemm outD kPad rPad 0
+put dfQueueMode 0 0
+ret false
+end
+note 2. Fused SM121 k18: in-place BF16 bake into dfWtVa (+ optional exact DoRA rescale!)
+wDstVa = wBaseVa
+if gt rowOff 0
+wDstVa = add wBaseVa mul mul rowOff kPad 2
+end
+dfSet4Ptr wDstVa vaD doraVa 0
+if not dfOpLoraBakeBf16 outD div kPad 2 bitcast uint sc bFlags
+put dfQueueMode 0 0
+ret false
+end
+if eq get lgBakedMask bidx 0
+put lgBakedMask bidx 1
+bakedT = add bakedT 1
+end
+bakedL = add bakedL 1
+end
+end
+li = add li 1
+end
+if not dfFlush
+put dfQueueMode 0 0
+ret false
+end
+put dfQueueMode 0 0
+put lgBakedCount 0 bakedT
+put lgActiveExec 0 LR_EXEC_BAKE
+put dfDirty 0 1
+put lr_gpu_dirty 0 0
+put lgMaskHash 0 0
+t1 = monons
+ms = ulong 0
+if gt t1 t0
+ms = ulong div sub t1 t0 1000000
+end
+dfPrint lgTxtBake
+dfPrintU bakedL
+dfPrint lgTxtTens
+dfPrintU bakedT
+dfPrint lgTxtBMs
+dfPrintU ms
+dfPrint dfTxtNl
+ret true
+end
+
+fn lgSyncStack to bool
+if eq get lr_gpu_dirty 0 0
+ret true
+end
+if gt get lgBakedCount 0 0
+if not lgUnbakeAll get dfBaseFd 0
+ret false
+end
+end
+if eq get lr_count 0 0
+lgVaHtReset
+put lgActiveExec 0 LR_EXEC_DYNAMIC
+put lr_gpu_dirty 0 0
+ret true
+end
+if eq lora_want_bake 1
+ret lgBakeStack
+end
+put lgActiveExec 0 LR_EXEC_DYNAMIC
+t0 = monons
+if le get dfLoraMap 0 0
+lm = nvalloc DF_LORA_ARENA_SZ true
+if le lm 0
+ret false
+end
+put dfLoraMap 0 lm
+put dfLoraVa 0 mapaddr lm
+end
+put dfLoraPos 0 0
+lgVaHtReset
+nl = get lr_layer_count 0
+synced = ulong 0
+li = ulong 0
+while lt li nl bound 8192
+put lgLayerAVa li 0
+put lgLayerBVa li 0
+put lgLayerDoraVa li 0
+put lgLayerRPad li 0
+put lgLayerKPad li 0
+kind = get lr_l_kind li
+if or eq kind LR_KIND_LORA or eq kind LR_KIND_DORA eq kind LR_KIND_LOHA_KR
+bidx = get lr_l_base_idx li
+wBaseVa = get dfTensorVa bidx
+if ne wBaseVa 0
+rk = get lr_l_rank li
+inD = get lr_l_in_dim li
+outD = get lr_l_out_dim li
+kh = get lr_l_kh li
+rowOff = get lr_l_row_off li
+rPad = lgAlign16 rk
+kPad = lgAlign16 inD
+aVa = ulong 0
+if eq kh 3
+cin = div inD 9
+aVa = lgUploadConv3ABf16 get lr_l_a_off li rk cin rPad kPad
+else
+aVa = lgUploadMatBf16 get lr_l_a_off li rk inD rPad kPad
+end
+bVa = lgUploadMatBf16 get lr_l_b_off li outD rk lgAlign16 outD rPad
+if or eq aVa 0 eq bVa 0
+ret false
+end
+put lgLayerAVa li aVa
+put lgLayerBVa li bVa
+put lgLayerRPad li rPad
+put lgLayerKPad li kPad
+if eq kind LR_KIND_DORA
+dVa = lgUploadVecF32 get lr_l_dora_mult_off li outD
+if eq dVa 0
+ret false
+end
+put lgLayerDoraVa li dVa
+end
+wKey = wBaseVa
+if gt rowOff 0
+wKey = add wBaseVa mul mul rowOff inD 2
+end
+lgVaHtInsert wKey bidx rowOff
+synced = add synced 1
+end
+end
+li = add li 1
+end
+put dfDirty 0 1
+put lr_gpu_dirty 0 0
+put lgMaskHash 0 0
+t1 = monons
+ms = ulong 0
+if gt t1 t0
+ms = ulong div sub t1 t0 1000000
+end
+dfPrint lgTxtSync
+dfPrintU synced
+dfPrint lgTxtBytes
+dfPrintU get dfLoraPos 0
+dfPrint lgTxtMs
+dfPrintU ms
+dfPrint dfTxtNl
+ret true
+end
+
+note Precompute & upload 3-level SDXL spatial mask pyramid BEFORE entering dfQueueMode=1!
+fn lgUploadSpatialPyramid hLat ulong wLat ulong to bool
+if or eq get lr_count 0 0 eq get lr_has_spatial 0 0
+ret true
+end
+sh = get lr_stack_hash 0
+if and eq sh get lgMaskHash 0 and eq hLat get lgMaskH0 0 eq wLat get lgMaskW0 0
+ret true
+end
+wm = get dfWorkMap 0
+off = ulong 0
+nc = get lr_count 0
+ai = ulong 0
+while lt ai nc bound 8
+lvl = ulong 0
+while lt lvl 3 bound 4
+slot = add mul ai 3 lvl
+put lgMaskVaArr slot 0
+put lgMaskHArr slot 0
+put lgMaskWArr slot 0
+if ne get lr_a_region ai LR_REG_FULL
+lh = shr hLat lvl
+lw = shr wLat lvl
+n = mul lh lw
+if and gt n 0 le n 32768
+py = ulong 0
+while lt py lh bound 256
+px = ulong 0
+while lt px lw bound 256
+put dfHostA add mul py lw px lora_spatial_mask ai px py lw lh
+px = add px 1
+end
+py = add py 1
+end
+if gt add off mul n 4 16777216
+ret false
+end
+if not dfWriteF32 wm add add DF_W_EXTRA LG_SCR_MASK off dfHostA n
+ret false
+end
+put lgMaskVaArr slot lgEx add LG_SCR_MASK off
+put lgMaskHArr slot lh
+put lgMaskWArr slot lw
+off = dfAlign256 add off mul n 4
+end
+end
+lvl = add lvl 1
+end
+ai = add ai 1
+end
+put lgMaskHash 0 sh
+put lgMaskH0 0 hLat
+put lgMaskW0 0 wLat
+ret true
+end
+
+fn lgGetMaskVa ai ulong h ulong w ulong to ulong
+if or eq get lr_a_region ai LR_REG_FULL or eq h 0 eq w 0
+ret 0
+end
+lvl = ulong 0
+while lt lvl 3 bound 4
+slot = add mul ai 3 lvl
+if and eq get lgMaskHArr slot h eq get lgMaskWArr slot w
+ret get lgMaskVaArr slot
+end
+lvl = add lvl 1
+end
+ret 0
+end
+
+note Apply all active GPU LoRAs targeting (bidx, lgCurRowOff) onto cVa using BF16 activation aBf16Va[m, k]!
+fn lgApplyMatchedGpu bidx ulong aBf16Va ulong cVa ulong m ulong n ulong k ulong to bool
+rowOff = get lgCurRowOff 0
+vaHF32 = lgEx LG_SCR_H_F32
+vaHBf = lgEx LG_SCR_H_BF16
+vaDF32 = lgEx LG_SCR_D_F32
+cur = get lr_base_head bidx
+while ge cur 0 bound 16
+li = ulong cur
+if eq get lr_l_row_off li rowOff
+aVa = get lgLayerAVa li
+bVa = get lgLayerBVa li
+if and ne aVa 0 ne bVa 0
+rPad = get lgLayerRPad li
+kPad = get lgLayerKPad li
+if and eq kPad k eq get lr_l_out_dim li n
+sc = lora_layer_eff_scale li
+if gt lr_abs_f32 sc 1.0e-9f32
+ai = get lr_l_adapter li
+mVa = ulong 0
+if eq get lgStripeOn 0 1
+baseM = lgGetMaskVa ai get lgStripeHout 0 get lgStripeWout 0
+if ne baseM 0
+mVa = add baseM mul mul get lgStripeY0 0 get lgStripeWout 0 4
+end
+else
+sh = get dfCurSpatialH 0
+sw = get dfCurSpatialW 0
+if and gt sh 0 eq mul sh sw m
+mVa = lgGetMaskVa ai sh sw
+end
+end
+useM = ulong 0
+if ne mVa 0
+useM = 1
+end
+note 1. Tensor Core HMMA: H_f32[m, rPad] = aBf16Va[m, k] @ A_bf16[rPad, k]^T
+dfSetGemm aBf16Va aVa vaHF32 0 0
+if not dfOpGemm m rPad k 0
+ret false
+end
+note 2. Cast H_f32 -> H_bf16
+if not dfOpCastBf16 vaHF32 vaHBf div mul m rPad 2
+ret false
+end
+note 3. Tensor Core HMMA: D_f32[m, n] = H_bf16[m, rPad] @ B_bf16[n, rPad]^T
+dfSetGemm vaHBf bVa vaDF32 0 0
+if not dfOpGemm m n rPad 0
+ret false
+end
+note 4. Fused SM121 SASS k16: cVa[p, c] += (sc * mask[p]) * D_f32[p, c]
+dfSet4Ptr cVa vaDF32 mVa 0
+if not dfOpLoraSpatialAdd m n bitcast uint sc useM
+ret false
+end
+put lgGpuLaunches 0 add get lgGpuLaunches 0 4
+end
+end
+end
+end
+cur = get lr_l_next li
+end
+ret true
+end
+
+fn lgFindDoraVa bidx ulong rowOff ulong to ulong
+cur = get lr_base_head bidx
+while ge cur 0 bound 16
+li = ulong cur
+if and eq get lr_l_row_off li rowOff eq get lr_l_kind li LR_KIND_DORA
+ret get lgLayerDoraVa li
+end
+cur = get lr_l_next li
+end
+ret 0
+end
+
+note Drop-in LoRA-aware wrapper for dfOpGemm (caller already called dfSetGemm with BF16 aVa)
+fn lgOpGemm m ulong n ulong k ulong flags ulong to bool
+rowA = new ulong 1 0
+aVa = get dfP 0
+bVa = get dfP 1
+cVa = get dfP 2
+biasVa = get dfP 3
+resVa = get dfP 4
+bidxL = lgVaHtFind bVa rowA
+if lt bidxL 0
+ret dfOpGemm m n k flags
+end
+bidx = ulong bidxL
+rowOff = get rowA 0
+doraVa = lgFindDoraVa bidx rowOff
+if ne doraVa 0
+note Exact DoRA on Blackwell SM121: run base (flags=0) + LoRA delta, then k17 rescale + bias + res!
+if and ne and flags 2 0 eq cVa resVa
+note Preserve in-place residual before overwriting cVa
+vaResSave = lgEx LG_SCR_X_BF16
+dfSet4Ptr resVa resVa vaResSave 0
+if not dfOpResAdd mul m n bitcast uint 1.0f32 bitcast uint 0.0f32
+ret false
+end
+resVa = vaResSave
+end
+dfSetGemm aVa bVa cVa 0 0
+if not dfOpGemm m n k 0
+ret false
+end
+put lgCurRowOff 0 rowOff
+if not lgApplyMatchedGpu bidx aVa cVa m n k
+ret false
+end
+dfSet4Ptr cVa doraVa biasVa resVa
+ret dfOpLoraDoraScale m n flags
+end
+if not dfOpGemm m n k flags
+ret false
+end
+put lgCurRowOff 0 rowOff
+ret lgApplyMatchedGpu bidx aVa cVa m n k
+end
+
+note Drop-in LoRA-aware wrapper for dfRunLinear (casts F32 src -> BF16 imVa ONCE for both base & LoRAs!)
+fn lgRunLinear m ulong k ulong n ulong flags ulong to bool
+srcVa = get dfP 0
+wVa = get dfP 1
+dstVa = get dfP 2
+bVa = get dfP 3
+resVa = get dfP 4
+imVa = dfW DF_W_IM2COL
+if not dfOpCastBf16 srcVa imVa div mul m k 2
+ret false
+end
+dfSetGemm imVa wVa dstVa bVa resVa
+ret lgOpGemm m n k flags
+end
+
+note Drop-in LoRA-aware wrapper for auto-striped dfRunConv3x3 (reuses hot imVa for 3x3 Conv LoRAs!)
+fn lgRunConv3x3 h ulong w ulong cin ulong cout ulong stride ulong to bool
+rowA = new ulong 1 0
+srcVa = get dfP 0
+wVa = get dfP 1
+dstVa = get dfP 2
+bVa = get dfP 3
+bidxL = lgVaHtFind wVa rowA
+if lt bidxL 0
+ret dfRunConv3x3 h w cin cout stride
+end
+bidx = ulong bidxL
+imVa = dfW DF_W_IM2COL
+hout = h
+wout = w
+if eq stride 2
+hout = shr h 1
+wout = shr w 1
+end
+kRaw = mul cin 9
+kPad = mul div add kRaw 15 16 16
+rowBytes = mul mul wout kPad 2
+stripeH = div DF_IM2COL_CAP rowBytes
+if eq stripeH 0
+ret false
+end
+if gt stripeH hout
+stripeH = hout
+end
+put lgStripeOn 0 1
+put lgStripeHout 0 hout
+put lgStripeWout 0 wout
+y0 = ulong 0
+while lt y0 hout bound 2048
+sh = sub hout y0
+if gt sh stripeH
+sh = stripeH
+end
+put lgStripeY0 0 y0
+dfSetIm2col srcVa imVa h w cin
+if not dfOpIm2col y0 sh wout stride kPad
+put lgStripeOn 0 0
+ret false
+end
+dstOff = mul mul mul y0 wout cout 4
+dfSetGemm imVa wVa add dstVa dstOff bVa 0
+if not lgOpGemm mul sh wout cout kPad 1
+put lgStripeOn 0 0
+ret false
+end
+y0 = add y0 sh
+end
+put lgStripeOn 0 0
+ret true
+end

@@ -1,0 +1,1338 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/ltx23_video_vae_gb10.om: Pure Seeded-OM-2 LTX-2.3 x2 Spatial
+note LatentUpsampler (single-residence alongside 22B DiT) + CausalVideoAutoencoder Decoder
+note (striped 3D Conv + PixelNorm + DepthToSpaceUpsample + exact (c,r,q) unpatchify -> MP4 RGB).
+note Composes after: mp4_av.om, runtime_av_gb10.om, weights_av_gb10.om, ltx23_dit_weights.om.
+
+note Video VAE & Upsampler scratch offsets inside 12 GiB avWorkVa
+note Preserves G3_OFF_VCTX/ACTX and DIT_OFF_Z_V/Z_A (0x000010000..0x00b000000) across stages!
+note Each of A/B/C gets 3.25 GiB (0x0d0000000); ZPAD gets 1.0 GiB before AV_W_IM2COL (0x2c0000000).
+const VV_OFF_A    ulong 0x010000000
+const VV_OFF_B    ulong 0x0e0000000
+const VV_OFF_C    ulong 0x1b0000000
+const VV_OFF_ZPAD ulong 0x280000000
+
+note Dynamic CPU buffers for 5D GroupNorm32 (upsampler), DepthToSpace streaming,
+note overlap-blended temporal VAE tiling, and RGB unpatchify (+ optional OMAV01 emission).
+global vvBufIn uchar *
+global vvBufOut uchar *
+global vvOvBuf uchar *
+global vvEmitOmav ulong 1
+global vvStatsMean f32 128
+global vvStatsStd f32 128
+global vvGnW f32 1024
+global vvGnB f32 1024
+global vvGnMean f64 32
+global vvGnVar f64 32
+global vvOutFrames ulong 1
+global vvOutH ulong 1
+global vvOutW ulong 1
+
+note Key literals
+text vvKMean "vae.per_channel_statistics.mean-of-means"
+text vvKStd "vae.per_channel_statistics.std-of-means"
+text vvKDec "vae.decoder."
+text vvKConvInW "vae.decoder.conv_in.conv.weight"
+text vvKConvInB "vae.decoder.conv_in.conv.bias"
+text vvKConvOutW "vae.decoder.conv_out.conv.weight"
+text vvKConvOutB "vae.decoder.conv_out.conv.bias"
+text vvKUp "vae.decoder.up_blocks."
+text vvKRes ".res_blocks."
+text vvKC1W ".conv1.conv.weight"
+text vvKC1B ".conv1.conv.bias"
+text vvKC2W ".conv2.conv.weight"
+text vvKC2B ".conv2.conv.bias"
+text vvKUpCW ".conv.conv.weight"
+text vvKUpCB ".conv.conv.bias"
+
+note Upsampler key literals
+text vvUInitW "initial_conv.weight"
+text vvUInitB "initial_conv.bias"
+text vvUInitNW "initial_norm.weight"
+text vvUInitNB "initial_norm.bias"
+text vvUFinW "final_conv.weight"
+text vvUFinB "final_conv.bias"
+text vvUUpW "upsampler.0.weight"
+text vvUUpB "upsampler.0.bias"
+text vvURes "res_blocks."
+text vvUPost "post_upsample_res_blocks."
+text vvUC1W ".conv1.weight"
+text vvUC1B ".conv1.bias"
+text vvUC2W ".conv2.weight"
+text vvUC2B ".conv2.bias"
+text vvUN1W ".norm1.weight"
+text vvUN1B ".norm1.bias"
+text vvUN2W ".norm2.weight"
+text vvUN2B ".norm2.bias"
+
+text vvMsgUp "LTX-2.3 Spatial x2 LatentUpsampler DONE.\n"
+text vvMsgTile "  LTX-2.3 Video VAE temporal tiling active: tile_lat="
+text vvMsgDec "LTX-2.3 Causal 3D Video VAE decoded frames="
+
+note =========================================================================
+note Conv3d Weight Transpose Uploader: [Cout, Cin, 3, 3, 3] BF16 -> [Cout, align16(27*Cin)] BF16
+note Layout matches av_im2col_3d_bf16: tap = kt*9 + ky*3 + kx, col = tap * Cin + ci.
+note =========================================================================
+fn vvAlign16 v ulong to ulong
+  ret and add v 15 18446744073709551600
+end
+
+fn vvUploadConv3dTid tid ulong to ulong
+  curVa = get avTensorVa tid
+  if ne curVa 0
+    ret curVa
+  end
+  cout = get avStS0 tid
+  cin = get avStS1 tid
+  kReal = mul 27 cin
+  kPad = vvAlign16 kReal
+  dstRowB = shl kPad 1
+  srcRowB = shl kReal 1
+  dstTot = mul cout dstRowB
+  arenaOff = avWtAlloc dstTot
+  if eq arenaOff AV_WT_OOM
+    ret 0
+  end
+  sl = get avWtLastSlab 0
+  wm = get avWtMap sl
+  fd = get avStFd 0
+  fbase = add get avStDataBase 0 get avStOff0 tid
+  rowsPer = div 4194304 srcRowB
+  if eq rowsPer 0
+    rowsPer = 1
+  end
+  if gt rowsPer 64
+    rowsPer = 64
+  end
+  if gt mul rowsPer dstRowB 4194304
+    rowsPer = div 4194304 dstRowB
+    if eq rowsPer 0
+      rowsPer = 1
+    end
+  end
+  co = ulong 0
+  while lt co cout bound 8192
+    rc = sub cout co
+    if gt rc rowsPer
+      rc = rowsPer
+    end
+    snb = mul rc srcRowB
+    if not avStPreadLoadBuf fd snb add fbase mul co srcRowB
+      ret 0
+    end
+    dnb = mul rc dstRowB
+    for zi ulong dnb bound 4194304
+      put avConvTmp zi 0
+    end
+    for r ulong rc bound 64
+      sBase = mul r srcRowB
+      dBase = mul r dstRowB
+      for ci ulong cin bound 2048
+        ciBase = add sBase mul ci 54
+        for tap ulong 27
+          sp = add ciBase shl tap 1
+          dp = add dBase shl add mul tap cin ci 1
+          put avConvTmp dp get avLoadBuf sp
+          put avConvTmp add dp 1 get avLoadBuf add sp 1
+        end
+      end
+    end
+    if ne mapwrite wm add arenaOff mul co dstRowB avConvTmp 0 dnb long dnb
+      ret 0
+    end
+    co = add co rc
+  end
+  va = add get avWtVa sl arenaOff
+  put avTensorVa tid va
+  put avTensorBytes tid dstTot
+  put avTensorDtype tid AV_DT_BF16
+  put avTensorScale tid 1.0f32
+  put avDirty 0 1
+  ret va
+end
+
+fn vvUploadConv2dAs3dTid tid ulong to ulong
+  note Places 2D 3x3 weight [Cout, Cin, 3, 3] into kt=1 (taps 9..17) of 3D [Cout, align16(27*Cin)]
+  curVa = get avTensorVa tid
+  if ne curVa 0
+    ret curVa
+  end
+  cout = get avStS0 tid
+  cin = get avStS1 tid
+  kReal = mul 27 cin
+  kPad = vvAlign16 kReal
+  dstRowB = shl kPad 1
+  srcRowB = shl mul 9 cin 1
+  dstTot = mul cout dstRowB
+  arenaOff = avWtAlloc dstTot
+  if eq arenaOff AV_WT_OOM
+    ret 0
+  end
+  sl = get avWtLastSlab 0
+  wm = get avWtMap sl
+  fd = get avStFd 0
+  fbase = add get avStDataBase 0 get avStOff0 tid
+  rowsPer = div 4194304 dstRowB
+  if eq rowsPer 0
+    rowsPer = 1
+  end
+  if gt rowsPer 64
+    rowsPer = 64
+  end
+  co = ulong 0
+  while lt co cout bound 8192
+    rc = sub cout co
+    if gt rc rowsPer
+      rc = rowsPer
+    end
+    snb = mul rc srcRowB
+    if not avStPreadLoadBuf fd snb add fbase mul co srcRowB
+      ret 0
+    end
+    dnb = mul rc dstRowB
+    for zi ulong dnb bound 4194304
+      put avConvTmp zi 0
+    end
+    for r ulong rc bound 64
+      sBase = mul r srcRowB
+      dBase = mul r dstRowB
+      for ci ulong cin bound 2048
+        ciBase = add sBase mul ci 18
+        for tap2 ulong 9
+          sp = add ciBase shl tap2 1
+          tap3 = add 9 tap2
+          dp = add dBase shl add mul tap3 cin ci 1
+          put avConvTmp dp get avLoadBuf sp
+          put avConvTmp add dp 1 get avLoadBuf add sp 1
+        end
+      end
+    end
+    if ne mapwrite wm add arenaOff mul co dstRowB avConvTmp 0 dnb long dnb
+      ret 0
+    end
+    co = add co rc
+  end
+  va = add get avWtVa sl arenaOff
+  put avTensorVa tid va
+  put avTensorBytes tid dstTot
+  put avTensorDtype tid AV_DT_BF16
+  put avTensorScale tid 1.0f32
+  put avDirty 0 1
+  ret va
+end
+
+fn vvCalcStrip ff ulong hh ulong ww ulong cin ulong to ulong
+  kPad = vvAlign16 mul 27 cin
+  frameImB = mul mul mul hh ww kPad 2
+  fStrip = div 536870912 frameImB
+  if eq fStrip 0
+    fStrip = 1
+  end
+  if gt fStrip ff
+    fStrip = ff
+  end
+  ret fStrip
+end
+
+note =========================================================================
+note Striped 3D Conv Runner on GPU (automatically slices F so im2col <= 512 MiB)
+note =========================================================================
+fn vvConv3dRun xOff ulong wVa ulong bVa ulong yOff ulong ff ulong hh ulong ww ulong cin ulong to bool
+  note Uses vvOpCout, vvOpFlags, vvOpResVa via avOpP[8..10] to stay <= 8 params!
+  cout = get avOpP 8
+  flags = get avOpP 9
+  resVa = get avOpP 10
+  kPad = vvAlign16 mul 27 cin
+  fStrip = vvCalcStrip ff hh ww cin
+  frameOutB = mul mul mul hh ww cout 4
+  f0 = ulong 0
+  while lt f0 ff bound 1024
+    nf = sub ff f0
+    if gt nf fStrip
+      nf = fStrip
+    end
+    put avOpP 0 ff
+    put avOpP 1 hh
+    put avOpP 2 ww
+    put avOpP 3 cin
+    put avOpP 4 f0
+    put avOpP 5 nf
+    put avOpP 6 flags
+    put avOpP 7 kPad
+    if not avDispatchIm2col3d avW xOff avW AV_W_IM2COL
+      ret false
+    end
+    put avGemmAlpha 0 1.0f32
+    yCur = avW add yOff mul f0 frameOutB
+    rCur = ulong 0
+    if ne resVa 0
+      rCur = add resVa mul f0 frameOutB
+    end
+    if not avDispatchBf16Gemm avW AV_W_IM2COL wVa yCur bVa rCur mul mul nf hh ww cout kPad
+      ret false
+    end
+    f0 = add f0 nf
+  end
+  ret true
+end
+
+note Striped zero-padded-in-T 3D Conv (for LatentUpsampler torch.nn.Conv3d(padding=1)):
+note Prepends 1 zero frame + appends 1 zero frame in VV_OFF_ZPAD, strips F so im2col <= 512 MiB!
+fn vvConv3dZeroT xOff ulong wVa ulong bVa ulong yOff ulong ff ulong hh ulong ww ulong cin ulong to bool
+  cout = get avOpP 8
+  kPad = vvAlign16 mul 27 cin
+  frameB = mul mul mul hh ww cin 4
+  if not avDispatchLinearCombo avW xOff avW xOff avW VV_OFF_ZPAD mul mul hh ww cin 0.0f32 0.0f32
+    ret false
+  end
+  if not avDispatchLinearCombo avW xOff avW xOff avW add VV_OFF_ZPAD frameB mul mul mul ff hh ww cin 1.0f32 0.0f32
+    ret false
+  end
+  if not avDispatchLinearCombo avW xOff avW xOff avW add VV_OFF_ZPAD mul add ff 1 frameB mul mul hh ww cin 0.0f32 0.0f32
+    ret false
+  end
+  fStrip = vvCalcStrip ff hh ww cin
+  frameOutB = mul mul mul hh ww cout 4
+  f0 = ulong 0
+  while lt f0 ff bound 1024
+    nf = sub ff f0
+    if gt nf fStrip
+      nf = fStrip
+    end
+    put avOpP 0 add ff 2
+    put avOpP 1 hh
+    put avOpP 2 ww
+    put avOpP 3 cin
+    put avOpP 4 add f0 1
+    put avOpP 5 nf
+    put avOpP 6 0
+    put avOpP 7 kPad
+    if not avDispatchIm2col3d avW VV_OFF_ZPAD avW AV_W_IM2COL
+      ret false
+    end
+    put avGemmAlpha 0 1.0f32
+    yCur = avW add yOff mul f0 frameOutB
+    if not avDispatchBf16Gemm avW AV_W_IM2COL wVa yCur bVa 0 mul mul nf hh ww cout kPad
+      ret false
+    end
+    f0 = add f0 nf
+  end
+  ret true
+end
+
+note =========================================================================
+note Per-Channel Statistics Load & Normalize / Un-Normalize (Video VAE 128 ch)
+note =========================================================================
+fn vvLoadPerChannelStats to bool
+  mid = avStFindLit vvKMean
+  sid = avStFindLit vvKStd
+  if or lt mid 0 lt sid 0
+    ret false
+  end
+  fd = get avStFd 0
+  if not avStPreadLoadBuf fd 256 add get avStDataBase 0 get avStOff0 ulong mid
+    ret false
+  end
+  for c ulong 128
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put vvStatsMean c avBf16ToF32 or lo shl hi 8
+  end
+  if not avStPreadLoadBuf fd 256 add get avStDataBase 0 get avStOff0 ulong sid
+    ret false
+  end
+  for c ulong 128
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put vvStatsStd c avBf16ToF32 or lo shl hi 8
+  end
+  ret true
+end
+
+fn vvApplyStatsCpu srcOff ulong dstOff ulong nTok ulong isNorm bool to bool
+  if not avFlush
+    ret false
+  end
+  wm = get avWorkMap 0
+  done = ulong 0
+  while lt done nTok bound 1024
+    chunk = sub nTok done
+    if gt chunk 128
+      chunk = 128
+    end
+    nb = mul chunk 512
+    if ne mapread wm add srcOff mul done 512 avIoScratch 0 nb long nb
+      ret false
+    end
+    for t ulong chunk bound 128
+      for c ulong 128
+        p4 = shl add mul t 128 c 2
+        u = or or uint get avIoScratch p4 shl uint get avIoScratch add p4 1 8 or shl uint get avIoScratch add p4 2 16 shl uint get avIoScratch add p4 3 24
+        v = bitcast f32 u
+        if isNorm
+          v = div sub v get vvStatsMean c get vvStatsStd c
+        else
+          v = add mul v get vvStatsStd c get vvStatsMean c
+        end
+        uv = bitcast uint v
+        put avIoScratch p4 uchar and uv 255
+        put avIoScratch add p4 1 uchar and shr uv 8 255
+        put avIoScratch add p4 2 uchar and shr uv 16 255
+        put avIoScratch add p4 3 uchar and shr uv 24 255
+      end
+    end
+    if ne mapwrite wm add dstOff mul done 512 avIoScratch 0 nb long nb
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+note =========================================================================
+note Exact 5D-Volume GroupNorm(32, C=1024) + optional SiLU (for LatentUpsampler)
+note =========================================================================
+fn vvLoadVec1024Key to bool
+  id = avStFindKey
+  if lt id 0
+    ret false
+  end
+  fd = get avStFd 0
+  if not avStPreadLoadBuf fd 2048 add get avStDataBase 0 get avStOff0 ulong id
+    ret false
+  end
+  ret true
+end
+
+fn vvGroupNorm32Full xOff ulong nVox ulong doSilu bool to bool
+  if not avFlush
+    ret false
+  end
+  wm = get avWorkMap 0
+  totB = mul nVox 4096
+  enr = enlarge vvBufIn totB
+  if ne enr 0
+    ret false
+  end
+  done = ulong 0
+  while lt done totB bound 512
+    chunk = sub totB done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    if ne mapread wm add xOff done avLoadBuf 0 chunk long chunk
+      ret false
+    end
+    for i ulong chunk bound 4194304
+      put vvBufIn add done i get avLoadBuf i
+    end
+    done = add done chunk
+  end
+  for g ulong 32
+    put vvGnMean g 0.0
+    put vvGnVar g 0.0
+  end
+  for v ulong nVox bound 131072
+    vOff = mul v 4096
+    for g ulong 32
+      s = f64 0.0
+      gOff = add vOff mul g 128
+      for j ulong 32
+        p4 = add gOff shl j 2
+        u = or or uint get vvBufIn p4 shl uint get vvBufIn add p4 1 8 or shl uint get vvBufIn add p4 2 16 shl uint get vvBufIn add p4 3 24
+        s = add s f64 bitcast f32 u
+      end
+      put vvGnMean g add get vvGnMean g s
+    end
+  end
+  denom = f64 mul nVox 32
+  for g ulong 32
+    put vvGnMean g div get vvGnMean g denom
+  end
+  for v ulong nVox bound 131072
+    vOff = mul v 4096
+    for g ulong 32
+      mn = get vvGnMean g
+      s = f64 0.0
+      gOff = add vOff mul g 128
+      for j ulong 32
+        p4 = add gOff shl j 2
+        u = or or uint get vvBufIn p4 shl uint get vvBufIn add p4 1 8 or shl uint get vvBufIn add p4 2 16 shl uint get vvBufIn add p4 3 24
+        d = sub f64 bitcast f32 u mn
+        s = add s mul d d
+      end
+      put vvGnVar g add get vvGnVar g s
+    end
+  end
+  for g ulong 32
+    put vvGnVar g div 1.0 fsqrt add div get vvGnVar g denom 1.0e-5
+  end
+  for v ulong nVox bound 131072
+    vOff = mul v 4096
+    for g ulong 32
+      mn = get vvGnMean g
+      inv = get vvGnVar g
+      gOff = add vOff mul g 128
+      cBase = mul g 32
+      for j ulong 32
+        p4 = add gOff shl j 2
+        u = or or uint get vvBufIn p4 shl uint get vvBufIn add p4 1 8 or shl uint get vvBufIn add p4 2 16 shl uint get vvBufIn add p4 3 24
+        c = add cBase j
+        y = add mul mul sub f64 bitcast f32 u mn inv f64 get vvGnW c f64 get vvGnB c
+        if doSilu
+          y = div y add 1.0 g3ExpF64 sub 0.0 y
+        end
+        uy = bitcast uint f32 y
+        put vvBufIn p4 uchar and uy 255
+        put vvBufIn add p4 1 uchar and shr uy 8 255
+        put vvBufIn add p4 2 uchar and shr uy 16 255
+        put vvBufIn add p4 3 uchar and shr uy 24 255
+      end
+    end
+  end
+  done = ulong 0
+  while lt done totB bound 512
+    chunk = sub totB done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    for i ulong chunk bound 4194304
+      put avLoadBuf i get vvBufIn add done i
+    end
+    if ne mapwrite wm add xOff done avLoadBuf 0 chunk long chunk
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+note =========================================================================
+note Streaming DepthToSpaceUpsample (p1, p2, p3):
+note   Input: [F, H, W, Cout*p1*p2*p3] at srcOff
+note   Output: [F_out, H*p2, W*p3, Cout] at dstOff (drops f_out==0 if p1==2!)
+note   Channel index: c_in = ((co * p1 + dt) * p2 + dy) * p3 + dx
+note =========================================================================
+fn vvCopySliceFromGpu srcOff ulong nbytes ulong to bool
+  wm = get avWorkMap 0
+  done = ulong 0
+  while lt done nbytes bound 256
+    chunk = sub nbytes done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    if ne mapread wm add srcOff done avLoadBuf 0 chunk long chunk
+      ret false
+    end
+    for i ulong chunk bound 4194304
+      put vvBufIn add done i get avLoadBuf i
+    end
+    done = add done chunk
+  end
+  ret true
+end
+
+fn vvCopySliceToGpu dstOff ulong nbytes ulong to bool
+  wm = get avWorkMap 0
+  done = ulong 0
+  while lt done nbytes bound 256
+    chunk = sub nbytes done
+    if gt chunk 4194304
+      chunk = 4194304
+    end
+    for i ulong chunk bound 4194304
+      put avLoadBuf i get vvBufOut add done i
+    end
+    if ne mapwrite wm add dstOff done avLoadBuf 0 chunk long chunk
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn vvDepthToSpaceFrame hh ulong ww ulong cout ulong p1 ulong p2 ulong p3 ulong dt ulong to void
+  cIn = mul mul mul cout p1 p2 p3
+  outW = mul ww p3
+  for y ulong hh bound 512
+    for x ulong ww bound 512
+      sBase = mul add mul y ww x shl cIn 2
+      for dy ulong p2 bound 2
+        oy = add mul y p2 dy
+        for dx ulong p3 bound 2
+          ox = add mul x p3 dx
+          dBase = mul add mul oy outW ox shl cout 2
+          for co ulong cout bound 1024
+            ci = add mul add mul add mul co p1 dt p2 dy p3 dx
+            sp = add sBase shl ci 2
+            dp = add dBase shl co 2
+            put vvBufOut dp get vvBufIn sp
+            put vvBufOut add dp 1 get vvBufIn add sp 1
+            put vvBufOut add dp 2 get vvBufIn add sp 2
+            put vvBufOut add dp 3 get vvBufIn add sp 3
+          end
+        end
+      end
+    end
+  end
+end
+
+fn vvDepthToSpace srcOff ulong dstOff ulong ff ulong hh ulong ww ulong cout ulong p1 ulong p2 ulong to bool
+  note p3 == p2 for all LTX-2.3 upsamples: (2,2,2), (2,1,1), (1,2,2)!
+  p3 = p2
+  if not avFlush
+    ret false
+  end
+  cIn = mul mul mul cout p1 p2 p3
+  inFrameB = mul mul mul hh ww cIn 4
+  outFrameB = mul mul mul mul hh p2 mul ww p3 cout 4
+  en1 = enlarge vvBufIn inFrameB
+  en2 = enlarge vvBufOut outFrameB
+  if or ne en1 0 ne en2 0
+    ret false
+  end
+  outFIdx = ulong 0
+  for f ulong ff bound 1024
+    if not vvCopySliceFromGpu add srcOff mul f inFrameB inFrameB
+      ret false
+    end
+    for dt ulong p1 bound 2
+      fRaw = add mul f p1 dt
+      skip = and eq p1 2 eq fRaw 0
+      if not skip
+        vvDepthToSpaceFrame hh ww cout p1 p2 p3 dt
+        if not vvCopySliceToGpu add dstOff mul outFIdx outFrameB outFrameB
+          ret false
+        end
+        outFIdx = add outFIdx 1
+      end
+    end
+  end
+  ret true
+end
+
+note =========================================================================
+note Spatial x2 LatentUpsampler (single-residence alongside 22B DiT!)
+note =========================================================================
+fn vvLoadGnPair pref view uchar * idx ulong wSuf view uchar * bSuf view uchar * to bool
+  avKeyReset
+  avKeyS pref
+  avKeyU idx
+  avKeyS wSuf
+  if not vvLoadVec1024Key
+    ret false
+  end
+  for c ulong 1024
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put vvGnW c avBf16ToF32 or lo shl hi 8
+  end
+  avKeyReset
+  avKeyS pref
+  avKeyU idx
+  avKeyS bSuf
+  if not vvLoadVec1024Key
+    ret false
+  end
+  for c ulong 1024
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put vvGnB c avBf16ToF32 or lo shl hi 8
+  end
+  ret true
+end
+
+fn vvUpsamplerResBlock pref view uchar * idx ulong ff ulong hh ulong ww ulong to bool
+  note x is in VV_OFF_A; outputs updated x in VV_OFF_A (uses VV_OFF_B as scratch)
+  nVox = mul mul ff hh ww
+  avKeyReset
+  avKeyS pref
+  avKeyU idx
+  avKeyS vvUC1W
+  w1 = avStFindKey
+  avKeyReset
+  avKeyS pref
+  avKeyU idx
+  avKeyS vvUC1B
+  b1 = avWtLoadKeyF32
+  if or lt w1 0 lt b1 0
+    ret false
+  end
+  w1Va = vvUploadConv3dTid ulong w1
+  if eq w1Va 0
+    ret false
+  end
+  put avOpP 8 1024
+  if not vvConv3dZeroT VV_OFF_A w1Va get avTensorVa ulong b1 VV_OFF_B ff hh ww 1024
+    ret false
+  end
+  if not vvLoadGnPair pref idx vvUN1W vvUN1B
+    ret false
+  end
+  if not vvGroupNorm32Full VV_OFF_B nVox true
+    ret false
+  end
+
+  avKeyReset
+  avKeyS pref
+  avKeyU idx
+  avKeyS vvUC2W
+  w2 = avStFindKey
+  avKeyReset
+  avKeyS pref
+  avKeyU idx
+  avKeyS vvUC2B
+  b2 = avWtLoadKeyF32
+  if or lt w2 0 lt b2 0
+    ret false
+  end
+  w2Va = vvUploadConv3dTid ulong w2
+  if eq w2Va 0
+    ret false
+  end
+  put avOpP 8 1024
+  if not vvConv3dZeroT VV_OFF_B w2Va get avTensorVa ulong b2 VV_OFF_C ff hh ww 1024
+    ret false
+  end
+  if not vvLoadGnPair pref idx vvUN2W vvUN2B
+    ret false
+  end
+  if not vvGroupNorm32Full VV_OFF_C nVox false
+    ret false
+  end
+  note residual add + SiLU -> VV_OFF_A
+  if not avDispatchLinearCombo avW VV_OFF_A avW VV_OFF_C avW VV_OFF_A mul nVox 1024 1.0f32 1.0f32
+    ret false
+  end
+  ret avDispatchSnakeBeta avW VV_OFF_A 0 0 avW VV_OFF_A nVox 1024 1
+end
+
+fn vvUpsampleVideoLatent upPath view uchar * ltxPath view uchar * ff ulong hh ulong ww ulong to bool
+  note 1. Load per_channel_statistics from ltxPath and un-normalize DIT_OFF_Z_V -> VV_OFF_B
+  if not avStOpen ltxPath
+    ret false
+  end
+  if not vvLoadPerChannelStats
+    ret false
+  end
+  if not vvApplyStatsCpu DIT_OFF_Z_V VV_OFF_B mul mul ff hh ww false
+    ret false
+  end
+  note 2. Open spatial upscaler (950 MB) WITHOUT resetting DiT weights if room exists (or caller manages arena)
+  if not avStOpen upPath
+    ret false
+  end
+  iw = avStFindLit vvUInitW
+  avKeyReset
+  avKeyS vvUInitB
+  ib = avWtLoadKeyF32
+  if or lt iw 0 lt ib 0
+    ret false
+  end
+  iwVa = vvUploadConv3dTid ulong iw
+  if eq iwVa 0
+    ret false
+  end
+  put avOpP 8 1024
+  if not vvConv3dZeroT VV_OFF_B iwVa get avTensorVa ulong ib VV_OFF_A ff hh ww 128
+    ret false
+  end
+  avKeyReset
+  avKeyS vvUInitNW
+  if not vvLoadVec1024Key
+    ret false
+  end
+  for c ulong 1024
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put vvGnW c avBf16ToF32 or lo shl hi 8
+  end
+  avKeyReset
+  avKeyS vvUInitNB
+  if not vvLoadVec1024Key
+    ret false
+  end
+  for c ulong 1024
+    lo = uint get avLoadBuf shl c 1
+    hi = uint get avLoadBuf add shl c 1 1
+    put vvGnB c avBf16ToF32 or lo shl hi 8
+  end
+  if not vvGroupNorm32Full VV_OFF_A mul mul ff hh ww true
+    ret false
+  end
+  for b ulong 4
+    if not vvUpsamplerResBlock vvURes b ff hh ww
+      ret false
+    end
+  end
+  note Spatial 2x upsample: upsampler.0 Conv2d(1024->4096) + PixelShuffle2D -> [F, 2H, 2W, 1024]
+  uw = avStFindLit vvUUpW
+  avKeyReset
+  avKeyS vvUUpB
+  ub = avWtLoadKeyF32
+  if or lt uw 0 lt ub 0
+    ret false
+  end
+  uwVa = vvUploadConv2dAs3dTid ulong uw
+  if eq uwVa 0
+    ret false
+  end
+  put avOpP 8 4096
+  put avOpP 9 0
+  put avOpP 10 0
+  if not vvConv3dRun VV_OFF_A uwVa get avTensorVa ulong ub VV_OFF_B ff hh ww 1024
+    ret false
+  end
+  if not vvDepthToSpace VV_OFF_B VV_OFF_A ff hh ww 1024 1 2
+    ret false
+  end
+  h2 = mul hh 2
+  w2 = mul ww 2
+  for b ulong 4
+    if not vvUpsamplerResBlock vvUPost b ff h2 w2
+      ret false
+    end
+  end
+  fw = avStFindLit vvUFinW
+  avKeyReset
+  avKeyS vvUFinB
+  fb = avWtLoadKeyF32
+  if or lt fw 0 lt fb 0
+    ret false
+  end
+  fwVa = vvUploadConv3dTid ulong fw
+  if eq fwVa 0
+    ret false
+  end
+  put avOpP 8 128
+  if not vvConv3dZeroT VV_OFF_A fwVa get avTensorVa ulong fb VV_OFF_B ff h2 w2 1024
+    ret false
+  end
+  note 3. Re-normalize back into DIT_OFF_Z_V!
+  if not vvApplyStatsCpu VV_OFF_B DIT_OFF_Z_V mul mul ff h2 w2 true
+    ret false
+  end
+  avPrint vvMsgUp
+  ret true
+end
+
+note =========================================================================
+note CausalVideoAutoencoder Decoder -> Exact (c, r, q) Unpatchify -> MP4 RGB Frames
+note =========================================================================
+fn vvDecResBlock upIdx ulong rIdx ulong ff ulong hh ulong ww ulong ch ulong to bool
+  note Input in VV_OFF_A, output accumulated into VV_OFF_A (scratch: VV_OFF_B, VV_OFF_C)
+  nVox = mul mul ff hh ww
+  if not avDispatchRmsNorm avW VV_OFF_A 0 0 avW VV_OFF_B nVox ch 1.0e-8f32 0
+    ret false
+  end
+  if not avDispatchSnakeBeta avW VV_OFF_B 0 0 avW VV_OFF_B nVox ch 1
+    ret false
+  end
+  avKeyReset
+  avKeyS vvKUp
+  avKeyU upIdx
+  avKeyS vvKRes
+  avKeyU rIdx
+  avKeyS vvKC1W
+  w1 = avStFindKey
+  avKeyReset
+  avKeyS vvKUp
+  avKeyU upIdx
+  avKeyS vvKRes
+  avKeyU rIdx
+  avKeyS vvKC1B
+  b1 = avWtLoadKeyF32
+  if or lt w1 0 lt b1 0
+    ret false
+  end
+  w1Va = vvUploadConv3dTid ulong w1
+  if eq w1Va 0
+    ret false
+  end
+  put avOpP 8 ch
+  put avOpP 9 0
+  put avOpP 10 0
+  if not vvConv3dRun VV_OFF_B w1Va get avTensorVa ulong b1 VV_OFF_C ff hh ww ch
+    ret false
+  end
+  if not avDispatchRmsNorm avW VV_OFF_C 0 0 avW VV_OFF_B nVox ch 1.0e-8f32 0
+    ret false
+  end
+  if not avDispatchSnakeBeta avW VV_OFF_B 0 0 avW VV_OFF_B nVox ch 1
+    ret false
+  end
+  avKeyReset
+  avKeyS vvKUp
+  avKeyU upIdx
+  avKeyS vvKRes
+  avKeyU rIdx
+  avKeyS vvKC2W
+  w2 = avStFindKey
+  avKeyReset
+  avKeyS vvKUp
+  avKeyU upIdx
+  avKeyS vvKRes
+  avKeyU rIdx
+  avKeyS vvKC2B
+  b2 = avWtLoadKeyF32
+  if or lt w2 0 lt b2 0
+    ret false
+  end
+  w2Va = vvUploadConv3dTid ulong w2
+  if eq w2Va 0
+    ret false
+  end
+  put avOpP 8 ch
+  put avOpP 9 0
+  put avOpP 10 avW VV_OFF_A
+  ret vvConv3dRun VV_OFF_B w2Va get avTensorVa ulong b2 VV_OFF_A ff hh ww ch
+end
+
+fn vvDecUpsample upIdx ulong ff ulong hh ulong ww ulong cin ulong cout ulong p1 ulong p2 ulong to bool
+  avKeyReset
+  avKeyS vvKUp
+  avKeyU upIdx
+  avKeyS vvKUpCW
+  w = avStFindKey
+  avKeyReset
+  avKeyS vvKUp
+  avKeyU upIdx
+  avKeyS vvKUpCB
+  b = avWtLoadKeyF32
+  if or lt w 0 lt b 0
+    ret false
+  end
+  wVa = vvUploadConv3dTid ulong w
+  if eq wVa 0
+    ret false
+  end
+  cExp = mul mul mul cout p1 p2 p2
+  put avOpP 8 cExp
+  put avOpP 9 0
+  put avOpP 10 0
+  if not vvConv3dRun VV_OFF_A wVa get avTensorVa ulong b VV_OFF_B ff hh ww cin
+    ret false
+  end
+  ret vvDepthToSpace VV_OFF_B VV_OFF_A ff hh ww cout p1 p2
+end
+
+fn vvUnpatchifyFrameToMp4 hp ulong wp ulong to bool
+  note vvBufIn holds [hp, wp, 48] F32. Unpatchify (c, r=dx, q=dy): ch = (c*4 + dx)*4 + dy!
+  outH = mul hp 4
+  outW = mul wp 4
+  rgbBytes = mul mul outH outW 3
+  enr = enlarge mp4_rgb_in rgbBytes
+  if ne enr 0
+    ret false
+  end
+  for hy ulong hp bound 512
+    for wx ulong wp bound 512
+      sBase = mul add mul hy wp wx 192
+      for dy ulong 4
+        py = add mul hy 4 dy
+        for dx ulong 4
+          px = add mul wx 4 dx
+          dp = mul add mul py outW px 3
+          for c ulong 3
+            ch = add mul add mul c 4 dx 4 dy
+            sp = add sBase shl ch 2
+            u = or or uint get vvBufIn sp shl uint get vvBufIn add sp 1 8 or shl uint get vvBufIn add sp 2 16 shl uint get vvBufIn add sp 3 24
+            v = mul add bitcast f32 u 1.0f32 0.5f32
+            if lt v 0.0f32
+              v = 0.0f32
+            end
+            if gt v 1.0f32
+              v = 1.0f32
+            end
+            put mp4_rgb_in add dp c uchar ulong add mul v 255.0f32 0.5f32
+          end
+        end
+      end
+    end
+  end
+  if ne get vvEmitOmav 0 0
+    if ne omav_ensure_rgb8_in outW outH 0
+      ret false
+    end
+    for bi ulong rgbBytes bound 16777216
+      put omav_rgb_in bi get mp4_rgb_in bi
+    end
+    if ne omav_push_frame_rgb8 0 0
+      ret false
+    end
+  end
+  ret eq mp4_push_video_frame_in outW outH 0
+end
+
+fn vvSaveOverlapFrame ovSlot ulong frameB ulong to void
+  dstBase = mul ovSlot frameB
+  for bi ulong frameB bound 67108864
+    put vvOvBuf add dstBase bi get vvBufIn bi
+  end
+end
+
+fn vvBlendAndPushFrame ovSlot ulong frameB ulong wPrev f32 wCur f32 outHp ulong outWp ulong to bool
+  srcBase = mul ovSlot frameB
+  nF = shr frameB 2
+  for i ulong nF bound 16777216
+    p4 = shl i 2
+    q4 = add srcBase p4
+    uP = or or uint get vvOvBuf q4 shl uint get vvOvBuf add q4 1 8 or shl uint get vvOvBuf add q4 2 16 shl uint get vvOvBuf add q4 3 24
+    uC = or or uint get vvBufIn p4 shl uint get vvBufIn add p4 1 8 or shl uint get vvBufIn add p4 2 16 shl uint get vvBufIn add p4 3 24
+    v = add mul bitcast f32 uP wPrev mul bitcast f32 uC wCur
+    uv = bitcast uint v
+    put vvBufIn p4 uchar and uv 255
+    put vvBufIn add p4 1 uchar and shr uv 8 255
+    put vvBufIn add p4 2 uchar and shr uv 16 255
+    put vvBufIn add p4 3 uchar and shr uv 24 255
+  end
+  ret vvUnpatchifyFrameToMp4 outHp outWp
+end
+
+fn vvDecodeChunkGpu fChunk ulong hLat ulong wLat ulong to ulong
+  note Runs conv_in -> up_blocks.0..8 -> PixelNorm -> SiLU -> conv_out on VV_OFF_B -> VV_OFF_A!
+  ciW = avStFindLit vvKConvInW
+  avKeyReset
+  avKeyS vvKConvInB
+  ciB = avWtLoadKeyF32
+  if or lt ciW 0 lt ciB 0
+    ret 0
+  end
+  ciWVa = vvUploadConv3dTid ulong ciW
+  if eq ciWVa 0
+    ret 0
+  end
+  put avOpP 8 1024
+  put avOpP 9 0
+  put avOpP 10 0
+  if not vvConv3dRun VV_OFF_B ciWVa get avTensorVa ulong ciB VV_OFF_A fChunk hLat wLat 128
+    ret 0
+  end
+
+  ff = fChunk
+  hh = hLat
+  ww = wLat
+  for r ulong 2
+    if not vvDecResBlock 0 r ff hh ww 1024
+      ret 0
+    end
+  end
+  if not vvDecUpsample 1 ff hh ww 1024 512 2 2
+    ret 0
+  end
+  ff = sub mul ff 2 1
+  hh = mul hh 2
+  ww = mul ww 2
+
+  for r ulong 2
+    if not vvDecResBlock 2 r ff hh ww 512
+      ret 0
+    end
+  end
+  if not vvDecUpsample 3 ff hh ww 512 512 2 2
+    ret 0
+  end
+  ff = sub mul ff 2 1
+  hh = mul hh 2
+  ww = mul ww 2
+
+  for r ulong 4
+    if not vvDecResBlock 4 r ff hh ww 512
+      ret 0
+    end
+  end
+  if not vvDecUpsample 5 ff hh ww 512 256 2 1
+    ret 0
+  end
+  ff = sub mul ff 2 1
+
+  for r ulong 6
+    if not vvDecResBlock 6 r ff hh ww 256
+      ret 0
+    end
+  end
+  if not vvDecUpsample 7 ff hh ww 256 128 1 2
+    ret 0
+  end
+  hh = mul hh 2
+  ww = mul ww 2
+
+  for r ulong 4
+    if not vvDecResBlock 8 r ff hh ww 128
+      ret 0
+    end
+  end
+  nVox = mul mul ff hh ww
+  if not avDispatchRmsNorm avW VV_OFF_A 0 0 avW VV_OFF_B nVox 128 1.0e-8f32 0
+    ret 0
+  end
+  if not avDispatchSnakeBeta avW VV_OFF_B 0 0 avW VV_OFF_B nVox 128 1
+    ret 0
+  end
+  coW = avStFindLit vvKConvOutW
+  avKeyReset
+  avKeyS vvKConvOutB
+  coB = avWtLoadKeyF32
+  if or lt coW 0 lt coB 0
+    ret 0
+  end
+  coWVa = vvUploadConv3dTid ulong coW
+  if eq coWVa 0
+    ret 0
+  end
+  put avOpP 8 48
+  put avOpP 9 0
+  put avOpP 10 0
+  if not vvConv3dRun VV_OFF_B coWVa get avTensorVa ulong coB VV_OFF_A ff hh ww 128
+    ret 0
+  end
+  if not avFlush
+    ret 0
+  end
+  ret ff
+end
+
+fn vvCalcTileSz hLat ulong wLat ulong to ulong
+  outHp = mul hLat 8
+  outWp = mul wLat 8
+  peakPerFrame = mul mul outHp outWp 512
+  maxOutF = div 3200000000 peakPerFrame
+  if lt maxOutF 33
+    ret 0
+  end
+  maxLat = add div sub maxOutF 1 8 1
+  if lt maxLat 5
+    ret 0
+  end
+  tileSz = sub maxLat 1
+  if gt tileSz 7
+    tileSz = 7
+  end
+  if lt tileSz 4
+    tileSz = 4
+  end
+  ret tileSz
+end
+
+fn vvCheckTilingPlan fLat ulong hLat ulong wLat ulong to bool
+  outHp = mul hLat 8
+  outWp = mul wLat 8
+  totFOut = add mul sub fLat 1 8 1
+  peakPerFrame = mul mul outHp outWp 512
+  totPeak = mul totFOut peakPerFrame
+  if le totPeak 3200000000
+    ret true
+  end
+  tileSz = vvCalcTileSz hLat wLat
+  if eq tileSz 0
+    ret false
+  end
+  ovLat = ulong 2
+  ovOut = mul ovLat 8
+  prevEnd = ulong 0
+  emitted = ulong 0
+  while lt prevEnd fLat bound 256
+    b = ulong 0
+    e = tileSz
+    if eq prevEnd 0
+      if gt e fLat
+        e = fLat
+      end
+    else
+      uncStart = sub prevEnd ovLat
+      b = sub uncStart 1
+      e = add uncStart tileSz
+      if gt e fLat
+        e = fLat
+      end
+    end
+    fChunk = sub e b
+    ff = add mul sub fChunk 1 8 1
+    if gt mul ff peakPerFrame 3200000000
+      ret false
+    end
+    isFirst = eq b 0
+    isLast = eq e fLat
+    startEmit = ulong 0
+    if not isFirst
+      if ne mul b 8 sub emitted 1
+        ret false
+      end
+      denF = f32 add ovOut 1
+      for j ulong ovOut bound 32
+        fj = add j 1
+        wCur = div f32 fj denF
+        wPrev = div f32 sub add ovOut 1 fj denF
+        if gt fabs sub add wPrev wCur 1.0f32 0.00001f32
+          ret false
+        end
+        emitted = add emitted 1
+      end
+      startEmit = add ovOut 1
+    end
+    endEmit = ff
+    if not isLast
+      endEmit = sub ff ovOut
+    end
+    if gt startEmit endEmit
+      ret false
+    end
+    emitted = add emitted sub endEmit startEmit
+    prevEnd = e
+  end
+  ret eq emitted totFOut
+end
+
+fn vvDecodeVideoLoaded fLat ulong hLat ulong wLat ulong to bool
+  if not vvLoadPerChannelStats
+    ret false
+  end
+  outHp = mul hLat 8
+  outWp = mul wLat 8
+  frameB = mul mul outHp outWp 192
+  totFOut = add mul sub fLat 1 8 1
+  peakPerFrame = mul mul outHp outWp 512
+  totPeak = mul totFOut peakPerFrame
+  en1 = enlarge vvBufIn frameB
+  if ne en1 0
+    ret false
+  end
+
+  if le totPeak 3200000000
+    note Fast untiled exact single-pass decode (fits comfortably inside 3.25 GiB A/B/C slabs!)
+    if not vvApplyStatsCpu DIT_OFF_Z_V VV_OFF_B mul mul fLat hLat wLat false
+      ret false
+    end
+    ff = vvDecodeChunkGpu fLat hLat wLat
+    if eq ff 0
+      ret false
+    end
+    put vvOutFrames 0 ff
+    put vvOutH 0 mul outHp 4
+    put vvOutW 0 mul outWp 4
+    for f ulong ff bound 1024
+      if not vvCopySliceFromGpu add VV_OFF_A mul f frameB frameB
+        ret false
+      end
+      if not vvUnpatchifyFrameToMp4 outHp outWp
+        ret false
+      end
+    end
+    avPrint vvMsgDec
+    avPrintU ff
+    avPrint avTxtNl
+    ret true
+  end
+
+  note Causal overlap-blended temporal tiling (matches LTX-2.3 split_temporal_causal + map_temporal_slice)
+  note Guarantees peak GPU slab <= 3.20 GiB even at 1536x1024 x 121f with exact w0+w1==1.0 blend!
+  tileSz = vvCalcTileSz hLat wLat
+  if eq tileSz 0
+    ret false
+  end
+  ovLat = ulong 2
+  ovOut = mul ovLat 8
+  enOv = enlarge vvOvBuf mul ovOut frameB
+  if ne enOv 0
+    ret false
+  end
+  avPrint vvMsgTile
+  avPrintU tileSz
+  avPrint avTxtNl
+
+  latFrameTok = mul hLat wLat
+  prevEnd = ulong 0
+  emitted = ulong 0
+  while lt prevEnd fLat bound 256
+    b = ulong 0
+    e = tileSz
+    if eq prevEnd 0
+      if gt e fLat
+        e = fLat
+      end
+    else
+      uncStart = sub prevEnd ovLat
+      b = sub uncStart 1
+      e = add uncStart tileSz
+      if gt e fLat
+        e = fLat
+      end
+    end
+    fChunk = sub e b
+    latOff = add DIT_OFF_Z_V mul mul b latFrameTok 512
+    if not vvApplyStatsCpu latOff VV_OFF_B mul fChunk latFrameTok false
+      ret false
+    end
+    ff = vvDecodeChunkGpu fChunk hLat wLat
+    if eq ff 0
+      ret false
+    end
+    isFirst = eq b 0
+    isLast = eq e fLat
+    startEmit = ulong 0
+    if not isFirst
+      note Frame 0 of non-first tile has ramp weight 0/(ovOut+1) -> skip; blend frames 1..ovOut
+      denF = f32 add ovOut 1
+      for j ulong ovOut bound 32
+        fj = add j 1
+        if not vvCopySliceFromGpu add VV_OFF_A mul fj frameB frameB
+          ret false
+        end
+        wCur = div f32 fj denF
+        wPrev = div f32 sub add ovOut 1 fj denF
+        if not vvBlendAndPushFrame j frameB wPrev wCur outHp outWp
+          ret false
+        end
+        emitted = add emitted 1
+      end
+      startEmit = add ovOut 1
+    end
+    endEmit = ff
+    if not isLast
+      endEmit = sub ff ovOut
+    end
+    f = startEmit
+    while lt f endEmit bound 1024
+      if not vvCopySliceFromGpu add VV_OFF_A mul f frameB frameB
+        ret false
+      end
+      if not vvUnpatchifyFrameToMp4 outHp outWp
+        ret false
+      end
+      emitted = add emitted 1
+      f = add f 1
+    end
+    if not isLast
+      for sv ulong ovOut bound 32
+        if not vvCopySliceFromGpu add VV_OFF_A mul add endEmit sv frameB frameB
+          ret false
+        end
+        vvSaveOverlapFrame sv frameB
+      end
+    end
+    prevEnd = e
+  end
+  if ne emitted totFOut
+    ret false
+  end
+  put vvOutFrames 0 emitted
+  put vvOutH 0 mul outHp 4
+  put vvOutW 0 mul outWp 4
+  avPrint vvMsgDec
+  avPrintU emitted
+  avPrint avTxtNl
+  ret true
+end
+
+fn vvDecodeVideoToMp4 ltxPath view uchar * fLat ulong hLat ulong wLat ulong to bool
+  avWtReset
+  if not avStOpen ltxPath
+    ret false
+  end
+  ret vvDecodeVideoLoaded fLat hLat wLat
+end

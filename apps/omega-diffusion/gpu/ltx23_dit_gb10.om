@@ -1,0 +1,959 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/gpu/ltx23_dit_gb10.om: Pure Seeded-OM-2 LTX-2.3 22B Joint Audio-Video
+note DiT Engine (48 Dual-Stream Blocks, Cross-Attention AdaLN, Gated Attention, Split RoPE) +
+note Omega-Exclusive Upgrades:
+note   1. omega_av_lock  : Full-FP32 A<->V cross-attn + Slow-Mo Physics RoPE + Early-Step Gate Boost
+note   2. omega_av_pro   : Mid-Block Block-28 Snapshot Re-Entry STG (58% less compute than full STG)
+note   3. omega_av_scout : Multi-Seed Step-0 AV Coherence & Impact-Sync Scouting on cached Gemma-3
+note Composes after: ltx23_dit_weights.om.
+
+note Active DiT geometry & mode controls
+global ditTv ulong 1
+global ditTa ulong 1
+global ditFLat ulong 1
+global ditHLat ulong 1
+global ditWLat ulong 1
+global ditHasImg ulong 1
+global ditRunV ulong 1
+global ditRunA ulong 1
+global ditUseStgPro ulong 1
+global ditStgScale f32 1
+global ditAvLockBoost f32 1
+global ditRngState ulong 1
+global ditSigma1 f32 9
+global ditSigma2 f32 4
+global ditSinBuf f32 256
+global ditStgReadA f32 65536
+global ditStgReadB f32 65536
+global ditRopePtr ulong 4
+
+text dmStep "  DiT step "
+text dmSig " sigma="
+text dmStg " [omega_av_pro Block-28 STG]"
+text dmScout "  omega_av_scout seed="
+text dmScore " score="
+text dmPick "  omega_av_scout WINNER seed="
+
+fn ditInitSigmas to void
+  note Official LTX-2.3 distilled sigmas (8 steps Stage 1, 3 steps Stage 2 x2)
+  put ditSigma1 0 1.0f32
+  put ditSigma1 1 0.99375f32
+  put ditSigma1 2 0.9875f32
+  put ditSigma1 3 0.98125f32
+  put ditSigma1 4 0.975f32
+  put ditSigma1 5 0.909375f32
+  put ditSigma1 6 0.725f32
+  put ditSigma1 7 0.421875f32
+  put ditSigma1 8 0.0f32
+  put ditSigma2 0 0.909375f32
+  put ditSigma2 1 0.725f32
+  put ditSigma2 2 0.421875f32
+  put ditSigma2 3 0.0f32
+end
+
+note =========================================================================
+note Deterministic SplitMix64 Box-Muller Gaussian Noise Initializer
+note =========================================================================
+fn ditSplitMixNext to ulong
+  z = add get ditRngState 0 11400714819323198485
+  put ditRngState 0 z
+  z = mul xor z shr z 30 13787848793156543929
+  z = mul xor z shr z 27 10723151780598845931
+  ret xor z shr z 31
+end
+
+fn ditRandU01 to f64
+  u = shr ditSplitMixNext 11
+  ret mul add f64 u 0.5 1.1102230246251565e-16
+end
+
+fn ditFillGaussGpu dstOff ulong n ulong seed ulong to bool
+  put ditRngState 0 seed
+  wm = get avWorkMap 0
+  done = ulong 0
+  while lt done n bound 65536
+    chunk = sub n done
+    if gt chunk 16384
+      chunk = 16384
+    end
+    i = ulong 0
+    while lt i chunk bound 16384
+      u1 = ditRandU01
+      u2 = ditRandU01
+      r = fsqrt mul -2.0 g3LnF64 u1
+      th = mul 6.2831853071795865 u2
+      z0 = f32 mul r g3CosF64 th
+      z1 = f32 mul r g3SinF64 th
+      b0 = bitcast uint z0
+      p4 = shl i 2
+      put avIoScratch p4 uchar and b0 255
+      put avIoScratch add p4 1 uchar and shr b0 8 255
+      put avIoScratch add p4 2 uchar and shr b0 16 255
+      put avIoScratch add p4 3 uchar and shr b0 24 255
+      if lt add i 1 chunk
+        b1 = bitcast uint z1
+        q4 = shl add i 1 2
+        put avIoScratch q4 uchar and b1 255
+        put avIoScratch add q4 1 uchar and shr b1 8 255
+        put avIoScratch add q4 2 uchar and shr b1 16 255
+        put avIoScratch add q4 3 uchar and shr b1 24 255
+      end
+      i = add i 2
+    end
+    nb = shl chunk 2
+    if ne mapwrite wm add dstOff shl done 2 avIoScratch 0 nb long nb
+      ret false
+    end
+    done = add done chunk
+  end
+  put avDirty 0 1
+  ret true
+end
+
+note =========================================================================
+note Sinusoidal Timestep Embedding (256-dim, flip_sin_to_cos=True, shift=0) + 8 AdaLN MLPs
+note =========================================================================
+fn ditUploadSinEmb sigma f32 dstOff ulong to bool
+  ts = mul f64 sigma 1000.0
+  ln10k = f64 9.210340371976184
+  for i ulong 128
+    ex = div sub 0.0 mul ln10k f64 i 128.0
+    ang = mul ts g3ExpF64 ex
+    put ditSinBuf i f32 g3CosF64 ang
+    put ditSinBuf add i 128 f32 g3SinF64 ang
+  end
+  for i ulong 256
+    u = bitcast uint get ditSinBuf i
+    p4 = shl i 2
+    put avIoScratch p4 uchar and u 255
+    put avIoScratch add p4 1 uchar and shr u 8 255
+    put avIoScratch add p4 2 uchar and shr u 16 255
+    put avIoScratch add p4 3 uchar and shr u 24 255
+  end
+  wm = get avWorkMap 0
+  if ne mapwrite wm dstOff avIoScratch 0 1024 1024
+    ret false
+  end
+  put avDirty 0 1
+  ret true
+end
+
+fn ditEvalAdaMlp idx ulong sinOff ulong dim ulong outDim ulong embOff ulong modOff ulong to bool
+  if not avLinearTid avW sinOff get ditAdaL1W idx get avTensorVa get ditAdaL1B idx 0 avW DIT_ADA_TMP 1 dim 256
+    ret false
+  end
+  if not avDispatchSnakeBeta avW DIT_ADA_TMP 0 0 avW DIT_ADA_TMP 1 dim 1
+    ret false
+  end
+  if not avLinearTid avW DIT_ADA_TMP get ditAdaL2W idx get avTensorVa get ditAdaL2B idx 0 avW embOff 1 dim dim
+    ret false
+  end
+  if not avDispatchSnakeBeta avW embOff 0 0 avW DIT_ADA_TMP 1 dim 1
+    ret false
+  end
+  ret avLinearTid avW DIT_ADA_TMP get ditAdaLW idx get avTensorVa get ditAdaLB idx 0 avW modOff 1 outDim dim
+end
+
+fn ditEvalAllAdaln sigmaV f32 sigmaA f32 to bool
+  if not ditUploadSinEmb sigmaV DIT_ADA_SIN_V
+    ret false
+  end
+  if not ditUploadSinEmb sigmaA DIT_ADA_SIN_A
+    ret false
+  end
+  if not ditEvalAdaMlp 0 DIT_ADA_SIN_V 4096 36864 DIT_ADA_V_EMB DIT_ADA_V_MOD
+    ret false
+  end
+  if not ditEvalAdaMlp 1 DIT_ADA_SIN_A 2048 18432 DIT_ADA_A_EMB DIT_ADA_A_MOD
+    ret false
+  end
+  if not ditEvalAdaMlp 2 DIT_ADA_SIN_V 4096 8192 DIT_ADA_TMP DIT_ADA_VP_MOD
+    ret false
+  end
+  if not ditEvalAdaMlp 3 DIT_ADA_SIN_A 2048 4096 DIT_ADA_TMP DIT_ADA_AP_MOD
+    ret false
+  end
+  if not ditEvalAdaMlp 4 DIT_ADA_SIN_V 4096 16384 DIT_ADA_TMP DIT_ADA_VCA_SS
+    ret false
+  end
+  if not ditEvalAdaMlp 5 DIT_ADA_SIN_A 2048 8192 DIT_ADA_TMP DIT_ADA_ACA_SS
+    ret false
+  end
+  note Cross-attention gate timestep uses the OTHER modality's sigma (per LTX-2.3 MultiModalPreprocessor!)
+  if not ditEvalAdaMlp 6 DIT_ADA_SIN_A 4096 4096 DIT_ADA_TMP DIT_ADA_A2V_G
+    ret false
+  end
+  ret ditEvalAdaMlp 7 DIT_ADA_SIN_V 2048 2048 DIT_ADA_TMP DIT_ADA_V2A_G
+end
+
+note =========================================================================
+note Unified LTX-2.3 Attention Runner (hd=64 or hd=128, optional RoPE, gated, optional STG bypass)
+note =========================================================================
+fn ditRunAttn base ulong xOff ulong ctxOff ulong tq ulong tkv ulong qDim ulong cDim ulong innerDim ulong to bool
+  hd = shr innerDim 5
+  if not avLinearTid avW ctxOff get ditBlkTid add base 6 get avTensorVa get ditBlkTid add base 7 0 avW DIT_OFF_V tkv innerDim cDim
+    ret false
+  end
+  if not avLinearTid avW xOff get ditBlkTid add base 2 get avTensorVa get ditBlkTid add base 3 0 avW DIT_OFF_Q tq innerDim qDim
+    ret false
+  end
+  if not avLinearTid avW ctxOff get ditBlkTid add base 4 get avTensorVa get ditBlkTid add base 5 0 avW DIT_OFF_K tkv innerDim cDim
+    ret false
+  end
+  if not avLinearTid avW xOff get ditBlkTid add base 8 get avTensorVa get ditBlkTid add base 9 0 avW DIT_OFF_GATE tq 32 qDim
+    ret false
+  end
+  if not avDispatchRmsNorm avW DIT_OFF_Q get avTensorVa get ditBlkTid base 0 avW DIT_OFF_Q tq innerDim 1.0e-6f32 1
+    ret false
+  end
+  if not avDispatchRmsNorm avW DIT_OFF_K get avTensorVa get ditBlkTid add base 1 0 avW DIT_OFF_K tkv innerDim 1.0e-6f32 1
+    ret false
+  end
+  ret true
+end
+
+fn ditSetRope qCos ulong qSin ulong kCos ulong kSin ulong to void
+  put ditRopePtr 0 qCos
+  put ditRopePtr 1 qSin
+  put ditRopePtr 2 kCos
+  put ditRopePtr 3 kSin
+end
+
+fn ditFinishAttn base ulong tq ulong tkv ulong qDim ulong innerDim ulong to bool
+  qCos = get ditRopePtr 0
+  qSin = get ditRopePtr 1
+  kCos = get ditRopePtr 2
+  kSin = get ditRopePtr 3
+  hd = shr innerDim 5
+  if ne qCos 0
+    if not avDispatchRopeSplit avW DIT_OFF_Q avW qCos avW qSin tq 32 hd 32
+      ret false
+    end
+  end
+  if ne kCos 0
+    if not avDispatchRopeSplit avW DIT_OFF_K avW kCos avW kSin tkv 32 hd 32
+      ret false
+    end
+  end
+  if eq hd 64
+    if not avDispatchAttnHd64 avW DIT_OFF_Q avW DIT_OFF_K avW DIT_OFF_V avW DIT_OFF_ATTN avW DIT_OFF_GATE tq tkv innerDim
+      ret false
+    end
+  else
+    if not avDispatchAttnHd128 avW DIT_OFF_Q avW DIT_OFF_K avW DIT_OFF_V avW DIT_OFF_ATTN avW DIT_OFF_GATE tq tkv innerDim
+      ret false
+    end
+  end
+  ret avLinearTid avW DIT_OFF_ATTN get ditBlkTid add base 10 get avTensorVa get ditBlkTid add base 11 0 avW DIT_OFF_TMP tq qDim innerDim
+end
+
+fn ditRunAttnPerturbed base ulong xOff ulong tq ulong qDim ulong innerDim ulong to bool
+  if not avLinearTid avW xOff get ditBlkTid add base 6 get avTensorVa get ditBlkTid add base 7 0 avW DIT_OFF_V tq innerDim qDim
+    ret false
+  end
+  ret avLinearTid avW DIT_OFF_V get ditBlkTid add base 10 get avTensorVa get ditBlkTid add base 11 0 avW DIT_OFF_TMP tq qDim innerDim
+end
+
+note =========================================================================
+note BasicAVTransformerBlock Helpers (Video Self+TextCA, Audio Self+TextCA, A<->V, FFNs)
+note =========================================================================
+fn ditBlkVideoAttn b ulong perturbSelf bool to bool
+  tv = get ditTv 0
+  base = mul b DIT_BLK_STRIDE
+  sstVa = get avTensorVa get ditBlkTid add base 80
+  note Precompute block 9x4096 AdaLN = sst + DIT_ADA_V_MOD -> DIT_ADA_BLK_A (36864 floats)
+  if not avDispatchLinearCombo sstVa avW DIT_ADA_V_MOD avW DIT_ADA_BLK_A 36864 1.0f32 1.0f32
+    ret false
+  end
+  note 1. Video Self-Attention: shift=0, scale=1, gate=2
+  if not avDispatchRmsNorm avW DIT_OFF_VX avW add DIT_ADA_BLK_A 16384 avW DIT_ADA_BLK_A avW DIT_OFF_XNORM tv 4096 1.0e-6f32 4
+    ret false
+  end
+  if perturbSelf
+    if not ditRunAttnPerturbed base DIT_OFF_XNORM tv 4096 4096
+      ret false
+    end
+  else
+    if not ditRunAttn base DIT_OFF_XNORM DIT_OFF_XNORM tv tv 4096 4096 4096
+      ret false
+    end
+    ditSetRope DIT_OFF_V_COS DIT_OFF_V_SIN DIT_OFF_V_COS DIT_OFF_V_SIN
+    if not ditFinishAttn base tv tv 4096 4096
+      ret false
+    end
+  end
+  if not avDispatchGatedRes avW DIT_OFF_VX avW DIT_OFF_TMP avW add DIT_ADA_BLK_A 32768 avW DIT_OFF_VX tv 4096 1.0f32 0.0f32
+    ret false
+  end
+
+  note 2. Video Text Cross-Attention (cross_attention_adaln: q_shift=6, q_scale=7, q_gate=8; kv_shift=0, kv_scale=1)
+  if not avDispatchRmsNorm avW DIT_OFF_VX avW add DIT_ADA_BLK_A 114688 avW add DIT_ADA_BLK_A 98304 avW DIT_OFF_XNORM tv 4096 1.0e-6f32 4
+    ret false
+  end
+  pSstVa = get avTensorVa get ditBlkTid add base 82
+  if not avDispatchLinearCombo pSstVa avW DIT_ADA_VP_MOD avW DIT_ADA_BLK_B 8192 1.0f32 1.0f32
+    ret false
+  end
+  note Modulate VCTX[1024, 4096]: ctx * (1 + scale_kv[1]) + shift_kv[0] via k9 mode=3
+  if not avDispatchGatedResMode avW G3_OFF_VCTX avW add DIT_ADA_BLK_B 16384 avW DIT_ADA_BLK_B avW DIT_OFF_CTX_MOD 1024 4096 3
+    ret false
+  end
+  if not ditRunAttn add base 12 DIT_OFF_XNORM DIT_OFF_CTX_MOD tv 1024 4096 4096 4096
+    ret false
+  end
+  ditSetRope 0 0 0 0
+  if not ditFinishAttn add base 12 tv 1024 4096 4096
+    ret false
+  end
+  ret avDispatchGatedRes avW DIT_OFF_VX avW DIT_OFF_TMP avW add DIT_ADA_BLK_A 131072 avW DIT_OFF_VX tv 4096 1.0f32 0.0f32
+end
+
+fn ditBlkAudioAttn b ulong perturbSelf bool to bool
+  ta = get ditTa 0
+  base = mul b DIT_BLK_STRIDE
+  sstVa = get avTensorVa get ditBlkTid add base 81
+  if not avDispatchLinearCombo sstVa avW DIT_ADA_A_MOD avW DIT_ADA_BLK_A 18432 1.0f32 1.0f32
+    ret false
+  end
+  note 1. Audio Self-Attention: shift=0, scale=1, gate=2
+  if not avDispatchRmsNorm avW DIT_OFF_AX avW add DIT_ADA_BLK_A 8192 avW DIT_ADA_BLK_A avW DIT_OFF_XNORM ta 2048 1.0e-6f32 4
+    ret false
+  end
+  if perturbSelf
+    if not ditRunAttnPerturbed add base 24 DIT_OFF_XNORM ta 2048 2048
+      ret false
+    end
+  else
+    if not ditRunAttn add base 24 DIT_OFF_XNORM DIT_OFF_XNORM ta ta 2048 2048 2048
+      ret false
+    end
+    ditSetRope DIT_OFF_A_COS DIT_OFF_A_SIN DIT_OFF_A_COS DIT_OFF_A_SIN
+    if not ditFinishAttn add base 24 ta ta 2048 2048
+      ret false
+    end
+  end
+  if not avDispatchGatedRes avW DIT_OFF_AX avW DIT_OFF_TMP avW add DIT_ADA_BLK_A 16384 avW DIT_OFF_AX ta 2048 1.0f32 0.0f32
+    ret false
+  end
+
+  note 2. Audio Text Cross-Attention (q_shift=6, q_scale=7, q_gate=8; kv_shift=0, kv_scale=1)
+  if not avDispatchRmsNorm avW DIT_OFF_AX avW add DIT_ADA_BLK_A 57344 avW add DIT_ADA_BLK_A 49152 avW DIT_OFF_XNORM ta 2048 1.0e-6f32 4
+    ret false
+  end
+  pSstVa = get avTensorVa get ditBlkTid add base 83
+  if not avDispatchLinearCombo pSstVa avW DIT_ADA_AP_MOD avW DIT_ADA_BLK_B 4096 1.0f32 1.0f32
+    ret false
+  end
+  if not avDispatchGatedResMode avW G3_OFF_ACTX avW add DIT_ADA_BLK_B 8192 avW DIT_ADA_BLK_B avW DIT_OFF_CTX_MOD 1024 2048 3
+    ret false
+  end
+  if not ditRunAttn add base 36 DIT_OFF_XNORM DIT_OFF_CTX_MOD ta 1024 2048 2048 2048
+    ret false
+  end
+  ditSetRope 0 0 0 0
+  if not ditFinishAttn add base 36 ta 1024 2048 2048
+    ret false
+  end
+  ret avDispatchGatedRes avW DIT_OFF_AX avW DIT_OFF_TMP avW add DIT_ADA_BLK_A 65536 avW DIT_OFF_AX ta 2048 1.0f32 0.0f32
+end
+
+fn ditBlkCrossAV b ulong avBoost f32 to bool
+  tv = get ditTv 0
+  ta = get ditTa 0
+  base = mul b DIT_BLK_STRIDE
+  note Snapshot pre-AV vx and ax so A->V and V->A are symmetric!
+  if not avDispatchLinearCombo avW DIT_OFF_VX avW DIT_OFF_VX avW DIT_OFF_VX_PRE mul tv 4096 1.0f32 0.0f32
+    ret false
+  end
+  if not avDispatchLinearCombo avW DIT_OFF_AX avW DIT_OFF_AX avW DIT_OFF_AX_PRE mul ta 2048 1.0f32 0.0f32
+    ret false
+  end
+  note Compute A2V/V2A AdaLN tables:
+  note   BLK_A[0..3]: scale_ca_v_a2v(0), shift_ca_v_a2v(1), scale_ca_v_v2a(2), shift_ca_v_v2a(3), gate_a2v(4)
+  note   BLK_B[0..3]: scale_ca_a_a2v(0), shift_ca_a_a2v(1), scale_ca_a_v2a(2), shift_ca_a_v2a(3), gate_v2a(4)
+  caVVa = get avTensorVa get ditBlkTid add base 84
+  caAVa = get avTensorVa get ditBlkTid add base 85
+  if not avDispatchLinearCombo caVVa avW DIT_ADA_VCA_SS avW DIT_ADA_BLK_A 16384 1.0f32 1.0f32
+    ret false
+  end
+  if not avDispatchLinearCombo add caVVa 65536 avW DIT_ADA_A2V_G avW add DIT_ADA_BLK_A 65536 4096 1.0f32 1.0f32
+    ret false
+  end
+  if not avDispatchLinearCombo caAVa avW DIT_ADA_ACA_SS avW DIT_ADA_BLK_B 8192 1.0f32 1.0f32
+    ret false
+  end
+  if not avDispatchLinearCombo add caAVa 32768 avW DIT_ADA_V2A_G avW add DIT_ADA_BLK_B 32768 2048 1.0f32 1.0f32
+    ret false
+  end
+
+  note 1. Audio -> Video Cross-Attention (SCALE=0, SHIFT=1!!)
+  if not avDispatchRmsNorm avW DIT_OFF_VX_PRE avW DIT_ADA_BLK_A avW add DIT_ADA_BLK_A 16384 avW DIT_OFF_XNORM tv 4096 1.0e-6f32 4
+    ret false
+  end
+  if not avDispatchRmsNorm avW DIT_OFF_AX_PRE avW DIT_ADA_BLK_B avW add DIT_ADA_BLK_B 8192 avW DIT_OFF_XNORM2 ta 2048 1.0e-6f32 4
+    ret false
+  end
+  if not ditRunAttn add base 48 DIT_OFF_XNORM DIT_OFF_XNORM2 tv ta 4096 2048 2048
+    ret false
+  end
+  ditSetRope DIT_OFF_VC_COS DIT_OFF_VC_SIN DIT_OFF_A_COS DIT_OFF_A_SIN
+  if not ditFinishAttn add base 48 tv ta 4096 2048
+    ret false
+  end
+  if not avDispatchGatedRes avW DIT_OFF_VX avW DIT_OFF_TMP avW add DIT_ADA_BLK_A 65536 avW DIT_OFF_VX tv 4096 avBoost 0.0f32
+    ret false
+  end
+
+  note 2. Video -> Audio Cross-Attention (SCALE=2, SHIFT=3!!)
+  if not avDispatchRmsNorm avW DIT_OFF_AX_PRE avW add DIT_ADA_BLK_B 16384 avW add DIT_ADA_BLK_B 24576 avW DIT_OFF_XNORM ta 2048 1.0e-6f32 4
+    ret false
+  end
+  if not avDispatchRmsNorm avW DIT_OFF_VX_PRE avW add DIT_ADA_BLK_A 32768 avW add DIT_ADA_BLK_A 49152 avW DIT_OFF_XNORM2 tv 4096 1.0e-6f32 4
+    ret false
+  end
+  if not ditRunAttn add base 60 DIT_OFF_XNORM DIT_OFF_XNORM2 ta tv 2048 4096 2048
+    ret false
+  end
+  ditSetRope DIT_OFF_A_COS DIT_OFF_A_SIN DIT_OFF_VC_COS DIT_OFF_VC_SIN
+  if not ditFinishAttn add base 60 ta tv 2048 2048
+    ret false
+  end
+  ret avDispatchGatedRes avW DIT_OFF_AX avW DIT_OFF_TMP avW add DIT_ADA_BLK_B 32768 avW DIT_OFF_AX ta 2048 avBoost 0.0f32
+end
+
+fn ditBlkFfn b ulong doV bool doA bool to bool
+  base = mul b DIT_BLK_STRIDE
+  if doV
+    tv = get ditTv 0
+    sstVa = get avTensorVa get ditBlkTid add base 80
+    if not avDispatchLinearCombo add sstVa 49152 avW add DIT_ADA_V_MOD 49152 avW DIT_ADA_BLK_A 12288 1.0f32 1.0f32
+      ret false
+    end
+    note MLP: shift=0 (idx 3), scale=1 (idx 4), gate=2 (idx 5)
+    if not avDispatchRmsNorm avW DIT_OFF_VX avW add DIT_ADA_BLK_A 16384 avW DIT_ADA_BLK_A avW DIT_OFF_XNORM tv 4096 1.0e-6f32 4
+      ret false
+    end
+    if not avLinearTid avW DIT_OFF_XNORM get ditBlkTid add base 72 get avTensorVa get ditBlkTid add base 73 0 avW DIT_OFF_FF1 tv 16384 4096
+      ret false
+    end
+    if not avDispatchGeluTanh avW DIT_OFF_FF1 0 avW DIT_OFF_FF1 mul tv 16384 0
+      ret false
+    end
+    if not avLinearTid avW DIT_OFF_FF1 get ditBlkTid add base 74 get avTensorVa get ditBlkTid add base 75 0 avW DIT_OFF_TMP tv 4096 16384
+      ret false
+    end
+    if not avDispatchGatedRes avW DIT_OFF_VX avW DIT_OFF_TMP avW add DIT_ADA_BLK_A 32768 avW DIT_OFF_VX tv 4096 1.0f32 0.0f32
+      ret false
+    end
+  end
+  if doA
+    ta = get ditTa 0
+    sstVa = get avTensorVa get ditBlkTid add base 81
+    if not avDispatchLinearCombo add sstVa 24576 avW add DIT_ADA_A_MOD 24576 avW DIT_ADA_BLK_A 6144 1.0f32 1.0f32
+      ret false
+    end
+    if not avDispatchRmsNorm avW DIT_OFF_AX avW add DIT_ADA_BLK_A 8192 avW DIT_ADA_BLK_A avW DIT_OFF_XNORM ta 2048 1.0e-6f32 4
+      ret false
+    end
+    if not avLinearTid avW DIT_OFF_XNORM get ditBlkTid add base 76 get avTensorVa get ditBlkTid add base 77 0 avW DIT_OFF_FF1 ta 8192 2048
+      ret false
+    end
+    if not avDispatchGeluTanh avW DIT_OFF_FF1 0 avW DIT_OFF_FF1 mul ta 8192 0
+      ret false
+    end
+    if not avLinearTid avW DIT_OFF_FF1 get ditBlkTid add base 78 get avTensorVa get ditBlkTid add base 79 0 avW DIT_OFF_TMP ta 2048 8192
+      ret false
+    end
+    if not avDispatchGatedRes avW DIT_OFF_AX avW DIT_OFF_TMP avW add DIT_ADA_BLK_A 16384 avW DIT_OFF_AX ta 2048 1.0f32 0.0f32
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ditRunBlock b ulong doV bool doA bool perturbSelf bool avBoost f32 to bool
+  if doV
+    if not ditBlkVideoAttn b perturbSelf
+      ret false
+    end
+  end
+  if doA
+    if not ditBlkAudioAttn b perturbSelf
+      ret false
+    end
+  end
+  if and doV doA
+    if not ditBlkCrossAV b avBoost
+      ret false
+    end
+  end
+  ret ditBlkFfn b doV doA
+end
+
+fn ditFinishHeads doV bool doA bool vOutOff ulong aOutOff ulong to bool
+  if doV
+    tv = get ditTv 0
+    sstVa = get avTensorVa get ditOutVSst 0
+    note shift = sst[0] + v_emb, scale = sst[1] + v_emb
+    if not avDispatchLinearCombo sstVa avW DIT_ADA_V_EMB avW DIT_ADA_BLK_A 4096 1.0f32 1.0f32
+      ret false
+    end
+    if not avDispatchLinearCombo add sstVa 16384 avW DIT_ADA_V_EMB avW add DIT_ADA_BLK_A 16384 4096 1.0f32 1.0f32
+      ret false
+    end
+    if not avDispatchLnGn avW DIT_OFF_VX avW add DIT_ADA_BLK_A 16384 avW DIT_ADA_BLK_A avW DIT_OFF_XNORM tv 4096 1.0e-6f32 0
+      ret false
+    end
+    if not avLinearTid avW DIT_OFF_XNORM get ditOutVW 0 get avTensorVa get ditOutVB 0 0 avW vOutOff tv 128 4096
+      ret false
+    end
+  end
+  if doA
+    ta = get ditTa 0
+    sstVa = get avTensorVa get ditOutASst 0
+    if not avDispatchLinearCombo sstVa avW DIT_ADA_A_EMB avW DIT_ADA_BLK_A 2048 1.0f32 1.0f32
+      ret false
+    end
+    if not avDispatchLinearCombo add sstVa 8192 avW DIT_ADA_A_EMB avW add DIT_ADA_BLK_A 8192 2048 1.0f32 1.0f32
+      ret false
+    end
+    if not avDispatchLnGn avW DIT_OFF_AX avW add DIT_ADA_BLK_A 8192 avW DIT_ADA_BLK_A avW DIT_OFF_XNORM ta 2048 1.0e-6f32 0
+      ret false
+    end
+    if not avLinearTid avW DIT_OFF_XNORM get ditOutAW 0 get avTensorVa get ditOutAB 0 0 avW aOutOff ta 128 2048
+      ret false
+    end
+  end
+  ret true
+end
+
+note =========================================================================
+note Omega-Exclusive Mid-Block Block-28 Snapshot Re-Entry STG Blend (rescale=0.7)
+note =========================================================================
+fn ditBlendStgRescaled condOff ulong stgOff ulong n ulong stgScale f32 to bool
+  if not avFlush
+    ret false
+  end
+  wm = get avWorkMap 0
+  note Pass 1: compute L2 norm of cond and guided = cond + stgScale * (cond - stg)
+  sCond = f64 0.0
+  sGuid = f64 0.0
+  done = ulong 0
+  while lt done n bound 65536
+    chunk = sub n done
+    if gt chunk 16384
+      chunk = 16384
+    end
+    nb = shl chunk 2
+    if ne mapread wm add condOff shl done 2 avIoScratch 0 nb long nb
+      ret false
+    end
+    for i ulong chunk bound 16384
+      p4 = shl i 2
+      u = or or uint get avIoScratch p4 shl uint get avIoScratch add p4 1 8 or shl uint get avIoScratch add p4 2 16 shl uint get avIoScratch add p4 3 24
+      put ditStgReadA i bitcast f32 u
+    end
+    if ne mapread wm add stgOff shl done 2 avIoScratch 0 nb long nb
+      ret false
+    end
+    for i ulong chunk bound 16384
+      p4 = shl i 2
+      u = or or uint get avIoScratch p4 shl uint get avIoScratch add p4 1 8 or shl uint get avIoScratch add p4 2 16 shl uint get avIoScratch add p4 3 24
+      vc = f64 get ditStgReadA i
+      vs = f64 bitcast f32 u
+      vg = add vc mul f64 stgScale sub vc vs
+      sCond = add sCond mul vc vc
+      sGuid = add sGuid mul vg vg
+    end
+    done = add done chunk
+  end
+  factor = f32 1.0
+  if and gt sCond 1.0e-12 gt sGuid 1.0e-12
+    ratio = fsqrt div sCond sGuid
+    note rescale = 0.7 -> final = guided * (0.7 * ratio + 0.3)
+    factor = f32 add mul 0.7 ratio 0.3
+  end
+  alpha = mul add 1.0f32 stgScale factor
+  beta = mul sub 0.0f32 stgScale factor
+  ret avDispatchLinearCombo avW condOff avW stgOff avW condOff n alpha beta
+end
+
+note =========================================================================
+note Full Single-Step Forward (with optional Block-28 Snapshot Re-Entry STG & AV-Lock Boost)
+note =========================================================================
+fn ditForwardStep sigmaV f32 sigmaA f32 useStg bool avBoost f32 to bool
+  doV = ne get ditRunV 0 0
+  doA = ne get ditRunA 0 0
+  tv = get ditTv 0
+  ta = get ditTa 0
+  if not ditEvalAllAdaln sigmaV sigmaA
+    ret false
+  end
+  if doV
+    if not avLinearTid avW DIT_OFF_Z_V get ditPatchVW 0 get avTensorVa get ditPatchVB 0 0 avW DIT_OFF_VX tv 4096 128
+      ret false
+    end
+  end
+  if doA
+    if not avLinearTid avW DIT_OFF_Z_A get ditPatchAW 0 get avTensorVa get ditPatchAB 0 0 avW DIT_OFF_AX ta 2048 128
+      ret false
+    end
+  end
+  note Blocks 0..27 (100% shared between cond and Block-28 STG!)
+  for b ulong 28
+    if not ditRunBlock b doV doA false avBoost
+      ret false
+    end
+  end
+  if useStg
+    if doV
+      if not avDispatchLinearCombo avW DIT_OFF_VX avW DIT_OFF_VX avW DIT_OFF_VX_S28 mul tv 4096 1.0f32 0.0f32
+        ret false
+      end
+    end
+    if doA
+      if not avDispatchLinearCombo avW DIT_OFF_AX avW DIT_OFF_AX avW DIT_OFF_AX_S28 mul ta 2048 1.0f32 0.0f32
+        ret false
+      end
+    end
+  end
+  for b2 ulong 20
+    if not ditRunBlock add 28 b2 doV doA false avBoost
+      ret false
+    end
+  end
+  if not ditFinishHeads doV doA DIT_OFF_V_OUT DIT_OFF_A_OUT
+    ret false
+  end
+  if useStg
+    note Re-enter at Block 28 ONLY (58% compute savings over full dual-pass STG!)
+    if doV
+      if not avDispatchLinearCombo avW DIT_OFF_VX_S28 avW DIT_OFF_VX_S28 avW DIT_OFF_VX mul tv 4096 1.0f32 0.0f32
+        ret false
+      end
+    end
+    if doA
+      if not avDispatchLinearCombo avW DIT_OFF_AX_S28 avW DIT_OFF_AX_S28 avW DIT_OFF_AX mul ta 2048 1.0f32 0.0f32
+        ret false
+      end
+    end
+    if not ditRunBlock 28 doV doA true avBoost
+      ret false
+    end
+    for b3 ulong 19
+      if not ditRunBlock add 29 b3 doV doA false avBoost
+        ret false
+      end
+    end
+    if not ditFinishHeads doV doA DIT_OFF_V_STG DIT_OFF_A_STG
+      ret false
+    end
+    sc = get ditStgScale 0
+    if doV
+      if not ditBlendStgRescaled DIT_OFF_V_OUT DIT_OFF_V_STG mul tv 128 sc
+        ret false
+      end
+    end
+    if doA
+      if not ditBlendStgRescaled DIT_OFF_A_OUT DIT_OFF_A_STG mul ta 128 sc
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+note =========================================================================
+note Rectified-Flow Euler Step + I2V Frame-0 Clean Latent Pinning
+note =========================================================================
+fn ditEulerUpdate sigma f32 sigmaNext f32 to bool
+  dt = sub sigmaNext sigma
+  if ne get ditRunV 0 0
+    tv = get ditTv 0
+    if not avDispatchLinearCombo avW DIT_OFF_Z_V avW DIT_OFF_V_OUT avW DIT_OFF_Z_V mul tv 128 1.0f32 dt
+      ret false
+    end
+    if ne get ditHasImg 0 0
+      hw = mul get ditHLat 0 get ditWLat 0
+      if not avDispatchLinearCombo avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V mul hw 128 1.0f32 0.0f32
+        ret false
+      end
+    end
+  end
+  if ne get ditRunA 0 0
+    ta = get ditTa 0
+    if not avDispatchLinearCombo avW DIT_OFF_Z_A avW DIT_OFF_A_OUT avW DIT_OFF_Z_A mul ta 128 1.0f32 dt
+      ret false
+    end
+  end
+  ret true
+end
+
+note =========================================================================
+note Omega-Exclusive Multi-Seed Step-0 AV Coherence & Impact-Sync Scout
+note =========================================================================
+fn ditScoreCandidate to f32
+  if not avFlush
+    ret -1.0e9f32
+  end
+  wm = get avWorkMap 0
+  note Estimate clean x0 = z - v at sigma=1.0 on video & audio latents -> compute structure + motion + AV sync
+  tv = get ditTv 0
+  ta = get ditTa 0
+  fLat = get ditFLat 0
+  hw = mul get ditHLat 0 get ditWLat 0
+  vFrameE = new f64 64 0.0
+  aFrameE = new f64 64 0.0
+  vSum = f64 0.0
+  vSq = f64 0.0
+  sampV = ulong 0
+  if ne get ditRunV 0 0
+    for f ulong fLat bound 64
+      fe = f64 0.0
+      take = hw
+      if gt take 64
+        take = 64
+      end
+      nb = mul take 512
+      if ne mapread wm add DIT_OFF_Z_V mul mul f hw 512 avIoScratch 0 nb long nb
+        ret -1.0e9f32
+      end
+      for i ulong mul take 128 bound 8192
+        p4 = shl i 2
+        u = or or uint get avIoScratch p4 shl uint get avIoScratch add p4 1 8 or shl uint get avIoScratch add p4 2 16 shl uint get avIoScratch add p4 3 24
+        put ditStgReadA i bitcast f32 u
+      end
+      if ne mapread wm add DIT_OFF_V_OUT mul mul f hw 512 avIoScratch 0 nb long nb
+        ret -1.0e9f32
+      end
+      for i ulong mul take 128 bound 8192
+        p4 = shl i 2
+        u = or or uint get avIoScratch p4 shl uint get avIoScratch add p4 1 8 or shl uint get avIoScratch add p4 2 16 shl uint get avIoScratch add p4 3 24
+        x0 = sub f64 get ditStgReadA i f64 bitcast f32 u
+        vSum = add vSum x0
+        vSq = add vSq mul x0 x0
+        fe = add fe mul x0 x0
+        sampV = add sampV 1
+      end
+      put vFrameE f div fe f64 mul take 128
+    end
+  end
+  aEnergy = f64 0.0
+  if ne get ditRunA 0 0
+    bins = fLat
+    if eq bins 0
+      bins = 8
+    end
+    for b ulong bins bound 64
+      t0 = div mul b ta bins
+      nb = ulong 512
+      if ne mapread wm add DIT_OFF_Z_A mul t0 512 avIoScratch 0 nb long nb
+        ret -1.0e9f32
+      end
+      for i ulong 128
+        p4 = shl i 2
+        u = or or uint get avIoScratch p4 shl uint get avIoScratch add p4 1 8 or shl uint get avIoScratch add p4 2 16 shl uint get avIoScratch add p4 3 24
+        put ditStgReadA i bitcast f32 u
+      end
+      if ne mapread wm add DIT_OFF_A_OUT mul t0 512 avIoScratch 0 nb long nb
+        ret -1.0e9f32
+      end
+      ae = f64 0.0
+      for i ulong 128
+        p4 = shl i 2
+        u = or or uint get avIoScratch p4 shl uint get avIoScratch add p4 1 8 or shl uint get avIoScratch add p4 2 16 shl uint get avIoScratch add p4 3 24
+        x0 = sub f64 get ditStgReadA i f64 bitcast f32 u
+        ae = add ae mul x0 x0
+      end
+      put aFrameE b div ae 128.0
+      aEnergy = add aEnergy div ae 128.0
+    end
+  end
+  note Score: spatial std + temporal variation + normalized A<->V temporal energy correlation!
+  score = f64 0.0
+  if gt sampV 0
+    mn = div vSum f64 sampV
+    vr = sub div vSq f64 sampV mul mn mn
+    if gt vr 0.0
+      score = add score fsqrt vr
+    end
+  end
+  if gt fLat 1
+    mot = f64 0.0
+    for f ulong sub fLat 1 bound 64
+      d = sub get vFrameE add f 1 get vFrameE f
+      if lt d 0.0
+        d = sub 0.0 d
+      end
+      mot = add mot d
+    end
+    score = add score mul 0.5 div mot f64 sub fLat 1
+    if ne get ditRunA 0 0
+      dot = f64 0.0
+      nv = f64 0.0
+      na = f64 0.0
+      for f ulong fLat bound 64
+        ve = get vFrameE f
+        ae = get aFrameE f
+        dot = add dot mul ve ae
+        nv = add nv mul ve ve
+        na = add na mul ae ae
+      end
+      if and gt nv 1.0e-9 gt na 1.0e-9
+        score = add score div dot fsqrt mul nv na
+      end
+    end
+  else
+    score = add score aEnergy
+  end
+  ret f32 score
+end
+
+fn ditRunStage1 seed ulong nScout ulong to bool
+  ditInitSigmas
+  tv = get ditTv 0
+  ta = get ditTa 0
+  bestSeed = seed
+  if gt nScout 1
+    bestSc = f32 -1.0e30
+    for k ulong nScout bound 8
+      cand = add seed k
+      if ne get ditRunV 0 0
+        if not ditFillGaussGpu DIT_OFF_Z_V mul tv 128 cand
+          ret false
+        end
+        if ne get ditHasImg 0 0
+          hw = mul get ditHLat 0 get ditWLat 0
+          if not avDispatchLinearCombo avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V mul hw 128 1.0f32 0.0f32
+            ret false
+          end
+        end
+      end
+      if ne get ditRunA 0 0
+        if not ditFillGaussGpu DIT_OFF_Z_A mul ta 128 add cand 7919
+          ret false
+        end
+      end
+      if not ditForwardStep 1.0f32 1.0f32 false get ditAvLockBoost 0
+        ret false
+      end
+      sc = ditScoreCandidate
+      avPrint dmScout
+      avPrintU cand
+      avPrint dmScore
+      avPrintF32 sc
+      avPrint avTxtNl
+      if gt sc bestSc
+        bestSc = sc
+        bestSeed = cand
+      end
+    end
+    avPrint dmPick
+    avPrintU bestSeed
+    avPrint avTxtNl
+  end
+
+  note Initialize winning seed noise
+  if ne get ditRunV 0 0
+    if not ditFillGaussGpu DIT_OFF_Z_V mul tv 128 bestSeed
+      ret false
+    end
+    if ne get ditHasImg 0 0
+      hw = mul get ditHLat 0 get ditWLat 0
+      if not avDispatchLinearCombo avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V mul hw 128 1.0f32 0.0f32
+        ret false
+      end
+    end
+  end
+  if ne get ditRunA 0 0
+    if not ditFillGaussGpu DIT_OFF_Z_A mul ta 128 add bestSeed 7919
+      ret false
+    end
+  end
+
+  note Run 8 official LTX-2.3 distilled steps!
+  for s ulong 8
+    sig = get ditSigma1 s
+    sigN = get ditSigma1 add s 1
+    note Apply omega_av_lock gate boost on early structure steps (0..4)
+    boost = f32 1.0
+    if lt s 5
+      boost = get ditAvLockBoost 0
+    end
+    note Apply omega_av_pro Block-28 STG on mid-detail steps (2..6) when enabled
+    doStg = false
+    if and ne get ditUseStgPro 0 0 and ge s 2 le s 6
+      doStg = true
+    end
+    avPrint dmStep
+    avPrintU s
+    avPrint dmSig
+    avPrintF32 sig
+    if doStg
+      avPrint dmStg
+    end
+    avPrint avTxtNl
+    if not ditForwardStep sig sig doStg boost
+      ret false
+    end
+    if not ditEulerUpdate sig sigN
+      ret false
+    end
+    if not avFlush
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ditRunStage2 seed ulong to bool
+  ditInitSigmas
+  tv = get ditTv 0
+  ta = get ditTa 0
+  note Add Stage-2 initial noise (sigma_0 = 0.909375) to upsampled video & Stage-1 audio latents!
+  sig0 = get ditSigma2 0
+  oneM = sub 1.0f32 sig0
+  if ne get ditRunV 0 0
+    if not ditFillGaussGpu DIT_OFF_V_OUT mul tv 128 add seed 20000
+      ret false
+    end
+    if not avDispatchLinearCombo avW DIT_OFF_Z_V avW DIT_OFF_V_OUT avW DIT_OFF_Z_V mul tv 128 oneM sig0
+      ret false
+    end
+    if ne get ditHasImg 0 0
+      hw = mul get ditHLat 0 get ditWLat 0
+      if not avDispatchLinearCombo avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V_IMG avW DIT_OFF_Z_V mul hw 128 1.0f32 0.0f32
+        ret false
+      end
+    end
+  end
+  if ne get ditRunA 0 0
+    if not ditFillGaussGpu DIT_OFF_A_OUT mul ta 128 add seed 27919
+      ret false
+    end
+    if not avDispatchLinearCombo avW DIT_OFF_Z_A avW DIT_OFF_A_OUT avW DIT_OFF_Z_A mul ta 128 oneM sig0
+      ret false
+    end
+  end
+  for s ulong 3
+    sig = get ditSigma2 s
+    sigN = get ditSigma2 add s 1
+    avPrint dmStep
+    avPrintU add s 10
+    avPrint dmSig
+    avPrintF32 sig
+    avPrint avTxtNl
+    if not ditForwardStep sig sig false 1.0f32
+      ret false
+    end
+    if not ditEulerUpdate sig sigN
+      ret false
+    end
+    if not avFlush
+      ret false
+    end
+  end
+  ret true
+end
