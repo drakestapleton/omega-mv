@@ -1,0 +1,776 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/wav.om: Pure Seeded OM-2 48 kHz Stereo WAV writer,
+note Omega Acoustic Mastering (DC removal, cosine edge fade, soft-knee -1 dBFS true-peak
+note limiter, deterministic TPDF dither), and cryptographic oMGa RIFF provenance verifier.
+note Composes after gpu/tile/sha256_dyn.om.
+
+const WAV_O_RDONLY int 0
+const WAV_O_WRONLY int 1
+const WAV_O_CREAT int 64
+const WAV_O_TRUNC int 512
+const WAV_MODE_0644 int 420
+
+global wav_in_l f32 *
+global wav_in_r f32 *
+global wav_tag_buf uchar 256
+global wav_tag_len ulong 1
+global wav_meta uchar 1024
+global wav_meta_len ulong 1
+global wav_pcm uchar *
+global wav_hdr uchar 64
+global wav_vbuf uchar 65536
+global wav_vdig uchar 32
+global wav_vexp uchar 64
+global wav_vgot uchar 64
+global wav_vfound ulong 1
+global wav_vdata_ok ulong 1
+global wav_vch_hdr uchar 8
+global wav_vlen ulong 1
+global wav_vrem ulong 1
+
+text wav_t_riff "RIFF"
+text wav_t_wave "WAVE"
+text wav_t_fmt "fmt "
+text wav_t_data "data"
+text wav_t_omga "oMGa"
+text wav_t_sha_key "pcm_sha256="
+text wav_m_pre "omega_av_ver=1;container=wav;sr="
+text wav_m_ch ";ch=2;bps=16;samples="
+text wav_m_seed ";seed="
+text wav_m_sha ";pcm_sha256="
+text wav_m_tag ";tag="
+
+fn wav_le16 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn wav_le32 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn wav_vbuf_le32 off ulong to ulong
+  b0 = ulong get wav_vbuf off
+  b1 = shl ulong get wav_vbuf add off 1 8
+  b2 = shl ulong get wav_vbuf add off 2 16
+  b3 = shl ulong get wav_vbuf add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn wav_vch_le32 off ulong to ulong
+  b0 = ulong get wav_vch_hdr off
+  b1 = shl ulong get wav_vch_hdr add off 1 8
+  b2 = shl ulong get wav_vch_hdr add off 2 16
+  b3 = shl ulong get wav_vch_hdr add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn wav_write_all fd int buf view uchar * off ulong n ulong to int
+  done = ulong 0
+  while lt done n bound 67108864
+    k = write fd buf add off done sub n done
+    if eq k -4
+      continue
+    end
+    if le k 0
+      ret 1
+    end
+    done = add done ulong k
+  end
+  ret 0
+end
+
+fn wav_write_hdr fd int n ulong to int
+  done = ulong 0
+  while lt done n bound 64
+    k = write fd wav_hdr done sub n done
+    if eq k -4
+      continue
+    end
+    if le k 0
+      ret 1
+    end
+    done = add done ulong k
+  end
+  ret 0
+end
+
+fn wav_write_meta fd int n ulong to int
+  done = ulong 0
+  while lt done n bound 1024
+    k = write fd wav_meta done sub n done
+    if eq k -4
+      continue
+    end
+    if le k 0
+      ret 1
+    end
+    done = add done ulong k
+  end
+  ret 0
+end
+
+fn wav_write_pcm fd int n ulong to int
+  done = ulong 0
+  while lt done n bound 67108864
+    k = write fd wav_pcm done sub n done
+    if eq k -4
+      continue
+    end
+    if le k 0
+      ret 1
+    end
+    done = add done ulong k
+  end
+  ret 0
+end
+
+fn wav_set_tag s view uchar * n ulong to void
+  cl = n
+  if gt cl 256
+    cl = 256
+  end
+  for i ulong cl bound 256
+    put wav_tag_buf i get s i
+  end
+  put wav_tag_len 0 cl
+end
+
+fn wav_ensure_in nsamp ulong to int
+  r1 = enlarge wav_in_l nsamp
+  if ne r1 0
+    ret 1
+  end
+  r2 = enlarge wav_in_r nsamp
+  if ne r2 0
+    ret 1
+  end
+  ret 0
+end
+
+note Streaming FIPS 180-4 SHA-256 reusing gpu/tile/sha256_dyn.om state.
+fn wav_sha_begin to void
+  sh_init
+  for j ulong 8
+    put sh_h j get sh_k add j 64
+  end
+  put wav_vlen 0 0
+  put wav_vrem 0 0
+end
+
+fn wav_sha_feed_buf buf view uchar * off ulong n ulong to void
+  pos = ulong 0
+  rem_n = get wav_vrem 0
+  put wav_vlen 0 add get wav_vlen 0 n
+  if gt rem_n 0
+    while and lt pos n lt rem_n 64 bound 64
+      put sh_pad rem_n get buf add off pos
+      rem_n = add rem_n 1
+      pos = add pos 1
+    end
+    if eq rem_n 64
+      sh_blk 1 0
+      rem_n = 0
+    end
+  end
+  while ge sub n pos 64 bound 1048576
+    for j ulong 64
+      put sh_pad j get buf add add off pos j
+    end
+    sh_blk 1 0
+    pos = add pos 64
+  end
+  while lt pos n bound 64
+    put sh_pad rem_n get buf add off pos
+    rem_n = add rem_n 1
+    pos = add pos 1
+  end
+  put wav_vrem 0 rem_n
+end
+
+fn wav_sha_feed_vbuf n ulong to void
+  pos = ulong 0
+  rem_n = get wav_vrem 0
+  put wav_vlen 0 add get wav_vlen 0 n
+  if gt rem_n 0
+    while and lt pos n lt rem_n 64 bound 64
+      put sh_pad rem_n get wav_vbuf pos
+      rem_n = add rem_n 1
+      pos = add pos 1
+    end
+    if eq rem_n 64
+      sh_blk 1 0
+      rem_n = 0
+    end
+  end
+  while ge sub n pos 64 bound 1048576
+    for j ulong 64
+      put sh_pad j get wav_vbuf add pos j
+    end
+    sh_blk 1 0
+    pos = add pos 64
+  end
+  while lt pos n bound 64
+    put sh_pad rem_n get wav_vbuf pos
+    rem_n = add rem_n 1
+    pos = add pos 1
+  end
+  put wav_vrem 0 rem_n
+end
+
+fn wav_sha_feed_pcm n ulong to void
+  pos = ulong 0
+  while lt pos n bound 1048576
+    take = sub n pos
+    if gt take 65536
+      take = 65536
+    end
+    for i ulong take bound 65536
+      put wav_vbuf i get wav_pcm add pos i
+    end
+    wav_sha_feed_vbuf take
+    pos = add pos take
+  end
+end
+
+fn wav_sha_end to void
+  r = get wav_vrem 0
+  total = get wav_vlen 0
+  for j ulong sub 128 r bound 128
+    put sh_pad add r j 0
+  end
+  put sh_pad r 128
+  e = ulong 64
+  if ge r 56
+    e = 128
+  end
+  bits = mul total 8
+  for j ulong 8
+    put sh_pad sub sub e 1 j uchar and shr bits mul j 8 255
+  end
+  sh_blk 1 0
+  if eq e 128
+    sh_blk 1 64
+  end
+  sh_out
+  for j ulong 32
+    put wav_vdig j get sh_dig j
+  end
+end
+
+fn wav_dig_to_vgot to void
+  for j ulong 32
+    b = uint get wav_vdig j
+    put wav_vgot mul j 2 sh_hexd shr b 4
+    put wav_vgot add mul j 2 1 sh_hexd and b 15
+  end
+end
+
+note Soft-knee true-peak limiter above threshold T=0.89125 (-1.0 dBFS), hard ceiling C=0.9885 (-0.1 dBFS).
+fn wav_soft_limit x f32 to f32
+  ax = fabs x
+  if le ax 0.89125f32
+    ret x
+  end
+  ex = sub ax 0.89125f32
+  room = f32 0.09725f32
+  comp = div mul room ex add room ex
+  y = add 0.89125f32 comp
+  if gt y 0.9885f32
+    y = 0.9885f32
+  end
+  if lt x 0.0f32
+    ret sub 0.0f32 y
+  end
+  ret y
+end
+
+note C2 quintic edge taper: 6u^5 - 15u^4 + 10u^3 (zero slope and curvature at both ends).
+fn wav_fade_gain u f32 to f32
+  if le u 0.0f32
+    ret 0.0f32
+  end
+  if ge u 1.0f32
+    ret 1.0f32
+  end
+  u2 = mul u u
+  u3 = mul u2 u
+  t1 = mul 6.0f32 u2
+  t2 = mul 15.0f32 u
+  ret mul u3 add sub t1 t2 10.0f32
+end
+
+note Omega Acoustic Mastering on global wav_in_l / wav_in_r buffers.
+fn wav_master_stereo nsamp ulong sr ulong to void
+  if eq nsamp 0
+    ret
+  end
+  sum_l = f64 0.0
+  sum_r = f64 0.0
+  i = ulong 0
+  while lt i nsamp bound 16777216
+    sum_l = add sum_l f64 get wav_in_l i
+    sum_r = add sum_r f64 get wav_in_r i
+    i = add i 1
+  end
+  dc_l = f32 div sum_l f64 nsamp
+  dc_r = f32 div sum_r f64 nsamp
+
+  fade_n = div mul sr 5 1000
+  if gt mul fade_n 2 nsamp
+    fade_n = div nsamp 2
+  end
+
+  i = ulong 0
+  while lt i nsamp bound 16777216
+    vl = sub get wav_in_l i dc_l
+    vr = sub get wav_in_r i dc_r
+    g = f32 1.0
+    if and gt fade_n 0 lt i fade_n
+      g = wav_fade_gain div f32 i f32 fade_n
+    else
+      if and gt fade_n 0 ge i sub nsamp fade_n
+        rem_f = sub sub nsamp 1 i
+        g = wav_fade_gain div f32 rem_f f32 fade_n
+      end
+    end
+    put wav_in_l i wav_soft_limit mul vl g
+    put wav_in_r i wav_soft_limit mul vr g
+    i = add i 1
+  end
+end
+
+note Quantize mastered stereo F32 [-1, 1] into interleaved 16-bit LE PCM in wav_pcm.
+note Uses deterministic splitmix TPDF dither (+/- 1 LSB triangular).
+fn wav_pack_stereo_s16 nsamp ulong seed ulong to int
+  nbytes = mul nsamp 4
+  rc = enlarge wav_pcm nbytes
+  if ne rc 0
+    ret 1
+  end
+  rng = xor seed 0x9e3779b97f4a7c15
+  i = ulong 0
+  while lt i nsamp bound 16777216
+    rng = mul xor rng shr rng 30 0xbf58476d1ce4e5b9
+    u1 = f32 div f64 and rng 65535 65536.0
+    rng = mul xor rng shr rng 27 0x94d049bb133111eb
+    u2 = f32 div f64 and rng 65535 65536.0
+    dith = sub u1 u2
+
+    sl = add mul get wav_in_l i 32767.0f32 dith
+    if lt sl -32768.0f32
+      sl = -32768.0f32
+    end
+    if gt sl 32767.0f32
+      sl = 32767.0f32
+    end
+    il = int 0
+    if ge sl 0.0f32
+      il = int add sl 0.5f32
+    else
+      il = int sub sl 0.5f32
+    end
+    if lt il -32768
+      il = -32768
+    end
+    if gt il 32767
+      il = 32767
+    end
+    ul = and bitcast uint il 65535
+
+    sr_v = add mul get wav_in_r i 32767.0f32 dith
+    if lt sr_v -32768.0f32
+      sr_v = -32768.0f32
+    end
+    if gt sr_v 32767.0f32
+      sr_v = 32767.0f32
+    end
+    ir = int 0
+    if ge sr_v 0.0f32
+      ir = int add sr_v 0.5f32
+    else
+      ir = int sub sr_v 0.5f32
+    end
+    if lt ir -32768
+      ir = -32768
+    end
+    if gt ir 32767
+      ir = 32767
+    end
+    ur = and bitcast uint ir 65535
+
+    po = mul i 4
+    put wav_pcm po uchar and ul 255
+    put wav_pcm add po 1 uchar and shr ul 8 255
+    put wav_pcm add po 2 uchar and ur 255
+    put wav_pcm add po 3 uchar and shr ur 8 255
+    i = add i 1
+  end
+  ret 0
+end
+
+fn wav_meta_reset to void
+  put wav_meta_len 0 0
+end
+
+fn wav_meta_append s view uchar * to void
+  p = get wav_meta_len 0
+  i = ulong 0
+  while lt i len s bound 1024
+    if lt p 1020
+      put wav_meta p get s i
+      p = add p 1
+    end
+    i = add i 1
+  end
+  put wav_meta_len 0 p
+end
+
+fn wav_meta_append_vgot to void
+  p = get wav_meta_len 0
+  for i ulong 64
+    if lt p 1020
+      put wav_meta p get wav_vgot i
+      p = add p 1
+    end
+  end
+  put wav_meta_len 0 p
+end
+
+fn wav_meta_append_tag to void
+  tl = get wav_tag_len 0
+  p = get wav_meta_len 0
+  for i ulong tl bound 256
+    if lt p 1020
+      put wav_meta p get wav_tag_buf i
+      p = add p 1
+    end
+  end
+  put wav_meta_len 0 p
+end
+
+fn wav_meta_append_u64 v ulong to void
+  b = new uchar 32 0
+  if eq v 0
+    p0 = get wav_meta_len 0
+    if lt p0 1020
+      put wav_meta p0 48
+      put wav_meta_len 0 add p0 1
+    end
+    ret
+  end
+  k = ulong 0
+  n = v
+  while gt n 0 bound 32
+    put b k uchar add 48 rem n 10
+    n = div n 10
+    k = add k 1
+  end
+  p = get wav_meta_len 0
+  i = ulong 0
+  while lt i k bound 32
+    if lt p 1020
+      put wav_meta p get b sub sub k 1 i
+      p = add p 1
+    end
+    i = add i 1
+  end
+  put wav_meta_len 0 p
+end
+
+note Write mastered stereo 16-bit WAV from wav_in_l / wav_in_r with cryptographic oMGa RIFF chunk.
+fn wav_write_stereo_omga path view uchar * plen ulong nsamp ulong sr ulong seed ulong to int
+  h = new uchar 44 0
+  oh = new uchar 16 0
+  dh = new uchar 16 0
+  if or eq nsamp 0 eq sr 0
+    ret 1
+  end
+  wav_master_stereo nsamp sr
+  if ne wav_pack_stereo_s16 nsamp seed 0
+    ret 2
+  end
+  data_bytes = mul nsamp 4
+
+  wav_sha_begin
+  wav_sha_feed_pcm data_bytes
+  wav_sha_end
+  wav_dig_to_vgot
+
+  wav_meta_reset
+  wav_meta_append wav_m_pre
+  wav_meta_append_u64 sr
+  wav_meta_append wav_m_ch
+  wav_meta_append_u64 nsamp
+  wav_meta_append wav_m_seed
+  wav_meta_append_u64 seed
+  wav_meta_append wav_m_sha
+  wav_meta_append_vgot
+  if gt get wav_tag_len 0 0
+    wav_meta_append wav_m_tag
+    wav_meta_append_tag
+  end
+  mlen = get wav_meta_len 0
+  mpad = and mlen 1
+  omga_chunk_total = add add 8 mlen mpad
+  riff_sz = add add 36 omga_chunk_total data_bytes
+
+  flags = or WAV_O_WRONLY or WAV_O_CREAT WAV_O_TRUNC
+  fdl = fopen path 0 plen flags WAV_MODE_0644
+  if lt fdl 0
+    ret 3
+  end
+  fd = int fdl
+
+  for i ulong 4
+    put h i get wav_t_riff i
+    put h add 8 i get wav_t_wave i
+    put h add 12 i get wav_t_fmt i
+  end
+  wav_le32 h 4 riff_sz
+  wav_le32 h 16 16
+  wav_le16 h 20 1
+  wav_le16 h 22 2
+  wav_le32 h 24 sr
+  wav_le32 h 28 mul sr 4
+  wav_le16 h 32 4
+  wav_le16 h 34 16
+  for i ulong 36
+    put wav_hdr i get h i
+  end
+  if ne wav_write_hdr fd 36 0
+    ign = fclose fd
+    ret 4
+  end
+
+  for i ulong 4
+    put oh i get wav_t_omga i
+  end
+  wav_le32 oh 4 mlen
+  for i ulong 8
+    put wav_hdr i get oh i
+  end
+  if ne wav_write_hdr fd 8 0
+    ign = fclose fd
+    ret 4
+  end
+  if ne wav_write_meta fd mlen 0
+    ign = fclose fd
+    ret 4
+  end
+  if eq mpad 1
+    put wav_hdr 0 0
+    if ne wav_write_hdr fd 1 0
+      ign = fclose fd
+      ret 4
+    end
+  end
+
+  for i ulong 4
+    put dh i get wav_t_data i
+  end
+  wav_le32 dh 4 data_bytes
+  for i ulong 8
+    put wav_hdr i get dh i
+  end
+  if ne wav_write_hdr fd 8 0
+    ign = fclose fd
+    ret 4
+  end
+  if ne wav_write_pcm fd data_bytes 0
+    ign = fclose fd
+    ret 4
+  end
+  ign = fclose fd
+  ret 0
+end
+
+note ---- Pure-OM-2 Cryptographic WAV oMGa Provenance Verifier ----
+fn wav_read_exact fd int use_ch ulong n ulong to int
+  done = ulong 0
+  while lt done n bound 65537
+    k = long 0
+    if eq use_ch 1
+      k = read fd wav_vch_hdr done sub n done
+    else
+      k = read fd wav_vbuf done sub n done
+    end
+    if eq k -4
+      continue
+    end
+    if le k 0
+      ret 1
+    end
+    done = add done ulong k
+  end
+  ret 0
+end
+
+fn wav_parse_sha_from_meta mlen ulong to int
+  klen = len wav_t_sha_key
+  if lt mlen add klen 64
+    ret 1
+  end
+  lim = add sub mlen add klen 64 1
+  i = ulong 0
+  while lt i lim bound 1024
+    ok = ulong 1
+    j = ulong 0
+    while lt j klen bound 32
+      if ne get wav_meta add i j get wav_t_sha_key j
+        ok = 0
+        break
+      end
+      j = add j 1
+    end
+    if eq ok 1
+      p = add i klen
+      for q ulong 64
+        put wav_vexp q get wav_meta add p q
+      end
+      ret 0
+    end
+    i = add i 1
+  end
+  ret 1
+end
+
+fn wav_verify_omga path view uchar * plen ulong to int
+  fdl = fopen path 0 plen WAV_O_RDONLY 0
+  if lt fdl 0
+    ret 1
+  end
+  fd = int fdl
+  if ne wav_read_exact fd 0 12 0
+    ign = fclose fd
+    ret 2
+  end
+  for i ulong 4
+    if ne get wav_vbuf i get wav_t_riff i
+      ign = fclose fd
+      ret 2
+    end
+    if ne get wav_vbuf add 8 i get wav_t_wave i
+      ign = fclose fd
+      ret 2
+    end
+  end
+  riff_sz = wav_vbuf_le32 4
+  if lt riff_sz 28
+    ign = fclose fd
+    ret 2
+  end
+  put wav_vfound 0 0
+  put wav_vdata_ok 0 0
+  put wav_meta_len 0 0
+
+  pos = ulong 4
+  chunks = ulong 0
+  while and lt pos riff_sz lt chunks 64 bound 64
+    if gt add pos 8 riff_sz
+      ign = fclose fd
+      ret 3
+    end
+    if ne wav_read_exact fd 1 8 0
+      ign = fclose fd
+      ret 3
+    end
+    pos = add pos 8
+    csz = wav_vch_le32 4
+    cpad = and csz 1
+    if gt add add pos csz cpad riff_sz
+      ign = fclose fd
+      ret 3
+    end
+
+    is_omga = ulong 1
+    is_data = ulong 1
+    for i ulong 4
+      if ne get wav_vch_hdr i get wav_t_omga i
+        is_omga = 0
+      end
+      if ne get wav_vch_hdr i get wav_t_data i
+        is_data = 0
+      end
+    end
+
+    if eq is_omga 1
+      if or eq csz 0 gt csz 1024
+        ign = fclose fd
+        ret 4
+      end
+      if ne wav_read_exact fd 0 csz 0
+        ign = fclose fd
+        ret 4
+      end
+      for i ulong csz bound 1024
+        put wav_meta i get wav_vbuf i
+      end
+      put wav_meta_len 0 csz
+      if eq wav_parse_sha_from_meta csz 0
+        put wav_vfound 0 1
+      end
+    else
+      if eq is_data 1
+        wav_sha_begin
+        rem_b = csz
+        while gt rem_b 0 bound 1048576
+          take = rem_b
+          if gt take 65536
+            take = 65536
+          end
+          if ne wav_read_exact fd 0 take 0
+            ign = fclose fd
+            ret 5
+          end
+          wav_sha_feed_vbuf take
+          rem_b = sub rem_b take
+        end
+        wav_sha_end
+        wav_dig_to_vgot
+        put wav_vdata_ok 0 1
+      else
+        rem_s = csz
+        while gt rem_s 0 bound 1048576
+          take = rem_s
+          if gt take 65536
+            take = 65536
+          end
+          if ne wav_read_exact fd 0 take 0
+            ign = fclose fd
+            ret 3
+          end
+          rem_s = sub rem_s take
+        end
+      end
+    end
+
+    if eq cpad 1
+      if ne wav_read_exact fd 0 1 0
+        ign = fclose fd
+        ret 3
+      end
+    end
+    pos = add add pos csz cpad
+    chunks = add chunks 1
+  end
+
+  ign = fclose fd
+  if eq get wav_vfound 0 0
+    ret 6
+  end
+  if eq get wav_vdata_ok 0 0
+    ret 7
+  end
+  for q ulong 64
+    if ne get wav_vgot q get wav_vexp q
+      ret 8
+    end
+  end
+  ret 0
+end

@@ -1,0 +1,488 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+om2
+note apps/omega-diffusion/src/spiece.om: Pure Seeded-OM-2 Gemma-3 SentencePiece BPE Tokenizer.
+note Parses Google SentencePiece protobuf (tokenizer.model) directly into an O(1) FNV-1a table,
+note performs exact score-ordered BPE merging (normal + user-defined whitespace pieces + byte
+note fallback <0x00>..<0xFF>), prepends <bos>=2, and left-pads with <pad>=0 to 1024 tokens.
+
+const SP_MAX_VOCAB ulong 262208
+const SP_HT_SIZE ulong 524288
+const SP_HT_MASK ulong 524287
+const SP_MAX_SEQ ulong 1024
+const SP_MAX_SYMS ulong 4096
+const SP_BOS_ID uint 2
+const SP_PAD_ID uint 0
+const SP_BYTE_BASE uint 238
+const SP_FNV_OFF ulong 14695981039346656037
+const SP_FNV_PRM ulong 1099511628211
+
+global spRaw uchar *
+global spRawLen ulong 1
+global spVocabCount ulong 1
+global spPieceOff uint 262208
+global spPieceLen uint 262208
+global spPieceScore f32 262208
+global spPieceType uchar 262208
+global spHtIdx int 524288
+global spHtHash ulong 524288
+
+note Encoding scratch buffers
+global spNorm uchar 16384
+global spNormLen ulong 1
+global spSymOff uint 4096
+global spSymLen uint 4096
+global spSymNext int 4096
+global spSymPrev int 4096
+global spSymAlive uchar 4096
+global spMergeTmp uchar 512
+
+note Public encoder outputs
+global spTokIds uint 1024
+global spTokMask uchar 1024
+global spPadLen ulong 1
+global spValidLen ulong 1
+
+fn spFnvRaw off ulong n ulong to ulong
+  h = SP_FNV_OFF
+  for i ulong n bound 512
+    h = mul xor h ulong get spRaw add off i SP_FNV_PRM
+  end
+  ret h
+end
+
+fn spFnvSlice b view uchar * off ulong n ulong to ulong
+  h = SP_FNV_OFF
+  for i ulong n bound 512
+    h = mul xor h ulong get b add off i SP_FNV_PRM
+  end
+  ret h
+end
+
+fn spReadVarint posRef edit ulong 1 lim ulong to ulong
+  p = get posRef 0
+  val = ulong 0
+  sh = ulong 0
+  while lt p lim bound 16
+    b = ulong get spRaw p
+    p = add p 1
+    val = or val shl and b 127 sh
+    if eq and b 128 0
+      put posRef 0 p
+      ret val
+    end
+    sh = add sh 7
+  end
+  put posRef 0 p
+  ret val
+end
+
+fn spReadF32Le p ulong to f32
+  b0 = uint get spRaw p
+  b1 = uint get spRaw add p 1
+  b2 = uint get spRaw add p 2
+  b3 = uint get spRaw add p 3
+  u = or or b0 shl b1 8 or shl b2 16 shl b3 24
+  ret bitcast f32 u
+end
+
+fn spEqRawSlice off ulong n ulong b view uchar * bOff ulong to bool
+  for i ulong n bound 512
+    if ne get spRaw add off i get b add bOff i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn spHtInsert id ulong off ulong n ulong to void
+  h = spFnvRaw off n
+  slot = and h SP_HT_MASK
+  for probe ulong SP_HT_SIZE
+    cur = get spHtIdx slot
+    if lt cur 0
+      put spHtIdx slot int id
+      put spHtHash slot h
+      ret
+    end
+    if eq get spHtHash slot h
+      cid = ulong cur
+      if eq ulong get spPieceLen cid n
+        eqOk = true
+        coff = ulong get spPieceOff cid
+        for j ulong n bound 512
+          if ne get spRaw add coff j get spRaw add off j
+            eqOk = false
+          end
+        end
+        if eqOk
+          ret
+        end
+      end
+    end
+    slot = and add slot 1 SP_HT_MASK
+  end
+end
+
+fn spHtLookup b view uchar * bOff ulong n ulong to int
+  if or eq n 0 gt n 512
+    ret -1
+  end
+  h = spFnvSlice b bOff n
+  slot = and h SP_HT_MASK
+  for probe ulong 4096
+    cur = get spHtIdx slot
+    if lt cur 0
+      ret -1
+    end
+    if eq get spHtHash slot h
+      cid = ulong cur
+      if eq ulong get spPieceLen cid n
+        if spEqRawSlice ulong get spPieceOff cid n b bOff
+          ret cur
+        end
+      end
+    end
+    slot = and add slot 1 SP_HT_MASK
+  end
+  ret -1
+end
+
+fn spParsePiece subStart ulong subEnd ulong idx ulong to void
+  p = new ulong 1 0
+  put p 0 subStart
+  pOff = ulong 0
+  pLen = ulong 0
+  pSc = f32 0.0
+  pTy = ulong 1
+  while lt get p 0 subEnd bound 64
+    tag = spReadVarint p subEnd
+    fld = shr tag 3
+    wt = and tag 7
+    if eq wt 2
+      ln = spReadVarint p subEnd
+      cur = get p 0
+      if eq fld 1
+        pOff = cur
+        pLen = ln
+      end
+      put p 0 add cur ln
+    else
+      if eq wt 5
+        cur = get p 0
+        if eq fld 2
+          pSc = spReadF32Le cur
+        end
+        put p 0 add cur 4
+      else
+        if eq wt 0
+          v = spReadVarint p subEnd
+          if eq fld 3
+            pTy = v
+          end
+        else
+          if eq wt 1
+            put p 0 add get p 0 8
+          else
+            put p 0 subEnd
+          end
+        end
+      end
+    end
+  end
+  put spPieceOff idx uint pOff
+  put spPieceLen idx uint pLen
+  put spPieceType idx uchar pTy
+  effSc = pSc
+  if eq pTy 4
+    effSc = add 1000.0f32 f32 pLen
+  end
+  put spPieceScore idx effSc
+  if or eq pTy 1 eq pTy 4
+    if and gt pLen 0 le pLen 512
+      spHtInsert idx pOff pLen
+    end
+  end
+end
+
+fn spStrLen path view uchar * to ulong
+  mx = len path
+  i = ulong 0
+  while lt i mx bound 16384
+    if eq get path i 0
+      ret i
+    end
+    i = add i 1
+  end
+  ret mx
+end
+
+fn spLoad path view uchar * to bool
+  fdl = fopen path 0 spStrLen path 0 0
+  if lt fdl 0
+    ret false
+  end
+  fd = int fdl
+  got = ulong 0
+  cap = ulong 0
+  eof = false
+  while and not eof lt got 33554432 bound 1024
+    if ge got cap
+      cap = add cap 1048576
+      enr = enlarge spRaw cap
+      if ne enr 0
+        ign = fclose fd
+        ret false
+      end
+    end
+    rd = read fd spRaw got sub cap got
+    if lt rd 0
+      ign = fclose fd
+      ret false
+    end
+    if eq rd 0
+      eof = true
+    else
+      got = add got ulong rd
+    end
+  end
+  ign = fclose fd
+  usz = got
+  if eq usz 0
+    ret false
+  end
+  put spRawLen 0 usz
+  for i ulong SP_HT_SIZE
+    put spHtIdx i -1
+    put spHtHash i 0
+  end
+  p = new ulong 1 0
+  put p 0 0
+  idx = ulong 0
+  while lt get p 0 usz bound 300000
+    tag = spReadVarint p usz
+    fld = shr tag 3
+    wt = and tag 7
+    if eq wt 2
+      ln = spReadVarint p usz
+      st = get p 0
+      en = add st ln
+      if and eq fld 1 lt idx SP_MAX_VOCAB
+        spParsePiece st en idx
+        idx = add idx 1
+      end
+      put p 0 en
+    else
+      if eq wt 0
+        ignV = spReadVarint p usz
+      else
+        if eq wt 5
+          put p 0 add get p 0 4
+        else
+          if eq wt 1
+            put p 0 add get p 0 8
+          else
+            put p 0 usz
+          end
+        end
+      end
+    end
+  end
+  put spVocabCount 0 idx
+  ret gt idx 250000
+end
+
+fn spUtf8Len b0 ulong to ulong
+  if lt b0 128
+    ret 1
+  end
+  if eq and b0 224 192
+    ret 2
+  end
+  if eq and b0 240 224
+    ret 3
+  end
+  if eq and b0 248 240
+    ret 4
+  end
+  ret 1
+end
+
+fn spNormalizePrompt src view uchar * srcLen ulong to ulong
+  note Trim leading/trailing ASCII whitespace (space, tab, LF, CR)
+  s = ulong 0
+  e = srcLen
+  done = false
+  while and lt s e not done bound 16384
+    c = ulong get src s
+    if or or eq c 32 eq c 9 or eq c 10 eq c 13
+      s = add s 1
+    else
+      done = true
+    end
+  end
+  done2 = false
+  while and gt e s not done2 bound 16384
+    c = ulong get src sub e 1
+    if or or eq c 32 eq c 9 or eq c 10 eq c 13
+      e = sub e 1
+    else
+      done2 = true
+    end
+  end
+  outN = ulong 0
+  i = s
+  while lt i e bound 16384
+    c = get src i
+    if eq c 32
+      if le add outN 3 16384
+        put spNorm outN 226
+        put spNorm add outN 1 150
+        put spNorm add outN 2 129
+        outN = add outN 3
+      end
+    else
+      if lt outN 16384
+        put spNorm outN c
+        outN = add outN 1
+      end
+    end
+    i = add i 1
+  end
+  put spNormLen 0 outN
+  ret outN
+end
+
+fn spBuildMergeCand i ulong j ulong to ulong
+  o1 = ulong get spSymOff i
+  l1 = ulong get spSymLen i
+  o2 = ulong get spSymOff j
+  l2 = ulong get spSymLen j
+  tot = add l1 l2
+  if gt tot 512
+    ret 0
+  end
+  for k ulong l1 bound 512
+    put spMergeTmp k get spNorm add o1 k
+  end
+  for k ulong l2 bound 512
+    put spMergeTmp add l1 k get spNorm add o2 k
+  end
+  ret tot
+end
+
+fn spEncode src view uchar * srcLen ulong to ulong
+  nBytes = spNormalizePrompt src srcLen
+  note Split normalized UTF-8 into codepoint symbols in doubly-linked array
+  nSym = ulong 0
+  pos = ulong 0
+  while and lt pos nBytes lt nSym SP_MAX_SYMS bound 16384
+    cl = spUtf8Len ulong get spNorm pos
+    if gt add pos cl nBytes
+      cl = sub nBytes pos
+    end
+    put spSymOff nSym uint pos
+    put spSymLen nSym uint cl
+    put spSymPrev nSym sub int nSym 1
+    put spSymNext nSym add int nSym 1
+    put spSymAlive nSym 1
+    pos = add pos cl
+    nSym = add nSym 1
+  end
+  if gt nSym 0
+    put spSymNext sub nSym 1 -1
+  end
+
+  note Exact SentencePiece BPE merge loop: repeatedly merge highest-score adjacent pair
+  keepMerging = true
+  while keepMerging bound 4096
+    bestI = int -1
+    bestSc = f32 -1.0e30
+    cur = int 0
+    while ge cur 0 bound 4096
+      if lt ulong cur nSym
+        if eq get spSymAlive ulong cur 1
+          nxt = get spSymNext ulong cur
+          if ge nxt 0
+            ml = spBuildMergeCand ulong cur ulong nxt
+            if gt ml 0
+              hit = spHtLookup spMergeTmp 0 ml
+              if ge hit 0
+                sc = get spPieceScore ulong hit
+                if gt sc bestSc
+                  bestSc = sc
+                  bestI = cur
+                end
+              end
+            end
+          end
+          cur = nxt
+        else
+          cur = -1
+        end
+      else
+        cur = -1
+      end
+    end
+    if lt bestI 0
+      keepMerging = false
+    else
+      bi = ulong bestI
+      bj = ulong get spSymNext bi
+      put spSymLen bi add get spSymLen bi get spSymLen bj
+      nn = get spSymNext bj
+      put spSymNext bi nn
+      if ge nn 0
+        put spSymPrev ulong nn bestI
+      end
+      put spSymAlive bj 0
+    end
+  end
+
+  note Collect token IDs with leading <bos>=2 + byte fallback for unknown codepoints
+  tmpIds = new uint 1024 0
+  nTok = ulong 0
+  put tmpIds 0 SP_BOS_ID
+  nTok = 1
+  cur2 = int 0
+  while ge cur2 0 bound 4096
+    if ge nTok SP_MAX_SEQ
+      cur2 = -1
+    else
+      ci = ulong cur2
+      if eq get spSymAlive ci 1
+        so = ulong get spSymOff ci
+        sl = ulong get spSymLen ci
+        hit = spHtLookup spNorm so sl
+        if ge hit 0
+          put tmpIds nTok uint hit
+          nTok = add nTok 1
+        else
+          for bi2 ulong sl bound 512
+            if lt nTok SP_MAX_SEQ
+              put tmpIds nTok add SP_BYTE_BASE uint get spNorm add so bi2
+              nTok = add nTok 1
+            end
+          end
+        end
+        cur2 = get spSymNext ci
+      else
+        cur2 = -1
+      end
+    end
+  end
+
+  note Left-pad to SP_MAX_SEQ=1024 with SP_PAD_ID=0
+  padL = sub SP_MAX_SEQ nTok
+  for k ulong padL bound 1024
+    put spTokIds k SP_PAD_ID
+    put spTokMask k 0
+  end
+  for k ulong nTok bound 1024
+    put spTokIds add padL k get tmpIds k
+    put spTokMask add padL k 1
+  end
+  put spPadLen 0 padL
+  put spValidLen 0 nTok
+  ret nTok
+end
