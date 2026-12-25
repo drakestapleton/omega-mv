@@ -2311,5 +2311,587 @@ fn main to int
   ret 0
 end"
 
+run_bin v172_uint32_ops_and_sil_dil 0 "target x86linux
+om2
+fn test_u32 a uint b uint c uchar d uchar to ulong
+  x = add a b
+  y = sub a b
+  z = mul a b
+  w = add mul a uint 3 uint 4294967295
+  u = sub a uint 2147483648
+  v = and xor or a uint 2654435769 uint 3735928559 uint 4294967295
+  s1 = shl a uint 1
+  s2 = shr a uint 1
+  n = uint 5
+  s3 = shl a n
+  s4 = shr a n
+  r1 = rotl a uint 16
+  r2 = rotr a uint 7
+  r3 = rotl a n
+  r4 = rotr a n
+  ng = neg a
+  nt = not a
+  s0 = sub uint 0 a
+  if ne ng s0
+    ret 1
+  end
+  if gt ulong x 4294967295
+    ret 2
+  end
+  if gt ulong y 4294967295
+    ret 3
+  end
+  if gt ulong z 4294967295
+    ret 4
+  end
+  if gt ulong w 4294967295
+    ret 5
+  end
+  if gt ulong u 4294967295
+    ret 6
+  end
+  if gt ulong v 4294967295
+    ret 7
+  end
+  if gt ulong s1 4294967295
+    ret 8
+  end
+  if gt ulong s3 4294967295
+    ret 9
+  end
+  if gt ulong r1 4294967295
+    ret 10
+  end
+  if gt ulong r3 4294967295
+    ret 11
+  end
+  if gt ulong ng 4294967295
+    ret 12
+  end
+  if gt ulong nt 4294967295
+    ret 13
+  end
+  c2 = add c uchar 200
+  d2 = add d uchar 200
+  if ne ulong c2 144
+    ret 14
+  end
+  if ne ulong d2 145
+    ret 15
+  end
+  k1 = and or a uint 65535 uint 200
+  if ne k1 uint 200
+    ret 16
+  end
+  k2 = xor and a uint 0 uint 128
+  if ne k2 uint 128
+    ret 17
+  end
+  k3 = or and a uint 0 uint 4294967167
+  if ne k3 uint 4294967167
+    ret 18
+  end
+  k4 = and or a uint 4294967295 uint 4294967168
+  if ne k4 uint 4294967168
+    ret 19
+  end
+  ret add add add ulong x ulong y ulong z add add ulong w ulong u add ulong v add add ulong s1 ulong s2 add add ulong s3 ulong s4 add add ulong r1 ulong r2 add add ulong r3 ulong r4 add ulong ng ulong nt
+end
+fn main to int
+  r = test_u32 uint 4294967295 uint 2147483648 uchar 200 uchar 201
+  if lt r 100
+    ret int r
+  end
+  r0 = test_u32 uint 0 uint 0 uchar 200 uchar 201
+  if lt r0 100
+    ret int r0
+  end
+  r1 = test_u32 uint 2147483648 uint 4294967168 uchar 200 uchar 201
+  if lt r1 100
+    ret int r1
+  end
+  ret 0
+end"
+
+cat > "$W/v172_chacha20_qr.om" << 'EOF'
+target x86linux
+om2
+fn qr a uint b uint c uint d uint to ulong
+  a = add a b
+  d = rotl xor d a uint 16
+  c = add c d
+  b = rotl xor b c uint 12
+  a = add a b
+  d = rotl xor d a uint 8
+  c = add c d
+  b = rotl xor b c uint 7
+  if ne a uint 3928658676
+    ret 1
+  end
+  if ne b uint 3407673550
+    ret 2
+  end
+  if ne c uint 1166100270
+    ret 3
+  end
+  if ne d uint 1484899515
+    ret 4
+  end
+  ret 0
+end
+fn main to int
+  ret int qr uint 286331153 uint 16909060 uint 2609737539 uint 19088743
+end
+EOF
+if $RUN_OMC < "$W/v172_chacha20_qr.om" > "$W/v172_chacha20_qr.bin" 2>"$W/v172_chacha20_qr.err"; then
+  chmod 755 "$W/v172_chacha20_qr.bin"
+  set +e
+  $QEMU "$W/v172_chacha20_qr.bin"
+  qrrc=$?
+  set -e
+  if [ "$qrrc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v172_chacha20_qr exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v172_chacha20_qr got=$qrrc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    qrd=$($XOBJ -D -b binary -m i386:x86-64 -M intel --start-address=0x78 "$W/v172_chacha20_qr.bin")
+    sh32=$(printf '%s\n' "$qrd" | grep -cE 'sh[lr].*,0x20' || true)
+    rori=$(printf '%s\n' "$qrd" | grep -cE 'ror[[:space:]]+[a-z0-9]+,0x[0-9a-f]+' || true)
+    if [ "$sh32" -eq 0 ] && [ "$rori" -ge 4 ]; then
+      pass=$((pass + 1)); echo "PASS v172_chacha20_qr_disasm ror_imm=$rori sh32=$sh32"
+    else
+      fail=$((fail + 1)); echo "FAIL v172_chacha20_qr_disasm ror_imm=$rori sh32=$sh32"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v172_chacha20_qr compile: $(cat "$W/v172_chacha20_qr.err")"
+fi
+
+cat > "$W/v172_pipeline_hoist.om" << 'EOF'
+target x86linux
+om2
+global g_n ulong 1
+global g_out ulong 1
+global g_in uint *
+fn bench_run to void
+  acc = ulong 0
+  for i ulong get g_n 0 bound 100000000
+    a = add mul get g_in i uint 3 uint 1
+    t = and a uint 5
+    m = sub uint 0 and or t shr t uint 2 uint 1
+    acc = add acc ulong and xor a shr a uint 7 m
+  end
+  put g_out 0 acc
+end
+fn main to int
+  put g_n 0 1000
+  e = enlarge g_in 1000
+  if ne e 0
+    ret 3
+  end
+  for i ulong 1000
+    put g_in i uint and xor mul i 2654435761 12345 4294967295
+  end
+  bench_run
+  if ne get g_out 0 1639396509075
+    ret 1
+  end
+  ret 0
+end
+EOF
+if $RUN_OMC < "$W/v172_pipeline_hoist.om" > "$W/v172_pipeline_hoist.bin" 2>"$W/v172_pipeline_hoist.err"; then
+  chmod 755 "$W/v172_pipeline_hoist.bin"
+  set +e
+  $QEMU "$W/v172_pipeline_hoist.bin"
+  plrc=$?
+  set -e
+  if [ "$plrc" -eq 0 ]; then
+    pass=$((pass + 1)); echo "PASS v172_pipeline_hoist exit=0"
+  else
+    fail=$((fail + 1)); echo "FAIL v172_pipeline_hoist got=$plrc want=0"
+  fi
+  if [ -n "${XOBJ:-}" ] || XOBJ=$(command -v x86_64-linux-gnu-objdump 2>/dev/null || true); [ -n "${XOBJ:-}" ]; then
+    pld=$($XOBJ -D -b binary -m i386:x86-64 -M intel --start-address=0x78 "$W/v172_pipeline_hoist.bin" | awk '/cmova/{f=1} f{print} f && /leave/{exit}')
+    pl_loop=$(printf '%s\n' "$pld" | awk '/DWORD PTR \[r/{f=1} f{print} f && /jb /{exit}')
+    pl_insns=$(printf '%s\n' "$pl_loop" | grep -cE '^[[:space:]]+[0-9a-f]+:' || true)
+    pl_sh32=$(printf '%s\n' "$pl_loop" | grep -cE 'sh[lr].*,0x20' || true)
+    pl_rbp=$(printf '%s\n' "$pl_loop" | grep -c 'rbp-' || true)
+    pl_ja=$(printf '%s\n' "$pld" | grep -cE '^[[:space:]]+[0-9a-f]+:.*ja[[:space:]]' || true)
+    if [ "$pl_insns" -ge 12 ] && [ "$pl_insns" -le 22 ] && [ "$pl_sh32" -eq 0 ] && [ "$pl_rbp" -eq 0 ] && [ "$pl_ja" -ge 1 ]; then
+      pass=$((pass + 1)); echo "PASS v172_pipeline_hoist_disasm insns=$pl_insns sh32=0 rbp=0 ja=$pl_ja"
+    else
+      fail=$((fail + 1)); echo "FAIL v172_pipeline_hoist_disasm insns=$pl_insns sh32=$pl_sh32 rbp=$pl_rbp ja=$pl_ja"
+    fi
+  fi
+else
+  fail=$((fail + 1)); echo "FAIL v172_pipeline_hoist compile: $(cat "$W/v172_pipeline_hoist.err")"
+fi
+
+run_bin v172_pool_nc1_oob_trap103 103 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 5
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  n = ulong 10
+  for i ulong n bound 100
+    acc = add acc ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc2_bound_before_oob_trap104 104 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 10
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  n = ulong 20
+  for i ulong n bound 5
+    acc = add acc ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc3_zero_trip_empty 0 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  acc = ulong 0
+  n = ulong 0
+  for i ulong n bound 100
+    acc = add acc ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc4_break_no_false_trap 0 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 1
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  n = ulong 100
+  for i ulong n bound 200
+    if eq i 1
+      break
+    end
+    acc = add acc ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc5_ret_no_false_trap 0 "target x86linux
+om2
+global g_in uint *
+fn f n ulong to int
+  acc = ulong 0
+  for i ulong n bound 200
+    if eq i 1
+      ret 0
+    end
+    acc = add acc ulong get g_in i
+  end
+  ret 9
+end
+fn main to int
+  e = enlarge g_in 1
+  if ne e 0
+    ret 1
+  end
+  ret f 100
+end"
+
+run_bin v172_pool_nc6_cond_access_no_false_trap 0 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 1
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  n = ulong 100
+  for i ulong n bound 200
+    if eq i 0
+      acc = add acc ulong get g_in i
+    end
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc7_div0_trap102 102 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 5
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  z = ulong 0
+  n = ulong 100
+  for i ulong n bound 200
+    q = div 1 z
+    acc = add acc add q ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc8_signed_ovf_trap101 101 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 5
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  bv = long 9223372036854775807
+  n = ulong 100
+  for i ulong n bound 200
+    ov = add bv 1
+    acc = add acc ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc9_varshift_trap107 107 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 5
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  sh = uint 32
+  n = ulong 100
+  for i ulong n bound 200
+    v = shl uint 1 sh
+    acc = add acc add ulong v ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc10_narrow_trap105 105 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 5
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  bv = ulong 5000000000
+  n = ulong 100
+  for i ulong n bound 200
+    v = uint bv
+    acc = add acc add ulong v ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc11_two_pools_ok 0 "target x86linux
+om2
+global g_in uint *
+global g_out uint *
+fn main to int
+  e1 = enlarge g_in 100
+  e2 = enlarge g_out 5
+  if or ne e1 0 ne e2 0
+    ret 1
+  end
+  put g_in 10 uint 7
+  put g_in 20 uint 9
+  put g_in 30 uint 11
+  j = ulong 0
+  n = ulong 100
+  for i ulong n bound 200
+    x = get g_in i
+    if ne x uint 0
+      put g_out j x
+      j = add j 1
+    end
+  end
+  if ne j 3
+    ret 2
+  end
+  if ne get g_out 2 uint 11
+    ret 3
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc11b_two_pools_oob 103 "target x86linux
+om2
+global g_in uint *
+global g_out uint *
+fn main to int
+  e1 = enlarge g_in 100
+  e2 = enlarge g_out 2
+  if or ne e1 0 ne e2 0
+    ret 1
+  end
+  put g_in 10 uint 7
+  put g_in 20 uint 9
+  put g_in 30 uint 11
+  j = ulong 0
+  n = ulong 100
+  for i ulong n bound 200
+    x = get g_in i
+    if ne x uint 0
+      put g_out j x
+      j = add j 1
+    end
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc12_second_idx_trap103 103 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 10
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  n = ulong 10
+  for i ulong n bound 100
+    a = get g_in i
+    b = get g_in add i 1
+    acc = add acc add ulong a ulong b
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc13_pl_len_break_oob 103 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 10
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  n = len g_in
+  for i ulong n bound 100
+    if eq i 50
+      break
+    end
+    acc = add acc ulong get g_in i
+    acc = add acc ulong get g_in add i 1
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc14_enlarge_in_loop 0 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 1
+  if ne e 0
+    ret 1
+  end
+  for i ulong 200 bound 300
+    e2 = enlarge g_in add i 1
+    if ne e2 0
+      ret 2
+    end
+    put g_in i uint and i 255
+  end
+  if ne get g_in 199 uint 199
+    ret 3
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc15_signed_neg_zero_trip 0 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  n = long -5
+  acc = ulong 0
+  for i long n bound 100
+    acc = add acc ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc16_match_in_loop 0 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 1
+  if ne e 0
+    ret 1
+  end
+  put g_in 0 uint 42
+  acc = ulong 0
+  n = ulong 10
+  for i ulong n bound 100
+    k = long i
+    match k
+    case 0
+      acc = add acc ulong get g_in i
+    case 1
+      acc = add acc 2
+    else
+      acc = add acc 1
+    end
+  end
+  if ne acc 52
+    ret 2
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc17_const_for_oob 103 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 5
+  if ne e 0
+    ret 1
+  end
+  acc = ulong 0
+  for i ulong 10
+    acc = add acc ulong get g_in i
+  end
+  ret 0
+end"
+
+run_bin v172_pool_nc18_const_for_ok 0 "target x86linux
+om2
+global g_in uint *
+fn main to int
+  e = enlarge g_in 10
+  if ne e 0
+    ret 1
+  end
+  for i ulong 10
+    put g_in i uint and i 255
+  end
+  acc = ulong 0
+  for i ulong 10
+    acc = add acc ulong get g_in i
+  end
+  if ne acc 45
+    ret 2
+  end
+  ret 0
+end"
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
