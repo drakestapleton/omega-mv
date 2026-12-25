@@ -1,17 +1,17 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# Omega 1.7.1 System Prompt Pack
+# Omega 1.7.2 System Prompt Pack
 
 Drop this prompt into any coding agent session working on Pure Seeded Omega (`.om`). It matches `si/release/CURRENT.tsv` and is checked on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled) by the blocking `release-governance-gate` GitLab CI job.
 
-## Compiler Identity (Omega 1.7.1, `v1.7.1`)
+## Compiler Identity (Omega 1.7.2, `v1.7.2`)
 
-- Source of truth: `si/release/CURRENT.tsv` (release notes: `docs/releases/v1.7.1.md`, manifest: `si/release-1.7.1/SHA256SUMS.txt`).
+- Source of truth: `si/release/CURRENT.tsv` (release notes: `docs/releases/v1.7.2.md`, manifest: `si/release-1.7.2/SHA256SUMS.txt`).
 - Verify hashes before building:
-  - `seed/out/omc` (Linux ARM64, `3,359,596 B`): `8f2411772d7bb7a6ccdc7b18dce64f9c65a1cfa8d20a9e6d1f0be2b7ba00ee4c`
-  - `seed/out/omc-macos` (Apple Silicon macOS, `3,517,216 B`): `e1049e7a5e3c5ae88cdc25e93c3a256db1ddc195f92ae13d0fd891937ac8e368`
-  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `4,510,423 B`): `c2db71f522477acf74676f40faa5de0cbe5685d1ae04f320242001545368445b`
-  - `seed/omc/omc.om` (Rung-5 compiler source, `873,082 B`): `4d0f7119e165b1a9900e91294546e6e5c2f31c43aa38d864600f61420a01d034`
+  - `seed/out/omc` (Linux ARM64, `3,386,820 B`): `5bfaaa84c2be479d5d8df574e5311c8cd433ae6c5494066063121db30b607c37`
+  - `seed/out/omc-macos` (Apple Silicon macOS, `3,550,240 B`): `be1d5787186bbe8b687f3cc8407065956cb18ea7bee186f510e25f2865201245`
+  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `4,490,233 B`): `d9abdcb9d245702df554b9891edbf9ee2e499ba7ada171e67c4e0598546cb2db`
+  - `seed/omc/omc.om` (Rung-5 compiler source, `889,423 B`): `09f174791013835ac8f5cc07a4f148f4e06fd7d6503e9d89232e40bd26c5d1a0`
 - Cold-seed roots: 408-byte AArch64 (`sh seed/omega-from-seed.sh --verify`) and 328-byte x86-64 (`seed/substrate/m2_multi_isa/seed0_x86_64.hex`), self-hosted directly into standalone native binaries.
 
 ## Three Native Targets
@@ -64,7 +64,7 @@ Always run the Pure-OM-2 release governance gate before submitting a release or 
 
 ```sh
 sh si/release/test_release_gate.sh
-sha256sum -c seed/out/omc.sha256 si/release-1.7/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
+sha256sum -c seed/out/omc.sha256 si/release-1.7.2/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
 ```
 
 In GitLab CI, `release-governance-gate` is blocking on `main`, `feat/*`, `ci/submit-*`, merge requests, and `v*.*.*` tags; `gitlab-release` publishes tagged releases after all 3 blocking jobs pass.

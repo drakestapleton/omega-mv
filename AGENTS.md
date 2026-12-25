@@ -6,13 +6,13 @@
 
 Shared rules: read https://www.aienos.com/agents/RULES.md first. This file adds what is specific to this repository; where the two differ, this file wins here.
 
-## Current Release & Prompt Governance (Omega 1.7.1)
+## Current Release & Prompt Governance (Omega 1.7.2)
 
-- **Single source of truth:** `si/release/CURRENT.tsv` (`release_version=1.7.1`, `release_tag=v1.7.1`, live compiler digests, proof paths, release notes, and image caps).
-- **Release notes & manifest:** `docs/releases/v1.7.1.md` and `si/release-1.7.1/SHA256SUMS.txt` (`si/release-1.7/`, `docs/releases/v1.7.0.md`, `si/release-1.6/`, `docs/releases/v1.6.0.md`, `si/release-1.5/`, and `docs/releases/v1.5.0.md` stay frozen).
+- **Single source of truth:** `si/release/CURRENT.tsv` (`release_version=1.7.2`, `release_tag=v1.7.2`, live compiler digests, proof paths, release notes, and image caps).
+- **Release notes & manifest:** `docs/releases/v1.7.2.md` and `si/release-1.7.2/SHA256SUMS.txt` (`si/release-1.7.1/`, `docs/releases/v1.7.1.md`, `si/release-1.7/`, `docs/releases/v1.7.0.md`, `si/release-1.6/`, `docs/releases/v1.6.0.md`, `si/release-1.5/`, and `docs/releases/v1.5.0.md` stay frozen).
 - **Prompt packs:** `docs/PROMPT-KIT.md` and canonical drop-in system prompt `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md`.
 - **Omega 1.6 language additions:** opt-in `short { ... }` and dense `short s, t[257] { ... }` blocks (`seed/ng/infix/infix_front.om`) plus zero-copy bounds-checked `argview(i)` on `x86linux`, `a64linux`, and `a64macos` (trap `103` when missing or `>= 1,048,576` B).
-- **Blocking CI gate:** `release-governance-gate` in `.gitlab-ci.yml` compiles and runs Pure-OM-2 `si/release/release_gate.om` and `sh si/release/test_release_gate.sh` (5 negative-control mutants) on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled). Never bypass it or leave prompt packs/digests stale.
+- **Blocking CI gate:** `release-governance-gate` in `.gitlab-ci.yml` compiles and runs Pure-OM-2 `si/release/release_gate.om` and `sh si/release/test_release_gate.sh` (8 negative-control mutants) on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled). Never bypass it or leave prompt packs/digests stale.
 
 ## Scope
 

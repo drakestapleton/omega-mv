@@ -9,7 +9,7 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 - **Ask for receipts, not claims.** Every prompt below asks for exact commands, exit codes, and SHA-256 digests.
 - **Keep hardware scope separate.** Host CPU tests prove CPU behavior only (`HOST_VERIFIED`). GPU hardware tests require a real GPU and report `NOT_RUN` when no GPU is present.
 - **Stay in Pure Omega.** First-party Omega programs use `.om` and `seed/out/omc` (`omc-macos` on Apple Silicon, `omc-x86_64` on x86-64 Linux). No C compiler, CUDA, ROCm, or Python scaffolding is needed to build Omega code.
-- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`8f2411772d7bb7a6ccdc7b18dce64f9c65a1cfa8d20a9e6d1f0be2b7ba00ee4c`), `seed/out/omc-macos.sha256` (`e1049e7a5e3c5ae88cdc25e93c3a256db1ddc195f92ae13d0fd891937ac8e368`), or `seed/out/omc-x86_64.sha256` (`c2db71f522477acf74676f40faa5de0cbe5685d1ae04f320242001545368445b`).
+- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`5bfaaa84c2be479d5d8df574e5311c8cd433ae6c5494066063121db30b607c37`), `seed/out/omc-macos.sha256` (`be1d5787186bbe8b687f3cc8407065956cb18ea7bee186f510e25f2865201245`), or `seed/out/omc-x86_64.sha256` (`d9abdcb9d245702df554b9891edbf9ee2e499ba7ada171e67c4e0598546cb2db`).
 
 ## Prompt index
 
@@ -40,7 +40,7 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Use the Omega 1.7.1 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.7.1 into ./omega-mv.
+Use the Omega 1.7.2 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.7.2 into ./omega-mv.
 
 1. Detect my OS and CPU architecture and pick the right compiler:
    - Apple Silicon macOS: seed/out/omc-macos (check seed/out/omc-macos.sha256, prepend `target a64macos`)
@@ -342,13 +342,13 @@ Write a small Pure-Omega tool using opt-in `short { ... }` syntax with word oper
 **Platforms:** AArch64 Linux, x86-64 Linux.
 
 ```text
-Run the Pure-OM-2 release governance gate and prepare a verified Omega 1.6.0 release check.
+Run the Pure-OM-2 release governance gate and prepare a verified Omega 1.7.2 release check.
 
 1. Read `si/release/CURRENT.tsv` and `si/release/release_gate.om`.
-2. Run `sh si/release/test_release_gate.sh` and confirm `RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=5/5`.
-3. Run `sha256sum -c seed/out/omc.sha256 si/release-1.7/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)`.
+2. Run `sh si/release/test_release_gate.sh` and confirm `RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=8/8`.
+3. Run `sha256sum -c seed/out/omc.sha256 si/release-1.7.2/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)`.
 4. Confirm `.gitlab-ci.yml` keeps `release-governance-gate` blocking on `main`, `feat/*`, `ci/submit-*`, merge requests, and `v*.*.*` tags, and wires `gitlab-release` on `v*` tags after all 3 blocking jobs pass.
 5. Report exact gate output, negative controls killed, and clean diff status.
 ```
 
-**What your agent should show back:** `RELEASE_GOVERNANCE_GATE PASS`, `mutants=5/5`, checksum verification table, and GitLab CI pipeline status.
+**What your agent should show back:** `RELEASE_GOVERNANCE_GATE PASS`, `mutants=8/8`, checksum verification table, and GitLab CI pipeline status.

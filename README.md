@@ -1,26 +1,26 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-![Omega 1.7: Compact 3-target native compilation (x86-64 and ARM64) with OMEV02 proofs and dual cold seeds.](docs/img/launch/omega.png)
+![Omega 1.7.2: Luminous architectural cathedral atrium rendered natively at 1536x1024 on NVIDIA Blackwell GB10 by Pure-Omega omega-sd-worker-gb10.](docs/img/launch/28-Omega-1-7-2-Hero.jpg)
 
-**Omega 1.7.1** is an open, self-hosted computing stack where one small compiler builds everything from compact CLI tools and TLS 1.3 servers to operating system kernels and AI inference directly from a 408-byte AArch64 seed (328 bytes on x86-64) to both CPU and GPU. Omega 1.7.1 permanently eliminates OM-2 `error 12` (`register pool exhausted`) across all targets (spillable stack arrays/structs, nested `for`/`while` loops, 128-bit AArch64 NEON vectors, calls, host arrays, pools, and layouts) while speeding up AArch64 AIEN Crucible 64 MiB by 16% (`139.54 ms`, `-224 B`), building on Omega 1.7's zero-RMW `xforval` loop-bound clamping, zero-frame leaf functions, 10-register/24-slot x86-64 pooling, branchless `cmov`/`setcc`, universal forward `rel8` shrinking, generalized scalar self-TCO, direct `SIB+disp32` static-global addressing, immediate shifts, 3-operand `LEA`, 4x unrolled bounds-checked loop idioms, single-`PT_LOAD` zero-`.bss` `text` binaries, and zero-axiom Evidentia `OMEV02` loop-clamp proof (`for_clamp_sound.omev2`) with safety traps always on.
+**Omega 1.7.2** is an open, self-hosted computing stack where one small compiler builds everything from compact CLI tools and TLS 1.3 servers to operating system kernels and AI inference directly from a 408-byte AArch64 seed (328 bytes on x86-64) to both CPU and GPU. Omega 1.7.2 cuts hot x86-64 `uint` and runtime-pool loop code by more than half (`pipeline` loop `41 -> 19` instructions / `163 -> 65 B`, zero stack spills, zero `shl/shr 32` wraps, hoisted loop-entry pool bounds pre-check, 1-uop immediate `ror`, single-instruction `xcanreg`, and `seed/out/omc-x86_64` `-20,190 B`) while preserving AArch64 AIEN Crucible 64 MiB speed (`139.55 ms`), Omega 1.7.1's permanent OM-2 `error 12` elimination across all targets, and Omega 1.7's zero-RMW `xforval` clamping, 10-register/24-slot x86-64 pooling, branchless `cmov`/`setcc`, universal forward `rel8` shrinking, generalized scalar self-TCO, and zero-axiom Evidentia `OMEV02` loop-clamp proof (`for_clamp_sound.omev2`) with safety traps always on.
 
-[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.7.1)](docs/releases/v1.7.1.md) · [What improved in 1.7](#what-improved-in-omega-17) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md) · [System Prompt](si/harness/prompts/OMEGA-SYSTEM-PROMPT.md) · [Release Metadata](si/release/CURRENT.tsv)
+[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.7.2)](docs/releases/v1.7.2.md) · [What improved in 1.7](#what-improved-in-omega-17) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md) · [System Prompt](si/harness/prompts/OMEGA-SYSTEM-PROMPT.md) · [Release Metadata](si/release/CURRENT.tsv)
 
 ---
 
 ## What improved in Omega 1.7
 
-![What improved in Omega 1.7 across speed, binary size, peak memory, proofs, and three-host native verification.](docs/img/launch/26-Omega-1-7-Improvements.jpg)
+![Luminous minimalist architectural concrete and amber optical-glass pavilion rendered natively at 1536x1024 on NVIDIA Blackwell GB10 by Pure-Omega omega-sd-worker-gb10.](docs/img/launch/30-Omega-1-7-2-Silicon-Prism.jpg)
 
-1. **2.5x faster CPU time than GCC `-O3` and 21% faster than 1.6 with safety checks always on:** On a 96-task native Linux x86-64 algorithmic suite (`15,360/15,360` exact cases), Omega 1.7 cuts total CPU time by **-21.3%** vs Omega 1.6 (`48.95 ms` vs `62.17 ms`, `2.50x` faster than GCC `-O3` at `122.47 ms`). On the 1M-record two-pass MSD radix sort benchmark, immediate shifts, direct `SIB+disp32` static-global addressing, 3-operand `LEA`, and 4x unrolled bounds-checked loop idioms (`xzero`/`xcount`/`xpref`/`xscat` with dual-distance `PREFETCHT0`) cut median runtime **1.94x** from `18.45 ms` to `9.50 ms` with every runtime bounds trap active.
-2. **15% smaller binaries and 40 KiB median peak RAM:** Zero-RMW `xforval` loop clamping, zero-frame leaf functions, exact-sized stack frames, 10-register/24-slot register pooling, universal forward `rel8` shrinking, generalized scalar self-TCO, and single-`PT_LOAD` zero-`.bss` `text` literals shrink the 96-task x86-64 suite binary **-15.45%** (`22,796 B` / 6 pages vs `26,960 B` / 7 pages in 1.6; GCC `-O3` `36,968 B`), drop median `VmHWM` to **`40 KiB`** (`43.7x` smaller than GCC `-O3` at `1,748 KiB`), and shrink the unified x86-64 compiler to `4,460,399 B` (`-2.68%` vs `v1.6.0`).
-3. **Zero-axiom Evidentia `OMEV02` loop-clamp proof with traps always on:** `seed/omc/proofs/for_clamp_sound.omev2` replays zero-axiom (`decls=31`, `axiom_mask=0`, weakened control rejected `rc=76`) alongside `rg_ubnd_sound.omev2` (`decls=20`, `axiom_mask=0`) while overflow (`101`), div0 (`102`), bounds (`103`), loop-fuel (`104`), MSB (`105`), and stack (`106`) traps stay enabled (`114/114` x86-64 fixes).
-4. **Compact `short` syntax and `argview(i)` across all 3 native targets:** Improved `short` lowering (definite-assignment zero-init elision, 1-temp parallel swap, direct native `for` range lowering, loop-variable aliasing) compiles cleanly to standalone static binaries on Linux x86-64, Linux ARM64, and Apple Silicon macOS with runtime bounds checks always active.
-5. **Verified native across Linux x86-64, Linux ARM64, and Apple Silicon macOS:** Both the 408-byte AArch64 seed and 328-byte x86-64 seed reach bit-exact Rung-6 self-hosted fixpoints in GitLab dual-arch CI pipeline [`3244289258`](https://gitlab.com/drakestapleton/omega-mv/-/pipelines/3244289258) (`release-governance-gate`, native Xeon `linux-x86_64-seed-verify`, and `linux-arm64-phase1a` all green), plus native Apple Silicon `mac_s1 == mac_s2 == seed/out/omc-macos` and `GATE-MACOS-LIB PASS`.
+1. **Omega 1.7.2 x86-64 hot-loop codegen (`-53.7%` instructions, `-20,190 B` compiler):** Native 32-bit `uint` ALU/shift/multiply/LEA instructions (eliminating `shl 32; shr 32` wraps), single-instruction in-register `xcanreg` canonicalization, 1-uop immediate `ror`, dead-temp destination reuse, and sound counted-loop runtime-pool hoisting with single pre-loop `cmp + ja trap_3` shrink the `pipeline` hot loop from `41` instructions (`163 B`) to `19` instructions (`65 B`) with zero stack spills (`138/138` x86-64 checks, `8/8` compiler mutants killed, `5/5` x86 `POOLMUT` mutants killed), while Omega 1.7.1 permanently eliminated OM-2 `error 12` across all targets and accelerated AArch64 Crucible 64 MiB to `139.55 ms` (`458.6 MiB/s`).
+2. **2.5x faster CPU time than GCC `-O3` and 21% faster than 1.6 with safety checks always on:** On a 96-task native Linux x86-64 algorithmic suite (`15,360/15,360` exact cases), Omega 1.7 cuts total CPU time by **-21.3%** vs Omega 1.6 (`48.95 ms` vs `62.17 ms`, `2.50x` faster than GCC `-O3` at `122.47 ms`). On the 1M-record two-pass MSD radix sort benchmark, immediate shifts, direct `SIB+disp32` static-global addressing, 3-operand `LEA`, and 4x unrolled bounds-checked loop idioms (`xzero`/`xcount`/`xpref`/`xscat` with dual-distance `PREFETCHT0`) cut median runtime **1.94x** from `18.45 ms` to `9.50 ms` with every runtime bounds trap active.
+3. **15% smaller binaries and 40 KiB median peak RAM:** Zero-RMW `xforval` loop clamping, zero-frame leaf functions, exact-sized stack frames, 10-register/24-slot register pooling, universal forward `rel8` shrinking, generalized scalar self-TCO, and single-`PT_LOAD` zero-`.bss` `text` literals shrink the 96-task x86-64 suite binary **-15.45%** (`22,796 B` / 6 pages vs `26,960 B` / 7 pages in 1.6; GCC `-O3` `36,968 B`), drop median `VmHWM` to **`40 KiB`** (`43.7x` smaller than GCC `-O3` at `1,748 KiB`), and shrink `seed/out/omc-x86_64` to `4,490,233 B`.
+4. **Zero-axiom Evidentia `OMEV02` loop-clamp proof with traps always on:** `seed/omc/proofs/for_clamp_sound.omev2` replays zero-axiom (`decls=31`, `axiom_mask=0`, weakened control rejected `rc=76`) alongside `rg_ubnd_sound.omev2` (`decls=20`, `axiom_mask=0`) while overflow (`101`), div0 (`102`), bounds (`103`), loop-fuel (`104`), MSB (`105`), and stack (`106`) traps stay enabled.
+5. **Verified native across Linux x86-64, Linux ARM64, and Apple Silicon macOS:** Both the 408-byte AArch64 seed and 328-byte x86-64 seed reach bit-exact Rung-6 self-hosted fixpoints, verified alongside native Apple Silicon `mac_s1 == mac_s2 == seed/out/omc-macos` and `GATE-MACOS-LIB PASS` (18/18), plus `4/4` `oMGa --verify PASS` Omega 1.7.2 architectural Ultra-HD imagery rendered natively on Blackwell GB10.
 
-![One Pure-Omega source compiled directly to Linux x86-64 ELF, Linux ARM64 ELF, and Apple Silicon Mach-O.](docs/img/launch/27-Omega-1-7-Three-ISA.jpg)
+![Soaring golden-lit white-marble architectural colonnade reflected in an obsidian twilight pool, rendered natively at 1536x1024 on NVIDIA Blackwell GB10 by Pure-Omega omega-sd-worker-gb10.](docs/img/launch/31-Omega-1-7-2-Luminous-Colonnade.jpg)
 
-Full details, hashes, and verification receipts live in [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md) (prior [v1.6.0 notes](docs/releases/v1.6.0.md) stay frozen).
+Full details, hashes, and verification receipts live in [docs/releases/v1.7.2.md](docs/releases/v1.7.2.md) (prior [v1.7.1](docs/releases/v1.7.1.md), [v1.7.0](docs/releases/v1.7.0.md), and [v1.6.0](docs/releases/v1.6.0.md) notes stay frozen).
 
 ---
 
@@ -99,7 +99,7 @@ seed/out/omc-x86_64 < seven.om > seven && chmod +x seven && { ./seven; echo $?; 
 **2. Or paste this into your coding agent**
 
 ```text
-Clone https://interplane.io/projects/omega-mv/repo.git (or use the latest release archive).
+Clone https://interplane.io/drakestapleton/omega-mv (or use the latest release archive).
 Verify seed/out/omc-macos.sha256 (or omc.sha256 on ARM64 Linux, omc-x86_64.sha256 on x86-64/WSL 2).
 Compile and run hello.om, arrays.om, and contract_requires.om (expect exit 109) from si/harness/examples/ in a temp folder and print the outputs.
 ```
@@ -168,8 +168,8 @@ Historical v1.5.0 baseline: with runtime bounds checks active on every run, the 
 Every binary digest, proof, and benchmark above is reproducible from this repository:
 
 ```sh
-# 1. Verify shipped compiler binaries and Omega 1.7 release manifest
-sha256sum -c seed/out/omc.sha256 si/release-1.7/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
+# 1. Verify shipped compiler binaries and Omega 1.7.2 release manifest
+sha256sum -c seed/out/omc.sha256 si/release-1.7.2/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
 
 # 2. Cold-bootstrap the compiler from the 408-byte seed (Linux ARM64)
 sh seed/omega-from-seed.sh
@@ -188,7 +188,7 @@ sh seed/qualification/om2/every.sh  # 31/31 OM-2 suites (1,642 cases, 77 mutants
 - **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU + pure-OM `mk_qemu_disk.om` gate is `HOST_AND_QEMU_VERIFIED`; physical Spark silicon USB boot remains `NOT_RUN` (zero UEFI NVRAM/SPI writes).
 - **Calibrated inline wattmeter & idle-host 18-trial energy sweep:** Spark GB10 wall energy uses 10 W-quantized host UPS telemetry (`calibration=UNKNOWN`); an idle-host multi-trial v1.5.0 sweep without parallel compiles remains `NOT_RUN`.
 - **Absent external cloud GPUs & native Windows `.exe`:** `H200`, `B200`, `MI325X`, `H100`, `Intel Xe`, and Pascal (`sm_61`) v1.5.0 reruns and a native Windows `.exe` compiler host remain `NOT_RUN` (Windows runs `omc-x86_64` inside WSL 2).
-- **Release history & citations:** Release notes live in [docs/releases/v1.7.1.md](docs/releases/v1.7.1.md), [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md), [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md), [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); citation metadata lives in [CITATION.cff](CITATION.cff).
+- **Release history & citations:** Release notes live in [docs/releases/v1.7.2.md](docs/releases/v1.7.2.md), [docs/releases/v1.7.1.md](docs/releases/v1.7.1.md), [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md), [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md), [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); citation metadata lives in [CITATION.cff](CITATION.cff).
 
 ---
 
