@@ -1,10 +1,11 @@
 note SPDX-License-Identifier: LicenseRef-SRCL-1.3
 note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-note seed/rv64/rv64_sim.om: Standalone Pure Seeded OM-2 RV64IM ELF64 Validator & Reference Interpreter.
+note seed/rv64/rv64_sim.om: Standalone Pure Seeded OM-2 RV64 ELF64 validator and interpreter.
 note Usage: rv64_sim <elf_path> [--replay]
 note --replay permits up to 1 MiB on stdin, stack destinations only, 100M steps.
 note Validates static Linux ELF64 EM_RISCV=243 (0x00f3) with strict W^X (p_flags=5, no PF_W|PF_X)
-note and executes RV64IM instructions (including ecall a7=93/94 exit status).
+note Executes RV64IM and the scalar OP-FP subset emitted by rv64_lib.om.
+note Static rounding only. No floating-point CSR access or accrued flags.
 note Exit codes: guest exit code (0..255) on clean ecall exit; 90=usage/IO, 91=bad ELF/W^X, 92=fault/illegal, 93=step limit.
 om2
 
@@ -21,6 +22,7 @@ global sim_elf uchar *
 global sim_elf_len ulong 1
 global sim_stack uchar 65536
 global sim_x ulong 32
+global sim_f ulong 32
 global sim_arg uchar 4096
 text sim_replay_flag "--replay"
 global sim_remaining ulong 1
@@ -32,7 +34,7 @@ global sim_st ulong 16
 text sim_e_use "rv64_sim: usage: rv64_sim <elf_path> [--replay]\n"
 text sim_e_io "rv64_sim: cannot read ELF file\n"
 text sim_e_elf "rv64_sim: invalid ELF64 EM_RISCV or W^X header\n"
-text sim_e_fault "rv64_sim: execution fault or illegal RV64IM instruction\n"
+text sim_e_fault "rv64_sim: execution fault or unsupported RV64 instruction\n"
 text sim_e_limit "rv64_sim: step limit exceeded\n"
 
 fn sim_fail u_code int u_msg view uchar * to void
@@ -677,6 +679,177 @@ fn sim_exec_ecall to void
   put sim_st 6 1
 end
 
+note Floating registers carry raw bits. Narrow arithmetic reads require
+note NaN boxing, whereas FMV.X.W transfers the low word unconditionally.
+fn sim_single u_r ulong to f32
+  u_bits = get sim_f u_r
+  if ne shr u_bits 32 0xffffffff
+    ret bitcast f32 uint 0x7fc00000
+  end
+  ret bitcast f32 uint and u_bits 0xffffffff
+end
+
+fn sim_as_double u_r ulong u_fmt ulong to f64
+  if eq u_fmt 0
+    ret f64 sim_single u_r
+  end
+  ret bitcast f64 get sim_f u_r
+end
+
+fn sim_put_single u_rd ulong u_v f32 to void
+  if ne u_v u_v
+    put sim_f u_rd 0xffffffff7fc00000
+  else
+    put sim_f u_rd or 0xffffffff00000000 ulong bitcast uint u_v
+  end
+end
+
+fn sim_put_double u_rd ulong u_v f64 to void
+  if ne u_v u_v
+    put sim_f u_rd 0x7ff8000000000000
+  else
+    put sim_f u_rd bitcast ulong u_v
+  end
+end
+
+fn sim_arith_s u_group ulong u_a f32 u_b f32 to f32
+  if eq u_group 0
+    ret add u_a u_b
+  end
+  if eq u_group 1
+    ret sub u_a u_b
+  end
+  if eq u_group 2
+    ret mul u_a u_b
+  end
+  ret div u_a u_b
+end
+
+fn sim_arith_d u_group ulong u_a f64 u_b f64 to f64
+  if eq u_group 0
+    ret add u_a u_b
+  end
+  if eq u_group 1
+    ret sub u_a u_b
+  end
+  if eq u_group 2
+    ret mul u_a u_b
+  end
+  ret div u_a u_b
+end
+
+fn sim_compare_fp u_f3 ulong u_a f64 u_b f64 to ulong
+  if eq u_f3 2
+    if eq u_a u_b
+      ret 1
+    end
+  end
+  if eq u_f3 1
+    if lt u_a u_b
+      ret 1
+    end
+  end
+  if eq u_f3 0
+    if le u_a u_b
+      ret 1
+    end
+  end
+  ret 0
+end
+
+note The ISA clips NaN to the positive limit. The compiler has to emit
+note its own NaN guard to implement the language rule of zero.
+fn sim_fcvt_int u_kind ulong u_v f64 to ulong
+  if eq u_kind 2
+    if ne u_v u_v
+      ret 0x7fffffffffffffff
+    end
+    ret bitcast ulong long u_v
+  end
+  if ne u_v u_v
+    ret 0xffffffffffffffff
+  end
+  ret ulong u_v
+end
+
+fn sim_fcvt_fp u_rd ulong u_fmt ulong u_kind ulong u_v ulong to void
+  if eq u_fmt 0
+    if eq u_kind 2
+      sim_put_single u_rd f32 bitcast long u_v
+    else
+      sim_put_single u_rd f32 u_v
+    end
+  else
+    if eq u_kind 2
+      sim_put_double u_rd f64 bitcast long u_v
+    else
+      sim_put_double u_rd f64 u_v
+    end
+  end
+end
+
+fn sim_exec_fp u_w ulong to void
+  u_rd = and shr u_w 7 31
+  u_rm = and shr u_w 12 7
+  u_a = and shr u_w 15 31
+  u_b = and shr u_w 20 31
+  u_fmt = and shr u_w 25 3
+  u_group = shr u_w 27
+  if gt u_fmt 1
+    put sim_st 6 1
+    ret
+  end
+  if and eq u_rm 0 le u_group 3
+    if eq u_fmt 0
+      sim_put_single u_rd sim_arith_s u_group sim_single u_a sim_single u_b
+    else
+      sim_put_double u_rd sim_arith_d u_group bitcast f64 get sim_f u_a bitcast f64 get sim_f u_b
+    end
+    ret
+  end
+  if and eq u_group 20 le u_rm 2
+    put sim_x u_rd sim_compare_fp u_rm sim_as_double u_a u_fmt sim_as_double u_b u_fmt
+    ret
+  end
+  if and and eq u_group 8 eq u_rm 0 eq u_b sub 1 u_fmt
+    if eq u_fmt 0
+      sim_put_single u_rd f32 bitcast f64 get sim_f u_a
+    else
+      sim_put_double u_rd f64 sim_single u_a
+    end
+    ret
+  end
+  if or eq u_b 2 eq u_b 3
+    if and eq u_group 24 eq u_rm 1
+      put sim_x u_rd sim_fcvt_int u_b sim_as_double u_a u_fmt
+      ret
+    end
+    if and eq u_group 26 eq u_rm 0
+      sim_fcvt_fp u_rd u_fmt u_b get sim_x u_a
+      ret
+    end
+  end
+  if and eq u_b 0 eq u_rm 0
+    if eq u_group 28
+      if eq u_fmt 0
+        put sim_x u_rd sim_sext get sim_f u_a 32
+      else
+        put sim_x u_rd get sim_f u_a
+      end
+      ret
+    end
+    if eq u_group 30
+      if eq u_fmt 0
+        put sim_f u_rd or 0xffffffff00000000 get sim_x u_a
+      else
+        put sim_f u_rd get sim_x u_a
+      end
+      ret
+    end
+  end
+  put sim_st 6 1
+end
+
 fn sim_step to void
   u_pc = get sim_st 4
   u_cv = get sim_st 1
@@ -737,10 +910,14 @@ fn sim_step to void
                     if eq u_op 0x33
                       sim_exec_op u_w
                     else
-                      if eq u_w 0x73
-                        sim_exec_ecall
+                      if eq u_op 0x53
+                        sim_exec_fp u_w
                       else
-                        put sim_st 6 1
+                        if eq u_w 0x73
+                          sim_exec_ecall
+                        else
+                          put sim_st 6 1
+                        end
                       end
                     end
                   end
@@ -761,6 +938,7 @@ fn main to int
   sim_validate_elf
   for u_i ulong 32
     put sim_x u_i 0
+    put sim_f u_i 0
   end
   put sim_x 2 add SIM_STACK_BASE sub SIM_STACK_SIZE 16
   put sim_st 4 get sim_st 0

@@ -135,16 +135,7 @@ check_prog om_rec6 '' 'om2\nfn acc a ulong b ulong c ulong d ulong e ulong f ulo
 check_prog go_fib10 go 'func fib(n int) int { if n <= 1 { return n }; return fib(n - 1) + fib(n - 2) }\nfunc main() int { return fib(10) }\n' 55
 check_prog py_fib10 python 'def fib(n):\n    if n <= 1:\n        return n\n    return fib(n - 1) + fib(n - 2)\ndef main():\n    return fib(10)\n' 55
 check_prog rs_fib10 rust 'fn fib(n: u64) -> u64 { if n <= 1 { return n; } return fib(n - 1) + fib(n - 2); }\nfn main() -> u64 { return fib(10); }\n' 55
-printf 'function fib(n) { if (n <= 1) { return n; } return fib(n - 1) + fib(n - 2); }\nfunction main() { return fib(10); }\n' > "$TMP/js_fib10.src"
-for jtgt in a64linux x86linux; do
-  rm -f "$TMP/js_fib10.$jtgt"
-  timeout 60 "$OMC" --mode js --target "$jtgt" --out "$TMP/js_fib10.$jtgt" < "$TMP/js_fib10.src" >"$TMP/js_fib10.$jtgt.out" 2>"$TMP/js_fib10.$jtgt.err" && chmod 755 "$TMP/js_fib10.$jtgt"
-  set +e; run_bin "$jtgt" "$TMP/js_fib10.$jtgt"; jgot=$?; set -e
-  if [ "$jgot" = 55 ]; then pass_case "js_fib10 [$jtgt] = 55"; else fail_case "js_fib10 [$jtgt] got=$jgot want=55"; fi
-done
-rm -f "$TMP/js_fib10.rv64"
-set +e; timeout 60 "$OMC" --mode js --target rv64 --out "$TMP/js_fib10.rv64" < "$TMP/js_fib10.src" >"$TMP/js_fib10.rv64.out" 2>"$TMP/js_fib10.rv64.err"; jrc=$?; set -e
-if [ "$jrc" -eq 7 ] && grep -q "floating-point" "$TMP/js_fib10.rv64.err" && [ ! -e "$TMP/js_fib10.rv64" ] && [ ! -s "$TMP/js_fib10.rv64.out" ]; then pass_case "js_fib10 [rv64] honest ir_v7 rc=7 refusal"; else fail_case "js_fib10 [rv64] rc=$jrc err=$(cat "$TMP/js_fib10.rv64.err")"; fi
+check_prog js_fib10 js 'function fib(n) { if (n <= 1) { return n; } return fib(n - 1) + fib(n - 2); }\nfunction main() { return fib(10); }\n' 55
 check_prog zig_fib10 zig 'fn fib(n: u64) u64 { if (n <= 1) { return n; } return fib(n - 1) + fib(n - 2); }\npub fn main() u64 { return fib(10); }\n' 55
 check_prog lean_fib10 lean 'def fib (n : UInt64) : UInt64 :=\n  if n <= 1 then n else fib (n - 1) + fib (n - 2)\ndef main : Int := (fib 10 &&& 255)\n' 55
 

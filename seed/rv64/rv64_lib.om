@@ -1,9 +1,10 @@
 note SPDX-License-Identifier: LicenseRef-SRCL-1.3
 note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-note seed/rv64/rv64_lib.om: Pure Seeded OM-2 RISC-V 64 (RV64IM) Backend Library for Unified Rung-6 omc.
+note seed/rv64/rv64_lib.om: Pure Seeded OM-2 RISC-V 64 backend for unified omc.
 note Library unit (no om2 header, no fn main; all top-level symbols prefixed rv_ / RV_, locals u_*).
-note Decodes and validates OSC IR v1 (OSC1IR\0 v1) fail-closed (exit codes 20..27, empty output on refusal)
-note and emits a static Linux ELF64 EM_RISCV=243 (0x00f3) strict W^X (p_flags=5) RV64IM executable.
+note Decodes scalar OSC IR v1 and Linux v7 with no regions or extensions.
+note Static Linux ELF64 EM_RISCV=243, W^X (p_flags=5). Integer code remains RV64IM.
+note Floating operations require F/D. Exit codes 20..27, empty output on refusal.
 note Dynamic enlarge pools throughout (zero multi-MiB static BSS bloat).
 
 const RV_OK ulong 0
@@ -46,7 +47,7 @@ note Compact state slots. The public IR cap stays at 32. The private
 note omgc program can include up to 128 functions with internal helpers.
 note [0]=pos [1]=in_len [2]=nparams [3]=nvregs [4]=nblocks [5]=ninsns [6]=nfuncs
 note [7]=code_len [8]=trap_base [9]=entry_fn [10]=start_call_idx [11]=nfix [12]=frame_bytes
-note [13]=ncfix
+note [13]=ncfix [14]=wire version [15]=saw a float tag or bitcast
 global rv_st ulong 16
 global rv_fstart ulong 128
 global rv_fname ulong 128
@@ -343,6 +344,10 @@ fn rv_sgn u_t ulong to bool
   ret and ge u_t 6 le u_t 9
 end
 
+fn rv_isflt u_t ulong to bool
+  ret or eq u_t 13 eq u_t 14
+end
+
 fn rv_width u_t ulong to ulong
   if eq u_t 1
     ret 1
@@ -353,7 +358,7 @@ fn rv_width u_t ulong to ulong
   if or eq u_t 3 eq u_t 7
     ret 16
   end
-  if or eq u_t 4 eq u_t 8
+  if or or eq u_t 4 eq u_t 8 eq u_t 13
     ret 32
   end
   ret 64
@@ -384,6 +389,10 @@ fn rv_typ to ulong
   u_t = rv_rd 1
   if ne get rv_last_err 0 0
     ret 0
+  end
+  if and eq get rv_st 14 7 rv_isflt u_t
+    put rv_st 15 1
+    ret u_t
   end
   if gt u_t 9
     rv_refuse RV_ERR_TAG
@@ -484,6 +493,12 @@ fn rv_dec_insn u_i ulong u_fi ulong to void
     end
     rv_need eq u_v rv_canon u_v get rv_types u_d
     put rv_immed u_i u_v
+    ret
+  end
+  if and eq u_o 32 eq get rv_st 14 7
+    put rv_st 15 1
+    put rv_dest u_i rv_vr
+    put rv_arg0 u_i rv_vr
     ret
   end
   if or eq u_o 2 eq u_o 6
@@ -634,8 +649,12 @@ fn rv_chk_insn u_i ulong u_fi ulong to void
   if eq u_o 3
     rv_need and ge u_s 1 le u_s 10
     rv_need eq u_t u_u
+    if rv_isflt u_t
+      rv_need le u_s 4
+    end
     if ge u_s 9
       rv_need and ge u_t 2 ge get rv_types u_b 2
+      rv_need not rv_isflt get rv_types u_b
     else
       rv_need eq u_t get rv_types u_b
       if le u_s 5
@@ -646,6 +665,9 @@ fn rv_chk_insn u_i ulong u_fi ulong to void
   if eq u_o 4
     rv_need and ge u_s 1 le u_s 3
     rv_need eq u_t u_u
+    if rv_isflt u_t
+      rv_need eq u_s 1
+    end
     if eq u_s 3
       rv_need eq u_t 1
     else
@@ -659,6 +681,9 @@ fn rv_chk_insn u_i ulong u_fi ulong to void
   end
   if eq u_o 6
     rv_need and ge u_t 2 ge u_u 2
+  end
+  if eq u_o 32
+    rv_need and ge u_t 2 eq rv_width u_t rv_width u_u
   end
   if eq u_o 14
     rv_need eq u_t 1
@@ -840,7 +865,7 @@ fn rv_transfer u_b ulong u_ver bool to void
     u_i = add u_f u_j
     u_o = get rv_ops u_i
     if u_ver
-      if and ge u_o 2 le u_o 6
+      if or eq u_o 32 and ge u_o 2 le u_o 6
         rv_use get rv_arg0 u_i
       end
       if or eq u_o 3 eq u_o 5
@@ -1422,6 +1447,143 @@ fn rv_add_fix u_at ulong u_blk ulong to void
   put rv_st 11 add u_nf 1
 end
 
+note All vregs and call arguments carry scalar bits in integer slots. Only
+note ft0 and ft1 are live inside a floating operation. FMV.W.X NaN-boxes
+note single precision and FMV.X.W sign-extends it, so clear the upper word.
+fn rv_fget u_v ulong u_ft ulong u_fmt ulong to void
+  rv_ld_vreg RV_R_T0 u_v
+  rv_emit rv_enc_r add 0x78 u_fmt 0 RV_R_T0 0 u_ft 0x53
+end
+
+fn rv_fput u_d ulong u_fmt ulong to void
+  rv_emit rv_enc_r add 0x70 u_fmt 0 0 0 RV_R_T2 0x53
+  if eq u_fmt 0
+    rv_norm_u RV_R_T2 13
+  end
+  rv_st_vreg u_d RV_R_T2
+end
+
+fn rv_emit_bits u_i ulong to void
+  u_d = get rv_dest u_i
+  u_t = get rv_types u_d
+  rv_ld_vreg RV_R_T0 get rv_arg0 u_i
+  if and rv_sgn u_t lt rv_width u_t 64
+    u_sh = sub ulong 64 rv_width u_t
+    rv_emit rv_enc_i u_sh RV_R_T0 1 RV_R_T0 0x13
+    rv_emit rv_enc_i or 0x400 u_sh RV_R_T0 5 RV_R_T0 0x13
+  else
+    rv_norm_u RV_R_T0 u_t
+  end
+  rv_st_vreg u_d RV_R_T0
+end
+
+note s=1..6 means eq, ne, lt, le, gt, ge. Swap operands for gt and ge
+note instead of inverting an ordered comparison, since NaNs are unordered.
+fn rv_fcmp u_s ulong u_fmt ulong to void
+  u_op = add 0x50 u_fmt
+  if le u_s 2
+    rv_emit rv_enc_r u_op 1 0 2 RV_R_T2 0x53
+    if eq u_s 2
+      rv_emit rv_enc_i 1 RV_R_T2 4 RV_R_T2 0x13
+    end
+    ret
+  end
+  u_f3 = and u_s 1
+  if le u_s 4
+    rv_emit rv_enc_r u_op 1 0 u_f3 RV_R_T2 0x53
+  else
+    rv_emit rv_enc_r u_op 0 1 u_f3 RV_R_T2 0x53
+  end
+end
+
+note FCVT.L[U] with RTZ saturates at the 64-bit bounds. Omega converts
+note NaN to zero, so only convert an ordered input. Clamp smaller types
+note before storing the canonical signed or unsigned value.
+fn rv_ftoint u_fmt ulong u_t ulong to void
+  u_kind = ulong 3
+  if rv_sgn u_t
+    u_kind = ulong 2
+  end
+  rv_emit rv_enc_r add 0x50 u_fmt 0 0 2 RV_R_T1 0x53
+  rv_li RV_R_T2 0
+  rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T1 0
+  rv_emit rv_enc_r add 0x60 u_fmt u_kind 0 1 RV_R_T2 0x53
+  if eq rv_width u_t 64
+    ret
+  end
+  if rv_sgn u_t
+    u_top = shl ulong 1 sub rv_width u_t 1
+    rv_li RV_R_T3 sub ulong 0 u_top
+    rv_emit rv_enc_b 8 RV_R_T3 RV_R_T2 5
+    rv_emit rv_enc_i 0 RV_R_T3 0 RV_R_T2 0x13
+    rv_li RV_R_T3 sub u_top 1
+    rv_emit rv_enc_b 8 RV_R_T2 RV_R_T3 5
+  else
+    rv_li RV_R_T3 rv_mask u_t
+    rv_emit rv_enc_b 8 RV_R_T2 RV_R_T3 7
+  end
+  rv_emit rv_enc_i 0 RV_R_T3 0 RV_R_T2 0x13
+end
+
+fn rv_emit_fcast u_i ulong to void
+  u_a = get rv_arg0 u_i
+  u_d = get rv_dest u_i
+  u_t = get rv_types u_a
+  u_u = get rv_types u_d
+  if eq u_t u_u
+    rv_ld_vreg RV_R_T0 u_a
+    rv_st_vreg u_d RV_R_T0
+    ret
+  end
+  if not rv_isflt u_u
+    rv_fget u_a 0 sub u_t 13
+    rv_ftoint sub u_t 13 u_u
+    rv_st_vreg u_d RV_R_T2
+    ret
+  end
+  u_fmt = sub u_u 13
+  if rv_isflt u_t
+    rv_fget u_a 0 sub u_t 13
+    rv_emit rv_enc_r add 0x20 u_fmt sub u_t 13 0 0 0 0x53
+  else
+    u_kind = ulong 3
+    if rv_sgn u_t
+      u_kind = ulong 2
+    end
+    rv_ld_vreg RV_R_T0 u_a
+    rv_emit rv_enc_r add 0x68 u_fmt u_kind RV_R_T0 0 0 0x53
+  end
+  rv_fput u_d u_fmt
+end
+
+fn rv_emit_float u_i ulong to void
+  u_a = get rv_arg0 u_i
+  u_d = get rv_dest u_i
+  u_t = get rv_types u_a
+  u_fmt = sub u_t 13
+  u_o = get rv_ops u_i
+  if eq u_o 4
+    note Flip just the sign bit. Preserve NaN payloads and signed zero.
+    rv_ld_vreg RV_R_T0 u_a
+    rv_li RV_R_T1 shl ulong 1 sub rv_width u_t 1
+    rv_emit rv_enc_r 0 RV_R_T1 RV_R_T0 4 RV_R_T2 0x33
+    rv_st_vreg u_d RV_R_T2
+    ret
+  end
+  rv_fget u_a 0 u_fmt
+  rv_fget get rv_arg1 u_i 1 u_fmt
+  u_s = get rv_subs u_i
+  if eq u_o 5
+    rv_fcmp u_s u_fmt
+    rv_st_vreg u_d RV_R_T2
+    ret
+  end
+  note ADD, SUB, MUL and DIV are consecutive OP-FP groups. Use static RNE.
+  u_f7 = add mul sub u_s 1 4 u_fmt
+  rv_emit rv_enc_r u_f7 1 0 0 0 0x53
+  rv_fput u_d u_fmt
+end
+
 fn rv_emit_insn u_i ulong u_fi ulong to void
   if ne get rv_last_err 0 0
     ret
@@ -1436,6 +1598,16 @@ fn rv_emit_insn u_i ulong u_fi ulong to void
     rv_ld_vreg RV_R_T0 get rv_arg0 u_i
     rv_st_vreg get rv_dest u_i RV_R_T0
     ret
+  end
+  if eq u_o 32
+    rv_emit_bits u_i
+    ret
+  end
+  if and ge u_o 3 le u_o 5
+    if rv_isflt get rv_types get rv_arg0 u_i
+      rv_emit_float u_i
+      ret
+    end
   end
   if eq u_o 3
     rv_emit_bin u_i
@@ -1452,6 +1624,10 @@ fn rv_emit_insn u_i ulong u_fi ulong to void
   if eq u_o 6
     u_a = get rv_arg0 u_i
     u_d = get rv_dest u_i
+    if or rv_isflt get rv_types u_a rv_isflt get rv_types u_d
+      rv_emit_fcast u_i
+      ret
+    end
     rv_ld_vreg RV_R_T0 u_a
     rv_chk_range RV_R_T0 get rv_types u_d rv_sgn get rv_types u_a 5
     rv_st_vreg u_d RV_R_T0
@@ -1610,6 +1786,27 @@ fn rv_patch_calls to void
   end
 end
 
+fn rv_read_version to void
+  u_ver = rv_rd 1
+  put rv_st 14 u_ver
+  put rv_st 15 0
+  if or ne get rv_last_err 0 0 eq u_ver 1
+    ret
+  end
+  if ne u_ver 7
+    rv_refuse RV_ERR_VERSION
+    ret
+  end
+  note Scalar OSC1IR v7 has a zero extension count and zero region count.
+  if ne rv_cap rv_rd 1 16 0
+    rv_refuse RV_ERR_TAG
+    ret
+  end
+  if ne rv_cap rv_rd 2 1024 0
+    rv_refuse RV_ERR_OP
+  end
+end
+
 fn rv_run_bounded u_limit ulong to ulong
   rv_init_pools_a
   rv_init_pools_b
@@ -1642,12 +1839,8 @@ fn rv_run_bounded u_limit ulong to ulong
     rv_refuse RV_ERR_MAGIC
     ret get rv_last_err 0
   end
-  u_ver = rv_rd 1
+  rv_read_version
   if ne get rv_last_err 0 0
-    ret get rv_last_err 0
-  end
-  if ne u_ver 1
-    rv_refuse RV_ERR_VERSION
     ret get rv_last_err 0
   end
   if gt u_limit 128
@@ -1673,6 +1866,10 @@ fn rv_run_bounded u_limit ulong to ulong
   end
   if ne get rv_st 0 get rv_st 1
     rv_refuse RV_ERR_TRAILING
+    ret get rv_last_err 0
+  end
+  if and eq get rv_st 14 7 eq get rv_st 15 0
+    rv_refuse RV_ERR_VERSION
     ret get rv_last_err 0
   end
   note Pass 1b: validate all calls (self, backward, forward, mutual) and definite assignment
@@ -1726,7 +1923,7 @@ fn rv_run_bounded u_limit ulong to ulong
   ret RV_OK
 end
 
-note Public entrypoint for OSC1IR v1.
+note Public Linux entrypoint for scalar OSC1IR.
 fn rv_run_in to ulong
   ret rv_run_bounded 32
 end

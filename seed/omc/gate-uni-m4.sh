@@ -24,7 +24,7 @@
 #      - One-shot .om (target nki\n) & .omi source match standalone irnki byte-for-byte.
 #      - Negative controls (non-elementwise shape=29, bad magic=20, bad version=21) refused fail-closed.
 #   4. rv64 (--target rv64 / target rv64\n):
-#      - Real static Linux ELF64 EM_RISCV=243 (0x00f3), W^X (p_flags=5) from BOTH direct binary OSC1IR v1
+#      - Real static Linux ELF64 EM_RISCV=243 (0x00f3), W^X (p_flags=5) from direct scalar OSC1IR v1/v7
 #        and one-shot .om / .omi source.
 #      - Standalone seed/rv64/rv64_sim.om (and qemu-riscv64 if installed) executes emitted ELF64 with
 #        bit-exact exit-code parity vs native $OMC across arithmetic, loops, helper calls, branches,
@@ -430,8 +430,13 @@ run_rv64_case() {
     || fail "4 rv64 one-shot failed on $r_name: $(cat "$TMP/rv_${r_name}.err")"
   [ ! -s "$TMP/rv_${r_name}.stdout" ] || fail "4 rv64 --out wrote stdout on $r_name"
   check_rv64_elf_hdr "$r_elf" "4 rv64 $r_name"
-  # Direct OSC1IR v1 must be byte-exact identical to one-shot
-  emit_ir_v1 "$r_src" "$TMP/rv_${r_name}.ir"
+  # Strict ir source stays v1. Extended source uses --emit-ir to select v7.
+  if [ "${4:-1}" = 7 ]; then
+    "$OMC" --emit-ir < "$r_src" > "$TMP/rv_${r_name}.ir" || fail "rv64 $r_name --emit-ir"
+    [ "$(hex_slice "$TMP/rv_${r_name}.ir" 7 4)" = 07000000 ] || fail "rv64 $r_name expected scalar v7"
+  else
+    emit_ir_v1 "$r_src" "$TMP/rv_${r_name}.ir"
+  fi
   "$OMC" --target rv64 < "$TMP/rv_${r_name}.ir" > "$TMP/rv_${r_name}_oir.elf" 2>"$TMP/rv_${r_name}_oir.err" \
     || fail "4 rv64 direct OSC1IR failed on $r_name: $(cat "$TMP/rv_${r_name}_oir.err")"
   cmp -s "$r_elf" "$TMP/rv_${r_name}_oir.elf" \
@@ -480,6 +485,21 @@ end
 EOF
 # helper(7,11): a = 21+6=27, b = (27/2)%17 = 13, c = ((13&15)|16)^3 = 29^3 = 30, (30>>1)<<1 = 30; s=55 -> 55+30 = 85
 run_rv64_case arith "$TMP/rv_arith.om" 85
+
+run_rv64_case scalar_fd seed/rv64/fd_scalar.om 73 7
+"$OMC" --rv64 < seed/rv64/fd_scalar.om > "$TMP/rv_compat.elf" || fail "rv64 compatibility CLI"
+cmp -s "$TMP/rv_scalar_fd.elf" "$TMP/rv_compat.elf" || fail "rv64 compatibility ELF differs"
+{ printf 'target rv64\nom2\n'; cat seed/rv64/fd_scalar.om; } | "$OMC" --pack-native > "$TMP/rv_fd.omg" \
+  || fail "rv64 pack scalar PROGRAM"
+"$OMC" --native < "$TMP/rv_fd.omg" > "$TMP/rv_program.elf" || fail "rv64 unpack scalar PROGRAM"
+cmp -s "$TMP/rv_scalar_fd.elf" "$TMP/rv_program.elf" || fail "rv64 PROGRAM ELF differs"
+for board in --rv64-virt --rv64-virt-uart --rv64-rtl; do
+  board_rc=0
+  "$OMC" "$board" < "$TMP/rv_fd.omg" > "$TMP/board.out" 2> "$TMP/board.err" || board_rc=$?
+  [ "$board_rc" = 9 ] && [ ! -s "$TMP/board.out" ] && [ -s "$TMP/board.err" ] \
+    || fail "$board accepted scalar F/D or returned the wrong diagnostic: $board_rc"
+done
+pass "4a scalar F/D and bitcasts through Linux ELF, source and PROGRAM, IM boards rejected"
 
 cat <<'EOF' > "$TMP/rv_omi.omi"
 target rv64
@@ -549,7 +569,22 @@ patch_byte "$TMP/rv_arith.ir" 7 2 "$TMP/rv_neg_21.ir"
 dd if="$TMP/rv_arith.ir" bs=1 count=9 > "$TMP/rv_neg_22.ir" 2>/dev/null
 patch_byte "$TMP/w_mutant.ir" 38 7 "$TMP/rv_neg_24.ir"
 
-for spec in "rv_neg_20.ir:20" "rv_neg_21.ir:21" "rv_neg_22.ir:22" "rv_neg_24.ir:24"; do
+# Single-function v7 controls. Assert wire layout before mutating operands.
+printf 'fn main to int\nret bitcast int uint 1\nend\n' | "$OMC" --emit-ir > "$TMP/rv_bits.ir"
+printf 'fn main to int\nret int 1.0f32\nend\n' | "$OMC" --emit-ir > "$TMP/rv_float.ir"
+[ "$(hex_slice "$TMP/rv_bits.ir" 49 5)" = 2001000000 ] || fail "unexpected bitcast layout"
+[ "$(hex_slice "$TMP/rv_float.ir" 41 8)" = 0000803f00000000 ] || fail "unexpected f32 immediate"
+patch_byte "$TMP/rv_bits.ir" 8 1 "$TMP/rv_ext.ir"
+patch_byte "$TMP/rv_bits.ir" 9 1 "$TMP/rv_region.ir"
+patch_byte "$TMP/rv_bits.ir" 22 5 "$TMP/rv_width.ir"
+patch_byte "$TMP/rv_bits.ir" 52 1 "$TMP/rv_undef.ir"
+patch_byte "$TMP/rv_bits.ir" 49 6 "$TMP/rv_no_feature.ir"
+patch_byte "$TMP/rv_float.ir" 45 1 "$TMP/rv_high.ir"
+patch_byte "$TMP/rv_float.ir" 22 12 "$TMP/rv_tag.ir"
+{ cat "$TMP/rv_bits.ir"; printf '\000'; } > "$TMP/rv_tail.ir"
+for spec in "rv_neg_20.ir:20" "rv_neg_21.ir:21" "rv_neg_22.ir:22" "rv_neg_24.ir:24" \
+  "rv_ext.ir:25" "rv_region.ir:24" "rv_width.ir:26" "rv_undef.ir:26" \
+  "rv_no_feature.ir:21" "rv_high.ir:26" "rv_tag.ir:25" "rv_tail.ir:27"; do
   nf=${spec%%:*}
   ne=${spec#*:}
   uni_rc=0
