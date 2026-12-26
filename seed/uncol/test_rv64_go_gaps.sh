@@ -145,6 +145,25 @@ check_refuse_rc ir_self_strict 3 'line 3: error 3' 'ir\nfn f n ulong to ulong\nr
 check_refuse_rc ir_fwd_strict 3 'line 3: error 3' 'ir\nfn f to ulong\nret g\nend\nfn g to ulong\nret 1\nend\n'
 check_refuse_rc ir_rv64_self_strict 3 'line 3: error 3' 'ir\nfn f n ulong to ulong\nret f n\nend\n' --target rv64 --out "$TMP/u2.rv64"
 
+# Go predeclared aliases retain width and signedness, including function calls.
+check_go alias_byte 'func main() int { var a byte = 255; a = a + 8; return int(a) }' 7
+check_go alias_rune 'func main() int { var n int64 = 4294967295; var r rune = rune(n); if r == -1 { return 7 }; return 1 }' 7
+check_go alias_uptr 'func main() int { var p uintptr = 4294967303; if p > 4294967295 { return int(p & 255) }; return 1 }' 7
+check_go alias_call 'func f(x rune) byte { return byte(x) }\nfunc main() int { var r rune = -249; return int(f(r)) }' 7
+check_go alias_shadow 'func byte(x int) int { return x + 3 }\nfunc main() int { return byte(4) }' 7
+check_refuse_rc rs_no_rune 61 'syntax' 'fn main() -> i32 { let a: rune = 7; return a; }' --mode rust --target a64linux
+check_go alias_byte_fn 'func u_gof0(x int) int { return x + 1 }\nfunc main() int { return byte(u_gof0(3)) }\nfunc byte(x int) int { return x + 3 }' 7
+check_go alias_bool_fn 'func bool(x int) int { return x + 2 }\nfunc byte(x int) int { return x + 3 }\nfunc main() int { return bool(byte(2)) }' 7
+check_go alias_byte_arg 'func f(byte int) int { return byte + 3 }\nfunc main() int { return f(4) }' 7
+check_go alias_byte_local 'func main() int { u_v0 := 3; byte := 4; return u_v0 + byte }' 7
+check_go alias_rune_scope 'func main() int { if true { rune := 3; if rune != 3 { return 1 } }; return int(rune(7)) }' 7
+check_go alias_rune_arg 'func narrow(rune int) rune { return 7 }\nfunc main() int { return int(narrow(4)) }' 7
+check_refuse_rc go_local_not_cast 61 '' 'func main() int { rune := 2; return rune(7) }' --mode go --target a64linux --emit-om2
+check_refuse_rc go_local_not_type 61 '' 'func main() int { rune := 2; var a rune = 7; return a }' --mode go --target a64linux --emit-om2
+check_refuse_rc go_fn_not_type 61 '' 'func rune(x int) int { return x }\nfunc main() int { var x rune = 7; return x }' --mode go --target a64linux --emit-om2
+check_refuse_rc go_missing_type_init 61 'syntax' 'func main() int { var a; return 7 }' --mode go --target a64linux --emit-om2
+check_go alias_inferred 'func main() int { var a = 7; return a }' 7
+
 # Gap 2: Go := lexical block scoping (matched against real go 1.27.4 when present)
 check_go if_shadow 'func main() int { x := 1; if true { x := 5; x += 1; if x != 6 { return 99 } }; return x }' 1
 check_go else_shadow 'func main() int { x := 1; if false { x := 2; if x != 2 { return 98 } } else { x := 5; x += 1; if x != 6 { return 99 } }; return x }' 1
