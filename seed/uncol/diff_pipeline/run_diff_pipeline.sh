@@ -28,6 +28,16 @@ while [ $# -gt 0 ]; do
       ;;
     --targets)
       [ $# -ge 2 ] || { echo "DIFF_PIPELINE FAIL missing value for --targets" >&2; exit 2; }
+      # Reject typos before the independent CLI checks can make an empty filter look green.
+      remaining="$2,"
+      while [ -n "$remaining" ]; do
+        selected=${remaining%%,*}
+        remaining=${remaining#*,}
+        case "$selected" in
+          a64linux|x86linux|rv64|wasm|sem-id|emit-ir|emit-om2|wgsl|spirv|evp|cli|disasm) ;;
+          *) echo "DIFF_PIPELINE FAIL invalid target: $selected" >&2; exit 2 ;;
+        esac
+      done
       TARGETS_OVERRIDE="$2"
       shift 2
       ;;
@@ -949,7 +959,7 @@ emit_sarif() {
   ' "$RESULTS_TSV" "$FUZZ_TSV" > "$SARIF_JSON"
 }
 
-run_zdb_cli_checks() {
+check_zdb03_targets() {
   # ZDB-03 (#203): raw binary OSC1IR recursion consistency across targets
   z3_src="$TMP/zdb03_fib.c"
   z3_ir="$TMP/zdb03_fib.ir"
@@ -962,23 +972,51 @@ run_zdb_cli_checks() {
     rec "203" "zdb03_raw_ir_magic" "c" "emit-ir" "OSC1" "BAD_MAGIC" "FAIL"
   else
     z3_states=""
-    for zt in a64linux x86linux rv64 wasm; do
-      if ! target_allowed "$zt"; then continue; fi
+    z3_status=PASS
+    z3_first=""
+    for zt do
       zrc=0
       OMC_DIAGNOSTICS=1 timeout "$RUN_TIMEOUT" "$OMC" --target "$zt" --out "$TMP/z3_$zt" < "$z3_ir" >/dev/null 2>"$TMP/z3_$zt.err" || zrc=$?
-      if [ "$zrc" -eq 0 ]; then
-        z3_states="${z3_states}0,"
+      if [ "$zrc" -eq 0 ] && validate_artifact "$zt" "$TMP/z3_$zt"; then
+        z3_state=0
+      elif [ ! -e "$TMP/z3_$zt" ] && [ -s "$TMP/z3_$zt.err" ]; then
+        # A timeout, crash or unrelated compiler error is not a recursion refusal.
+        case "$zt:$zrc" in
+          a64linux:11|x86linux:11) z3_diag="oir refused" ;;
+          rv64:26) z3_diag="rv64: INVALID" ;;
+          wasm:26) z3_diag="irwasm: INVALID" ;;
+          *) z3_diag="" ;;
+        esac
+        if [ -n "$z3_diag" ] && grep -Fq "$z3_diag" "$TMP/z3_$zt.err"; then
+          z3_state=R
+        else
+          z3_state="ERR($zrc)"
+          z3_status=FAIL
+        fi
       else
-        z3_states="${z3_states}R,"
+        z3_state="BAD_OUTPUT($zrc)"
+        z3_status=FAIL
       fi
+      if [ -z "$z3_first" ]; then z3_first="$z3_state"; fi
+      if [ "$z3_state" != "$z3_first" ]; then z3_status=FAIL; fi
+      z3_states="${z3_states}${z3_state},"
     done
-    # Fail closed if raw binary OSC1IR recursion is accepted on rv64 while refused on other targets
-    if [ "$z3_states" = "0,0,0,0," ] || [ "$z3_states" = "R,R,R,R," ]; then
-      rec "203" "zdb03_raw_ir_rec_parity" "ir" "all4" "consistent(0|R)" "$z3_states" "PASS"
-    else
-      rec "203" "zdb03_raw_ir_rec_parity" "ir" "all4" "consistent(0|R)" "$z3_states" "FAIL"
-    fi
+    rec "203" "zdb03_raw_ir_rec_parity" "ir" "$z_targets" "consistent(0|R)" "$z3_states" "$z3_status"
   fi
+}
+
+run_zdb_cli_checks() {
+  # Keep the same canonical order for the result label and both parity rows.
+  set --
+  z_targets=""
+  for zt in a64linux x86linux rv64 wasm; do
+    if target_allowed "$zt"; then
+      set -- "$@" "$zt"
+      z_targets="${z_targets:+$z_targets,}$zt"
+    fi
+  done
+  if [ "$#" -eq 4 ]; then z_targets=all4; fi
+  if [ "$#" -gt 0 ]; then check_zdb03_targets "$@"; fi
 
   # ZDB-09 (#209): symlink --out must preserve target bytes + mode on failed compile
   z9_tgt="$TMP/zdb09_target"
@@ -1006,21 +1044,20 @@ run_zdb_cli_checks() {
   z10_src="$TMP/zdb10_err.om"
   printf 'fn main to int\nret unknown_sym\nend\n' > "$z10_src"
   z10_lines=""
-  z10_ref=""
-  z10_ok=1
-  for zt in a64linux x86linux rv64 wasm; do
-    if ! target_allowed "$zt"; then continue; fi
-    OMC_DIAGNOSTICS=1 timeout "$RUN_TIMEOUT" "$OMC" --target "$zt" --out "$TMP/z10_$zt" < "$z10_src" >/dev/null 2>"$TMP/z10_$zt.err" || true
+  z10_status=PASS
+  for zt do
+    z10_rc=0
+    OMC_DIAGNOSTICS=1 timeout "$RUN_TIMEOUT" "$OMC" --target "$zt" --out "$TMP/z10_$zt" < "$z10_src" >/dev/null 2>"$TMP/z10_$zt.err" || z10_rc=$?
     zln=$(sed -n 's/.*line \([0-9][0-9]*\):.*/\1/p' "$TMP/z10_$zt.err" | head -n 1)
     [ -n "$zln" ] || zln="NONE"
-    if [ -z "$z10_ref" ]; then z10_ref="$zln"; fi
-    if [ "$zln" != "$z10_ref" ]; then z10_ok=0; fi
+    if [ "$zln" != 2 ] || [ "$z10_rc" -ne 3 ] || [ -e "$TMP/z10_$zt" ]; then
+      z10_status=FAIL
+      zln="$zln(rc=$z10_rc)"
+    fi
     z10_lines="${z10_lines}${zt}:${zln},"
   done
-  if [ "$z10_ok" -eq 1 ] && [ "$z10_ref" = "2" ]; then
-    rec "210" "zdb10_errline_parity" "om" "all4" "line2_all" "$z10_lines" "PASS"
-  else
-    rec "210" "zdb10_errline_parity" "om" "all4" "line2_all" "$z10_lines" "FAIL"
+  if [ "$#" -gt 0 ]; then
+    rec "210" "zdb10_errline_parity" "om" "$z_targets" "line2_all" "$z10_lines" "$z10_status"
   fi
 
   # ZDB-11 (#211): --sem-id distinguishes uint64_t main vs int main returning -1

@@ -11,6 +11,18 @@ OMC=/path/to/omc timeout 120 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh \
   --suite all --report /tmp/diff-report --strict
 ```
 
+To narrow a run, pass a comma-separated target list such as `--targets rv64,a64linux`.
+For the `issue` and `all` suites, the raw IR and diagnostic parity checks
+(#203 and #210) report the selected execution targets in canonical order.
+The label `all4` means all four targets ran. A filter such as `--targets sem-id`
+omits those two rows. Independent CLI checks still run. An unknown or empty
+target name exits with status 2.
+
+When checking this behavior, compare the two parity rows at full scope and
+with `--targets rv64,a64linux`. Both selected targets must agree on raw IR
+handling and report the unknown symbol on line 2. A crash or timeout fails
+the check. Other failures remain visible in strict mode.
+
 Enable the deterministic PRNG differential and malformed-input crash fuzzer (`diff_fuzz.om`):
 
 ```sh
