@@ -197,6 +197,8 @@ const UF_N_TMP ulong 10
 const UF_N_ICONST ulong 11
 const UF_N_CHAIN ulong 12
 const UF_N_BIGINT ulong 13
+const UF_N_PY_PENDING_SHL ulong 14
+global uf_py_pending ulong 1
 
 note Expression operator IDs
 const UF_OP_ADD ulong 1
@@ -243,6 +245,7 @@ const UF_OP_HI64D ulong 41
 const UF_OP_HI64R ulong 42
 const UF_OP_HI32N ulong 43
 const UF_OP_HI64N ulong 44
+const UF_OP_PY_ROUNDTRIP ulong 45
 const UF_RFL_TAG_VAR ulong 1048576
 const UF_RFL_UNKNOWN ulong 2097152
 const UF_OP_LPAREN ulong 100
@@ -704,6 +707,9 @@ text uf_ed_js_tdz "JS binding used before initialization"
 text uf_ed_js_undef "unsupported JS null/undefined"
 text uf_ed_js_btype "JS variable cannot mix Boolean and Number types"
 text uf_ed_py_negsh "negative Python shift count"
+text uf_ed_py_zero "Python integer division or modulo by zero"
+text uf_h_py_roundtrip "fn u_prtshift a long s long to long\nif lt s 0\nret u_pshr a s\nend\nret a\nend\n"
+text uf_fn_prtshift "u_prtshift"
 text uf_ed_py_ovf "Python integer exceeds 64-bit range"
 text uf_ed_py_shl "unbounded Python left shift (arbitrary-precision result)"
 text uf_ed_py_not "invalid Python not operand position"
@@ -4852,6 +4858,14 @@ fn uf_py_fold_shift u_op ulong u_lhs ulong u_rhs ulong to ulong
 end
 
 fn uf_py_fold_bi_binop u_op ulong u_lhs ulong u_rhs ulong to ulong
+  if or eq u_op UF_OP_FLOORDIV eq u_op UF_OP_FLOORMOD
+    if eq uf_try_const_i64 u_rhs 0
+      if not uf_has_sc_op_on_stk
+        uf_fail_cur_d UF_ERR_UNSUP uf_ed_py_zero
+        ret 0
+      end
+    end
+  end
   if or eq u_op UF_OP_SHL eq u_op UF_OP_SHR
     ret uf_py_fold_shift u_op u_lhs u_rhs
   end
@@ -5796,6 +5810,51 @@ fn uf_e_reduce_unary u_op ulong u_a ulong u_rhs ulong to bool
   ret true
 end
 
+note In Python (x << k) >> k is x for every nonnegative integer k.
+note Defer only stable local reads. No call or computed count is elided.
+note The runtime helper retains the negative-count trap. An unmatched
+note pending node makes the whole expression fail before emission.
+fn uf_py_shift_pair u_op ulong u_lhs ulong u_rhs ulong to bool
+  if ne ulong get uf_nkind u_rhs UF_N_IDENT
+    ret false
+  end
+  if ne uf_node_ty u_rhs UF_T_LONG
+    ret false
+  end
+  u_slot = ulong get uf_nb u_rhs
+  if eq u_slot 0
+    ret false
+  end
+  if eq u_op UF_OP_SHL
+    if ne ulong get uf_nkind u_lhs UF_N_IDENT
+      ret false
+    end
+    if ne uf_node_ty u_lhs UF_T_LONG
+      ret false
+    end
+    if uf_has_sc_op_on_stk
+      ret false
+    end
+    u_n = uf_mk_node UF_N_PY_PENDING_SHL u_lhs u_slot 0
+    uf_set_nty u_n UF_T_LONG
+    put uf_py_pending 0 add get uf_py_pending 0 1
+    uf_e_push_val u_n
+    ret true
+  end
+  if ne ulong get uf_nkind u_lhs UF_N_PY_PENDING_SHL
+    ret false
+  end
+  if ne ulong get uf_nb u_lhs u_slot
+    ret false
+  end
+  u_x = ulong get uf_na u_lhs
+  u_out = uf_mk_node UF_N_BINOP UF_OP_PY_ROUNDTRIP u_x u_rhs
+  uf_set_nty u_out UF_T_LONG
+  put uf_py_pending 0 sub get uf_py_pending 0 1
+  uf_e_push_val u_out
+  ret true
+end
+
 fn uf_e_reduce_one to bool
   u_osp = get uf_eosp 0
   if eq u_osp 0
@@ -5825,6 +5884,13 @@ fn uf_e_reduce_one to bool
   u_rhs = ulong get uf_eval_n sub u_vsp 1
   u_lhs = ulong get uf_eval_n sub u_vsp 2
   put uf_esp 0 sub u_vsp 2
+  if eq get uf_st 3 UF_LANG_PYTHON
+    if or eq u_op UF_OP_SHL eq u_op UF_OP_SHR
+      if uf_py_shift_pair u_op u_lhs u_rhs
+        ret true
+      end
+    end
+  end
   uf_e_push_val uf_build_binop u_op u_lhs u_rhs
   ret true
 end
@@ -6575,6 +6641,7 @@ fn uf_e_op_step to ulong
 end
 
 fn uf_parse_expr to ulong
+  put uf_py_pending 0 0
   put uf_esp 0 0
   put uf_eosp 0 0
   put uf_carg_sp 0 0
@@ -6620,6 +6687,10 @@ fn uf_parse_expr to ulong
   end
   if ne get uf_esp 0 1
     uf_fail_cur UF_ERR_SYNTAX
+    ret 0
+  end
+  if ne get uf_py_pending 0 0
+    uf_fail_cur_d UF_ERR_UNSUP uf_ed_py_shl
     ret 0
   end
   ret ulong get uf_eval_n 0
@@ -7138,6 +7209,10 @@ fn uf_emit_bigint u_bi ulong to void
 end
 
 fn uf_emit_binop_hdr u_op ulong to void
+  if eq u_op UF_OP_PY_ROUNDTRIP
+    uf_os uf_fn_prtshift
+    ret
+  end
   u_lg = get uf_st 3
   if eq u_op UF_OP_FLOORDIV
     uf_os uf_fn_pfdiv
@@ -16560,6 +16635,7 @@ fn uf_emit_helpers to void
     end
     if ne and u_fl UF_HLP_PY_SHR 0
       uf_os uf_h_py_shr
+      uf_os uf_h_py_roundtrip
     end
     ret
   end

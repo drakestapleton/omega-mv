@@ -738,6 +738,10 @@ expect_refuse "cu_f32_scalar_int" '__global__ void k(const float *a, const float
 # Round 4 Numeric Literals, Python range, Oversized Inputs, and Complete Spec EOF (17)
 expect_refuse "c_bad_oct_08" 'int main(void) { return 08; }\n' --mode c
 expect_refuse "c_bad_oct_09" 'int main(void) { return 09; }\n' --mode c
+expect_refuse "py_shift_unpaired" 'def sh(x: int, k: int) -> int:\n    return x << k\n' --mode python
+expect_refuse "py_shift_distinct" 'def sh(x: int, k: int, j: int) -> int:\n    return (x << k) >> j\n' --mode python
+expect_refuse "py_div_zero_literal" 'def main() -> int:\n    return 7 // 0\n' --mode python
+expect_refuse "py_mod_zero_literal" 'def main() -> int:\n    return 7 % 0\n' --mode python
 expect_refuse "py_lead_zero" 'def main() -> int:\n    return 010\n' --mode python
 expect_refuse "js_lead_zero" 'function main() { return 010; }\n' --mode js
 expect_refuse "bad_0o8" 'def main() -> int:\n    return 0o8\n' --mode python
@@ -817,6 +821,8 @@ run_wasm_main python 'def f() -> int:\n    return 9007199254740993 or 1.5\ndef m
 run_wasm_main python 'def main() -> int:\n    return (0 or 1.5) == 1.5\n' 1 py_or_take_float
 run_wasm_main python 'def main() -> int:\n    return (7 and 1.5) == 1.5\n' 1 py_and_take_float
 run_wasm_main python 'def main() -> int:\n    return (0 and 1.5) == 0\n' 1 py_and_keep_zero
+run_wasm_main python 'def sh(x: int, k: int) -> int:\n    return (x << k) >> k\ndef main() -> int:\n    return sh(-3, 65) + sh(14, 0)\n' 11 py_shift_roundtrip
+run_wasm_main python 'def main() -> int:\n    return 7 or (1 // 0)\n' 7 py_skip_div_zero
 run_wasm_main python 'def main() -> int:\n    return 0o77\n' 63 py_oct_0o77
 run_wasm_main c '#include <stdint.h>\nint main(void) { uint64_t a = 18446744073709551615ULL; uint64_t b = 0xffffffffffffffffULL; uint64_t c = 0b1111111111111111111111111111111111111111111111111111111111111111ULL; if (a == b && b == c) { return 1; } return 0; }\n' 1 c_u64_max
 run_wasm_main c 'int main(void) { return 0x10 + 020 + 0b10000; }\n' 48 c_multi_radix
