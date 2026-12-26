@@ -6,6 +6,7 @@
 # sources committed at the pin named in expected.txt, and checks every input and every rung against the
 # published sha256 and byte size there. Nothing in the working tree is written except the output dir.
 #
+#   sh seed/challenge/run.sh                 # standalone Linux/x86_64 defaults to the packaged tree
 #   sh seed/challenge/run.sh                 # from the repo root of a full clone (needs the pin commit)
 #   sh seed/challenge/run.sh --tree DIR      # check an already extracted tree instead (negative controls)
 #   options: --expect FILE (default seed/challenge/expected.txt, version 2; expected-v1.txt is version 1), --out DIR (default build/seed/challenge)
@@ -114,7 +115,31 @@ if [ -z "$EXP" ]; then
       fi
       ;;
     Linux/x86_64)
-      if [ -r "$R/seed/challenge/expected-x86_64-v2.0.0.txt" ]; then
+      current="$R/si/release/CURRENT.tsv"
+      if [ -f "$R/seed/build-hosts.sh" ]; then
+        # A standalone source archive has the released tree but no Git history.
+        [ -r "$current" ] || { echo "CHALLENGE FAIL missing si/release/CURRENT.tsv"; exit 1; }
+        ver=$(awk -F '\t' '$1=="release_version"{print $2}' "$current")
+        case "$ver" in ''|*[!0-9.]*) echo "CHALLENGE FAIL invalid standalone release_version"; exit 1 ;; esac
+        printf '%s\n' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+          || { echo "CHALLENGE FAIL invalid standalone release_version"; exit 1; }
+        EXP="$R/seed/challenge/expected-x86_64-v$ver.txt"
+        [ -f "$EXP" ] || { echo "CHALLENGE FAIL missing standalone x86 table"; exit 1; }
+        table_sha=$(sha256sum "$EXP" | awk '{print $1}')
+        rung=$(awk '$1=="rung" && $2=="omc_uni" {print $3 " " $4}' "$EXP")
+        awk -F '\t' -v digest="$table_sha" -v rung="$rung" '
+          $1 ~ /^(release_layout|release_version|expected_x86_sha256|omc_x86_sha256|omc_x86_bytes)$/ {
+            if (NF != 2 || seen[$1]++) bad=1
+            pin[$1]=$2
+          }
+          END {
+            if (bad || pin["release_layout"]!="standalone" || !length(digest) ||
+                pin["expected_x86_sha256"]!=digest || !length(rung) ||
+                (pin["omc_x86_sha256"] " " pin["omc_x86_bytes"])!=rung) exit 1
+          }' "$current" \
+          || { echo "CHALLENGE FAIL missing or mismatched standalone x86 pins"; exit 1; }
+        [ -n "$TREE" ] || TREE=$R
+      elif [ -r "$R/seed/challenge/expected-x86_64-v2.0.0.txt" ]; then
         EXP=$R/seed/challenge/expected-x86_64-v2.0.0.txt
       else
         EXP=$R/seed/challenge/expected-x86_64-guard16.txt

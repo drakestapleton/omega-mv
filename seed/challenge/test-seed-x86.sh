@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# seed/challenge/test-seed-x86.sh -- Standalone verification gate for Omega 2.0.0 Seed 2 (Primary x86-64).
+# seed/challenge/test-seed-x86.sh -- x86-64 verification for standalone releases and the monorepo.
 # Minimal POSIX /bin/sh, standard POSIX coreutils, and native Omega binaries.
 # Works natively on Linux/x86_64 (scope=NATIVE_X86_64_VERIFIED) and on Linux/aarch64 via
 # /usr/bin/qemu-x86_64 + kernel binfmt_misc (scope=EMULATOR_VERIFIED).
@@ -137,7 +137,8 @@ size_file() {
 }
 
 read_current_tsv() {
-  awk -F '\t' -v k="$1" '$1 == k { print $2; exit }' "$ROOT/si/release/CURRENT.tsv"
+  awk -F '\t' -v k="$1" '$1 == k { if (++seen > 1 || NF != 2) exit 1; print $2 }' "$ROOT/si/release/CURRENT.tsv" \
+    || fail "malformed or duplicate $1 in CURRENT.tsv"
 }
 
 read_expect_field() {
@@ -151,6 +152,59 @@ read_expect_key() {
 hex_bytes() {
   od -An -tx1 -j "$2" -N "$3" "$1" | tr -s ' \t\n' ' ' | sed 's/^ //; s/ $//'
 }
+
+[ -r "$ROOT/si/release/CURRENT.tsv" ] || fail "missing si/release/CURRENT.tsv"
+LAYOUT=$(read_current_tsv release_layout)
+case "$LAYOUT" in
+  '')
+    [ ! -f "$ROOT/seed/build-hosts.sh" ] || fail "missing standalone release_layout in CURRENT.tsv"
+    LAYOUT=monorepo
+    ;;
+  standalone)
+    [ -f "$ROOT/seed/build-hosts.sh" ] || fail "standalone layout requires seed/build-hosts.sh"
+    ;;
+  *) fail "unsupported release_layout in CURRENT.tsv" ;;
+esac
+
+# Resolve live compiler pins from si/release/CURRENT.tsv.
+PIN_REL_VER=$(read_current_tsv release_version)
+printf '%s\n' "$PIN_REL_VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "invalid release_version in CURRENT.tsv"
+PIN_A64_SHA=$(read_current_tsv omc_a64_sha256)
+PIN_A64_BYTES=$(read_current_tsv omc_a64_bytes)
+PIN_MAC_SHA=$(read_current_tsv omc_macos_sha256)
+PIN_MAC_BYTES=$(read_current_tsv omc_macos_bytes)
+PIN_X86_SHA=$(read_current_tsv omc_x86_sha256)
+PIN_X86_BYTES=$(read_current_tsv omc_x86_bytes)
+
+for _sha in "$PIN_A64_SHA" "$PIN_MAC_SHA" "$PIN_X86_SHA"; do
+  printf '%s\n' "$_sha" | grep -Eq '^[0-9a-f]{64}$' || fail "invalid compiler digest in CURRENT.tsv"
+done
+for _bytes in "$PIN_A64_BYTES" "$PIN_MAC_BYTES" "$PIN_X86_BYTES"; do
+  printf '%s\n' "$_bytes" | grep -Eq '^[1-9][0-9]*$' || fail "invalid compiler size in CURRENT.tsv"
+done
+
+# Detect if a versioned expected table matches live CURRENT.tsv + live seed/omc/omc.om.
+LIVE_X86_EXP=""
+if [ -n "$PIN_REL_VER" ] && [ -r "$ROOT/seed/challenge/expected-x86_64-v${PIN_REL_VER}.txt" ]; then
+  _cand_exp="$ROOT/seed/challenge/expected-x86_64-v${PIN_REL_VER}.txt"
+  _cand_uni=$(read_expect_field rung omc_uni "$_cand_exp")
+  _cand_src=$(read_expect_field input seed/omc/omc.om "$_cand_exp")
+  [ -r "$ROOT/seed/omc/omc.om" ] || fail "missing seed/omc/omc.om"
+  _live_src="$(sha_file "$ROOT/seed/omc/omc.om") $(size_file "$ROOT/seed/omc/omc.om")"
+  if [ "$_cand_uni" = "$PIN_X86_SHA $PIN_X86_BYTES" ] && [ "$_cand_src" = "$_live_src" ]; then
+    LIVE_X86_EXP="$_cand_exp"
+  fi
+fi
+
+if [ "$LAYOUT" = standalone ]; then
+  [ -n "$LIVE_X86_EXP" ] || fail "no matching standalone expected table for CURRENT.tsv and seed/omc/omc.om"
+  [ "$(sha_file "$LIVE_X86_EXP")" = "$(read_current_tsv expected_x86_sha256)" ] \
+    || fail "standalone x86 table digest differs from CURRENT.tsv"
+  for _input in seed/rung0/load0.sh seed/substrate/m2_multi_isa/seed0_x86_64.hex; do
+    [ -f "$ROOT/$_input" ] && [ "$(sha_file "$ROOT/$_input") $(size_file "$ROOT/$_input")" = "$(read_expect_field input "$_input" "$LIVE_X86_EXP")" ] \
+      || fail "standalone input mismatch: $_input"
+  done
+fi
 
 # Configure native vs emulated x86-64 execution.
 QEMU_X86=""
@@ -179,21 +233,25 @@ case "$HOST_ARCH" in
     fi
     # Unmodified seed/challenge/run.sh executes generated x86-64 ELFs directly via binfmt_misc.
     # Probe kernel execution capability only; never conflate tampered repo inputs with NOT_RUN (rc=3).
-    binfmt_ok=0
-    probe_rc=0
-    timeout --kill-after=10s 15s "$ROOT/seed/substrate/m2_multi_isa/seed0_x86_64.bin" \
-      < /dev/null >/dev/null 2>"$TMP/binfmt_probe.err" || probe_rc=$?
-    if [ "$probe_rc" -eq 0 ]; then
-      binfmt_ok=1
-    else
-      probe2_rc=0
-      timeout --kill-after=10s 15s "$ROOT/seed/out/omc-x86_64" --help \
-        >/dev/null 2>"$TMP/binfmt_probe2.err" || probe2_rc=$?
-      if [ "$probe2_rc" -eq 0 ]; then
-        binfmt_ok=1
-      fi
+    # Source archives have no seed/out or committed seed0 binary. Only
+    # execute the decoded probe after verifying the published rung digest.
+    _probe="$ROOT/seed/substrate/m2_multi_isa/seed0_x86_64.bin"
+    if [ "$LAYOUT" = standalone ]; then
+      _probe="$TMP/probe"
+      _probe_hex="$ROOT/seed/substrate/m2_multi_isa/seed0_x86_64.hex"
+      timeout 15s sh "$ROOT/seed/rung0/load0.sh" "$_probe_hex" "$_probe" || fail "cannot decode x86 probe"
+      [ "$(sha_file "$_probe") $(size_file "$_probe")" = "$(read_expect_field rung seed0 "$LIVE_X86_EXP")" ] \
+        || fail "decoded x86 probe does not match seed0"
+      chmod 755 "$_probe"
     fi
-    if [ "$binfmt_ok" -ne 1 ]; then
+    probe_rc=0
+    timeout --kill-after=10s 15s "$_probe" < /dev/null >/dev/null 2>"$TMP/binfmt_probe.err" || probe_rc=$?
+    if [ "$probe_rc" -ne 0 ] && [ "$LAYOUT" != standalone ]; then
+      probe_rc=0
+      timeout --kill-after=10s 15s "$ROOT/seed/out/omc-x86_64" --help \
+        >/dev/null 2>"$TMP/binfmt_probe2.err" || probe_rc=$?
+    fi
+    if [ "$probe_rc" -ne 0 ]; then
       printf 'SEED_X86 NOT_RUN: kernel binfmt_misc x86_64 execution unavailable on Linux/aarch64 (rc=%s)\n' "$probe_rc"
       exit 3
     fi
@@ -262,55 +320,35 @@ check_pe32plus_efi() {
   return 0
 }
 
-# Resolve live compiler pins from si/release/CURRENT.tsv.
-PIN_REL_VER=$(read_current_tsv release_version)
-PIN_A64_SHA=$(read_current_tsv omc_a64_sha256)
-PIN_A64_BYTES=$(read_current_tsv omc_a64_bytes)
-PIN_MAC_SHA=$(read_current_tsv omc_macos_sha256)
-PIN_MAC_BYTES=$(read_current_tsv omc_macos_bytes)
-PIN_X86_SHA=$(read_current_tsv omc_x86_sha256)
-PIN_X86_BYTES=$(read_current_tsv omc_x86_bytes)
-
-[ -n "$PIN_A64_SHA" ] && [ -n "$PIN_MAC_SHA" ] && [ -n "$PIN_X86_SHA" ] \
-  || fail "failed to read live compiler pins from si/release/CURRENT.tsv"
-
-# Detect if a versioned expected table matches live CURRENT.tsv + live seed/omc/omc.om.
-LIVE_X86_EXP=""
-if [ -n "$PIN_REL_VER" ] && [ -r "$ROOT/seed/challenge/expected-x86_64-v${PIN_REL_VER}.txt" ]; then
-  _cand_exp="$ROOT/seed/challenge/expected-x86_64-v${PIN_REL_VER}.txt"
-  _cand_uni=$(read_expect_field rung omc_uni "$_cand_exp")
-  _cand_src=$(read_expect_field input seed/omc/omc.om "$_cand_exp")
-  _live_src="$(sha_file "$ROOT/seed/omc/omc.om") $(size_file "$ROOT/seed/omc/omc.om")"
-  if [ "$_cand_uni" = "$PIN_X86_SHA $PIN_X86_BYTES" ] && [ "$_cand_src" = "$_live_src" ]; then
-    LIVE_X86_EXP="$_cand_exp"
-  fi
-fi
 
 printf '=== OMEGA SEED-X86 VERIFICATION GATE ===\n'
 printf 'scope=%s host=%s/%s runner=%s only=%s fast=%s\n' \
   "$SCOPE" "$HOST_OS" "$HOST_ARCH" "$RUNNER_DESC" "$ONLY" "$FAST"
 
-# Verify live sidecar digests match CURRENT.tsv and seed/out binaries.
+# Standalone archives carry hashes instead of built compilers. Check every
+# local binary and sidecar that is present. Both are required in the monorepo.
+verify_release_file() {
+  _file="$ROOT/seed/out/$1"
+  if [ "$LAYOUT" != standalone ] || [ -e "$_file" ] || [ -L "$_file" ]; then
+    [ -f "$_file" ] && [ "$(sha_file "$_file") $(size_file "$_file")" = "$2 $3" ] \
+      || fail "seed/out/$1 does not match CURRENT.tsv"
+  fi
+  if [ "$LAYOUT" != standalone ] || [ -e "$_file.sha256" ] || [ -L "$_file.sha256" ]; then
+    [ -f "$_file.sha256" ] && [ "$(awk '{print $1; exit}' "$_file.sha256")" = "$2" ] \
+      || fail "seed/out/$1.sha256 mismatch"
+  fi
+}
+
+compare_release_file() {
+  if [ "$LAYOUT" = standalone ] && [ ! -e "$2" ]; then return 0; fi
+  cmp -s "$1" "$2"
+}
+
 verify_live_pins() {
-  _a64_s=$(sha_file "$ROOT/seed/out/omc")
-  _a64_b=$(size_file "$ROOT/seed/out/omc")
-  _mac_s=$(sha_file "$ROOT/seed/out/omc-macos")
-  _mac_b=$(size_file "$ROOT/seed/out/omc-macos")
-  _x86_s=$(sha_file "$ROOT/seed/out/omc-x86_64")
-  _x86_b=$(size_file "$ROOT/seed/out/omc-x86_64")
-  [ "$_a64_s" = "$PIN_A64_SHA" ] && [ "$_a64_b" = "$PIN_A64_BYTES" ] \
-    || fail "seed/out/omc does not match CURRENT.tsv"
-  [ "$_mac_s" = "$PIN_MAC_SHA" ] && [ "$_mac_b" = "$PIN_MAC_BYTES" ] \
-    || fail "seed/out/omc-macos does not match CURRENT.tsv"
-  [ "$_x86_s" = "$PIN_X86_SHA" ] && [ "$_x86_b" = "$PIN_X86_BYTES" ] \
-    || fail "seed/out/omc-x86_64 does not match CURRENT.tsv"
-  [ "$(awk '{print $1; exit}' "$ROOT/seed/out/omc.sha256")" = "$PIN_A64_SHA" ] \
-    || fail "seed/out/omc.sha256 mismatch"
-  [ "$(awk '{print $1; exit}' "$ROOT/seed/out/omc-macos.sha256")" = "$PIN_MAC_SHA" ] \
-    || fail "seed/out/omc-macos.sha256 mismatch"
-  [ "$(awk '{print $1; exit}' "$ROOT/seed/out/omc-x86_64.sha256")" = "$PIN_X86_SHA" ] \
-    || fail "seed/out/omc-x86_64.sha256 mismatch"
-  pass "live pins match CURRENT.tsv & seed/out/*.sha256 (x86_64=$PIN_X86_SHA $PIN_X86_BYTES B)"
+  verify_release_file omc "$PIN_A64_SHA" "$PIN_A64_BYTES"
+  verify_release_file omc-macos "$PIN_MAC_SHA" "$PIN_MAC_BYTES"
+  verify_release_file omc-x86_64 "$PIN_X86_SHA" "$PIN_X86_BYTES"
+  pass "release v$PIN_REL_VER layout=$LAYOUT x86_64=$PIN_X86_SHA $PIN_X86_BYTES B"
 }
 
 assert_files_differ() {
@@ -339,10 +377,14 @@ run_section_seed0() {
   _s0_sz=$(size_file "$_s0dir/seed0")
   _s0_sha=$(sha_file "$_s0dir/seed0")
   [ "$_s0_sz" = "328" ] || fail "seed0 decoded size=$_s0_sz want=328"
-  check_seed0_wx "$_s0bin" || fail "committed seed0_x86_64.bin ELF64 / W^X (p_flags=5, e_phnum=1) audit failed"
-  cmp -s "$_s0dir/seed0" "$_s0bin" || fail "seed0 decoded bytes differ from committed seed0_x86_64.bin"
+  if [ "$LAYOUT" = standalone ]; then
+    [ "$_s0_sha $_s0_sz" = "$(read_expect_field rung seed0 "$LIVE_X86_EXP")" ] || fail "seed0 release pin mismatch"
+  else
+    check_seed0_wx "$_s0bin" || fail "committed seed0_x86_64.bin W^X audit failed"
+    cmp -s "$_s0dir/seed0" "$_s0bin" || fail "seed0 decoded bytes differ from committed seed0_x86_64.bin"
+  fi
   check_seed0_wx "$_s0dir/seed0" || fail "seed0 ELF64 / W^X (p_flags=5, e_phnum=1) audit failed"
-  pass "seed0_x86_64.hex decodes to 328 B, matches seed0_x86_64.bin, strict W^X p_flags=5 (sha256=$_s0_sha)"
+  pass "seed0_x86_64.hex decodes to verified 328 B, strict W^X p_flags=5 (sha256=$_s0_sha)"
 
   # Negative self-check on check_seed0_wx: mutate p_flags 5 -> 7 (RWX) and ensure check_seed0_wx rejects it.
   sed 's/^00000005  # p_flags/00000007  # p_flags/' "$_s0hex" > "$_s0dir/seed0_rwx.hex"
@@ -374,6 +416,11 @@ run_section_seed0() {
   printf '1234567' | run_x86 15s "$_s0dir/seed0" > "$_s0dir/part.out" 2>/dev/null || _rc=$?
   [ "$_rc" -eq 1 ] || fail "seed0 partial-word expected rc=1 got rc=$_rc"
   pass "seed0_x86_64 input controls (bad-char rc=4, partial-word rc=1)"
+
+  if [ "$LAYOUT" = standalone ]; then
+    printf 'NOT_RUN monorepo EFI fixture and OVMF (standalone source package)\n'
+    return 0
+  fi
 
   # Build and verify m2_efi_seed_check.om (target x86efi) in temp dir.
   _efidir="$TMP/efi"
@@ -572,7 +619,7 @@ run_one_challenge() {
     || fail "challenge $_tag ($_mode) uni_stage2 got=[$_got_uni] want=[$_want_uni]"
 
   if [ "$_expect_v2" = "1" ]; then
-    cmp -s "$_uni" "$ROOT/seed/out/omc-x86_64" \
+    compare_release_file "$_uni" "$ROOT/seed/out/omc-x86_64" \
       || fail "challenge $_tag ($_mode) uni_stage2 differs from seed/out/omc-x86_64"
   fi
 
@@ -688,6 +735,16 @@ run_live_tree_bootstrap() {
 
 run_section_challenges() {
   printf '\n=== [2/4] X86-64 SEED CHALLENGES (REL + ABS --out) ===\n'
+  if [ "$LAYOUT" = standalone ]; then
+    run_one_challenge tree abs "$LIVE_X86_EXP" tree 1
+    if [ "$FAST" -eq 0 ]; then
+      run_one_challenge tree rel "$LIVE_X86_EXP" tree 1
+      cmp -s "$TMP/saved_uni/tree_rel" "$TMP/saved_uni/tree_abs" || fail "tree rel != abs uni_stage2"
+      pass "standalone relative and absolute outputs are identical"
+    fi
+    printf 'NOT_RUN monorepo historical Git pins and SI log verifier (standalone source package)\n'
+    return 0
+  fi
   _e_orig="$ROOT/seed/challenge/expected-x86_64.txt"
   _e_g16="$ROOT/seed/challenge/expected-x86_64-guard16.txt"
   _e_v2="$ROOT/seed/challenge/expected-x86_64-v2.0.0.txt"
@@ -815,29 +872,29 @@ run_section_convergence() {
   run_x86 180s "$COLD_OMC_X86" < "$_cdir/uni_a64linux.om" > "$_cdir/omc_a64" 2>"$_cdir/a64.err" \
     || fail "cold-born omc-x86_64 failed cross-compiling a64linux: $(cat "$_cdir/a64.err")"
   chmod 755 "$_cdir/omc_a64"
-  cmp -s "$_cdir/omc_a64" "$ROOT/seed/out/omc" \
+  compare_release_file "$_cdir/omc_a64" "$ROOT/seed/out/omc" \
     || fail "cold-born omc-x86_64 -> a64linux differs from seed/out/omc"
   _h=$(sha_file "$_cdir/omc_a64")
   _b=$(size_file "$_cdir/omc_a64")
   [ "$_h" = "$PIN_A64_SHA" ] && [ "$_b" = "$PIN_A64_BYTES" ] \
     || fail "cold-born -> a64linux digest mismatch got=$_h ($_b B)"
-  pass "cold_x86 -> a64linux == seed/out/omc bit-for-bit ($_h, $_b B)"
+  pass "cold_x86 -> a64linux matches CURRENT.tsv ($_h, $_b B)"
 
   # 3b. Cold-born omc-x86_64 -> Apple Silicon macOS omc-macos == seed/out/omc-macos
   run_x86 180s "$COLD_OMC_X86" < "$_cdir/uni_a64macos.om" > "$_cdir/omc_macos" 2>"$_cdir/mac.err" \
     || fail "cold-born omc-x86_64 failed cross-compiling a64macos: $(cat "$_cdir/mac.err")"
-  cmp -s "$_cdir/omc_macos" "$ROOT/seed/out/omc-macos" \
+  compare_release_file "$_cdir/omc_macos" "$ROOT/seed/out/omc-macos" \
     || fail "cold-born omc-x86_64 -> a64macos differs from seed/out/omc-macos"
   _h=$(sha_file "$_cdir/omc_macos")
   _b=$(size_file "$_cdir/omc_macos")
   [ "$_h" = "$PIN_MAC_SHA" ] && [ "$_b" = "$PIN_MAC_BYTES" ] \
     || fail "cold-born -> a64macos digest mismatch got=$_h ($_b B)"
-  pass "cold_x86 -> a64macos == seed/out/omc-macos bit-for-bit ($_h, $_b B)"
+  pass "cold_x86 -> a64macos matches CURRENT.tsv ($_h, $_b B)"
 
   # 3c. Cold-born omc-x86_64 self-rebuild -> x86linux == seed/out/omc-x86_64
   run_x86 180s "$COLD_OMC_X86" < "$_cdir/uni_x86linux.om" > "$_cdir/omc_x86" 2>"$_cdir/x86.err" \
     || fail "cold-born omc-x86_64 failed self-rebuilding x86linux: $(cat "$_cdir/x86.err")"
-  cmp -s "$_cdir/omc_x86" "$ROOT/seed/out/omc-x86_64" \
+  compare_release_file "$_cdir/omc_x86" "$ROOT/seed/out/omc-x86_64" \
     || fail "cold-born omc-x86_64 self-rebuild differs from seed/out/omc-x86_64"
   cmp -s "$_cdir/omc_x86" "$COLD_OMC_X86" \
     || fail "cold-born omc-x86_64 self-rebuild failed fixpoint against itself"
@@ -845,18 +902,19 @@ run_section_convergence() {
   _b=$(size_file "$_cdir/omc_x86")
   [ "$_h" = "$PIN_X86_SHA" ] && [ "$_b" = "$PIN_X86_BYTES" ] \
     || fail "cold-born -> x86linux digest mismatch got=$_h ($_b B)"
-  pass "cold_x86 -> x86linux == seed/out/omc-x86_64 fixpoint bit-for-bit ($_h, $_b B)"
+  pass "cold_x86 -> x86linux self-rebuild and CURRENT.tsv match ($_h, $_b B)"
 
   # 3d. Bidirectional on AArch64 host: host seed/out/omc -> x86linux AND round-trip cold_x86 -> a64 -> x86linux.
-  if [ "$HOST_ARCH" = "aarch64" ]; then
+  if [ "$HOST_ARCH" = "aarch64" ] && { [ "$LAYOUT" != standalone ] || [ -x "$ROOT/seed/out/omc" ]; }; then
     run_native 120s "$ROOT/seed/out/omc" < "$_cdir/uni_x86linux.om" > "$_cdir/host_a64_to_x86" 2>"$_cdir/h2x.err" \
       || fail "host aarch64 seed/out/omc failed cross-compiling x86linux: $(cat "$_cdir/h2x.err")"
-    cmp -s "$_cdir/host_a64_to_x86" "$ROOT/seed/out/omc-x86_64" \
+    compare_release_file "$_cdir/host_a64_to_x86" "$ROOT/seed/out/omc-x86_64" \
       || fail "host aarch64 seed/out/omc -> x86linux differs from seed/out/omc-x86_64"
     cmp -s "$_cdir/host_a64_to_x86" "$COLD_OMC_X86" \
       || fail "host aarch64 seed/out/omc -> x86linux differs from cold-born omc-x86_64"
-    pass "host_a64 (seed/out/omc) -> x86linux == cold_x86 == seed/out/omc-x86_64 bit-for-bit"
-
+    pass "host_a64 (seed/out/omc) -> x86linux == cold_x86 bit-for-bit"
+  fi
+  if [ "$HOST_ARCH" = "aarch64" ]; then
     run_native 120s "$_cdir/omc_a64" < "$_cdir/uni_x86linux.om" > "$_cdir/roundtrip_x86" 2>"$_cdir/rt.err" \
       || fail "cross-ISA round-trip (cold_x86 -> a64 -> x86) failed: $(cat "$_cdir/rt.err")"
     cmp -s "$_cdir/roundtrip_x86" "$COLD_OMC_X86" \
@@ -864,6 +922,10 @@ run_section_convergence() {
     pass "cross-ISA round-trip (cold_x86 -> a64linux -> x86linux) == cold_x86 bit-for-bit"
   fi
 
+  if [ "$LAYOUT" = standalone ]; then
+    printf 'NOT_RUN monorepo EFI parity (standalone source package)\n'
+    return 0
+  fi
   # 3e. Cold-born omc-x86_64 compiles m2_efi_seed_check.om bit-identically.
   {
     printf 'target x86efi\n'
@@ -946,6 +1008,7 @@ make_shadow_tree() {
 run_section_negatives() {
   printf '\n=== [4/4] MANDATORY NEGATIVE CONTROLS (5/5, ISOLATED COPIES) ===\n'
   _e_v2="$ROOT/seed/challenge/expected-x86_64-v2.0.0.txt"
+  if [ "$LAYOUT" = standalone ]; then _e_v2=$LIVE_X86_EXP; fi
   _e_a64="$ROOT/seed/challenge/expected.txt"
 
   # Record tracked repo digests before negative controls to prove zero mutation.
@@ -1017,8 +1080,10 @@ run_section_negatives() {
   _rc=0
   (
     cd "$ROOT"
+    set --
+    if [ "$LAYOUT" = standalone ]; then set -- --tree .; fi
     PATH="$RUN_SH_PATH" timeout --kill-after=10s 180s \
-      sh seed/challenge/run.sh --expect "$TMP/nc3_expected.txt" --out "$TMP/nc3_out"
+      sh seed/challenge/run.sh --expect "$TMP/nc3_expected.txt" "$@" --out "$TMP/nc3_out"
   ) > "$TMP/nc3.log" 2>&1 || _rc=$?
   [ "$_rc" -eq 1 ] || fail "NC3 tampered expected table expected rc=1 got rc=$_rc"
   grep -q '^FAIL rung omc_uni ' "$TMP/nc3_out/challenge.log" \
@@ -1101,7 +1166,7 @@ run_section_negatives() {
   [ "$(sha_file "$ROOT/seed/x86_64/om4_x86_64.s")" = "$_pre_o4" ] \
     || fail "tracked om4_x86_64.s digest changed!"
   [ "$(sha_file "$_e_v2")" = "$_pre_v2" ] \
-    || fail "tracked expected-x86_64-v2.0.0.txt digest changed!"
+    || fail "tracked expected table digest changed!"
   pass "tracked repo inputs verified untouched after all 5 negative controls"
 }
 
@@ -1129,6 +1194,6 @@ case "$ONLY" in
 esac
 
 WALL=$(( $(date +%s) - START_EPOCH ))
-printf '\nSEED_X86 PASS scope=%s host=%s/%s runner="%s" only=%s pass=%d neg=%d efi_ovmf=%s wall=%ss\n' \
-  "$SCOPE" "$HOST_OS" "$HOST_ARCH" "$RUNNER_DESC" "$ONLY" "$PASS_CNT" "$NEG_CNT" "$EFI_OVMF_STATUS" "$WALL"
+printf '\nSEED_X86 PASS scope=%s host=%s/%s runner="%s" only=%s layout=%s pass=%d neg=%d efi_ovmf=%s wall=%ss\n' \
+  "$SCOPE" "$HOST_OS" "$HOST_ARCH" "$RUNNER_DESC" "$ONLY" "$LAYOUT" "$PASS_CNT" "$NEG_CNT" "$EFI_OVMF_STATUS" "$WALL"
 exit 0

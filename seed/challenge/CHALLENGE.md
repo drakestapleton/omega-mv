@@ -14,7 +14,25 @@ No C compiler, assembler or linker writes a byte of this chain. The one outside 
 POSIX shell script whose `printf` turns the hex words of `seed0.hex` into the first 408 bytes. Each later
 rung is a program written by the rung before it.
 
-## Run it
+## Standalone x86-64
+
+From a standalone checkout or an unpacked source package with [CURRENT.tsv](../../si/release/CURRENT.tsv), run the following command on Linux x86-64 or Linux AArch64. AArch64 requires `qemu-x86_64` and an enabled x86-64 binfmt handler. The gate uses POSIX sh, GNU coreutils, awk, sed, grep, cmp and od.
+
+```sh
+sh seed/challenge/test-seed-x86.sh --fast
+```
+
+The gate decodes the 328-byte x86 seed and checks each bootstrap stage against the release table. It then uses the rebuilt x86 compiler to reproduce the Linux x86-64, Linux AArch64 and macOS ARM64 compiler hashes and sizes. On AArch64 it also runs the rebuilt ARM64 compiler to reproduce the x86 executable. It checks any local binaries and checksum files under `seed/out`. A damaged pin or mismatched binary fails the check.
+
+Omit `--fast` to compare relative and absolute output paths. Use `--only seed0`, `--only challenges`, `--only convergence` or `--only negatives` to run one section. On Linux x86-64, `sh seed/challenge/run.sh` runs only the current tree's bootstrap and keeps the hash log in `build/seed/challenge/challenge.log`. To replay a historical standalone table in a full clone, pass its path to `--expect`.
+
+A standalone pass covers the source package. The monorepo's historical Git pins, SI log verifier and EFI fixtures require the full monorepo. The gate reports these as `NOT_RUN` in the standalone package. A QEMU run reports `EMULATOR_VERIFIED`.
+
+### Preparing a standalone release
+
+In a fresh standalone export on Linux AArch64, run `sh seed/build-hosts.sh --release-pins X.Y.Z` with the new version number. This requires QEMU and binfmt. It creates the versioned x86 table and `si/release/CURRENT.tsv`, then verifies them with a cold x86 rebuild before retaining either file. It refuses to replace existing pins. The packaging tool accepts nonempty inputs smaller than 16 MiB each. Ordinary builds and challenge runs never regenerate the reference values.
+
+## Full monorepo
 
 Needs AArch64 Linux (Raspberry Pi 4/5, Ampere, Graviton, arm64 Linux VM, DGX Spark) or x86-64 Linux / WSL 2, with `git`, `sh`, `awk`, `sed`, `tar`, and coreutils. No root, no network after the clone, no compiler.
 
@@ -35,12 +53,12 @@ Use a full clone. In a `git clone --depth 1` the pinned commit is missing, and t
 
 ## The published values
 
-The challenge is versioned. Each version is a table naming a pin and the sha256 and size of each input and each rung. Every value was read from the file committed at the pin (`git show <pin>:<path> | sha256sum`) before anything was rebuilt, so a table does not come from the build it checks. A new version adds a table; an old one is never rewritten, so a result reproduced against it stays checkable.
+The monorepo tables pair a Git commit with the SHA-256 and size of each input and rung. The standalone tables use the exported source and the compiler shipped inside the corresponding platform archive. Keep earlier tables unchanged so historical results remain reproducible.
 
 | Version | Table | Arch | Pin | Why |
 |---|---|---|---|---|
 | Omega 2.0.0 AArch64 (`seed0`, default on ARM64) | [expected-a64-v2.0.0.txt](expected-a64-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | Full 408 B cold-birth through Rung-5 `omc` + Rung-6 `omc_uni` (`b6ae8265fecd...`, `7,285,292` B) |
-| Omega 2.0.0 x86-64 (`seed0_x86_64`, default on x86-64) | [expected-x86_64-v2.0.0.txt](expected-x86_64-v2.0.0.txt) | `x86_64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | Full 328 B cold-birth through Rung-5 `omc` + Rung-6 `omc_uni` (`7d543cafbcf8...`, `8,507,035` B) |
+| Omega 2.0.0 x86-64 (`seed0_x86_64`, monorepo default on x86-64) | [expected-x86_64-v2.0.0.txt](expected-x86_64-v2.0.0.txt) | `x86_64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | Full 328 B cold-birth through Rung-5 `omc` + Rung-6 `omc_uni` (`7d543cafbcf8...`, `8,507,035` B) |
 | Omega 2.0.0 Clean-Room AArch64 (`seedE0`) | [expected-e0-v2.0.0.txt](expected-e0-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | 608 B Table-DFA W^X clean-room seed + Evidentia `OMEV02` (`axiom_mask=0`) -> `omc_uni` + 3-host cross-emit |
 | Omega 2.0.0 Helix Strand B (`seedB0`) | [expected-b0-v2.0.0.txt](expected-b0-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | 396 B W^X Predator seed -> `omB2` -> Direct & Double Helix Twist (`ng_B` -> `A_fast_B`) -> `omc_uni` |
 | Omega 2.0.0 Helix Strand C (`seedC0`) | [expected-c0-v2.0.0.txt](expected-c0-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | 404 B W^X Trickster seed -> `omC2` -> Direct & Trickster-NG Twist -> `omc_uni` |
