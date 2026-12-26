@@ -6,7 +6,7 @@ REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 SRC="$REPO_ROOT/om/live_pulse.om"
 OMC="${OMC:-$HOME/.local/bin/omc}"
 INSPECTOR="${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}"
-WANT_OMC_SHA="$(sed -n 's/^omc-sha256 //p' "$REPO_ROOT/PIN")"
+WANT_OMC_SHA="$(awk '$1=="omc_a64_sha256"{print $2}' "$REPO_ROOT/../release/CURRENT.tsv")"
 
 TMPDIR_TEST="$(mktemp -d "${TMPDIR:-/tmp}/test-live-pulse.XXXXXX")"
 STATE_DIR="$HOME/.local/state/omega-live-pulse"
