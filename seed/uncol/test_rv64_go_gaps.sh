@@ -158,10 +158,14 @@ check_go alias_byte_arg 'func f(byte int) int { return byte + 3 }\nfunc main() i
 check_go alias_byte_local 'func main() int { u_v0 := 3; byte := 4; return u_v0 + byte }' 7
 check_go alias_rune_scope 'func main() int { if true { rune := 3; if rune != 3 { return 1 } }; return int(rune(7)) }' 7
 check_go alias_rune_arg 'func narrow(rune int) rune { return 7 }\nfunc main() int { return int(narrow(4)) }' 7
-check_refuse_rc go_local_not_cast 61 '' 'func main() int { rune := 2; return rune(7) }' --mode go --target a64linux --emit-om2
-check_refuse_rc go_local_not_type 61 '' 'func main() int { rune := 2; var a rune = 7; return a }' --mode go --target a64linux --emit-om2
-check_refuse_rc go_fn_not_type 61 '' 'func rune(x int) int { return x }\nfunc main() int { var x rune = 7; return x }' --mode go --target a64linux --emit-om2
+check_refuse_rc go_local_not_cast 61 'unsupported' 'func main() int { rune := 2; return rune(7) }' --mode go --target a64linux --emit-om2
+check_refuse_rc go_local_not_type 61 'syntax' 'func main() int { rune := 2; var a rune = 7; return a }' --mode go --target a64linux --emit-om2
+check_refuse_rc go_fn_not_type 61 'syntax' 'func rune(x int) int { return x }\nfunc main() int { var x rune = 7; return x }' --mode go --target a64linux --emit-om2
 check_refuse_rc go_missing_type_init 61 'syntax' 'func main() int { var a; return 7 }' --mode go --target a64linux --emit-om2
+for go_tgt in a64linux x86linux rv64; do
+  check_refuse_rc "go_param_not_cast_$go_tgt" 61 'unsupported' 'func f(rune int) int { return rune(3) }\nfunc main() int { return f(7) }' --mode go --target "$go_tgt"
+  check_refuse_rc "go_param_not_type_$go_tgt" 61 'tok=byte' 'func f(byte int) int { var b byte = 7; return b }\nfunc main() int { return f(7) }' --mode go --target "$go_tgt"
+done
 check_go alias_inferred 'func main() int { var a = 7; return a }' 7
 
 # Gap 2: Go := lexical block scoping (matched against real go 1.27.4 when present)
