@@ -39,10 +39,29 @@ The challenge is versioned. Each version is a table naming a pin and the sha256 
 
 | Version | Table | Arch | Pin | Why |
 |---|---|---|---|---|
-| v2 (AArch64 default) | `seed/challenge/expected.txt` | `aarch64` | `c945f974674cd5ba0276759d161888bc6735fd56` | om4's function table grows from 512 to 4096 entries (omega#1013) |
-| v1 | `seed/challenge/expected-v1.txt` | `aarch64` | `369dbc96daa1684db2d7c2c7085bbf16b3fd77ee` | first published table |
-| Guarded calls on Omega 1.6 (x86-64 default) | [expected-x86_64-guard16.txt](expected-x86_64-guard16.txt) | `x86_64` | See the linked pin | Check dynamic indices after inlining |
-| Omega 1.6 submission | [expected-x86_64.txt](expected-x86_64.txt) | `x86_64` | See the linked pin | Original bootstrap before the index repair |
+| Omega 2.0.0 AArch64 (`seed0`, default on ARM64) | [expected-a64-v2.0.0.txt](expected-a64-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | Full 408 B cold-birth through Rung-5 `omc` + Rung-6 `omc_uni` (`b6ae8265fecd...`, `7,285,292` B) |
+| Omega 2.0.0 x86-64 (`seed0_x86_64`, default on x86-64) | [expected-x86_64-v2.0.0.txt](expected-x86_64-v2.0.0.txt) | `x86_64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | Full 328 B cold-birth through Rung-5 `omc` + Rung-6 `omc_uni` (`7d543cafbcf8...`, `8,507,035` B) |
+| Omega 2.0.0 Clean-Room AArch64 (`seedE0`) | [expected-e0-v2.0.0.txt](expected-e0-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | 608 B Table-DFA W^X clean-room seed + Evidentia `OMEV02` (`axiom_mask=0`) -> `omc_uni` + 3-host cross-emit |
+| Omega 2.0.0 Helix Strand B (`seedB0`) | [expected-b0-v2.0.0.txt](expected-b0-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | 396 B W^X Predator seed -> `omB2` -> Direct & Double Helix Twist (`ng_B` -> `A_fast_B`) -> `omc_uni` |
+| Omega 2.0.0 Helix Strand C (`seedC0`) | [expected-c0-v2.0.0.txt](expected-c0-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | 404 B W^X Trickster seed -> `omC2` -> Direct & Trickster-NG Twist -> `omc_uni` |
+| Omega 2.0.0 Helix Strand D (`seedD0`) | [expected-d0-v2.0.0.txt](expected-d0-v2.0.0.txt) | `aarch64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | 404 B W^X Ascetic bytecode-VM seed -> `omD2_vm` -> `omc_uni` |
+| Omega 2.0.0 RISC-V RV64 (`seed0_rv64i`, partial ladder) | [expected-rv64-v2.0.0.txt](expected-rv64-v2.0.0.txt) | `riscv64` | `0ed6a73bcb7ecb4892989d9dd422b76a7a16733c` | `PARTIAL_LADDER` Rung 0..2 (`seed0_rv64i` 372 B -> `hex1_rv64` 1,108 B -> `asm2_rv64` 2,824 B; `NO_OM4_RV64`, `NO_OMC_RV64_SELF_HOST`) |
+| Historical v2 (AArch64) | `seed/challenge/expected.txt` | `aarch64` | `c945f974674cd5ba0276759d161888bc6735fd56` | om4's function table grows from 512 to 4096 entries (omega#1013) |
+| Historical v1 (AArch64) | `seed/challenge/expected-v1.txt` | `aarch64` | `369dbc96daa1684db2d7c2c7085bbf16b3fd77ee` | first published table |
+| Historical Guarded calls on Omega 1.6 (x86-64) | [expected-x86_64-guard16.txt](expected-x86_64-guard16.txt) | `x86_64` | See the linked pin | Check dynamic indices after inlining |
+| Historical Omega 1.6 submission (x86-64) | [expected-x86_64.txt](expected-x86_64.txt) | `x86_64` | See the linked pin | Original bootstrap before the index repair |
+
+### Honest Seven-Seed Verification Matrix (Omega 2.0.0, Pin `0ed6a73bcb7e`)
+
+| Seed | Root Source & Size | Ladder Scope & Honest Verdict | Standalone Gate |
+|---|---|---|---|
+| `seed0` (Primary AArch64) | `seed/rung0/seed0.hex` (`408 B`) | `FULL_LADDER_VERIFIED`, `HOST_VERIFIED` (`omc_uni` `b6ae8265fecd...`, `7,285,292` B + 3-host cross-emit) | `sh seed/challenge/test-seed-a64.sh` |
+| `seed0_x86_64` (Primary x86-64) | `seed/substrate/m2_multi_isa/seed0_x86_64.hex` (`328 B`) | `FULL_LADDER_VERIFIED`, `EMULATOR_VERIFIED` (`qemu-x86_64` on Spark), `NATIVE_X86_64=NOT_RUN` (wired in GitLab CI `linux-x86_64-seed-verify`, pending native runner receipt; `omc_uni` `7d543cafbcf8...`, `8,507,035` B) | `sh seed/challenge/test-seed-x86.sh` |
+| `seedE0` (Clean-Room AArch64) | `seed/substrate/m1_authorship/seedE0.hex` (`608 B` W^X) | `FULL_LADDER_VERIFIED`, `HOST_VERIFIED`, `OMEV02 axiom_mask=0` (`evidentia_root 5d08d81390b1...`, `omc_uni` `b6ae8265fecd...`) | `sh seed/challenge/test-seed-e0.sh` |
+| `seedB0` (Helix Strand B Predator) | `seed/helix/rung0/seedB0.b0` (`396 B` W^X) | `FULL_LADDER_VERIFIED`, `HOST_VERIFIED` (Direct + Double Helix Twist `omB2 -> ng_B -> A_fast_B` `866,716` B -> `omc_uni` `b6ae8265fecd...`) | `sh seed/challenge/test-seed-b0.sh` |
+| `seedC0` (Helix Strand C Trickster) | `seed/helix/strand3_trickster/seedC0.c0` (`404 B` W^X) | `FULL_LADDER_VERIFIED`, `HOST_VERIFIED` (Direct + Direct Trickster-NG Twist `omC2 -> ng_C -> A_fast_C` -> `omc_uni` `b6ae8265fecd...`) | `sh seed/challenge/test-seed-c0.sh` |
+| `seedD0` (Helix Strand D Ascetic) | `seed/helix/strand4_ascetic/seedD0.d0` (`404 B` W^X) | `FULL_LADDER_VERIFIED`, `HOST_VERIFIED` (Bytecode VM `hexD1 -> omD2_vm` -> `omc_uni` `b6ae8265fecd...`) | `sh seed/challenge/test-seed-d0.sh` |
+| `seed0_rv64i` (RISC-V RV64) | `seed/substrate/m2_multi_isa/seed0_rv64i.hex` (`372 B`) | `PARTIAL_LADDER`, `RUNG0_VERIFIED`, `RUNG1_VERIFIED`, `RUNG2_VERIFIED`, `EMULATOR_VERIFIED`, `SIMULATOR_VERIFIED`, `RTL_SIM_IVERILOG`, `NO_OM4_RV64`, `NO_OMC_RV64_SELF_HOST` (`seed0_rv64i` -> `hex1_rv64` 1,108 B -> `asm2_rv64` 2,824 B; bounded OSC1IR 32 KiB `--target rv64` only, not a full `omc` ladder) | `sh seed/challenge/test-seed-rv64.sh` |
 
 Use `sh seed/challenge/run.sh --expect seed/challenge/expected-v1.txt` to check v1 on AArch64.
 
@@ -72,7 +91,7 @@ After the stage 3 digest and before the `CHALLENGE PASS` footer, the log must co
 PASS stage3 compiles r5b_fwd.om; it runs and exits 7
 ```
 
-`si/seed-challenge/test.om` runs 22 positive and negative controls covering both architectures.
+`si/seed-challenge/test.om` runs 23 positive and negative controls covering both architectures (including optional AArch64 `rung omc_uni`).
 
 ## Watch it pass, post your result
 

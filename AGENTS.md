@@ -6,18 +6,18 @@
 
 Shared rules: read https://www.aienos.com/agents/RULES.md first. This file adds what is specific to this repository; where the two differ, this file wins here.
 
-## Current Release & Prompt Governance (Omega 1.7.2)
+## Current Release & Prompt Governance (Omega 2.0.0)
 
-- **Single source of truth:** `si/release/CURRENT.tsv` (`release_version=1.7.2`, `release_tag=v1.7.2`, live compiler digests, proof paths, release notes, and image caps).
-- **Release notes & manifest:** `docs/releases/v1.7.2.md` and `si/release-1.7.2/SHA256SUMS.txt` (`si/release-1.7.1/`, `docs/releases/v1.7.1.md`, `si/release-1.7/`, `docs/releases/v1.7.0.md`, `si/release-1.6/`, `docs/releases/v1.6.0.md`, `si/release-1.5/`, and `docs/releases/v1.5.0.md` stay frozen).
+- **Single source of truth:** `si/release/CURRENT.tsv` (`release_version=2.0.0`, `release_tag=v2.0.0`, live compiler digests, proof paths, release notes, and image caps).
+- **Release notes & manifest:** `docs/releases/v2.0.0.md` and `si/release-2.0/SHA256SUMS.txt` (`si/release-1.7.2/`, `docs/releases/v1.7.2.md`, `si/release-1.7.1/`, `docs/releases/v1.7.1.md`, `si/release-1.7/`, `docs/releases/v1.7.0.md`, `si/release-1.6/`, `docs/releases/v1.6.0.md`, `si/release-1.5/`, and `docs/releases/v1.5.0.md` stay frozen).
 - **Prompt packs:** `docs/PROMPT-KIT.md` and canonical drop-in system prompt `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md`.
-- **Omega 1.6 language additions:** opt-in `short { ... }` and dense `short s, t[257] { ... }` blocks (`seed/ng/infix/infix_front.om`) plus zero-copy bounds-checked `argview(i)` on `x86linux`, `a64linux`, and `a64macos` (trap `103` when missing or `>= 1,048,576` B).
-- **Blocking CI gate:** `release-governance-gate` in `.gitlab-ci.yml` compiles and runs Pure-OM-2 `si/release/release_gate.om` and `sh si/release/test_release_gate.sh` (8 negative-control mutants) on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled). Never bypass it or leave prompt packs/digests stale.
+- **Omega 2.0: The Realized UNCOL (`seed/uncol/`, `seed/omc/uni/`, `gpu/spark/`):** 20 built-in front ends (`c`, `python`, `rust`, `go`, `zig`, `js`, `cuda`, `lean`, and 12 Omega/IR/MLIR modes) plus runtime `--lang-spec <spec.tsv>` (`--print-langs`), 17 hardware targets (`--print-chips`), 8 single-file GPU drivers (`driver spark[-nvrm|-blas|-dnn|-math|-all]`, `amd-kfd`, `intel-xe`), direct SM121/SM103 SASS + `--disasm sm121` + `--cubin` + `--inspect-cubin` + `--gpu-doctor`, and 34 embedded `--build-app` native applications, alongside opt-in `short { ... }` blocks and zero-copy `argview(i)` (trap `103` when missing or `>= 1,048,576` B).
+- **Blocking CI gate:** `release-governance-gate` in `.gitlab-ci.yml` compiles and runs Pure-OM-2 `si/release/release_gate.om` and `sh si/release/test_release_gate.sh` (29 negative-control mutants) on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled). Never bypass it or leave prompt packs/digests stale.
 
 ## Scope
 
 - Applies to the whole repository.
-- `seed/`: the seeded compiler chain (rungs 0 to 4, Rung-5 `seed/omc/omc.om`, Unified Rung-6 `seed/omc/uni/` M1 to M6, `seed/rv64/`, host checks in `seed/host/`). The language is specified in `docs/one_layer/OMEGESE.md`.
+- `seed/`: the seeded compiler chain (rungs 0 to 4, Rung-5 `seed/omc/omc.om`, Unified Rung-6 `seed/omc/uni/` M1 to M8, `seed/uncol/`, `seed/rv64/`, host checks in `seed/host/`). The language is specified in `docs/one_layer/OMEGESE.md`.
 - `gpu/`, `aienux/`, `apps/`, `bridge/`, `core/`, `protocol/`, `si/`, `train/`: pure-Omega Sovereign Intelligence layers built by `seed/out/omc`, each with its `README.md`, `UNITS.md`, `units.tsv` and `units-gate.om` (master ledger: `si/STACK.tsv`; 1,575 units total, incl. `gpu/extra-units.tsv` and `train/forge/` M1 to M6).
 - `realizer/`, `proofs/`, `rtl/`: pure seeded OM-2 Omega Realizer (`OMRZ01` + unified Cortex), Evidentia `OMEV02` proofs (`proofs/flow/`, `proofs/word_replay/`) plus mandatory historical Lean replay (`proofs/om3_om4/`), and open Verilog RTL/testbenches.
 - `om/`: Omega implementations (`om/sha256`, `om/blake3`, `om/gpu/`, `om/tls/`) and their `omega-bridge`-generated C-caller FFI shims (`src/omega_om_units.c`, `src/omega_om_units_fs.c`, `src/omega_native.h`, `src/omega_api_decl.h`).
@@ -91,12 +91,12 @@ Gates whose manifest lists `gb10` under `requires:` (for example the `*-silicon`
 - Preserve the native GPU work and its recorded OS and driver dependencies. Do not infer hardware or OS independence from removing a userspace library.
 - GB10 work happens only on the DGX Spark in an authorized window. Ask before running anything that opens the GPU.
 - A head that changes `.aien/`, `tests/gates/`, or `.github/workflows/` (or legacy judge paths `.forgejo/` / `tools/aien-test/`, not present in this checkout) is `BLOCKED_OPERATOR` and needs an operator run on the Spark. Ask before touching those paths.
-- **Compiler-change gate (`seed/omc/omc.om` and `seed/omc/uni/`):** Self-host fixpoint (`omega-from-seed.sh`) proves determinism, not correctness or performance. Before committing any `seed/omc/` compiler change, run `sh seed/omc/verify-compiler.sh` (11 stages: `gate-corpus.sh`, `gate_diff.om`, `gate_enc.om`, compiler suites, AIEN Crucible bit-exact gate + 64 MiB timing check, and Unified Rung-6 `gate-uni-m1.sh` through `gate-uni-m6.sh`; writes `omc-gate-stamp`) and compare 64 MiB Crucible wall time (`sh bench/aien_crucible/run.sh --size 262144 --rounds 3 --only omega`) against the prior baseline (`bench/aien_crucible/HISTORY.tsv` or `BASE_OMC`) so regressions are caught before landing. Do not introduce bare 10-digit decimal `emit` literals without a preceding `note enc: 0xXXXXXXXX <MNEMONIC>` line. Use `sh seed/omc/install-hooks.sh` to opt into the same git `pre-commit` check outside Antigravity.
+- **Compiler-change gate (`seed/omc/omc.om`, `seed/omc/uni/`, `seed/uncol/`):** Self-host fixpoint (`omega-from-seed.sh`) proves determinism, not correctness or performance. Before committing any `seed/omc/` or `seed/uncol/` compiler change, run `sh seed/omc/verify-compiler.sh` (14 stages: `gate-corpus.sh`, `gate_diff.om`, `gate_enc.om`, compiler suites, AIEN Crucible bit-exact gate + 64 MiB timing check, Unified Rung-6 `gate-uni-m1.sh` through `gate-uni-m8.sh`, and Stage 14 `gate-release-strict.sh`; writes `omc-gate-stamp` via `seed/omc/omc-manifest.sh`) and compare 64 MiB Crucible wall time (`sh bench/aien_crucible/run.sh --size 262144 --rounds 3 --only omega`) against the prior baseline (`bench/aien_crucible/HISTORY.tsv` or `BASE_OMC`) so regressions are caught before landing. Do not introduce bare 10-digit decimal `emit` literals without a preceding `note enc: 0xXXXXXXXX <MNEMONIC>` line. Use `sh seed/omc/install-hooks.sh` to opt into the same git `pre-commit` check outside Antigravity.
 - GitHub workflows (`aien-verification.yml`, `om-units-arm64.yml`) are advisory; verifier source commits are pinned, but action tags track upstream. This is not an immutable execution/toolchain claim. Alpha qualification happens on the Spark. Land changes on Interplane first (`https://interplane.io/drakestapleton/omega-mv`) with the exact command you ran and its output.
 
 ## Further reading
 
-- `README.md`: the plain front page. `ENGINEERING-NOTES.md`: current state, standing rules and the legacy build commands.
+- `README.md`: the plain front page. `docs/SPARK-GPU-DRIVER.md`: Omega 2.0 UNCOL & NVIDIA DGX Spark GB10 GPU driver architecture guide. `ENGINEERING-NOTES.md`: current state, standing rules and the legacy build commands.
 - `seed/README.md`: the seed ladder rung by rung, and the seeded compiler's checks.
 - `docs/one_layer/OMEGESE.md`, `docs/one_layer/OM_COMPLETION.md`: the language and its completeness audit.
 - `docs/ROADMAP-1.0.md`: the Omega 1.0 readiness audit, milestones RM1..RM11 and their acceptance gates (live status stays with aien-architecture).

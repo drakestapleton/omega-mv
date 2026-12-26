@@ -11,7 +11,7 @@
 | `gpu/tsnc/tsnc_codec.om` | Byte-packed little-endian `.tsnc` v1/v2 parser & writer over dynamic `enlarge` buffer, exact IEEE-754 `f16 <-> f32` round-to-nearest-even conversion (all 2,046 subnormals + quiet NaN preservation), and fail-closed bounds/enum/overflow validation. |
 | `gpu/tsnc/tsnc_bc1.om` | Exact BC1 4x4 block decoder (4-color and 3-color modes, RGB565 bit replication) and bilinear latent mip sampler. |
 | `gpu/tsnc/tsnc_mlp.om` | 3-layer column-major MLP evaluator (`12 -> {16,32,64} -> {16,32,64} -> {6,9,12}`, FP16/FP32, `ReLU`/`SiLU`/`GELU` with exact `tsnc_core.hlsl` GELU formula). |
-| `gpu/tsnc/tsnc_gate.om` | Self-contained verification gate (exhaustive 65,536-value `f16` check, BC1 check, v2 + reordered EOF layout check, 6/6 fail-closed negative controls, 1-ULP mutant kill, `dump-fixture` / `verify-file` CLI). |
+| `gpu/tsnc/tsnc_gate.om` | Self-contained verification gate (exhaustive 65,536-value `f16` check, BC1 check, v2 + reordered EOF layout check, 10/10 fail-closed negative controls, 1-ULP mutant kill, `dump-fixture` / `verify-file` CLI). |
 | `gpu/tsnc/tsnc_train.om` | Pure-Omega offline `.tsnc` v2 trainer (differentiable BC1 straight-through estimator + 3-layer MLP backprop + Adam optimizer, exporting Intel-SDK-verified `.tsnc` v2 files + broken-gradient negative control). |
 
 ## Tile IR Multi-Backend GPU Decoder (`gpu/tile/`)

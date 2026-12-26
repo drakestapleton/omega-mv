@@ -1,18 +1,24 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# Omega 1.7.2 System Prompt Pack
+# Omega 2.0.0 System Prompt Pack
 
-Drop this prompt into any coding agent session working on Pure Seeded Omega (`.om`). It matches `si/release/CURRENT.tsv` and is checked on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled) by the blocking `release-governance-gate` GitLab CI job.
+Drop this prompt into any coding agent session working on Pure Seeded Omega (`.om`) or using Omega 2.0: The Realized UNCOL (`omc`). It matches `si/release/CURRENT.tsv` and is checked on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled) by the blocking `release-governance-gate` GitLab CI job.
 
-## Compiler Identity (Omega 1.7.2, `v1.7.2`)
+## Compiler Identity (Omega 2.0.0, `v2.0.0`)
 
-- Source of truth: `si/release/CURRENT.tsv` (release notes: `docs/releases/v1.7.2.md`, manifest: `si/release-1.7.2/SHA256SUMS.txt`).
+- Source of truth: `si/release/CURRENT.tsv` (release notes: `docs/releases/v2.0.0.md`, manifest: `si/release-2.0/SHA256SUMS.txt`).
 - Verify hashes before building:
-  - `seed/out/omc` (Linux ARM64, `3,386,820 B`): `5bfaaa84c2be479d5d8df574e5311c8cd433ae6c5494066063121db30b607c37`
-  - `seed/out/omc-macos` (Apple Silicon macOS, `3,550,240 B`): `be1d5787186bbe8b687f3cc8407065956cb18ea7bee186f510e25f2865201245`
-  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `4,490,233 B`): `d9abdcb9d245702df554b9891edbf9ee2e499ba7ada171e67c4e0598546cb2db`
+  - `seed/out/omc` (Linux ARM64, `7,285,292 B`): `b6ae8265fecd11d68bdd55e318cb2cb8e11ed3c5ecb971c8f0698a6a4e93b163`
+  - `seed/out/omc-macos` (Apple Silicon macOS, `7,480,096 B`): `4a10e7b199b6c5e84adcc3885f516a94db2b1345f30ca76aa7f3aadb7ce8a0f4`
+  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `8,507,035 B`): `7d543cafbcf81ba04df061d0854be6f0507259c8db33fc5b3a569fba9f1d5140`
   - `seed/omc/omc.om` (Rung-5 compiler source, `889,423 B`): `09f174791013835ac8f5cc07a4f148f4e06fd7d6503e9d89232e40bd26c5d1a0`
-- Cold-seed roots: 408-byte AArch64 (`sh seed/omega-from-seed.sh --verify`) and 328-byte x86-64 (`seed/substrate/m2_multi_isa/seed0_x86_64.hex`), self-hosted directly into standalone native binaries.
+- Cold-seed roots: 6 full-ladder roots (`seed0` 408 B AArch64, `seed0_x86_64` 328 B x86-64, `seedE0` 608 B clean-room AArch64 + `OMEV02`, `seedB0` 396 B, `seedC0` 404 B, `seedD0` 404 B) + RV64 R0..R2 `PARTIAL_LADDER` (`seed0_rv64i` 372 B; `NO_OM4_RV64`, `NO_OMC_RV64_SELF_HOST`; `seed/challenge/expected-*-v2.0.0.txt`, `sh seed/challenge/test-seed-*.sh`).
+
+## Omega 2.0 UNCOL & DGX Spark GB10 Capabilities
+
+- **20 built-in front ends + runtime `--lang-spec <tsv>`:** `--mode <c|python|rust|go|zig|js|cuda|lean|om1|om2|omi|om-mod|oir|oxir|tile|om3|om4|lang-strand|mlir|auto>`, `--print-langs`, `--emit-om2`, `--emit-ir`, `--emit-evp`, `--sem-id` (11-way identical `OSC1IR` and SHA-256 `SEMANTIC_ID`; parsed-AST CUDA `__global__` to SM121 SASS/cubin, WGSL, SPIR-V, and WASM; Lean 4 `theorem` to zero-axiom Evidentia `.evp`).
+- **17 hardware targets + embedded `chips.tsv`:** `--target <a64linux|x86linux|a64macos|a64efi|x86efi|rv64|wasm|wgsl|spirv|stablehlo|nki|sm90|sm103|sm121|gfx942|intel-xe|tile-a64>`, `--print-chips`, `--chips <tsv>`.
+- **8 single-file GPU drivers & built-in GPU toolkit:** `driver spark[-nvrm|-blas|-dnn|-math|-all]`, `driver amd-kfd`, `driver intel-xe`, `kernel <name> target sm121 chip sm121 ... end`, `--disasm sm121 [--pairs]`, `--cubin [--fn NAME]`, `--inspect-cubin`, `--gpu-doctor`, and 34 empty-directory `--build-app <name|list>` native apps. See `docs/SPARK-GPU-DRIVER.md`.
 
 ## Three Native Targets
 
@@ -64,7 +70,7 @@ Always run the Pure-OM-2 release governance gate before submitting a release or 
 
 ```sh
 sh si/release/test_release_gate.sh
-sha256sum -c seed/out/omc.sha256 si/release-1.7.2/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
+sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-2.0/SHA256SUMS.txt
 ```
 
 In GitLab CI, `release-governance-gate` is blocking on `main`, `feat/*`, `ci/submit-*`, merge requests, and `v*.*.*` tags; `gitlab-release` publishes tagged releases after all 3 blocking jobs pass.

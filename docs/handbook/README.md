@@ -4,8 +4,8 @@
 
 **A complete, human-readable formal reference to how Omega is structured, how it works, and how every claim is verified.**
 
-> **Snapshot:** Documented against Omega 1.7.2 (`v1.7.2`, 2026-12-25, `si/release/CURRENT.tsv`).
-> **Pinned compiler:** `seed/out/omc` (`3,386,820` bytes, SHA-256 `5bfaaa84c2be479d5d8df574e5311c8cd433ae6c5494066063121db30b607c37`), `seed/out/omc-macos` (`3,550,240` bytes, `be1d5787186bbe8b687f3cc8407065956cb18ea7bee186f510e25f2865201245`), `seed/out/omc-x86_64` (`4,490,233` bytes, `d9abdcb9d245702df554b9891edbf9ee2e499ba7ada171e67c4e0598546cb2db`), built from Rung-5 `seed/omc/omc.om` (`889,423` bytes, SHA-256 `09f174791013835ac8f5cc07a4f148f4e06fd7d6503e9d89232e40bd26c5d1a0`) + Rung-6 `seed/omc/uni/`.
+> **Snapshot:** Documented against Omega 2.0.0 (`v2.0.0`, 2026-12-25, `si/release/CURRENT.tsv`, **Omega 2.0: The Realized UNCOL**).
+> **Pinned compiler:** `seed/out/omc` (`7,285,292` bytes, SHA-256 `b6ae8265fecd11d68bdd55e318cb2cb8e11ed3c5ecb971c8f0698a6a4e93b163`), `seed/out/omc-macos` (`7,480,096` bytes, `4a10e7b199b6c5e84adcc3885f516a94db2b1345f30ca76aa7f3aadb7ce8a0f4`), `seed/out/omc-x86_64` (`8,507,035` bytes, `7d543cafbcf81ba04df061d0854be6f0507259c8db33fc5b3a569fba9f1d5140`), built from Rung-5 `seed/omc/omc.om` (`889,423` bytes, SHA-256 `09f174791013835ac8f5cc07a4f148f4e06fd7d6503e9d89232e40bd26c5d1a0`) + Rung-6 `seed/omc/uni/` + `seed/uncol/`.
 > **Normative precedence:** Where this handbook summarizes a normative specification (such as `docs/one_layer/OMEGESE.md`, `spec/omegese-om2.md`, `spec/omegese-om3.md`, `spec/omegese-om4.md`, or `seed/ng/IR.md`), the normative specification and executable gates are authoritative.
 
 ---
@@ -71,7 +71,9 @@ Every subsystem in Omega obeys six standing engineering laws:
 
 ---
 
-## Repository Snapshot (Commit `97891cb36`)
+## Historical Repository Snapshot (Commit `97891cb36`, Pre-Omega 2.0 Baseline)
+
+> Historical Rung-6 M6 metrics recorded at commit `97891cb36`. Live Omega 2.0.0 compiler sizes and SHA-256 digests are pinned in `si/release/CURRENT.tsv` and the Snapshot header at the top of this page.
 
 | Metric | Value | Source |
 | --- | ---: | --- |

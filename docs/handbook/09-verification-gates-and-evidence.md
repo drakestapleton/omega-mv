@@ -64,7 +64,7 @@ sh seed/helix/cold-regrowth.sh --lean
 sh seed/helix/rsi-loop1.sh --lean
 PATH="$HOME/.elan/bin:$PATH" sh seed/helix/hive_shield/hive_shield_gate.sh
 
-# Unified Rung-6 compiler 11-stage gate (incl. AIEN Crucible + gate-uni-m1..m6)
+# Unified Rung-6 compiler 14-stage gate (incl. AIEN Crucible + gate-uni-m1..m8 + Stage 14 gate-release-strict.sh)
 sh seed/omc/verify-compiler.sh seed/out/omc
 
 # Pure-Omega SI layer unit gates (example: si/ 503 units)
@@ -130,7 +130,13 @@ sh om/gpu/q36/install-spark.sh .
 
 Every non-scheduled pipeline on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags runs the blocking **`release-governance-gate`** job in `.gitlab-ci.yml`:
 
-- **Single source of truth:** `si/release/CURRENT.tsv` records `release_version`, `release_tag`, live compiler/source digests and sizes, proof paths, release notes, manifest path, image paths, and `max_image_bytes`.
-- **Pure-OM-2 checker:** `si/release/release_gate.om` verifies `CURRENT.tsv`, `LICENSE`, all 3 Rung-6 compilers + `omc.om`, `.sha256` files, `si/release-<series>/SHA256SUMS.txt`, release notes, `README.md`, PNG/JPEG image magic and size limits, `AGENTS.md`, `docs/PROMPT-KIT.md`, `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md`, `docs/handbook/*`, `seed/README.md`, and `CITATION.cff`.
-- **Self-test:** `sh si/release/test_release_gate.sh` checks `.` and proves 5 negative-control mutants are caught (`mut_stale_prompt_kit`, `mut_stale_handbook_hash`, `mut_stale_seed_readme`, `mut_oversized_image`, `mut_banned_word`).
-- **Automated tag release:** `gitlab-release` runs on `v*` tags only after `linux-arm64-phase1a`, `linux-x86_64-seed-verify`, and `release-governance-gate` all pass.
+- **Single source of truth:** `si/release/CURRENT.tsv` records `release_version`, `release_tag`, live compiler/source digests and sizes, per-image SHA-256 and byte counts (`30` keys total), proof paths, release notes, manifest path, and `max_image_bytes`.
+- **Pure-OM-2 checker:** `si/release/release_gate.om` verifies `CURRENT.tsv`, `LICENSE`, all 3 Rung-6 compilers + `omc.om`, `.sha256` files, `si/release-<series>/SHA256SUMS.txt`, release notes (designated table cells: exact 64-hex SHA-256 and primary integer byte counts), `README.md` (designated table cells: exact 64-hex SHA-256 and primary integer byte counts), PNG/JPEG image magic, exact image bytes/SHA-256, and size limits, `AGENTS.md`, `docs/PROMPT-KIT.md` (exact 64-hex adjacent sidecar-to-digest binding and strict whitespace/backtick `at tag v2.0.0` verification), `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md` (exact 64-hex digests & primary byte counts), `docs/handbook/*` (exact 64-hex adjacent digests & primary byte counts), `seed/README.md` (designated table cells), and `CITATION.cff`.
+- **Self-test:** `sh si/release/test_release_gate.sh` checks `.` and proves **29** negative-control mutants are caught (including malformed `+bad` SHA-256 tokens, comma/semicolon/plus/prefix tag spoofs, arithmetic `/2` and `.1` size spoofs, superseded `formerly` byte counts, swapped digests/sizes/images, banned phrases, and oversized images).
+- **Omega 2.0 14-Stage Compiler, Seven-Seed & Independent Strict Gates:**
+  - `sh seed/omc/verify-compiler.sh seed/out/omc` runs 14 stages (`M1..M8` + Stage 14 `seed/omc/gate-release-strict.sh`) with a shared NUL-safe `seed/omc/omc-manifest.sh` digest (`1,092` tracked files).
+  - `bash seed/omc/gate-release-strict.sh --omc ./seed/out/omc --x86 ./seed/out/omc-x86_64 --macos ./seed/out/omc-macos --full-seed` independently verifies all 20 built-in front ends + `--lang-spec`, 11-way `SEMANTIC_ID`, 6-variant all-pairs differential CUDA `__global__`, Evidentia `OMEV02` binary-disassembly AST + pinned root `719e8c8e476b3989...`, all 17 targets, exact 34 empty-directory `--build-app` apps, and `30` negative controls (`76/76`).
+  - `bash seed/omc/test-release-strict-mutants.sh ./seed/out/omc` independently runs the `47/47` strict-gate mutant suite (`scope=strict-omega-2.0`, `positive=5`).
+  - Seven-seed verification suite (`seed/challenge/expected-*-v2.0.0.txt` + `sh seed/challenge/test-seed-{a64,x86,e0,rv64,b0,c0,d0}.sh` + `sh seed/helix/{helix-from-seeds,braid4-verify,braid7-verify}.sh`): 6 full ladders (`seed0`, `seed0_x86_64`, `seedE0` with zero-axiom `OMEV02`, `seedB0` Direct + Double Helix Twist, `seedC0` Direct + Trickster-NG Twist, `seedD0` Bytecode VM) + RV64 R0..R2 partial ladder (`seed0_rv64i`: `PARTIAL_LADDER`, `NO_OM4_RV64`, `NO_OMC_RV64_SELF_HOST`).
+  - Independent subsystem suites run directly: `sh seed/uncol/test_uncol_front.sh` (`13/13`, `51/51` mutants), `sh gpu/spark/vfio/test_vfio_host.sh` (`123` neg + `5` trace), `sh gpu/spark/vendors/test_vendors.sh` (`7/7`), and composed TSNC gate `cat si/directives/om2.om gpu/tile/sha256_dyn.om gpu/tsnc/tsnc_codec.om gpu/tsnc/tsnc_bc1.om gpu/tsnc/tsnc_mlp.om gpu/tsnc/tsnc_gate.om | ./seed/out/omc > /tmp/tsnc_gate && chmod +x /tmp/tsnc_gate && /tmp/tsnc_gate` (`10/10` neg).
+- **Automated tag release:** `gitlab-release` runs on `v*` tags only after `linux-arm64-phase1a`, `linux-x86_64-seed-verify` (checking both historical `expected-x86_64-guard16.txt`, pinned `expected-x86_64-v2.0.0.txt`, and `test-seed-x86.sh`), and `release-governance-gate` all pass.

@@ -191,3 +191,10 @@ With `om2 diag`, `omc` emits machine-readable records showing every runtime trap
 
 - **Opt-in `short` blocks (`seed/ng/infix/infix_front.om`):** `short { ... }` and dense `short s, t[257] { ... }` lower to checked Pure Omega with zero unsafe escapes, zero FFI, and standalone Pure Omega. Supports word operators (`and`, `or`, `to`, `in`, `min`, `max`, `abs`), compound `min=`/`max=`, direct slice iteration (`for x in s`, `for i, x in s`), checked reductions (`sum`, `count`, `max`, `all`, `any`), and dense `#s` length.
 - **Zero-copy `argview(i)` builtin:** Returns a bounds-checked read-only view of `argv[i]` on `x86linux`, `a64linux`, and `a64macos` without copying (max `1,048,575` non-NUL bytes; traps exit `103` when missing or `>= 1,048,576` B). Refused cleanly on `edit` (error `20`) and EFI targets (error `25`).
+
+---
+
+## Omega 2.0 Extensions: Symmetric UNCOL Front Ends & Single-File GPU `driver` Directives
+
+- **20 built-in front ends + runtime `--lang-spec <spec.tsv>` (`seed/uncol/uncol_front.om`):** `omc --mode <c|python|rust|go|zig|js|cuda|lean|om1|om2|omi|om-mod|oir|oxir|tile|om3|om4|lang-strand|mlir|auto>` and `--lang-spec <tsv>` (`--print-langs`) lower external languages (including C, Python, Rust, Go, Zig, JavaScript, CUDA, Lean 4, Lua, and Swift) into byte-identical canonical `OSC1IR` and SHA-256 `SEMANTIC_ID`, lower parsed-AST CUDA `__global__` kernels with ordered integer-cast and C11 mixed-width guard fidelity into SM121 cubin/SASS, WGSL, SPIR-V, and trap-free modulo integer WASM, and emit zero-axiom Evidentia `.evp` proofs from Lean 4 `theorem` declarations (`sorry`/`axiom`/`native_decide` refused `rc=61`).
+- **Single-file GPU `driver` directives:** Source files may declare `driver spark` (`spark-nvrm`, `spark-blas`, `spark-dnn`, `spark-math`, `spark-all`), `driver amd-kfd`, or `driver intel-xe` alongside `kernel <name> target <sm121|...> chip <id> ... end` to splice verified userspace GPU runtimes and statically hazard-checked machine code directly into one standalone native binary (see [`docs/SPARK-GPU-DRIVER.md`](../SPARK-GPU-DRIVER.md)).
