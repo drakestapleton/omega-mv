@@ -263,6 +263,7 @@ check_pe32plus_efi() {
 }
 
 # Resolve live compiler pins from si/release/CURRENT.tsv.
+PIN_REL_VER=$(read_current_tsv release_version)
 PIN_A64_SHA=$(read_current_tsv omc_a64_sha256)
 PIN_A64_BYTES=$(read_current_tsv omc_a64_bytes)
 PIN_MAC_SHA=$(read_current_tsv omc_macos_sha256)
@@ -272,6 +273,18 @@ PIN_X86_BYTES=$(read_current_tsv omc_x86_bytes)
 
 [ -n "$PIN_A64_SHA" ] && [ -n "$PIN_MAC_SHA" ] && [ -n "$PIN_X86_SHA" ] \
   || fail "failed to read live compiler pins from si/release/CURRENT.tsv"
+
+# Detect if a versioned expected table matches live CURRENT.tsv + live seed/omc/omc.om.
+LIVE_X86_EXP=""
+if [ -n "$PIN_REL_VER" ] && [ -r "$ROOT/seed/challenge/expected-x86_64-v${PIN_REL_VER}.txt" ]; then
+  _cand_exp="$ROOT/seed/challenge/expected-x86_64-v${PIN_REL_VER}.txt"
+  _cand_uni=$(read_expect_field rung omc_uni "$_cand_exp")
+  _cand_src=$(read_expect_field input seed/omc/omc.om "$_cand_exp")
+  _live_src="$(sha_file "$ROOT/seed/omc/omc.om") $(size_file "$ROOT/seed/omc/omc.om")"
+  if [ "$_cand_uni" = "$PIN_X86_SHA $PIN_X86_BYTES" ] && [ "$_cand_src" = "$_live_src" ]; then
+    LIVE_X86_EXP="$_cand_exp"
+  fi
+fi
 
 printf '=== OMEGA SEED-X86 VERIFICATION GATE ===\n'
 printf 'scope=%s host=%s/%s runner=%s only=%s fast=%s\n' \
@@ -485,7 +498,7 @@ run_one_challenge() {
   _expect_v2="$5"
 
   _exp_check="$_exp"
-  [ -n "$_exp_check" ] || _exp_check="$ROOT/seed/challenge/expected-x86_64-v2.0.0.txt"
+  [ -n "$_exp_check" ] || _exp_check="${LIVE_X86_EXP:-$ROOT/seed/challenge/expected-x86_64-v2.0.0.txt}"
   _want_uni=$(read_expect_field rung omc_uni "$_exp_check")
   [ -n "$_want_uni" ] || fail "missing rung omc_uni in $_exp_check"
 
@@ -501,7 +514,7 @@ run_one_challenge() {
       (
         cd "$ROOT"
         PATH="$RUN_SH_PATH" timeout --kill-after=10s 180s \
-          sh seed/challenge/run.sh --tree . --out "$_rel_arg"
+          sh seed/challenge/run.sh --expect "$_exp_check" --tree . --out "$_rel_arg"
       ) > "$TMP/run_${_tag}_${_mode}.out" 2>&1 || _rc=$?
     else
       mkdir -p "$TMP/relcwd"
@@ -511,7 +524,7 @@ run_one_challenge() {
         (
           cd "$TMP/relcwd"
           PATH="$RUN_SH_PATH" timeout --kill-after=10s 180s \
-            sh "$ROOT/seed/challenge/run.sh" --tree "$ROOT" --out "$_rel_arg"
+            sh "$ROOT/seed/challenge/run.sh" --expect "$_exp_check" --tree "$ROOT" --out "$_rel_arg"
         ) > "$TMP/run_${_tag}_${_mode}.out" 2>&1 || _rc=$?
       else
         (
@@ -527,7 +540,7 @@ run_one_challenge() {
       (
         cd "$ROOT"
         PATH="$RUN_SH_PATH" timeout --kill-after=10s 180s \
-          sh seed/challenge/run.sh --tree . --out "$_out_resolved"
+          sh seed/challenge/run.sh --expect "$_exp_check" --tree . --out "$_out_resolved"
       ) > "$TMP/run_${_tag}_${_mode}.out" 2>&1 || _rc=$?
     else
       (
@@ -589,13 +602,97 @@ run_one_challenge() {
   pass "challenge $_tag (${_mode} --out): omc_uni=$_got_uni (${_ms:-?}ms)"
 }
 
+# Cold-bootstrap live working tree from 328 B seed0_x86_64.hex when CURRENT.tsv is ahead of frozen v2.0.0 table.
+run_live_tree_bootstrap() {
+  _mode="$1"
+  _base_exp="$ROOT/seed/challenge/expected-x86_64-v2.0.0.txt"
+  _bdir="$TMP/live_tree_${_mode}"
+  rm -rf "$_bdir"
+  mkdir -p "$_bdir"
+
+  _s0hex="$ROOT/seed/substrate/m2_multi_isa/seed0_x86_64.hex"
+  _xdir="$ROOT/seed/x86_64"
+  _tgt="$ROOT/si/directives/target-x86linux.om"
+
+  run_native 30s sh "$ROOT/seed/rung0/load0.sh" "$_s0hex" "$_bdir/seed0" \
+    || fail "live tree ($_mode) load0.sh failed"
+  chmod 755 "$_bdir/seed0"
+  [ "$(sha_file "$_bdir/seed0") $(size_file "$_bdir/seed0")" = "$(read_expect_field rung seed0 "$_base_exp")" ] \
+    || fail "live tree ($_mode) seed0 mismatch"
+  run_x86 30s "$_bdir/seed0" < "$_s0hex" > "$_bdir/seed0.self" || fail "live tree ($_mode) seed0.self failed"
+  cmp -s "$_bdir/seed0" "$_bdir/seed0.self" || fail "live tree ($_mode) seed0 self-rebuild failed"
+
+  run_x86 30s "$_bdir/seed0" < "$_xdir/hex1_x86_64.hex" > "$_bdir/hex1" || fail "live tree ($_mode) hex1 failed"
+  chmod 755 "$_bdir/hex1"
+  [ "$(sha_file "$_bdir/hex1") $(size_file "$_bdir/hex1")" = "$(read_expect_field rung hex1 "$_base_exp")" ] \
+    || fail "live tree ($_mode) hex1 mismatch"
+  run_x86 30s "$_bdir/hex1" < "$_xdir/hex1_x86_64.hex1" > "$_bdir/hex1.self" || fail "live tree ($_mode) hex1.self failed"
+  cmp -s "$_bdir/hex1" "$_bdir/hex1.self" || fail "live tree ($_mode) hex1 self-rebuild failed"
+
+  run_x86 30s "$_bdir/hex1" < "$_xdir/asm2_x86_64.hex1" > "$_bdir/asm2" || fail "live tree ($_mode) asm2 failed"
+  chmod 755 "$_bdir/asm2"
+  [ "$(sha_file "$_bdir/asm2") $(size_file "$_bdir/asm2")" = "$(read_expect_field rung asm2 "$_base_exp")" ] \
+    || fail "live tree ($_mode) asm2 mismatch"
+
+  cat "$_xdir/table_x86_64.s2" "$_xdir/om4_x86_64.s" > "$_bdir/om4.in"
+  run_x86 60s "$_bdir/asm2" < "$_bdir/om4.in" > "$_bdir/om4" || fail "live tree ($_mode) om4 failed"
+  chmod 755 "$_bdir/om4"
+  [ "$(sha_file "$_bdir/om4") $(size_file "$_bdir/om4")" = "$(read_expect_field rung om4 "$_base_exp")" ] \
+    || fail "live tree ($_mode) om4 mismatch"
+
+  run_x86 120s "$_bdir/om4" < "$ROOT/seed/omc/omc.om" > "$_bdir/stage1" || fail "live tree ($_mode) omc stage1 failed"
+  chmod 755 "$_bdir/stage1"
+  cat "$_tgt" "$ROOT/seed/omc/omc.om" > "$_bdir/omc_x86.in"
+  run_x86 120s "$_bdir/stage1" < "$_bdir/omc_x86.in" > "$_bdir/stage2" || fail "live tree ($_mode) omc stage2 failed"
+  chmod 755 "$_bdir/stage2"
+  run_x86 120s "$_bdir/stage2" < "$_bdir/omc_x86.in" > "$_bdir/stage3" || fail "live tree ($_mode) omc stage3 failed"
+  chmod 755 "$_bdir/stage3"
+  cmp -s "$_bdir/stage2" "$_bdir/stage3" || fail "live tree ($_mode) omc stage2 != stage3"
+
+  cat "$_tgt" "$ROOT/seed/rung4/tests/r5b_fwd.om" > "$_bdir/fwd.in"
+  run_x86 60s "$_bdir/stage3" < "$_bdir/fwd.in" > "$_bdir/fwd" || fail "live tree ($_mode) r5b_fwd compile failed"
+  chmod 755 "$_bdir/fwd"
+  _frc=0
+  run_x86 15s "$_bdir/fwd" >/dev/null 2>&1 || _frc=$?
+  [ "$_frc" -eq 7 ] || fail "live tree ($_mode) r5b_fwd exited $_frc want 7"
+
+  cat "$_tgt" "$ROOT/seed/omc/uni/omc_compose.om" > "$_bdir/compose.in"
+  run_x86 60s "$_bdir/stage3" < "$_bdir/compose.in" > "$_bdir/omc_compose" || fail "live tree ($_mode) omc_compose failed"
+  chmod 755 "$_bdir/omc_compose"
+  (
+    cd "$ROOT"
+    run_x86 60s "$_bdir/omc_compose" --manifest seed/omc/uni/omc-uni.units --target x86linux > "$_bdir/omc_uni.om"
+  ) || fail "live tree ($_mode) omc_compose --target x86linux failed"
+
+  run_x86 180s "$_bdir/stage3" < "$_bdir/omc_uni.om" > "$_bdir/uni_stage1" || fail "live tree ($_mode) uni_stage1 failed"
+  chmod 755 "$_bdir/uni_stage1"
+  run_x86 180s "$_bdir/uni_stage1" < "$_bdir/omc_uni.om" > "$_bdir/uni_stage2" || fail "live tree ($_mode) uni_stage2 failed"
+  chmod 755 "$_bdir/uni_stage2"
+  cmp -s "$_bdir/uni_stage1" "$_bdir/uni_stage2" || fail "live tree ($_mode) omc_uni stage1 != stage2"
+
+  _got_uni="$(sha_file "$_bdir/uni_stage2") $(size_file "$_bdir/uni_stage2")"
+  [ "$_got_uni" = "$PIN_X86_SHA $PIN_X86_BYTES" ] \
+    || fail "live tree ($_mode) uni_stage2 got=[$_got_uni] != CURRENT.tsv [$PIN_X86_SHA $PIN_X86_BYTES]"
+  cmp -s "$_bdir/uni_stage2" "$ROOT/seed/out/omc-x86_64" \
+    || fail "live tree ($_mode) uni_stage2 differs from seed/out/omc-x86_64"
+
+  mkdir -p "$TMP/saved_uni"
+  cp "$_bdir/uni_stage2" "$TMP/saved_uni/tree_${_mode}"
+  if [ "$_mode" = "abs" ]; then
+    cp "$_bdir/uni_stage2" "$TMP/cold_omc_x86_64"
+    chmod 755 "$TMP/cold_omc_x86_64"
+    COLD_OMC_X86="$TMP/cold_omc_x86_64"
+  fi
+  pass "live --tree . cold bootstrap (${_mode}, v${PIN_REL_VER}): omc_uni=$_got_uni (matches CURRENT.tsv & seed/out/omc-x86_64)"
+}
+
 run_section_challenges() {
   printf '\n=== [2/4] X86-64 SEED CHALLENGES (REL + ABS --out) ===\n'
   _e_orig="$ROOT/seed/challenge/expected-x86_64.txt"
   _e_g16="$ROOT/seed/challenge/expected-x86_64-guard16.txt"
   _e_v2="$ROOT/seed/challenge/expected-x86_64-v2.0.0.txt"
 
-  # Sanity-check expected table pin prefixes and v2.0.0 alignment with CURRENT.tsv.
+  # Sanity-check historical expected table pin prefixes (decoupled from live CURRENT.tsv when newer).
   case "$(read_expect_key pin "$_e_orig")" in
     1a04800f71*) ;;
     *) fail "expected-x86_64.txt pin mismatch" ;;
@@ -609,14 +706,20 @@ run_section_challenges() {
     *) fail "expected-x86_64-v2.0.0.txt pin mismatch" ;;
   esac
   _v2_uni_line=$(read_expect_field rung omc_uni "$_e_v2")
-  [ "$_v2_uni_line" = "$PIN_X86_SHA $PIN_X86_BYTES" ] \
-    || fail "expected-x86_64-v2.0.0.txt omc_uni [$_v2_uni_line] != CURRENT.tsv [$PIN_X86_SHA $PIN_X86_BYTES]"
+  _v2_is_live="0"
+  if [ "$_v2_uni_line" = "$PIN_X86_SHA $PIN_X86_BYTES" ]; then
+    _v2_is_live="1"
+  fi
 
   if [ "$FAST" -eq 1 ]; then
     run_one_challenge "orig"    "abs" "$_e_orig" "pin"  "0"
     run_one_challenge "guard16" "rel" "$_e_g16"  "pin"  "0"
-    run_one_challenge "v2.0.0"  "rel" "$_e_v2"   "pin"  "1"
-    run_one_challenge "tree"    "abs" ""         "tree" "1"
+    run_one_challenge "v2.0.0"  "rel" "$_e_v2"   "pin"  "$_v2_is_live"
+    if [ -n "$LIVE_X86_EXP" ]; then
+      run_one_challenge "tree"  "abs" "$LIVE_X86_EXP" "tree" "1"
+    else
+      run_live_tree_bootstrap "abs"
+    fi
   else
     run_one_challenge "orig"    "rel" "$_e_orig" "pin"  "0"
     run_one_challenge "orig"    "abs" "$_e_orig" "pin"  "0"
@@ -626,12 +729,17 @@ run_section_challenges() {
     run_one_challenge "guard16" "abs" "$_e_g16"  "pin"  "0"
     cmp -s "$TMP/saved_uni/guard16_rel" "$TMP/saved_uni/guard16_abs" || fail "guard16 rel != abs uni_stage2"
 
-    run_one_challenge "v2.0.0"  "rel" "$_e_v2"   "pin"  "1"
-    run_one_challenge "v2.0.0"  "abs" "$_e_v2"   "pin"  "1"
+    run_one_challenge "v2.0.0"  "rel" "$_e_v2"   "pin"  "$_v2_is_live"
+    run_one_challenge "v2.0.0"  "abs" "$_e_v2"   "pin"  "$_v2_is_live"
     cmp -s "$TMP/saved_uni/v2.0.0_rel" "$TMP/saved_uni/v2.0.0_abs" || fail "v2.0.0 rel != abs uni_stage2"
 
-    run_one_challenge "tree"    "rel" ""         "tree" "1"
-    run_one_challenge "tree"    "abs" ""         "tree" "1"
+    if [ -n "$LIVE_X86_EXP" ]; then
+      run_one_challenge "tree"  "rel" "$LIVE_X86_EXP" "tree" "1"
+      run_one_challenge "tree"  "abs" "$LIVE_X86_EXP" "tree" "1"
+    else
+      run_live_tree_bootstrap "rel"
+      run_live_tree_bootstrap "abs"
+    fi
     cmp -s "$TMP/saved_uni/tree_rel" "$TMP/saved_uni/tree_abs" || fail "tree rel != abs uni_stage2"
     pass "all 4 challenge pairs (orig, guard16, v2.0.0, --tree .) rel == abs bit-identical"
   fi
@@ -665,7 +773,11 @@ ensure_cold_omc() {
   if [ -n "$COLD_OMC_X86" ] && [ -x "$COLD_OMC_X86" ]; then
     return 0
   fi
-  run_one_challenge "tree" "abs" "" "tree" "1"
+  if [ -n "$LIVE_X86_EXP" ]; then
+    run_one_challenge "tree" "abs" "$LIVE_X86_EXP" "tree" "1"
+  else
+    run_live_tree_bootstrap "abs"
+  fi
 }
 
 # ============================================================================
@@ -906,7 +1018,7 @@ run_section_negatives() {
   (
     cd "$ROOT"
     PATH="$RUN_SH_PATH" timeout --kill-after=10s 180s \
-      sh seed/challenge/run.sh --expect "$TMP/nc3_expected.txt" --tree "$ROOT" --out "$TMP/nc3_out"
+      sh seed/challenge/run.sh --expect "$TMP/nc3_expected.txt" --out "$TMP/nc3_out"
   ) > "$TMP/nc3.log" 2>&1 || _rc=$?
   [ "$_rc" -eq 1 ] || fail "NC3 tampered expected table expected rc=1 got rc=$_rc"
   grep -q '^FAIL rung omc_uni ' "$TMP/nc3_out/challenge.log" \

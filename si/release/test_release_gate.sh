@@ -51,46 +51,80 @@ run_gate() {
 # Positive test on live repo
 run_gate "$ROOT"
 
+tsv_get() {
+  awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$2"
+}
+
+REL_VER=$(tsv_get release_version "$ROOT/si/release/CURRENT.tsv")
+REL_SERIES=$(tsv_get release_series "$ROOT/si/release/CURRENT.tsv")
+REL_TAG=$(tsv_get release_tag "$ROOT/si/release/CURRENT.tsv")
+REL_NOTES=$(tsv_get release_notes "$ROOT/si/release/CURRENT.tsv")
+REL_SUMS=$(tsv_get release_sums "$ROOT/si/release/CURRENT.tsv")
+IMG0=$(tsv_get hero_image "$ROOT/si/release/CURRENT.tsv")
+IMG1=$(tsv_get social_image "$ROOT/si/release/CURRENT.tsv")
+IMG2=$(tsv_get release_img_1 "$ROOT/si/release/CURRENT.tsv")
+IMG3=$(tsv_get release_img_2 "$ROOT/si/release/CURRENT.tsv")
+PROOF_EVP=$(tsv_get proof_evp "$ROOT/si/release/CURRENT.tsv")
+PROOF_OMEV2=$(tsv_get proof_omev2 "$ROOT/si/release/CURRENT.tsv")
+
+for _req in "$REL_VER" "$REL_SERIES" "$REL_TAG" "$REL_NOTES" "$REL_SUMS" "$IMG0" "$IMG1" "$IMG2" "$IMG3" "$PROOF_EVP" "$PROOF_OMEV2"; do
+  if [ -z "$_req" ]; then
+    echo "FAIL test_release_gate missing required key in si/release/CURRENT.tsv" >&2
+    exit 1
+  fi
+done
+
+REL_TAG_RE=$(printf '%s' "$REL_TAG" | sed 's/[.[\*^$()+?{|]/\\&/g')
+REL_SERIES_RE=$(printf '%s' "$REL_SERIES" | sed 's/[.[\*^$()+?{|]/\\&/g')
+
 # Helper to build a fast shadow copy (symlinks for immutable heavy dirs/binaries, real copies for mutable files)
 make_shadow() {
   dst="$1"
   rm -rf "$dst"
-  mkdir -p "$dst/seed/out" "$dst/seed/omc/proofs" "$dst/si/release" "$dst/si/release-2.0" \
-           "$dst/si/harness/prompts" "$dst/docs/releases" "$dst/docs/handbook" "$dst/docs/img/launch"
+  mkdir -p "$dst/seed/out" "$dst/seed/omc/proofs" "$dst/si/release" \
+           "$dst/$(dirname "$REL_SUMS")" "$dst/$(dirname "$REL_NOTES")" \
+           "$dst/$(dirname "$PROOF_EVP")" "$dst/$(dirname "$PROOF_OMEV2")" \
+           "$dst/$(dirname "$IMG0")" "$dst/$(dirname "$IMG1")" \
+           "$dst/$(dirname "$IMG2")" "$dst/$(dirname "$IMG3")" \
+           "$dst/si/harness/prompts" "$dst/docs/handbook"
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/AGENTS.md" "$ROOT/CITATION.cff" "$dst/"
   cp "$ROOT/seed/README.md" "$dst/seed/README.md"
   ln -s "$ROOT/seed/omc/omc.om" "$dst/seed/omc/omc.om"
-  ln -s "$ROOT/seed/omc/proofs/for_clamp_sound.evp" "$dst/seed/omc/proofs/for_clamp_sound.evp"
-  ln -s "$ROOT/seed/omc/proofs/for_clamp_sound.omev2" "$dst/seed/omc/proofs/for_clamp_sound.omev2"
-  ln -s "$ROOT/seed/omc/proofs/rg_ubnd_sound.evp" "$dst/seed/omc/proofs/rg_ubnd_sound.evp"
-  ln -s "$ROOT/seed/omc/proofs/rg_ubnd_sound.omev2" "$dst/seed/omc/proofs/rg_ubnd_sound.omev2"
+  ln -s "$ROOT/$PROOF_EVP" "$dst/$PROOF_EVP"
+  ln -s "$ROOT/$PROOF_OMEV2" "$dst/$PROOF_OMEV2"
+  if [ -f "$ROOT/seed/omc/proofs/rg_ubnd_sound.evp" ] && [ ! -e "$dst/seed/omc/proofs/rg_ubnd_sound.evp" ]; then
+    ln -s "$ROOT/seed/omc/proofs/rg_ubnd_sound.evp" "$dst/seed/omc/proofs/rg_ubnd_sound.evp"
+  fi
+  if [ -f "$ROOT/seed/omc/proofs/rg_ubnd_sound.omev2" ] && [ ! -e "$dst/seed/omc/proofs/rg_ubnd_sound.omev2" ]; then
+    ln -s "$ROOT/seed/omc/proofs/rg_ubnd_sound.omev2" "$dst/seed/omc/proofs/rg_ubnd_sound.omev2"
+  fi
   ln -s "$ROOT/seed/out/omc" "$dst/seed/out/omc"
   ln -s "$ROOT/seed/out/omc-macos" "$dst/seed/out/omc-macos"
   ln -s "$ROOT/seed/out/omc-x86_64" "$dst/seed/out/omc-x86_64"
   cp "$ROOT/seed/out/omc.sha256" "$ROOT/seed/out/omc-macos.sha256" "$ROOT/seed/out/omc-x86_64.sha256" "$dst/seed/out/"
   cp "$ROOT/si/release/CURRENT.tsv" "$dst/si/release/CURRENT.tsv"
-  cp "$ROOT/si/release-2.0/SHA256SUMS.txt" "$dst/si/release-2.0/SHA256SUMS.txt"
-  cp "$ROOT/docs/releases/v2.0.0.md" "$dst/docs/releases/v2.0.0.md"
+  cp "$ROOT/$REL_SUMS" "$dst/$REL_SUMS"
+  cp "$ROOT/$REL_NOTES" "$dst/$REL_NOTES"
   cp "$ROOT/docs/PROMPT-KIT.md" "$dst/docs/PROMPT-KIT.md"
   cp "$ROOT/si/harness/prompts/OMEGA-SYSTEM-PROMPT.md" "$dst/si/harness/prompts/OMEGA-SYSTEM-PROMPT.md"
   cp "$ROOT/docs/handbook/README.md" "$ROOT/docs/handbook/03-language-specification.md" \
      "$ROOT/docs/handbook/04-compiler-and-ir.md" "$ROOT/docs/handbook/09-verification-gates-and-evidence.md" \
      "$dst/docs/handbook/"
-  cp "$ROOT/docs/img/launch/32-Omega-2-0-Hero.jpg" "$ROOT/docs/img/launch/33-Omega-2-0-Social.jpg" \
-     "$ROOT/docs/img/launch/34-Omega-2-0-Speed-Infographic.jpg" "$ROOT/docs/img/launch/35-Omega-2-0-GSP-Architecture.jpg" \
-     "$dst/docs/img/launch/"
+  cp "$ROOT/$IMG0" "$dst/$IMG0"
+  cp "$ROOT/$IMG1" "$dst/$IMG1"
+  cp "$ROOT/$IMG2" "$dst/$IMG2"
+  cp "$ROOT/$IMG3" "$dst/$IMG3"
 }
 
 resign_sums() {
   dst="$1"
   (cd "$dst" && sha256sum \
-    LICENSE README.md docs/releases/v2.0.0.md \
-    docs/img/launch/32-Omega-2-0-Hero.jpg docs/img/launch/33-Omega-2-0-Social.jpg \
-    docs/img/launch/34-Omega-2-0-Speed-Infographic.jpg docs/img/launch/35-Omega-2-0-GSP-Architecture.jpg \
+    LICENSE README.md "$REL_NOTES" \
+    "$IMG0" "$IMG1" "$IMG2" "$IMG3" \
     seed/out/omc seed/out/omc-macos seed/out/omc-x86_64 \
-    seed/omc/omc.om seed/omc/proofs/for_clamp_sound.evp seed/omc/proofs/for_clamp_sound.omev2 \
+    seed/omc/omc.om "$PROOF_EVP" "$PROOF_OMEV2" \
     si/release/CURRENT.tsv docs/PROMPT-KIT.md si/harness/prompts/OMEGA-SYSTEM-PROMPT.md AGENTS.md \
-    > si/release-2.0/SHA256SUMS.txt)
+    > "$REL_SUMS")
 }
 
 run_mutant() {
@@ -117,7 +151,7 @@ run_mutant() {
 }
 
 m_stale_pk() {
-  sed -i.bak 's/# Omega 2.0 Agent Prompt Kit/# Omega 1.3 Agent Prompt Kit/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak "s/# Omega ${REL_SERIES_RE} Agent Prompt Kit/# Omega 1.3 Agent Prompt Kit/" "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
   resign_sums "$1"
 }
@@ -133,13 +167,13 @@ m_stale_seed() {
 }
 m_big_img() {
   # Pad the REAL valid JPEG (preserving exact magic bytes) past 1,048,576 bytes to isolate max_image_bytes!
-  cur_sz=$(wc -c < "$1/docs/img/launch/33-Omega-2-0-Social.jpg" | tr -d ' ')
+  cur_sz=$(wc -c < "$1/$IMG1" | tr -d ' ')
   pad=$((1048577 - cur_sz))
-  dd if=/dev/zero bs="$pad" count=1 >> "$1/docs/img/launch/33-Omega-2-0-Social.jpg" 2>/dev/null
+  dd if=/dev/zero bs="$pad" count=1 >> "$1/$IMG1" 2>/dev/null
   resign_sums "$1"
 }
 m_banned() {
-  printf '\nLanguage %s comparison\n' 'Index' >> "$1/docs/releases/v2.0.0.md"
+  printf '\nLanguage %s comparison\n' 'Index' >> "$1/$REL_NOTES"
   resign_sums "$1"
 }
 m_zero_cuda() {
@@ -151,7 +185,7 @@ m_zero_python() {
   resign_sums "$1"
 }
 m_zero_c() {
-  printf '\nBuilt with zero %s.\n' 'C' >> "$1/docs/releases/v2.0.0.md"
+  printf '\nBuilt with zero %s.\n' 'C' >> "$1/$REL_NOTES"
   resign_sums "$1"
 }
 
@@ -162,7 +196,7 @@ m_stale_readme_hash() {
   resign_sums "$1"
 }
 m_swapped_image() {
-  cp "$1/docs/img/launch/32-Omega-2-0-Hero.jpg" "$1/docs/img/launch/33-Omega-2-0-Social.jpg"
+  cp "$1/$IMG0" "$1/$IMG1"
   resign_sums "$1"
 }
 m_wrong_release_img_size() {
@@ -170,12 +204,12 @@ m_wrong_release_img_size() {
   hero_comma=$(printf '%s' "$hero_bytes" | sed -E 's/([0-9])([0-9]{3})$/\1,\2/')
   bad_bytes=$((hero_bytes + 1))
   bad_comma=$(printf '%s' "$bad_bytes" | sed -E 's/([0-9])([0-9]{3})$/\1,\2/')
-  sed -i.bak "s/${hero_comma}/${bad_comma}/g" "$1/docs/releases/v2.0.0.md"
-  rm -f "$1/docs/releases/v2.0.0.md.bak"
+  sed -i.bak "s/${hero_comma}/${bad_comma}/g" "$1/$REL_NOTES"
+  rm -f "$1/$REL_NOTES.bak"
   resign_sums "$1"
 }
 m_stale_prompt_kit_tag() {
-  sed -i.bak 's/at tag v2.0.0/at tag v1.7.2/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak "s/at tag ${REL_TAG_RE}/at tag v1.7.2/" "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
   resign_sums "$1"
 }
@@ -191,19 +225,19 @@ m_swapped_release_img_bytes() {
   s_b=$(awk -F'\t' '$1=="social_image_bytes"{print $2}' "$1/si/release/CURRENT.tsv")
   h_c=$(printf '%s' "$h_b" | sed -E 's/([0-9])([0-9]{3})$/\1,\2/')
   s_c=$(printf '%s' "$s_b" | sed -E 's/([0-9])([0-9]{3})$/\1,\2/')
-  sed -i.bak -e "s/${h_c}/__SWAP_B__/g" -e "s/${s_c}/${h_c}/g" -e "s/__SWAP_B__/${s_c}/g" "$1/docs/releases/v2.0.0.md"
-  rm -f "$1/docs/releases/v2.0.0.md.bak"
+  sed -i.bak -e "s/${h_c}/__SWAP_B__/g" -e "s/${s_c}/${h_c}/g" -e "s/__SWAP_B__/${s_c}/g" "$1/$REL_NOTES"
+  rm -f "$1/$REL_NOTES.bak"
   resign_sums "$1"
 }
 m_swapped_release_img_hashes() {
   h_h=$(awk -F'\t' '$1=="hero_image_sha256"{print $2}' "$1/si/release/CURRENT.tsv")
   s_h=$(awk -F'\t' '$1=="social_image_sha256"{print $2}' "$1/si/release/CURRENT.tsv")
-  sed -i.bak -e "s/${h_h}/__SWAP_H__/g" -e "s/${s_h}/${h_h}/g" -e "s/__SWAP_H__/${s_h}/g" "$1/docs/releases/v2.0.0.md"
-  rm -f "$1/docs/releases/v2.0.0.md.bak"
+  sed -i.bak -e "s/${h_h}/__SWAP_H__/g" -e "s/${s_h}/${h_h}/g" -e "s/__SWAP_H__/${s_h}/g" "$1/$REL_NOTES"
+  rm -f "$1/$REL_NOTES.bak"
   resign_sums "$1"
 }
 m_prefix_prompt_kit_tag() {
-  sed -i.bak 's/at tag v2.0.0/at tag v2.0.01/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak "s/at tag ${REL_TAG_RE}/at tag ${REL_TAG}1/" "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
   resign_sums "$1"
 }
@@ -221,15 +255,15 @@ m_swapped_handbook_hashes() {
   rm -f "$1/docs/handbook/README.md.bak"
 }
 m_plus_prompt_kit_tag() {
-  sed -i.bak 's/at tag v2.0.0/at tag v2.0.0+test/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak "s/at tag ${REL_TAG_RE}/at tag ${REL_TAG}+test/" "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
   resign_sums "$1"
 }
 m_decimal_release_img_size() {
   hero_bytes=$(awk -F'\t' '$1=="hero_image_bytes"{print $2}' "$1/si/release/CURRENT.tsv")
   hero_comma=$(printf '%s' "$hero_bytes" | sed -E 's/([0-9])([0-9]{3})$/\1,\2/')
-  sed -i.bak "s/${hero_comma}/${hero_comma}.1/g" "$1/docs/releases/v2.0.0.md"
-  rm -f "$1/docs/releases/v2.0.0.md.bak"
+  sed -i.bak "s/${hero_comma}/${hero_comma}.1/g" "$1/$REL_NOTES"
+  rm -f "$1/$REL_NOTES.bak"
   resign_sums "$1"
 }
 m_wrong_readme_omc_bytes() {
@@ -242,8 +276,8 @@ m_wrong_readme_omc_bytes() {
 m_wrong_release_omc_bytes() {
   a64_b=$(awk -F'\t' '$1=="omc_a64_bytes"{print $2}' "$1/si/release/CURRENT.tsv")
   a64_c=$(printf '%s' "$a64_b" | sed -E 's/([0-9])([0-9]{3})([0-9]{3})$/\1,\2,\3/')
-  sed -i.bak "s/${a64_c}/7,999,999/g" "$1/docs/releases/v2.0.0.md"
-  rm -f "$1/docs/releases/v2.0.0.md.bak"
+  sed -i.bak "s/${a64_c}/7,999,999/g" "$1/$REL_NOTES"
+  rm -f "$1/$REL_NOTES.bak"
   resign_sums "$1"
 }
 m_malformed_prompt_kit_sha() {
@@ -258,20 +292,20 @@ m_malformed_handbook_sha() {
   rm -f "$1/docs/handbook/README.md.bak"
 }
 m_comma_prompt_kit_tag() {
-  sed -i.bak 's/at tag v2.0.0/at tag v2.0.0,hotfix/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak "s/at tag ${REL_TAG_RE}/at tag ${REL_TAG},hotfix/" "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
   resign_sums "$1"
 }
 m_semi_prompt_kit_tag() {
-  sed -i.bak 's/at tag v2.0.0/at tag v2.0.0;test/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak "s/at tag ${REL_TAG_RE}/at tag ${REL_TAG};test/" "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
   resign_sums "$1"
 }
 m_div_release_img_size() {
   hero_bytes=$(awk -F'\t' '$1=="hero_image_bytes"{print $2}' "$1/si/release/CURRENT.tsv")
   hero_comma=$(printf '%s' "$hero_bytes" | sed -E 's/([0-9])([0-9]{3})$/\1,\2/')
-  sed -i.bak "s|${hero_comma}|${hero_comma}/2|g" "$1/docs/releases/v2.0.0.md"
-  rm -f "$1/docs/releases/v2.0.0.md.bak"
+  sed -i.bak "s|${hero_comma}|${hero_comma}/2|g" "$1/$REL_NOTES"
+  rm -f "$1/$REL_NOTES.bak"
   resign_sums "$1"
 }
 m_superseded_readme_omc_bytes() {
@@ -313,9 +347,9 @@ m_wrong_readme_mib() {
   resign_sums "$1"
 }
 m_wrong_checkout_plus_right_tag() {
-  sed -i.bak 's/clone https:\/\/github\.com\/drakestapleton\/omega-mv\.git at tag v2\.0\.0/clone https:\/\/github.com\/drakestapleton\/omega-mv.git at tag v1.9.9/' "$1/docs/PROMPT-KIT.md"
+  sed -i.bak "s|clone https://github\\.com/drakestapleton/omega-mv\\.git at tag ${REL_TAG_RE}|clone https://github.com/drakestapleton/omega-mv.git at tag v1.9.9|" "$1/docs/PROMPT-KIT.md"
   rm -f "$1/docs/PROMPT-KIT.md.bak"
-  printf '\nExample note: at tag v2.0.0\n' >> "$1/docs/PROMPT-KIT.md"
+  printf '\nExample note: at tag %s\n' "$REL_TAG" >> "$1/docs/PROMPT-KIT.md"
   resign_sums "$1"
 }
 

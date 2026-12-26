@@ -958,13 +958,29 @@ if [ -d "$ROOT/examples/uncol" ]; then
     "$OMC" --mode om2 --emit-ir --out "$MAT/mix_om2.oir" < "$ROOT/examples/uncol/mix.om" || exit 66
     REF_SEM="SEMANTIC_ID=$(sha256_file "$MAT/mix_om2.oir")"
     printf '%s\n' "$REF_SEM" | grep -Eq '^SEMANTIC_ID=[0-9a-f]{64}$' || exit 68
-    for pair in "c:c" "python:py" "rust:rs" "go:go" "zig:zig" "js:js" "cuda:cu" "lean:lean" "om2:om"; do
+    for pair in "c:c" "rust:rs" "go:go" "zig:zig" "cuda:cu" "lean:lean" "om2:om"; do
       m="${pair%%:*}"; e="${pair#*:}"
       sem=$("$OMC" --mode "$m" --sem-id < "$ROOT/examples/uncol/mix.$e") || exit 67
       [ "$sem" = "$REF_SEM" ] || exit 69
       "$OMC" --mode "$m" --target "$HOST_TGT" --out "$MAT/mix_$m" < "$ROOT/examples/uncol/mix.$e" || exit 70
       rc_u=0; "$MAT/mix_$m" || rc_u=$?
       [ "$rc_u" -eq 241 ] || exit 71
+    done
+    # Python (signed 64-bit floor-div/mod) & JS (IEEE-754 f64 + ToInt32 bitwise): honest distinct SEMANTIC_ID + exact execution (241)
+    PY_SEM=$("$OMC" --mode python --sem-id < "$ROOT/examples/uncol/mix.py") || exit 67
+    JS_SEM=$("$OMC" --mode js --sem-id < "$ROOT/examples/uncol/mix.js") || exit 67
+    printf '%s\n' "$PY_SEM" | grep -Eq '^SEMANTIC_ID=[0-9a-f]{64}$' || exit 68
+    printf '%s\n' "$JS_SEM" | grep -Eq '^SEMANTIC_ID=[0-9a-f]{64}$' || exit 68
+    [ "$PY_SEM" != "$REF_SEM" ] && [ "$JS_SEM" != "$REF_SEM" ] && [ "$PY_SEM" != "$JS_SEM" ] || exit 69
+    for pair in "python:py" "js:js"; do
+      m="${pair%%:*}"; e="${pair#*:}"
+      "$OMC" --mode "$m" --target "$HOST_TGT" --out "$MAT/mix_$m" < "$ROOT/examples/uncol/mix.$e" || exit 70
+      rc_u=0; "$MAT/mix_$m" || rc_u=$?
+      [ "$rc_u" -eq 241 ] || exit 71
+      "$OMC" --mode "$m" --target wasm --out "$MAT/mix_${m}.wasm" < "$ROOT/examples/uncol/mix.$e" || exit 74
+      if command -v node >/dev/null 2>&1; then
+        node -e 'const fs=require("fs");const b=fs.readFileSync(process.argv[1]);if(!WebAssembly.validate(b))process.exit(1);const i=new WebAssembly.Instance(new WebAssembly.Module(b));if(i.exports.main()!==241)process.exit(2);' "$MAT/mix_${m}.wasm" || exit 75
+      fi
     done
     for ext in lua swift; do
       sem=$("$OMC" --lang-spec "$ROOT/examples/uncol/${ext}.lang.tsv" --sem-id < "$ROOT/examples/uncol/mix.$ext") || exit 72
@@ -1121,7 +1137,7 @@ if [ -d "$ROOT/examples/uncol" ]; then
     [ ! -s "$MAT/neg_ms.stdout" ] || exit 89
     [ ! -e "$MAT/neg_ms.bin" ] || exit 90
   ) || fail "6c empty-dir Wave 3 UNCOL 11-way front-end matrix failed (code=$?)"
-  pass "6c empty-dir UNCOL 11-way IDENTICAL SEMANTIC_ID (C/Py/Rust/Go/Zig/JS/CUDA/Lean/Lua/Swift/OM2) + CUDA cubin + Lean .evp + neg controls PASS"
+  pass "6c empty-dir UNCOL 11-lang matrix (9-way u64 IDENTICAL SEMANTIC_ID + honest Py/JS f64 + 11/11 exec=241) + CUDA cubin + Lean .evp + neg controls PASS"
 fi
 
 # ---------------------------------------------------------------------------

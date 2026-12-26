@@ -147,8 +147,11 @@ verify_11way() {
   base="$1"
   exp_exit="$2"
   wasm_check_js="$3"
+  wasm_check_js_f64="$4"
   ref_sem=""
-  ref_v1=""
+  ref_ir=""
+  py_ir=""
+  js_ir=""
   cnt=0
   for pair in "c:c" "python:py" "rust:rs" "go:go" "zig:zig" "js:js" "cuda:cu" "lean:lean" "lua:lua" "swift:swift" "om:om"; do
     mode="${pair%%:*}"
@@ -175,33 +178,57 @@ verify_11way() {
     # WebAssembly compile + Node.js WebAssembly.validate + execution
     "$OMC" --target wasm < "$omf" > "$TMP/${base}_${mode}.wasm" 2>"$TMP/c.err" \
       || fail "2 $base ($mode) wasm compile failed: $(cat "$TMP/c.err")"
-    node -e "$wasm_check_js" "$TMP/${base}_${mode}.wasm" \
-      || fail "2 $base ($mode) node wasm verification failed"
-
-    # OSC1IR v1 byte-identical hash (strip om2 header, prepend ir)
-    (printf 'ir\n'; sed '/^om2$/d' "$omf") | "$OMC" > "$TMP/${base}_${mode}.ir1" 2>"$TMP/c.err" \
-      || fail "2 $base ($mode) OSC1IR v1 failed: $(cat "$TMP/c.err")"
-    h1=$(sha256_file "$TMP/${base}_${mode}.ir1")
-    if [ -z "$ref_v1" ]; then
-      ref_v1="$h1"
+    if [ "$mode" = "js" ]; then
+      node -e "$wasm_check_js_f64" "$TMP/${base}_${mode}.wasm" \
+        || fail "2 $base ($mode) node wasm f64 verification failed"
     else
-      [ "$h1" = "$ref_v1" ] || fail "2 $base ($mode) OSC1IR v1 hash mismatch: $h1 != $ref_v1"
+      node -e "$wasm_check_js" "$TMP/${base}_${mode}.wasm" \
+        || fail "2 $base ($mode) node wasm verification failed"
     fi
 
-    # Canonical OIR v9 + omc --mode oir --sem-id SHA-256
-    (printf '@ng front-ir\n'; cat "$omf") | "$TMP/ng" > "$TMP/${base}_${mode}.oir" 2>"$TMP/c.err" \
-      || fail "2 $base ($mode) @ng front-ir failed: $(cat "$TMP/c.err")"
-    sem=$("$OMC" --mode oir --sem-id < "$TMP/${base}_${mode}.oir" | awk '{printf "%s:%s ", $2, $3}')
-    [ -n "$sem" ] || fail "2 $base ($mode) empty --sem-id"
-    if [ -z "$ref_sem" ]; then
-      ref_sem="$sem"
+    # Canonical OSC IR via --emit-ir (honest bound 9223372036854775807 & v7 f64 support)
+    "$OMC" --mode om2 --emit-ir < "$omf" > "$TMP/${base}_${mode}.ir1" 2>"$TMP/c.err" \
+      || fail "2 $base ($mode) --emit-ir failed: $(cat "$TMP/c.err")"
+    h1=$(sha256_file "$TMP/${base}_${mode}.ir1")
+    if [ "$mode" = "python" ]; then
+      py_ir="$h1"
+    elif [ "$mode" = "js" ]; then
+      js_ir="$h1"
     else
-      [ "$sem" = "$ref_sem" ] || fail "2 $base ($mode) SEMANTIC_ID mismatch: [$sem] != [$ref_sem]"
+      if [ -z "$ref_ir" ]; then
+        ref_ir="$h1"
+      else
+        [ "$h1" = "$ref_ir" ] || fail "2 $base ($mode) OSC IR hash mismatch: $h1 != $ref_ir"
+      fi
+    fi
+
+    # Canonical OIR v9 + omc --mode oir --sem-id SHA-256 (9-way u64 convergence; honest distinct Py/JS)
+    if [ "$mode" != "python" ] && [ "$mode" != "js" ]; then
+      (printf '@ng front-ir\n'; cat "$omf") | "$TMP/ng" > "$TMP/${base}_${mode}.oir" 2>"$TMP/c.err" \
+        || fail "2 $base ($mode) @ng front-ir failed: $(cat "$TMP/c.err")"
+      sem=$("$OMC" --mode oir --sem-id < "$TMP/${base}_${mode}.oir" | awk '{printf "%s:%s ", $2, $3}')
+      [ -n "$sem" ] || fail "2 $base ($mode) empty --sem-id"
+      if [ -z "$ref_sem" ]; then
+        ref_sem="$sem"
+      else
+        [ "$sem" = "$ref_sem" ] || fail "2 $base ($mode) SEMANTIC_ID mismatch: [$sem] != [$ref_sem]"
+      fi
     fi
     cnt=$((cnt + 1))
   done
   [ "$cnt" -eq 11 ] || fail "2 $base count=$cnt expected 11"
-  pass "2 11-way IDENTICAL SEMANTIC_ID ($base): exit=$exp_exit a64+x86+wasm+OSC1IR_v1($ref_v1) sem=[$ref_sem]"
+  [ -n "$py_ir" ] && [ -n "$js_ir" ] || fail "2 $base missing python/js IR hash"
+  [ "$py_ir" != "$ref_ir" ] && [ "$js_ir" != "$ref_ir" ] && [ "$py_ir" != "$js_ir" ] \
+    || fail "2 $base expected distinct honest IR hashes for u64/python/js"
+  # Self-consistency: equivalent Python & JS whitespace/comment variants preserve identical --sem-id
+  for eqpair in "python:py:# equiv comment" "js:js:// equiv comment"; do
+    em="${eqpair%%:*}"; erest="${eqpair#*:}"; ee="${erest%%:*}"; ecmt="${erest#*:}"
+    (printf '%s\n' "$ecmt"; cat "$ROOT/examples/uncol/$base.$ee") > "$TMP/${base}_${em}_eq.$ee"
+    s_a=$("$OMC" --mode "$em" --sem-id < "$ROOT/examples/uncol/$base.$ee") || fail "2 $base ($em) --sem-id a failed"
+    s_b=$("$OMC" --mode "$em" --sem-id < "$TMP/${base}_${em}_eq.$ee") || fail "2 $base ($em) --sem-id b failed"
+    [ "$s_a" = "$s_b" ] || fail "2 $base ($em) self-consistency mismatch: $s_a != $s_b"
+  done
+  pass "2 11-lang matrix ($base): 9-way u64 IDENTICAL IR($ref_ir)+OIR + honest Py($py_ir)+JS_f64($js_ir) + 11/11 a64+x86+wasm exit=$exp_exit"
 }
 
 MIX_WASM_JS='
@@ -214,6 +241,16 @@ if (inst.exports.mix(7n, 13n, 10n) !== 497n) process.exit(3);
 if (inst.exports.helper(10n, 5n) !== 38n) process.exit(4);
 '
 
+MIX_WASM_JS_F64='
+const fs = require("fs");
+const b = fs.readFileSync(process.argv[1]);
+if (!WebAssembly.validate(b)) process.exit(1);
+const inst = new WebAssembly.Instance(new WebAssembly.Module(b));
+if (inst.exports.main() !== 241) process.exit(2);
+if (inst.exports.mix(7, 13, 10) !== 497) process.exit(3);
+if (inst.exports.helper(10, 5) !== 38) process.exit(4);
+'
+
 GCD_WASM_JS='
 const fs = require("fs");
 const b = fs.readFileSync(process.argv[1]);
@@ -224,8 +261,18 @@ if (inst.exports.gcd(1071n, 462n) !== 21n) process.exit(3);
 if (inst.exports.gcd(48n, 18n) !== 6n) process.exit(4);
 '
 
-verify_11way mix 241 "$MIX_WASM_JS"
-verify_11way gcd 21 "$GCD_WASM_JS"
+GCD_WASM_JS_F64='
+const fs = require("fs");
+const b = fs.readFileSync(process.argv[1]);
+if (!WebAssembly.validate(b)) process.exit(1);
+const inst = new WebAssembly.Instance(new WebAssembly.Module(b));
+if (inst.exports.main() !== 21) process.exit(2);
+if (inst.exports.gcd(1071, 462) !== 21) process.exit(3);
+if (inst.exports.gcd(48, 18) !== 6) process.exit(4);
+'
+
+verify_11way mix 241 "$MIX_WASM_JS" "$MIX_WASM_JS_F64"
+verify_11way gcd 21 "$GCD_WASM_JS" "$GCD_WASM_JS_F64"
 
 # ---------------------------------------------------------------------------
 # Stage 3: Rich Language Features (recursive fib across 8 languages + for/continue/break/elif/0x/0b/neg)
@@ -279,7 +326,7 @@ for pair in "c:c" "python:py" "rust:rs" "go:go" "zig:zig" "js:js" "cuda:cu" "lea
   "$OMC" < "$TMP/fib_$mode.om" > "$TMP/fib_$mode.bin" && chmod +x "$TMP/fib_$mode.bin"
   rc=0; "$TMP/fib_$mode.bin" || rc=$?
   [ "$rc" -eq 55 ] || fail "3a fib.$ext exit=$rc expected 55"
-  if [ "$mode" != "lean" ]; then
+  if [ "$mode" != "lean" ] && [ "$mode" != "python" ] && [ "$mode" != "js" ]; then
     (printf '@ng front-ir\n'; cat "$TMP/fib_$mode.om") | "$TMP/ng" > "$TMP/fib_$mode.oir"
     sem=$("$OMC" --mode oir --sem-id < "$TMP/fib_$mode.oir" | awk '{printf "%s:%s ", $2, $3}')
     if [ -z "$FIB_REF" ]; then FIB_REF="$sem"; else [ "$sem" = "$FIB_REF" ] || fail "3a fib sem mismatch ($mode)"; fi
@@ -1084,10 +1131,7 @@ run_wasm_main js 'function main() { let x = 0; return (x || -5) < 0; }\n' 1 js_r
 run_wasm_main js 'function main() { let x = 1; return (x && -5) < 0; }\n' 1 js_r11_and_neg_lt
 run_wasm_main js 'function f(x) { return (x || -5) > 1; }\nfunction main() { return f(0); }\n' 0 js_r11_fn_or0
 run_wasm_main js 'function f(x) { return (x || -5) > 1; }\nfunction main() { return f(2); }\n' 1 js_r11_fn_or2
-rc_jsbig=0
-printf 'function main() { let x = 10000000000000000000; return (x || -5) > 1; }\n' \
-  | "$TMP/uncol_a64" --mode js > "$TMP/r11_jsbig.om" 2>"$TMP/r11_jsbig.err" || rc_jsbig=$?
-[ "$rc_jsbig" -eq 61 ] && [ ! -s "$TMP/r11_jsbig.om" ] || fail "6b R11-A-P1-01 JS unrepresentable u64||neg must refuse rc=61 got $rc_jsbig"
+run_wasm_main js 'function main() { let x = 10000000000000000000; return (x || -5) > 1; }\n' 1 js_r11_jsbig
 
 # R11-A-P2-01: Python Boolean local reassignment and fail-closed bool-target assignment
 run_wasm_main python 'def main() -> int:\n    x = 1 == 2\n    x = x or 7\n    return x\n' 7 py_r11_bool_or
@@ -1391,39 +1435,39 @@ kill_mutant "M4_banned" '
   !hit { print }
 ' ora_m4
 
-# M5: Break while bound injection (omit bound 1000000)
+# M5: Break while bound injection (omit bound 9223372036854775807)
 ora_m5() {
   _rc=0; timeout 15s "$1" --mode c < "$ROOT/examples/uncol/gcd.c" > "$TMP/m5.om" 2>"$TMP/m5.err" || _rc=$?
   [ "$_rc" -eq 0 ] || return 99
-  _gr=0; mut_grep_check ' bound 1000000' "$TMP/m5.om" || _gr=$?
+  _gr=0; mut_grep_check ' bound 9223372036854775807' "$TMP/m5.om" || _gr=$?
   [ "$_gr" -eq 0 ] && return 0
   [ "$_gr" -eq 1 ] && return 10
   return 99
 }
 kill_mutant "M5_bound" '
-  /text uf_s_bound " bound 1000000\\n"/ { print "text uf_s_bound \"\\n\""; next }
+  /text uf_s_bound " bound 9223372036854775807\\n"/ { print "text uf_s_bound \"\\n\""; next }
   { print }
 ' ora_m5
 
-# M6: Break SEMANTIC_ID equivalence for Python (emit extra add 0 in gcd)
+# M6: Break SEMANTIC_ID equivalence across 64-bit integer languages (emit extra add 0 in Rust gcd)
 ora_m6() {
   timeout 15s "$1" --mode c < "$ROOT/examples/uncol/gcd.c" > "$TMP/m6c.om" 2>"$TMP/m6.err" || return 99
-  timeout 15s "$1" --mode python < "$ROOT/examples/uncol/gcd.py" > "$TMP/m6p.om" 2>"$TMP/m6.err" || return 99
+  timeout 15s "$1" --mode rust < "$ROOT/examples/uncol/gcd.rs" > "$TMP/m6r.om" 2>"$TMP/m6.err" || return 99
   { printf '@ng front-ir\n' && cat "$TMP/m6c.om"; } > "$TMP/m6c.in" 2>"$TMP/m6.cerr" || return 99
   [ ! -s "$TMP/m6.cerr" ] || return 99
   timeout 15s "$TMP/ng" < "$TMP/m6c.in" > "$TMP/m6c.oir" 2>"$TMP/m6.err" || return 99
-  { printf '@ng front-ir\n' && cat "$TMP/m6p.om"; } > "$TMP/m6p.in" 2>"$TMP/m6.cerr" || return 99
+  { printf '@ng front-ir\n' && cat "$TMP/m6r.om"; } > "$TMP/m6r.in" 2>"$TMP/m6.cerr" || return 99
   [ ! -s "$TMP/m6.cerr" ] || return 99
-  timeout 15s "$TMP/ng" < "$TMP/m6p.in" > "$TMP/m6p.oir" 2>"$TMP/m6.err" || return 99
+  timeout 15s "$TMP/ng" < "$TMP/m6r.in" > "$TMP/m6r.oir" 2>"$TMP/m6.err" || return 99
   sc=$(timeout 15s "$OMC" --mode oir --sem-id < "$TMP/m6c.oir") || return 99
-  sp=$(timeout 15s "$OMC" --mode oir --sem-id < "$TMP/m6p.oir") || return 99
-  [ -n "$sc" ] && [ -n "$sp" ] || return 99
-  [ "$sc" = "$sp" ] && return 0
+  sr=$(timeout 15s "$OMC" --mode oir --sem-id < "$TMP/m6r.oir") || return 99
+  [ -n "$sc" ] && [ -n "$sr" ] || return 99
+  [ "$sc" = "$sr" ] && return 0
   return 10
 }
 kill_mutant "M6_semid" '
   /uf_os uf_s_ret/ && !done_m6 {
-    print "  if eq get uf_st 3 UF_LANG_PYTHON"
+    print "  if eq get uf_st 3 UF_LANG_RUST"
     print "    if eq get uf_st 7 0"
     print "      uf_os uf_s_ret"
     print "      uf_emit_op_word UF_OP_ADD"
@@ -1495,8 +1539,8 @@ kill_mutant "M12_go_prec" '
   { print }
 ' ora_m12
 
-# M13: Break Python range single-evaluation (skip body mutation check)
-ora_m13() { mut_expect_wasm_val "$1" python 'def f(n: int) -> int:\n    cnt = 0\n    for i in range(n):\n        n = 1\n        cnt = cnt + 1\n    return cnt\ndef main() -> int:\n    return f(5)\n' 5; }
+# M13: Break range single-evaluation (skip body mutation check on unsigned Rust 0..n range)
+ora_m13() { mut_expect_wasm_val "$1" rust 'pub fn f(mut n: u64) -> u64 { let mut cnt: u64 = 0; for i in 0..n { n = 1; cnt = cnt + 1; } return cnt; }\nfn main() -> i32 { return f(5) as i32; }\n' 5; }
 kill_mutant "M13_py_range" '
   /ret not uf_body_mutates_tok u_et/ { print "  ret true"; next }
   { print }
@@ -1604,10 +1648,10 @@ kill_mutant "M19_spv_mixw" '
   { print }
 ' ora_m19
 
-# M20: Break enclosing-loop direct-counter disable (exposes nested i=99/range(3) bug 102 vs 101)
-ora_m20() { mut_expect_wasm_val "$1" python 'def main() -> int:\n    i = 99\n    s = 0\n    for j in range(2):\n        s = s + i\n        for i in range(3):\n            s = s + 0\n    return s\n' 101; }
-kill_mutant "M20_py_nest" '
-  /if uf_in_enclosing_loop/ { print "  if false"; next }
+# M20 (#9): Break lexical block shadowing mangling (inner int x = 9 overwrites outer x = 1 -> returns 9 instead of 1)
+ora_m20() { mut_expect_wasm_val "$1" c 'int main(void) { int x = 1; if (1) { int x = 9; } return x; }\n' 1; }
+kill_mutant "M20_block_scope" '
+  /if ne u_sh 0/ { print "  if false"; next }
   { print }
 ' ora_m20
 
@@ -1695,15 +1739,10 @@ kill_mutant "M26_py_unbound" '
   { print }
 ' ora_m26
 
-# M27: Break Python module+function signedness inference (drop both scanners -> param reuse returns 0 instead of 1)
-ora_m27() { mut_expect_wasm_val "$1" python 'def f(n: int) -> int:\n    for n in range(1, -2, -1):\n        pass\n    if n < 0:\n        return 1\n    return 0\ndef main() -> int:\n    return f(0)\n' 1; }
-kill_mutant "M27_py_signed" '
-  /fn uf_py_scan_mod / { in_m27m=1; print; print "  put uf_py_mod 0 0"; print "  ret"; next }
-  in_m27m && /^end$/ { in_m27m=0; print; next }
-  in_m27m { next }
-  /fn uf_py_scan_fn / { in_m27f=1 }
-  in_m27f && /put uf_py_fn_st 0 1/ { print "          put uf_py_fn_st 0 0"; next }
-  in_m27f && /^end$/ { in_m27f=0 }
+# M27 (#3): Break Python floor modulo adjustment ((-7 % 3) + 10 returns 9 instead of 12)
+ora_m27() { mut_expect_wasm_val "$1" python 'def main() -> int:\n    return (-7 % 3) + 10\n' 12; }
+kill_mutant "M27_py_fmod" '
+  /text uf_h_py_fmod / { sub(/r = add r b/, "r = r") }
   { print }
 ' ora_m27
 
@@ -1887,21 +1926,20 @@ kill_mutant "M40_sc_shl" '
   { print }
 ' ora_m40
 
-# M41 (R9-A-P1-04): Break Python subtraction signedness proof (return false for IDENT - NUM -> n - 1 < (0) returns 0)
-ora_m41() { mut_expect_wasm_val "$1" python 'def f(n: int) -> int:\n    return n - 1 < (0)\ndef main() -> int:\n    return f(0)\n' 1; }
-kill_mutant "M41_py_sub_grd" '
-  /fn uf_py_minus_signed / { print; print "  ret false"; in_m41=1; next }
-  in_m41 && /^end$/ { in_m41=0; print; next }
-  !in_m41 { print }
+# M41 (#3): Break Python floor division adjustment ((-7 // 2) + 10 returns 7 instead of 6)
+ora_m41() { mut_expect_wasm_val "$1" python 'def main() -> int:\n    return (-7 // 2) + 10\n' 6; }
+kill_mutant "M41_py_fdiv" '
+  /text uf_h_py_fdiv / { sub(/q = sub q 1/, "q = q") }
+  { print }
 ' ora_m41
 
-# M42 (R9-A-P2-01): Break enclosing pre-declaration for exhaustive first assignment (missing i = ulong 0 before if)
+# M42 (R9-A-P2-01): Break enclosing pre-declaration for exhaustive first assignment (missing i = long 0 before if)
 ora_m42() {
   _rc=0
   printf 'def main() -> int:\n    if 1 == 2:\n        i = 7\n    else:\n        i = 9\n    return i\n' \
     | timeout 15s "$1" --mode python > "$TMP/m42.om" 2>"$TMP/m42.err" || _rc=$?
   [ "$_rc" -eq 0 ] || return 99
-  _g0=0; mut_grep_check '^i = ulong 0$' "$TMP/m42.om" || _g0=$?
+  _g0=0; mut_grep_check '^i = long 0$' "$TMP/m42.om" || _g0=$?
   [ "$_g0" -eq 0 ] && return 0
   [ "$_g0" -eq 1 ] && return 10
   return 99
@@ -1929,18 +1967,18 @@ kill_mutant "M43_py_ne_loop" '
   { print }
 ' ora_m43
 
-# M44 (R10-A-P1-01): Break early-return guard dominance (credit guard inside early-return branch -> f(0)<0 returns 0)
-ora_m44() { mut_expect_wasm_val "$1" python 'def f(n: int) -> int:\n    if n < 1:\n        return n - 1\n    return 7\ndef main() -> int:\n    return f(0) < 0\n' 1; }
-kill_mutant "M44_py_early_sub" '
-  /if and ne u_aft 0 le u_aft u_sub/ { print "                if ne u_aft 0"; next }
-  { print }
+# M44 (#10): Break Python chained comparison reduction (5 > 4 > 3 reduces as (5 > 4) > 3 = 0 instead of 1)
+ora_m44() { mut_expect_wasm_val "$1" python 'def main() -> int:\n    if 5 > 4 > 3:\n        return 1\n    return 0\n' 1; }
+kill_mutant "M44_py_chain" '
+  /fn uf_is_py_cmp_op / { print; print "  ret false"; in_m44=1; next }
+  in_m44 && /^end$/ { in_m44=0; print; next }
+  !in_m44 { print }
 ' ora_m44
 
-# M45 (R10-A-P1-02): Break Python literal bitwise complement signed typing (~0 < 0 returns 0 instead of 1)
-ora_m45() { mut_expect_wasm_val "$1" python 'def main() -> int:\n    return ~0 < 0\n' 1; }
-kill_mutant "M45_py_bnot_lit" '
-  /if and eq u_op UF_OP_BNOT eq u_rt0 UF_T_UNKNOWN/ { in_m45=1 }
-  in_m45 && /if ne get uf_py_fn_st 0 0/ { print "            if false"; in_m45=0; next }
+# M45 (#11): Break Python `not` precedence (not 2 == 1 parses as (not 2) == 1 = 0 instead of 1)
+ora_m45() { mut_expect_wasm_val "$1" python 'def main() -> int:\n    return int(not 2 == 1)\n' 1; }
+kill_mutant "M45_py_not_prec" '
+  /uf_e_push_op UF_OP_LNOT 0 3 0/ { sub(/0 3 0/, "0 11 0") }
   { print }
 ' ora_m45
 
@@ -1976,13 +2014,11 @@ kill_mutant "M48_py_brk_ret" '
   { print }
 ' ora_m48
 
-# M49 (R11-A-P1-01): Break JS signed-module scan + mixed-sign refusal ((x || -5) > 1 returns 1 instead of 0)
-ora_m49() { mut_expect_wasm_val "$1" js 'function main() { let x = 0; return (x || -5) > 1; }\n' 0; }
-kill_mutant "M49_js_signed_logic" '
-  /fn uf_js_scan_mod / { print; print "  ret"; in_m49=1; next }
-  in_m49 && /^end$/ { in_m49=0; print; next }
-  !in_m49 && /if or and eq u_lt UF_T_ULONG eq u_rt UF_T_LONG and eq u_lt UF_T_LONG eq u_rt UF_T_ULONG/ { print "      if false"; next }
-  !in_m49 { print }
+# M49 (#12): Break JS 32-bit shift count masking ((1 << 16) returns 1 instead of 65536 when mask is narrowed to 15)
+ora_m49() { mut_expect_wasm_val "$1" js 'function main() { return 1 << 16; }\n' 65536; }
+kill_mutant "M49_js_shift_mask" '
+  /text uf_h_js_sh / { sub(/and u_ju32 b 31/, "and u_ju32 b 15") }
+  { print }
 ' ora_m49
 
 # M50 (R11-A-P2-01 & R12-A-P2-03): Break Python bool-local integer promotion on reassignment (exact single-line refusal instead of 7)
@@ -2002,20 +2038,25 @@ kill_mutant "M50_py_bool_reassign" '
   { print }
 ' ora_m50
 
-# M51 (R11-A-P2-02): Break signed JS 3-clause for-loop counter typing (for i=1; i>-2; i+=(0||-1) executes 0 times instead of 3)
-ora_m51() { mut_expect_wasm_val "$1" js 'function main() { let s = 0; for (let i = 1; i > -2; i += (0 || -1)) { s += 1; } return s; }\n' 3; }
-kill_mutant "M51_js_for_signed" '
-  /fn uf_parse_for_3clause / { in_m51=1 }
-  in_m51 && /if ne get uf_py_fn_st 0 0/ { print "  if false"; in_m51=0; next }
+# M51 (#15): Break JS strict equality Boolean vs Number check (downgrade === to loose == so (0 === false) returns 1 instead of 0)
+ora_m51() { mut_expect_wasm_val "$1" js 'function main() { if (0 === false) { return 1; } return 0; }\n' 0; }
+kill_mutant "M51_js_seq_type" '
+  /if or eq u_op UF_OP_SEQ eq u_op UF_OP_SNE/ && !done_m51 {
+    print "  if eq u_op UF_OP_SEQ"
+    print "    u_op = UF_OP_EQ"
+    print "  end"
+    print "  if false"
+    done_m51=1
+    next
+  }
   { print }
 ' ora_m51
 
-# M52 (R12-A-P1-01): Break JS else-if non-dominating guard check ((x || f(0)) < 0 returns 0 instead of 1)
-ora_m52() { mut_expect_wasm_val "$1" js 'function f(n) {\n    if (n == 0) { }\n    else if (n <= 1) { return 0; }\n    return n - 1;\n}\nfunction main() {\n    let x = 0;\n    return (x || f(0)) < 0;\n}\n' 1; }
-kill_mutant "M52_js_elseif_guard" '
-  /fn uf_js_if_is_stmt_start / { print; print "  ret true"; in_m52=1; next }
-  in_m52 && /^end$/ { in_m52=0; print; next }
-  !in_m52 { print }
+# M52 (#17): Break JS const reassignment refusal (const x = 1; x = 9 accepted rc=0 instead of rc=61)
+ora_m52() { mut_expect_refuse61 "$1" 'function main() { const x = 1; x = 9; return x; }\n' --mode js; }
+kill_mutant "M52_js_const_mut" '
+  /if eq ulong get uf_var_mut u_slot 0/ { print "  if false"; next }
+  { print }
 ' ora_m52
 
 # M53 (R12-A-P2-01): Break Python Boolean copy preservation (x = True; y: bool = x refuses line 3 instead of returning 1)
@@ -2052,7 +2093,8 @@ ora_m54() {
   return 99
 }
 kill_mutant "M54_c_for_predecl" '
-  /if not u_is_decl/ { print "  if false"; next }
+  /if not u_is_decl/ { in_m54=1 }
+  in_m54 && /u_vty = ulong get uf_var_ty u_vsl/ { print "    u_vty = UF_T_ULONG"; in_m54=0; next }
   { print }
 ' ora_m54
 

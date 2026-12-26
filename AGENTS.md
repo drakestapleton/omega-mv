@@ -6,13 +6,13 @@
 
 Shared rules: read https://www.aienos.com/agents/RULES.md first. This file adds what is specific to this repository; where the two differ, this file wins here.
 
-## Current Release & Prompt Governance (Omega 2.0.0)
+## Current Release & Prompt Governance (Omega 2.0.1)
 
-- **Single source of truth:** `si/release/CURRENT.tsv` (`release_version=2.0.0`, `release_tag=v2.0.0`, live compiler digests, proof paths, release notes, and image caps).
-- **Release notes & manifest:** `docs/releases/v2.0.0.md` and `si/release-2.0/SHA256SUMS.txt` (`si/release-1.7.2/`, `docs/releases/v1.7.2.md`, `si/release-1.7.1/`, `docs/releases/v1.7.1.md`, `si/release-1.7/`, `docs/releases/v1.7.0.md`, `si/release-1.6/`, `docs/releases/v1.6.0.md`, `si/release-1.5/`, and `docs/releases/v1.5.0.md` stay frozen).
+- **Single source of truth:** `si/release/CURRENT.tsv` (`release_version=2.0.1`, `release_tag=v2.0.1`, live compiler digests, proof paths, release notes, and image caps).
+- **Release notes & manifest:** `docs/releases/v2.0.1.md`, `docs/COMPATIBILITY.md`, and `si/release-2.0.1/SHA256SUMS.txt` (`si/release-2.0/`, `docs/releases/v2.0.0.md`, `si/release-1.7.2/`, `docs/releases/v1.7.2.md`, `si/release-1.7.1/`, `docs/releases/v1.7.1.md`, `si/release-1.7/`, `docs/releases/v1.7.0.md`, `si/release-1.6/`, `docs/releases/v1.6.0.md`, `si/release-1.5/`, and `docs/releases/v1.5.0.md` stay frozen).
 - **Prompt packs:** `docs/PROMPT-KIT.md` and canonical drop-in system prompt `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md`.
-- **Omega 2.0: The Realized UNCOL (`seed/uncol/`, `seed/omc/uni/`, `gpu/spark/`):** 20 built-in front ends (`c`, `python`, `rust`, `go`, `zig`, `js`, `cuda`, `lean`, and 12 Omega/IR/MLIR modes) plus runtime `--lang-spec <spec.tsv>` (`--print-langs`), 17 hardware targets (`--print-chips`), 8 single-file GPU drivers (`driver spark[-nvrm|-blas|-dnn|-math|-all]`, `amd-kfd`, `intel-xe`), direct SM121/SM103 SASS + `--disasm sm121` + `--cubin` + `--inspect-cubin` + `--gpu-doctor`, and 34 embedded `--build-app` native applications, alongside opt-in `short { ... }` blocks and zero-copy `argview(i)` (trap `103` when missing or `>= 1,048,576` B).
-- **Blocking CI gate:** `release-governance-gate` in `.gitlab-ci.yml` compiles and runs Pure-OM-2 `si/release/release_gate.om` and `sh si/release/test_release_gate.sh` (29 negative-control mutants) on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled). Never bypass it or leave prompt packs/digests stale.
+- **Omega 2.0: The Realized UNCOL (`seed/uncol/`, `seed/omc/uni/`, `gpu/spark/`):** 20 built-in front ends (8 external source modes `c`, `python`, `rust`, `go`, `zig`, `js`, `cuda`, `lean` plus 12 internal Omega/IR/MLIR modes) and runtime `--lang-spec <spec.tsv>` (`--print-langs`), 17 hardware targets (`--print-chips`), 8 single-file GPU drivers (`driver spark[-nvrm|-blas|-dnn|-math|-all]`, `amd-kfd`, `intel-xe`), direct SM121/SM103 SASS + `--disasm sm121` + `--cubin` + `--inspect-cubin` + `--gpu-doctor`, and 34 embedded `--build-app` native applications, alongside opt-in `short { ... }` blocks and zero-copy `argview(i)` (trap `103` when missing or `>= 1,048,576` B).
+- **Blocking CI gate:** `release-governance-gate` in `.gitlab-ci.yml` compiles and runs Pure-OM-2 `si/release/release_gate.om` and `sh si/release/test_release_gate.sh` (32 negative-control mutants) on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled). Never bypass it or leave prompt packs/digests stale.
 
 ## Scope
 

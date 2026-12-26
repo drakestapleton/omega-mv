@@ -76,10 +76,31 @@ if [ -n "$DRIFT_UNI_STAGE" ] && [ "$ONLY_POSITIVE" != 1 ]; then
   exit 2
 fi
 
-[ -n "$EXP" ] || EXP="$R/seed/challenge/expected-a64-v2.0.0.txt"
+LIVE_VER=""
+LIVE_A64_SHA=""
+LIVE_A64_BYTES=""
+if [ -r "$R/si/release/CURRENT.tsv" ]; then
+  LIVE_VER=$(awk -F'\t' '$1=="release_version"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  LIVE_A64_SHA=$(awk -F'\t' '$1=="omc_a64_sha256"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  LIVE_A64_BYTES=$(awk -F'\t' '$1=="omc_a64_bytes"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+fi
+
+if [ -z "$EXP" ]; then
+  if [ -n "$LIVE_VER" ] && [ -r "$R/seed/challenge/expected-a64-v${LIVE_VER}.txt" ]; then
+    EXP="$R/seed/challenge/expected-a64-v${LIVE_VER}.txt"
+  else
+    EXP="$R/seed/challenge/expected-a64-v2.0.0.txt"
+  fi
+fi
 [ -f "$EXP" ] && [ -r "$EXP" ] || { echo "TEST_SEED_A64 NOT_RUN: no readable expected table file at $EXP"; exit 3; }
 EXP_DIR=$(CDPATH= cd -- "$(dirname "$EXP")" && pwd) || exit 3
 EXP="$EXP_DIR/$(basename "$EXP")"
+
+EXP_UNI_WANT=$(awk '$1=="rung" && $2=="omc_uni"{print $3" "$4; exit}' "$EXP")
+EXP_IS_LIVE=0
+if [ -n "$LIVE_A64_SHA" ] && [ -n "$LIVE_A64_BYTES" ] && [ "$EXP_UNI_WANT" = "$LIVE_A64_SHA $LIVE_A64_BYTES" ]; then
+  EXP_IS_LIVE=1
+fi
 
 HOST_ID="$(uname -s)/$(uname -m)"
 want_arch=$(awk '$1=="arch"{print $2; exit}' "$EXP")
@@ -346,12 +367,16 @@ check_cross() {
     fails=$((fails+1))
   fi
   if [ -z "$TREE_ARG" ]; then
-    if [ ! -f "$R/seed/out/$_lbl" ]; then
-      bad "committed seed/out/$_lbl missing"
-    elif cmp -s "$_outbin" "$R/seed/out/$_lbl"; then
-      say "PASS cross $_lbl matches committed seed/out/$_lbl bit-for-bit"
+    if [ "$EXP_IS_LIVE" = 1 ]; then
+      if [ ! -f "$R/seed/out/$_lbl" ]; then
+        bad "committed seed/out/$_lbl missing"
+      elif cmp -s "$_outbin" "$R/seed/out/$_lbl"; then
+        say "PASS cross $_lbl matches committed seed/out/$_lbl bit-for-bit"
+      else
+        bad "cross $_lbl differs from committed seed/out/$_lbl"
+      fi
     else
-      bad "cross $_lbl differs from committed seed/out/$_lbl"
+      say "PASS cross $_lbl matches historical pin $pin (live CURRENT.tsv is v${LIVE_VER:-unknown})"
     fi
   fi
 }
@@ -508,12 +533,16 @@ if need "$B/stage3" omc_uni; then
 fi
 check rung omc_uni "$B/uni_stage3" $(( $(ms) - t ))
 if [ -z "$TREE_ARG" ] && [ -f "$B/uni_stage3" ]; then
-  if [ ! -f "$R/seed/out/omc" ]; then
-    bad "committed seed/out/omc missing"
-  elif cmp -s "$B/uni_stage3" "$R/seed/out/omc"; then
-    say "PASS uni_stage3 matches committed seed/out/omc bit-for-bit"
+  if [ "$EXP_IS_LIVE" = 1 ]; then
+    if [ ! -f "$R/seed/out/omc" ]; then
+      bad "committed seed/out/omc missing"
+    elif cmp -s "$B/uni_stage3" "$R/seed/out/omc"; then
+      say "PASS uni_stage3 matches committed seed/out/omc bit-for-bit"
+    else
+      bad "uni_stage3 differs from committed seed/out/omc"
+    fi
   else
-    bad "uni_stage3 differs from committed seed/out/omc"
+    say "PASS uni_stage3 matches historical pin $pin (live CURRENT.tsv is v${LIVE_VER:-unknown})"
   fi
 fi
 

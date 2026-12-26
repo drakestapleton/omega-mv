@@ -301,6 +301,51 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 
+LIVE_VER=""
+LIVE_A64_PAIR=""
+if [ -r "$R/si/release/CURRENT.tsv" ]; then
+  LIVE_VER=$(awk -F'\t' '$1=="release_version"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  _la_sha=$(awk -F'\t' '$1=="omc_a64_sha256"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  _la_b=$(awk -F'\t' '$1=="omc_a64_bytes"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  [ -n "$_la_sha" ] && [ -n "$_la_b" ] && LIVE_A64_PAIR="$_la_sha $_la_b"
+fi
+EXP_UNI_PAIR=$(awk '$1=="rung" && $2=="omc_uni_s2"{print $3" "$4; exit}' "$EXP")
+EXP_OMC_PAIR=$(awk '$1=="input" && $2=="seed/omc/omc.om"{print $3" "$4; exit}' "$EXP")
+LIVE_OMC_PAIR=""
+if [ -r "$R/seed/omc/omc.om" ]; then
+  LIVE_OMC_PAIR="$(sha "$R/seed/omc/omc.om") $(sz "$R/seed/omc/omc.om")"
+fi
+EXP_IS_LIVE=0
+if [ -n "$LIVE_A64_PAIR" ] && [ "$EXP_UNI_PAIR" = "$LIVE_A64_PAIR" ] && [ "$EXP_OMC_PAIR" = "$LIVE_OMC_PAIR" ]; then
+  EXP_IS_LIVE=1
+fi
+
+SRC="$R"
+if [ "$EXP_IS_LIVE" -eq 0 ] && [ -e "$R/.git" ] && command -v git >/dev/null 2>&1 \
+   && git -C "$R" cat-file -e "${pin}^{commit}" 2>/dev/null; then
+  SRC="$TMP/pin_src"
+  mkdir -p "$SRC"
+  _plist="$TMP/pin_paths.txt"
+  _units="$TMP/pin_units.txt"
+  : > "$_units"
+  if git -C "$R" cat-file -e "${pin}:seed/omc/uni/omc-uni.units" 2>/dev/null; then
+    git -C "$R" show "${pin}:seed/omc/uni/omc-uni.units" > "$_units"
+  fi
+  {
+    printf '%s\n' seed/helix seed/omc seed/ng seed/rung4/tests si/directives
+    awk '$1=="input" && NF>=2 { print $2 }' "$EXP"
+    awk '!/^[[:space:]]*#/ && NF>=2 { print $2 }' "$_units"
+  } | LC_ALL=C sort -u | grep -v '^seed/out' > "$_plist"
+  set --
+  while IFS= read -r _ap; do
+    [ -n "$_ap" ] || continue
+    set -- "$@" "$_ap"
+  done < "$_plist"
+  git -C "$R" archive "$pin" -- "$@" > "$TMP/pin.tar" || { bad "git archive $pin failed"; exit 1; }
+  tar -xf "$TMP/pin.tar" -C "$SRC" || { bad "tar extract $pin failed"; exit 1; }
+  rm -f "$TMP/pin.tar"
+fi
+
 say "=== [1/4] INPUT PIN & GIT OBJECT VERIFICATION ==="
 check_git_pin=0
 if [ -e "$R/.git" ] && command -v git >/dev/null 2>&1; then
@@ -317,7 +362,7 @@ fi
 input_count=0
 git_blob_ok=0
 for f in $(awk '$1=="input"{print $2}' "$EXP"); do
-  check_pin input "$f" "$R/$f"
+  check_pin input "$f" "$SRC/$f"
   if [ "$check_git_pin" -eq 1 ]; then
     _want_git=$(awk -v p="$f" '$1=="input" && $2==p {print $3" "$4; exit}' "$EXP")
     if git -C "$R" cat-file -e "${pin}:${f}" 2>/dev/null; then
@@ -398,11 +443,11 @@ check_pin rung omB2 "$B/omB2" $(( $(ms) - t ))
 
 # Rung 5 Stage 1 & Stage 2: omB2 -> omc_s1_B -> omc_boot_B
 t=$(ms)
-need "$B/omB2" omc_s1_B && run_pipe "$B/omc_s1_B" "$R/seed/omc/omc.om" "$B/omB2"
+need "$B/omB2" omc_s1_B && run_pipe "$B/omc_s1_B" "$SRC/seed/omc/omc.om" "$B/omB2"
 check_pin rung omc_s1_B "$B/omc_s1_B" $(( $(ms) - t ))
 
 t=$(ms)
-need "$B/omc_s1_B" omc_boot_B && run_pipe "$B/omc_boot_B" "$R/seed/omc/omc.om" "$B/omc_s1_B"
+need "$B/omc_s1_B" omc_boot_B && run_pipe "$B/omc_boot_B" "$SRC/seed/omc/omc.om" "$B/omc_s1_B"
 check_pin rung omc_boot_B "$B/omc_boot_B" $(( $(ms) - t ))
 
 if [ -f "$B/omc_s1_B" ] && [ -f "$B/omc_boot_B" ]; then
@@ -415,12 +460,12 @@ fi
 
 if need "$B/omc_boot_B" omc_boot_B.self; then
   t=$(ms)
-  if run_pipe "$B/omc_boot_B.self" "$R/seed/omc/omc.om" "$B/omc_boot_B"; then
+  if run_pipe "$B/omc_boot_B.self" "$SRC/seed/omc/omc.om" "$B/omc_boot_B"; then
     cmp -s "$B/omc_boot_B" "$B/omc_boot_B.self" \
       && say "PASS omc_boot_B self-rebuild fixpoint $(( $(ms) - t ))ms" \
       || bad "omc_boot_B self-rebuild mismatch"
   fi
-  if run_pipe "$B/fwd_boot" "$R/seed/rung4/tests/r5b_fwd.om" "$B/omc_boot_B"; then
+  if run_pipe "$B/fwd_boot" "$SRC/seed/rung4/tests/r5b_fwd.om" "$B/omc_boot_B"; then
     run_to "$B/fwd_boot" >/dev/null 2>&1; rc_fwd=$?
     [ "$rc_fwd" -eq 7 ] \
       && say "PASS omc_boot_B compiles r5b_fwd.om and it exits 7" \
@@ -430,12 +475,12 @@ fi
 
 # Unified Rung-6: omc_compose_B -> omc_uni_B.om -> omc_uni_s1 -> omc_uni_s2 == omc_uni_s3 == seed/out/omc
 t=$(ms)
-need "$B/omc_boot_B" omc_compose_B && run_pipe "$B/omc_compose_B" "$R/seed/omc/uni/omc_compose.om" "$B/omc_boot_B"
+need "$B/omc_boot_B" omc_compose_B && run_pipe "$B/omc_compose_B" "$SRC/seed/omc/uni/omc_compose.om" "$B/omc_boot_B"
 check_pin rung omc_compose_B "$B/omc_compose_B" $(( $(ms) - t ))
 
 t=$(ms)
 if need "$B/omc_compose_B" omc_uni_B.om; then
-  if (cd "$R" && run_to "$B/omc_compose_B" --manifest seed/omc/uni/omc-uni.units --target a64linux > "$B/omc_uni_B.om" 2> "$B/omc_compose_B.run.err"); then
+  if (cd "$SRC" && run_to "$B/omc_compose_B" --manifest seed/omc/uni/omc-uni.units --target a64linux > "$B/omc_uni_B.om" 2> "$B/omc_compose_B.run.err"); then
     :
   else
     bad "omc_compose_B failed: $(head -c 200 "$B/omc_compose_B.run.err")"
@@ -469,19 +514,23 @@ if need "$B/omc_uni_s2" omc_uni_s3 && [ -f "$B/omc_uni_B.om" ]; then
       && say "PASS Unified Rung-6 stage2 == stage3 self-host fixpoint $(( $(ms) - t ))ms" \
       || bad "Unified Rung-6 stage2 != stage3"
   fi
-  if [ -f "$R/seed/out/omc" ]; then
-    cmp -s "$B/omc_uni_s2" "$R/seed/out/omc" \
-      && say "PASS omc_uni_s2 matches committed seed/out/omc bit-for-bit" \
-      || bad "omc_uni_s2 differs from committed seed/out/omc"
+  if [ "$EXP_IS_LIVE" -eq 1 ]; then
+    if [ -f "$R/seed/out/omc" ]; then
+      cmp -s "$B/omc_uni_s2" "$R/seed/out/omc" \
+        && say "PASS omc_uni_s2 matches committed seed/out/omc bit-for-bit" \
+        || bad "omc_uni_s2 differs from committed seed/out/omc"
+    fi
+    if [ -r "$R/seed/out/omc.sha256" ]; then
+      want_out_sha=$(awk '{print $1; exit}' "$R/seed/out/omc.sha256")
+      got_out_sha=$(sha "$B/omc_uni_s2")
+      [ "$got_out_sha" = "$want_out_sha" ] \
+        && say "PASS omc_uni_s2 matches seed/out/omc.sha256" \
+        || bad "omc_uni_s2 sha $got_out_sha != seed/out/omc.sha256 $want_out_sha"
+    fi
+  else
+    say "PASS omc_uni_s2 matches historical pin $pin (live CURRENT.tsv is v${LIVE_VER:-unknown})"
   fi
-  if [ -r "$R/seed/out/omc.sha256" ]; then
-    want_out_sha=$(awk '{print $1; exit}' "$R/seed/out/omc.sha256")
-    got_out_sha=$(sha "$B/omc_uni_s2")
-    [ "$got_out_sha" = "$want_out_sha" ] \
-      && say "PASS omc_uni_s2 matches seed/out/omc.sha256" \
-      || bad "omc_uni_s2 sha $got_out_sha != seed/out/omc.sha256 $want_out_sha"
-  fi
-  if run_pipe "$B/fwd_uni" "$R/seed/rung4/tests/r5b_fwd.om" "$B/omc_uni_s2"; then
+  if run_pipe "$B/fwd_uni" "$SRC/seed/rung4/tests/r5b_fwd.om" "$B/omc_uni_s2"; then
     run_to "$B/fwd_uni" >/dev/null 2>&1; rc_ufwd=$?
     [ "$rc_ufwd" -eq 7 ] \
       && say "PASS omc_uni_s2 compiles r5b_fwd.om and it exits 7" \
@@ -493,9 +542,9 @@ say "=== [3/4] DOUBLE HELIX TWIST (15-file seed/ng/ng.units from 396 B seedB0) =
 t=$(ms)
 : > "$B/ng_units.src"
 ng_ok=1
-for u in $(awk '{print $2}' "$R/seed/ng/ng.units"); do
-  if [ -r "$R/$u" ]; then
-    cat "$R/$u" >> "$B/ng_units.src"
+for u in $(awk '{print $2}' "$SRC/seed/ng/ng.units"); do
+  if [ -r "$SRC/$u" ]; then
+    cat "$SRC/$u" >> "$B/ng_units.src"
   else
     bad "missing ng unit $u"
     ng_ok=0
@@ -542,12 +591,12 @@ fi
 # Twist: ng_B compiles omc.om -> A_fast_B -> omc_boot_twist and omc_uni_twist
 t=$(ms)
 if need "$B/ng_B" A_fast_B; then
-  run_ng_3pass "$B/ng_B" "$R/seed/omc/omc.om" "$B/A_fast_B" "$B/afast"
+  run_ng_3pass "$B/ng_B" "$SRC/seed/omc/omc.om" "$B/A_fast_B" "$B/afast"
 fi
 check_pin rung A_fast_B "$B/A_fast_B" $(( $(ms) - t ))
 
 t=$(ms)
-need "$B/A_fast_B" omc_boot_twist && run_pipe "$B/omc_boot_twist" "$R/seed/omc/omc.om" "$B/A_fast_B"
+need "$B/A_fast_B" omc_boot_twist && run_pipe "$B/omc_boot_twist" "$SRC/seed/omc/omc.om" "$B/A_fast_B"
 check_pin rung omc_boot_twist "$B/omc_boot_twist" $(( $(ms) - t ))
 if [ -f "$B/omc_boot_twist" ] && [ -f "$B/omc_boot_B" ]; then
   cmp -s "$B/omc_boot_twist" "$B/omc_boot_B" \
@@ -560,7 +609,12 @@ if need "$B/A_fast_B" omc_uni_twist && [ -f "$B/omc_uni_B.om" ]; then
   run_pipe "$B/omc_uni_twist" "$B/omc_uni_B.om" "$B/A_fast_B"
 fi
 check_pin rung omc_uni_twist "$B/omc_uni_twist" $(( $(ms) - t ))
-if [ -f "$B/omc_uni_twist" ] && [ -f "$R/seed/out/omc" ]; then
+if [ -f "$B/omc_uni_twist" ] && [ -f "$B/omc_uni_s2" ]; then
+  cmp -s "$B/omc_uni_twist" "$B/omc_uni_s2" \
+    && say "PASS Double Helix Twist omc_uni_twist == omc_uni_s2" \
+    || bad "Double Helix Twist omc_uni_twist != omc_uni_s2"
+fi
+if [ "$EXP_IS_LIVE" -eq 1 ] && [ -f "$B/omc_uni_twist" ] && [ -f "$R/seed/out/omc" ]; then
   cmp -s "$B/omc_uni_twist" "$R/seed/out/omc" \
     && say "PASS Double Helix Twist omc_uni_twist == seed/out/omc" \
     || bad "Double Helix Twist omc_uni_twist != seed/out/omc"

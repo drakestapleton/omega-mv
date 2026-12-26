@@ -35,7 +35,9 @@
 #      Diffusion Image+Video+48kHz Sound, LLM, GPU tools, CUDA shims, IR/VM/Morph, and
 #      multi-vendor AMD/Intel/SPIR-V, --inspect-cubin, --target sm103, --gpu-doctor,
 #      --print-chips, all 8 drivers, negative controls, and required Rung-6 M8 self-host fixpoint)
-#  14. gate-release-strict.sh (Strict Omega 2.0 empty-dir 8-gate qualification suite on Linux:
+#  14. seed/uncol/test_omega_201.sh (Omega 2.0.1 fail-closed semantic parity & atomic --out
+#      differential suite across #2..#17 on a64linux, x86linux, wasm, and --sem-id)
+#  15. gate-release-strict.sh (Strict Omega 2.0 empty-dir 8-gate qualification suite on Linux:
 #      17 targets, 12 frontends, 8 drivers, exact 34-app roster, x86_64 QEMU + macOS Mach-O
 #      with all 3 .sha256 digests, >=19 exact-rc negative controls, purity & inspector audits)
 # Atomically writes $(git rev-parse --git-path omc-gate-stamp) only if ALL stages pass.
@@ -130,10 +132,10 @@ if [ "$OS" = Linux ] && [ "$OMC" -ef seed/out/omc ]; then
   fi
 fi
 
-echo "=== [1/14] gate-corpus.sh ==="
+echo "=== [1/15] gate-corpus.sh ==="
 sh seed/omc/gate-corpus.sh "$OMC"
 
-echo "=== [2/14] gate_diff.om ==="
+echo "=== [2/15] gate_diff.om ==="
 DIFF_BIN="$TMP/gate_diff"
 { printf '%s' "$TGT_PREFIX"; cat seed/omc/gate_diff.om; } | "$OMC" > "$DIFF_BIN"
 chmod 755 "$DIFF_BIN"
@@ -172,7 +174,7 @@ while IFS='	' read -r cname cexp; do
 done < "$TMP/diff/manifest.tsv"
 echo "GATE_DIFF PASS cases=$diff_cnt"
 
-echo "=== [3/14] gate_enc.om ==="
+echo "=== [3/15] gate_enc.om ==="
 ENC_BIN="$TMP/gate_enc"
 { printf '%s' "$TGT_PREFIX"; cat seed/omc/gate_enc.om; } | "$OMC" > "$ENC_BIN"
 chmod 755 "$ENC_BIN"
@@ -181,7 +183,7 @@ chmod 755 "$ENC_BIN"
 "$ENC_BIN" probe-vtconv "$TMP/diff/diff_vt_conv.bin"
 "$ENC_BIN" probe-enhelp "$TMP/diff/diff_en_probe.bin"
 
-echo "=== [4/14] compiler suites ==="
+echo "=== [4/15] compiler suites ==="
 if [ "$OS" = "Linux" ]; then
   "$OMC" < seed/qualification/om2/gate.om > "$TMP/contracts-gate"
   chmod 755 "$TMP/contracts-gate"
@@ -204,7 +206,7 @@ elif [ "$OS" = "Darwin" ] && [ -f seed/omc/gate-macos-lib.sh ]; then
   sh seed/omc/gate-macos-lib.sh "$OMC"
 fi
 
-echo "=== [5/14] AIEN Crucible (bit-exact gate + 64 MiB timing) ==="
+echo "=== [5/15] AIEN Crucible (bit-exact gate + 64 MiB timing) ==="
 [ -f bench/aien_crucible/gate_crucible.sh ] && [ -f bench/aien_crucible/run.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing bench/aien_crucible/gate_crucible.sh or run.sh" >&2; exit 1; }
 sh bench/aien_crucible/gate_crucible.sh "$OMC"
@@ -269,55 +271,65 @@ else
   CRUC_STATUS="PASS"
 fi
 
-echo "=== [6/14] gate-uni-m1.sh ==="
+echo "=== [6/15] gate-uni-m1.sh ==="
 [ -f seed/omc/gate-uni-m1.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m1.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m1.sh "$OMC"
 UNI_M1_STATUS="PASS"
 
-echo "=== [7/14] gate-uni-m2.sh ==="
+echo "=== [7/15] gate-uni-m2.sh ==="
 [ -f seed/omc/gate-uni-m2.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m2.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m2.sh "$OMC"
 UNI_M2_STATUS="PASS"
 
-echo "=== [8/14] gate-uni-m3.sh ==="
+echo "=== [8/15] gate-uni-m3.sh ==="
 [ -f seed/omc/gate-uni-m3.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m3.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m3.sh "$OMC"
 UNI_M3_STATUS="PASS"
 
-echo "=== [9/14] gate-uni-m4.sh ==="
+echo "=== [9/15] gate-uni-m4.sh ==="
 [ -f seed/omc/gate-uni-m4.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m4.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m4.sh "$OMC"
 UNI_M4_STATUS="PASS"
 
-echo "=== [10/14] gate-uni-m5.sh ==="
+echo "=== [10/15] gate-uni-m5.sh ==="
 [ -f seed/omc/gate-uni-m5.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m5.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m5.sh "$OMC"
 UNI_M5_STATUS="PASS"
 
-echo "=== [11/14] gate-uni-m6.sh ==="
+echo "=== [11/15] gate-uni-m6.sh ==="
 [ -f seed/omc/gate-uni-m6.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m6.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m6.sh "$OMC"
 UNI_M6_STATUS="PASS"
 
-echo "=== [12/14] gate-uni-m7.sh ==="
+echo "=== [12/15] gate-uni-m7.sh ==="
 [ -f seed/omc/gate-uni-m7.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m7.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m7.sh "$OMC" --self-host
 UNI_M7_STATUS="PASS"
 
-echo "=== [13/14] gate-uni-m8.sh ==="
+echo "=== [13/15] gate-uni-m8.sh ==="
 [ -f seed/omc/gate-uni-m8.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-uni-m8.sh" >&2; exit 1; }
 sh seed/omc/gate-uni-m8.sh "$OMC" --self-host
 UNI_M8_STATUS="PASS"
 
-echo "=== [14/14] gate-release-strict.sh ==="
+echo "=== [14/15] test_omega_201.sh ==="
+[ -f seed/uncol/test_omega_201.sh ] \
+  || { echo "VERIFY_COMPILER FAIL missing seed/uncol/test_omega_201.sh" >&2; exit 1; }
+if [ "$OS" = "Linux" ]; then
+  sh seed/uncol/test_omega_201.sh "$OMC"
+  OMEGA_201_STATUS="PASS"
+else
+  OMEGA_201_STATUS="NOT_RUN_NON_LINUX"
+fi
+
+echo "=== [15/15] gate-release-strict.sh ==="
 [ -f seed/omc/gate-release-strict.sh ] \
   || { echo "VERIFY_COMPILER FAIL missing seed/omc/gate-release-strict.sh" >&2; exit 1; }
 if [ "$OS" = "Linux" ]; then
@@ -391,9 +403,10 @@ uni_m5=$UNI_M5_STATUS
 uni_m6=$UNI_M6_STATUS
 uni_m7=$UNI_M7_STATUS
 uni_m8=$UNI_M8_STATUS
+omega_201=$OMEGA_201_STATUS
 strict_release=$STRICT_STATUS
 host=$OS-$(uname -m)
 ts=$TS
 EOF
 mv -f "$TMP_STAMP" "$STAMP"
-echo "VERIFY_COMPILER $VERDICT_TAG stamp=$STAMP scope=$QUAL_SCOPE composition_manifest_sha256=$COMP_MANIFEST_SHA manifest_files=$COMP_MANIFEST_FILES omc_om_sha256=$OM_SHA crucible=$CRUC_STATUS crucible_wall_ms=$CRUC_WALL crucible_min_ms=$CRUC_MIN crucible_base_ms=$BASE_MIN uni_m1=$UNI_M1_STATUS uni_m2=$UNI_M2_STATUS uni_m3=$UNI_M3_STATUS uni_m4=$UNI_M4_STATUS uni_m5=$UNI_M5_STATUS uni_m6=$UNI_M6_STATUS uni_m7=$UNI_M7_STATUS uni_m8=$UNI_M8_STATUS strict_release=$STRICT_STATUS"
+echo "VERIFY_COMPILER $VERDICT_TAG stamp=$STAMP scope=$QUAL_SCOPE composition_manifest_sha256=$COMP_MANIFEST_SHA manifest_files=$COMP_MANIFEST_FILES omc_om_sha256=$OM_SHA crucible=$CRUC_STATUS crucible_wall_ms=$CRUC_WALL crucible_min_ms=$CRUC_MIN crucible_base_ms=$BASE_MIN uni_m1=$UNI_M1_STATUS uni_m2=$UNI_M2_STATUS uni_m3=$UNI_M3_STATUS uni_m4=$UNI_M4_STATUS uni_m5=$UNI_M5_STATUS uni_m6=$UNI_M6_STATUS uni_m7=$UNI_M7_STATUS uni_m8=$UNI_M8_STATUS omega_201=$OMEGA_201_STATUS strict_release=$STRICT_STATUS"

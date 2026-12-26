@@ -182,7 +182,7 @@ verify_inputs_against_table() {
   verify_expected_header "$_vi_exp" || return 1
   _vi_pin=$(table_field pin "$_vi_exp")
   if [ "$_vi_check_git" = "1" ]; then
-    git -C "$_vi_tree" cat-file -e "${_vi_pin}^{commit}" 2>/dev/null \
+    git -C "$REPO" cat-file -e "${_vi_pin}^{commit}" 2>/dev/null \
       || { echo "git pin commit missing: $_vi_pin" >&2; return 1; }
   fi
   _vi_cnt=0
@@ -192,8 +192,8 @@ verify_inputs_against_table() {
     [ -n "$_vi_path" ] || continue
     verify_table_entry input "$_vi_path" "$_vi_tree/$_vi_path" "$_vi_exp" || { rm -f "$_vi_list"; return 1; }
     if [ "$_vi_check_git" = "1" ]; then
-      _vi_gsha=$(git -C "$_vi_tree" show "${_vi_pin}:${_vi_path}" | sha256sum | awk '{print $1}')
-      _vi_gsz=$(git -C "$_vi_tree" show "${_vi_pin}:${_vi_path}" | wc -c | tr -d ' ')
+      _vi_gsha=$(git -C "$REPO" show "${_vi_pin}:${_vi_path}" | sha256sum | awk '{print $1}')
+      _vi_gsz=$(git -C "$REPO" show "${_vi_pin}:${_vi_path}" | wc -c | tr -d ' ')
       if [ "$_vi_gsha" != "$_vi_wsha" ] || [ "$_vi_gsz" != "$_vi_wsz" ]; then
         echo "git pin mismatch for $_vi_path: pin=($_vi_gsha $_vi_gsz) table=($_vi_wsha $_vi_wsz)" >&2
         rm -f "$_vi_list"
@@ -301,7 +301,7 @@ verify_om4_compile_omc_s1() {
   _o4c_exp=$3
   mkdir -p "$_o4c_out"
   _o4c_rc=0
-  run_t "$_o4c_bin" < "$REPO/seed/omc/omc.om" > "$_o4c_out/omc_s1" || _o4c_rc=$?
+  run_t "$_o4c_bin" < "$SRC_REPO/seed/omc/omc.om" > "$_o4c_out/omc_s1" || _o4c_rc=$?
   if [ "$_o4c_rc" -ne 0 ]; then
     if [ "$_o4c_rc" -eq 124 ] || [ "$_o4c_rc" -eq 126 ] || [ "$_o4c_rc" -eq 127 ]; then
       echo "infra failure executing om4 (rc=$_o4c_rc)" >&2
@@ -326,18 +326,18 @@ verify_from_om4() {
 
   verify_om4_compile_omc_s1 "$_o4_bin" "$_o4_out" "$_o4_exp" || return 1
 
-  run_t "$_o4_out/omc_s1" < "$REPO/seed/omc/omc.om" > "$_o4_out/omc_boot" || return 1
+  run_t "$_o4_out/omc_s1" < "$SRC_REPO/seed/omc/omc.om" > "$_o4_out/omc_boot" || return 1
   chmod 755 "$_o4_out/omc_boot"
   verify_table_entry rung omc_boot "$_o4_out/omc_boot" "$_o4_exp" || return 1
 
-  run_t "$_o4_out/omc_boot" < "$REPO/seed/omc/omc.om" > "$_o4_out/omc_boot_s3" || return 1
+  run_t "$_o4_out/omc_boot" < "$SRC_REPO/seed/omc/omc.om" > "$_o4_out/omc_boot_s3" || return 1
   chmod 755 "$_o4_out/omc_boot_s3"
   cmp -s "$_o4_out/omc_s1" "$_o4_out/omc_boot" \
     || { echo "Rung-5 omc_s1 != omc_boot" >&2; return 1; }
   cmp -s "$_o4_out/omc_boot" "$_o4_out/omc_boot_s3" \
     || { echo "Rung-5 omc_boot self-rebuild fixpoint mismatch" >&2; return 1; }
 
-  run_t "$_o4_out/omc_boot" < "$REPO/seed/rung4/tests/r5b_fwd.om" > "$_o4_out/r5b_fwd" || return 1
+  run_t "$_o4_out/omc_boot" < "$SRC_REPO/seed/rung4/tests/r5b_fwd.om" > "$_o4_out/r5b_fwd" || return 1
   chmod 755 "$_o4_out/r5b_fwd"
   _o4_rc=0
   run_t "$_o4_out/r5b_fwd" > /dev/null || _o4_rc=$?
@@ -351,10 +351,10 @@ verify_rung6_and_cross() {
   _r6_exp=$3
   mkdir -p "$_r6_out"
 
-  run_t "$_r6_boot" < "$REPO/seed/omc/uni/omc_compose.om" > "$_r6_out/omc_compose" || return 1
+  run_t "$_r6_boot" < "$SRC_REPO/seed/omc/uni/omc_compose.om" > "$_r6_out/omc_compose" || return 1
   chmod 755 "$_r6_out/omc_compose"
 
-  (cd "$REPO" && run_t "$_r6_out/omc_compose" --manifest seed/omc/uni/omc-uni.units --target a64linux > "$_r6_out/omc_uni.om") || return 1
+  (cd "$SRC_REPO" && run_t "$_r6_out/omc_compose" --manifest seed/omc/uni/omc-uni.units --target a64linux > "$_r6_out/omc_uni.om") || return 1
   [ -s "$_r6_out/omc_uni.om" ] || { echo "empty omc_uni.om" >&2; return 1; }
 
   run_t "$_r6_boot" < "$_r6_out/omc_uni.om" > "$_r6_out/omc_uni_s1" || return 1
@@ -369,24 +369,30 @@ verify_rung6_and_cross() {
   cmp -s "$_r6_out/omc" "$_r6_out/omc_s2" \
     || { echo "Rung-6 omc self-rebuild fixpoint mismatch" >&2; return 1; }
   verify_table_entry rung omc_uni "$_r6_out/omc" "$_r6_exp" || return 1
-  cmp -s "$_r6_out/omc" "$REPO/seed/out/omc" \
-    || { echo "E0-born omc differs from tracked seed/out/omc" >&2; return 1; }
+  if [ "$EXP_IS_LIVE" -eq 1 ]; then
+    cmp -s "$_r6_out/omc" "$REPO/seed/out/omc" \
+      || { echo "E0-born omc differs from tracked seed/out/omc" >&2; return 1; }
+  fi
 
   # Cross-target omc-macos built by E0-born omc
-  (cd "$REPO" && run_t "$_r6_out/omc_compose" --manifest seed/omc/uni/omc-uni.units --target a64macos > "$_r6_out/omc_macos.om") || return 1
+  (cd "$SRC_REPO" && run_t "$_r6_out/omc_compose" --manifest seed/omc/uni/omc-uni.units --target a64macos > "$_r6_out/omc_macos.om") || return 1
   run_t "$_r6_out/omc" < "$_r6_out/omc_macos.om" > "$_r6_out/omc-macos" || return 1
   chmod 755 "$_r6_out/omc-macos"
   verify_table_entry rung omc_macos "$_r6_out/omc-macos" "$_r6_exp" || return 1
-  cmp -s "$_r6_out/omc-macos" "$REPO/seed/out/omc-macos" \
-    || { echo "E0-born omc-macos differs from tracked seed/out/omc-macos" >&2; return 1; }
+  if [ "$EXP_IS_LIVE" -eq 1 ]; then
+    cmp -s "$_r6_out/omc-macos" "$REPO/seed/out/omc-macos" \
+      || { echo "E0-born omc-macos differs from tracked seed/out/omc-macos" >&2; return 1; }
+  fi
 
   # Cross-target omc-x86_64 built by E0-born omc
-  (cd "$REPO" && run_t "$_r6_out/omc_compose" --manifest seed/omc/uni/omc-uni.units --target x86linux > "$_r6_out/omc_x86.om") || return 1
+  (cd "$SRC_REPO" && run_t "$_r6_out/omc_compose" --manifest seed/omc/uni/omc-uni.units --target x86linux > "$_r6_out/omc_x86.om") || return 1
   run_t "$_r6_out/omc" < "$_r6_out/omc_x86.om" > "$_r6_out/omc-x86_64" || return 1
   chmod 755 "$_r6_out/omc-x86_64"
   verify_table_entry rung omc_x86_64 "$_r6_out/omc-x86_64" "$_r6_exp" || return 1
-  cmp -s "$_r6_out/omc-x86_64" "$REPO/seed/out/omc-x86_64" \
-    || { echo "E0-born omc-x86_64 differs from tracked seed/out/omc-x86_64" >&2; return 1; }
+  if [ "$EXP_IS_LIVE" -eq 1 ]; then
+    cmp -s "$_r6_out/omc-x86_64" "$REPO/seed/out/omc-x86_64" \
+      || { echo "E0-born omc-x86_64 differs from tracked seed/out/omc-x86_64" >&2; return 1; }
+  fi
   return 0
 }
 
@@ -474,13 +480,53 @@ expect_fail_rc_grep() {
 }
 
 # ===========================================================================
-# 1. Verify pinned inputs against expected-e0-v2.0.0.txt and git pin commit
+# 1. Resolve live vs historical pin and verify pinned inputs against $EXP
 # ===========================================================================
-say "=== [1/7] Verify pinned inputs against $EXP ==="
-verify_inputs_against_table "$REPO" "$EXP" 1 || die "pinned input verification failed"
 PIN=$(table_field pin "$EXP")
 EXP_ROOT=$(table_field evidentia_root "$EXP")
-say "PASS pinned inputs verified (pin=$PIN)"
+LIVE_VER=""
+LIVE_A64_PAIR=""
+if [ -r "$REPO/si/release/CURRENT.tsv" ]; then
+  LIVE_VER=$(awk -F'\t' '$1=="release_version"{print $2; exit}' "$REPO/si/release/CURRENT.tsv")
+  _la_sha=$(awk -F'\t' '$1=="omc_a64_sha256"{print $2; exit}' "$REPO/si/release/CURRENT.tsv")
+  _la_b=$(awk -F'\t' '$1=="omc_a64_bytes"{print $2; exit}' "$REPO/si/release/CURRENT.tsv")
+  [ -n "$_la_sha" ] && [ -n "$_la_b" ] && LIVE_A64_PAIR="$_la_sha $_la_b"
+fi
+EXP_UNI_PAIR=$(awk '$1=="rung" && $2=="omc_uni"{print $3" "$4; exit}' "$EXP")
+EXP_OMC_PAIR=$(awk '$1=="input" && $2=="seed/omc/omc.om"{print $3" "$4; exit}' "$EXP")
+LIVE_OMC_PAIR="$(sha_file "$REPO/seed/omc/omc.om") $(size_file "$REPO/seed/omc/omc.om")"
+EXP_IS_LIVE=0
+if [ -n "$LIVE_A64_PAIR" ] && [ "$EXP_UNI_PAIR" = "$LIVE_A64_PAIR" ] && [ "$EXP_OMC_PAIR" = "$LIVE_OMC_PAIR" ]; then
+  EXP_IS_LIVE=1
+fi
+SRC_REPO="$REPO"
+if [ "$EXP_IS_LIVE" -eq 0 ] && git -C "$REPO" cat-file -e "${PIN}^{commit}" 2>/dev/null; then
+  SRC_REPO="$WORK/pin_src"
+  mkdir -p "$SRC_REPO"
+  _plist="$WORK/pin_paths.txt"
+  _units="$WORK/pin_units.txt"
+  : > "$_units"
+  if git -C "$REPO" cat-file -e "${PIN}:seed/omc/uni/omc-uni.units" 2>/dev/null; then
+    git -C "$REPO" show "${PIN}:seed/omc/uni/omc-uni.units" > "$_units"
+  fi
+  {
+    printf '%s\n' seed/rung0 seed/rung1 seed/rung2 seed/rung3 seed/rung4 seed/omc seed/ng seed/substrate si/directives
+    awk '$1=="input" && NF>=2 { print $2 }' "$EXP"
+    awk '!/^[[:space:]]*#/ && NF>=2 { print $2 }' "$_units"
+  } | LC_ALL=C sort -u | grep -v '^seed/out' > "$_plist"
+  set --
+  while IFS= read -r _ap; do
+    [ -n "$_ap" ] || continue
+    set -- "$@" "$_ap"
+  done < "$_plist"
+  git -C "$REPO" archive "$PIN" -- "$@" > "$WORK/pin.tar" || die "git archive $PIN failed"
+  tar -xf "$WORK/pin.tar" -C "$SRC_REPO" || die "tar extract $PIN failed"
+  rm -f "$WORK/pin.tar"
+fi
+
+say "=== [1/7] Verify pinned inputs against $EXP ==="
+verify_inputs_against_table "$SRC_REPO" "$EXP" 1 || die "pinned input verification failed"
+say "PASS pinned inputs verified (pin=$PIN, live=$EXP_IS_LIVE)"
 
 # ===========================================================================
 # 2. Execute complete cold-start ladder from seedE0.hex -> Rung-6 omc + cross
@@ -694,7 +740,7 @@ assert_files_differ "$EXP" "$NC_DIR/nc3/expected_bad_input.txt" \
   "NC3b setup failed: tampered input table identical to original"
 expect_fail_rc_grep "NC3b tampered input entry in expected-e0-v2.0.0.txt rejected" 1 \
   "mismatch input seed/substrate/m1_authorship/seedE0.hex:" \
-  verify_inputs_against_table "$REPO" "$NC_DIR/nc3/expected_bad_input.txt" 0
+  verify_inputs_against_table "$SRC_REPO" "$NC_DIR/nc3/expected_bad_input.txt" 0
 
 # NC4: poisoned hex1 binary AND poisoned om4 binary
 mkdir -p "$NC_DIR/nc4_hex1" "$NC_DIR/nc4_om4"

@@ -1536,7 +1536,7 @@ if [ "$HAS_UNCOL" -eq 1 ]; then
   cat <<'EOF' > "$WORK/uncol/gcd.om"
 om2
 fn gcd a ulong b ulong to ulong
-while ne b 0 bound 1000000
+while ne b 0 bound 9223372036854775807
 t = rem a b
 a = b
 b = t
@@ -1688,6 +1688,8 @@ func main() -> Int32 {
 EOF
 
   UNCOL_WASM_FILES=()
+  UNCOL_PY_SEMID=""
+  UNCOL_JS_SEMID=""
   for uentry in \
     "om:$WORK/uncol/gcd.om:" \
     "c:$WORK/uncol/gcd.c:--mode c" \
@@ -1725,13 +1727,17 @@ EOF
     [ "$uir_sha" = "$usem" ] \
       || fail "1B UNCOL ${ul} SEMANTIC_ID mismatch vs --emit-ir SHA-256 (sem=$usem ir=$uir_sha)"
 
-    if [ -z "$UNCOL_REF_SEMID" ]; then
+    if [ "$ul" = "python" ]; then
+      UNCOL_PY_SEMID="$usem"
+    elif [ "$ul" = "js" ]; then
+      UNCOL_JS_SEMID="$usem"
+    elif [ -z "$UNCOL_REF_SEMID" ]; then
       UNCOL_REF_SEMID="$usem"
     else
       [ "$usem" = "$UNCOL_REF_SEMID" ] \
-        || fail "1B UNCOL 11-way SEMANTIC_ID divergence on ${ul} (got=$usem want=$UNCOL_REF_SEMID)"
+        || fail "1B UNCOL 9-way u64 SEMANTIC_ID divergence on ${ul} (got=$usem want=$UNCOL_REF_SEMID)"
       cmp -s "$WORK/uncol/om.oir" "$WORK/uncol/${ul}.oir" \
-        || fail "1B UNCOL 11-way OSC1IR byte divergence on ${ul}"
+        || fail "1B UNCOL 9-way u64 OSC1IR byte divergence on ${ul}"
     fi
 
     (cd "$EMPTY" && run_t ./omc "${uflags[@]}" --target a64linux --out "$WORK/uncol/${ul}_a64" < "$usrc" > "$WORK/uncol/${ul}.a64.stdout" 2>"$WORK/uncol/${ul}.a64.err") \
@@ -1757,23 +1763,37 @@ EOF
       || fail "1B UNCOL ${ul} wasm compile failed: $(cat "$WORK/uncol/${ul}.w.err")"
     [ "$(hex_slice "$WORK/uncol/${ul}.wasm" 0 8)" = "0061736d01000000" ] \
       || fail "1B UNCOL ${ul} wasm bad magic"
-    UNCOL_WASM_FILES+=("$WORK/uncol/${ul}.wasm")
+    UNCOL_WASM_FILES+=("${ul}:$WORK/uncol/${ul}.wasm")
   done
+
+  [ -n "$UNCOL_PY_SEMID" ] && [ -n "$UNCOL_JS_SEMID" ] \
+    && [ "$UNCOL_PY_SEMID" != "$UNCOL_REF_SEMID" ] \
+    && [ "$UNCOL_JS_SEMID" != "$UNCOL_REF_SEMID" ] \
+    && [ "$UNCOL_PY_SEMID" != "$UNCOL_JS_SEMID" ] \
+    || fail "1B UNCOL honest Py/JS distinct SEMANTIC_ID check failed (ref=$UNCOL_REF_SEMID py=$UNCOL_PY_SEMID js=$UNCOL_JS_SEMID)"
 
   run_t "$NODE_BIN" -e '
 const fs = require("fs");
-for (const p of process.argv.slice(1)) {
+for (const spec of process.argv.slice(1)) {
+  const sep = spec.indexOf(":");
+  const lang = spec.slice(0, sep);
+  const p = spec.slice(sep + 1);
   const b = fs.readFileSync(p);
   if (!WebAssembly.validate(b)) throw new Error("WebAssembly.validate failed on " + p);
   const inst = new WebAssembly.Instance(new WebAssembly.Module(b));
-  const g = inst.exports.gcd(1071n, 462n);
-  if (g !== 21n) throw new Error(p + " gcd(1071,462)=" + g);
+  if (lang === "js") {
+    const g = inst.exports.gcd(1071, 462);
+    if (g !== 21) throw new Error(p + " js gcd(1071,462)=" + g);
+  } else {
+    const g = inst.exports.gcd(1071n, 462n);
+    if (g !== 21n) throw new Error(p + " gcd(1071,462)=" + g);
+  }
   const m = Number(inst.exports.main());
   if (m !== 21) throw new Error(p + " main()=" + m);
 }
 ' "${UNCOL_WASM_FILES[@]}" 2>"$WORK/uncol/wasm_node.err" \
-    || fail "1B UNCOL 11-way node WebAssembly validation/execution failed: $(cat "$WORK/uncol/wasm_node.err")"
-  pass "1B UNCOL 11-way IDENTICAL SEMANTIC_ID (${UNCOL_REF_SEMID:0:16}...) + ARM64/x86-64/WASM parity PASS"
+    || fail "1B UNCOL 11-lang node WebAssembly validation/execution failed: $(cat "$WORK/uncol/wasm_node.err")"
+  pass "1B UNCOL 11-lang matrix (9-way u64 IDENTICAL SEMANTIC_ID ${UNCOL_REF_SEMID:0:16}... + honest Py/JS f64 + 11/11 ARM64/x86-64/WASM exec=21) PASS"
 
   # CUDA __global__ differential verification across SM121 cubin/SASS, WGSL, and SPIR-V
   # Proves parsed kernel name, parameter ABI, bounds guard, and arithmetic (+/-/ */fma) drive real output (never rope_f32).
@@ -2677,18 +2697,27 @@ pass "3 neg N13 OM-1 register limit refused fail-closed (rc=12)"
   || fail "3 N14 omc --help failed"
 COPY_SCAN_FILES=("$WORK/neg/omc_help.txt")
 [ -f "$WORK/app_list.txt" ] && COPY_SCAN_FILES+=("$WORK/app_list.txt")
+CUR_REL_NOTES=""
+if [ -f "$REPO_ROOT/si/release/CURRENT.tsv" ]; then
+  CUR_REL_NOTES="$(awk -F'\t' '$1=="release_notes"{print $2; exit}' "$REPO_ROOT/si/release/CURRENT.tsv")"
+fi
 for relf in \
   README.md \
+  docs/COMPATIBILITY.md \
   docs/PROMPT-KIT.md \
   si/harness/prompts/OMEGA-SYSTEM-PROMPT.md \
   docs/SPARK-GPU-DRIVER.md \
   docs/releases/v2.0.0.md \
+  docs/releases/v2.0.1.md \
   gpu/spark/LEGAL.md \
   gpu/spark/OMEGA_COMPILER_SYNC.md \
   gpu/spark/vfio/README.md
 do
   [ -f "$REPO_ROOT/$relf" ] && COPY_SCAN_FILES+=("$REPO_ROOT/$relf")
 done
+if [ -n "$CUR_REL_NOTES" ] && [ "$CUR_REL_NOTES" != "docs/releases/v2.0.0.md" ] && [ "$CUR_REL_NOTES" != "docs/releases/v2.0.1.md" ] && [ -f "$REPO_ROOT/$CUR_REL_NOTES" ]; then
+  COPY_SCAN_FILES+=("$REPO_ROOT/$CUR_REL_NOTES")
+fi
 if [ -n "$MIT_DIR" ] && [ -f "$MIT_DIR/README.md" ]; then
   COPY_SCAN_FILES+=("$MIT_DIR/README.md")
 fi

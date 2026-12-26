@@ -2,21 +2,21 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/: a compiler chain born from nothing
 
-## Omega 2.0.0
+## Omega 2.0.1
 
-One [Rung-6 manifest](omc/uni/omc-uni.units) builds [both commands](../gpu/tile/OMGC.md) for each host. The `omgc` names link to the matching `omc` binaries in [out/](out/). Each accepts all 20 UNCOL front-end modes + runtime `--lang-spec`, all 17 hardware targets + embedded `chips.tsv`, 8 single-file GPU `driver` directives, 34 embedded `--build-app` native applications, native program strands, Discovery pairs, and memory compiler commands. For Tile input, `omgc` defaults to raw SM121 code and `omc` defaults to HXP. [Try the 60-second GPU and UNCOL examples](../docs/SPARK-GPU-DRIVER.md#4-run-in-60-seconds-with-omc).
+One [Rung-6 manifest](omc/uni/omc-uni.units) builds [both commands](../gpu/tile/OMGC.md) for each host. The `omgc` names link to the matching `omc` binaries in [out/](out/). Each accepts all 20 built-in front-end modes (8 external UNCOL source modes + 12 internal modes) + runtime `--lang-spec`, all 17 hardware targets + embedded `chips.tsv`, 8 single-file GPU `driver` directives, 34 embedded `--build-app` native applications, native program strands, Discovery pairs, and memory compiler commands. For Tile input, `omgc` defaults to raw SM121 code and `omc` defaults to HXP. [Try the 60-second GPU and UNCOL examples](../docs/SPARK-GPU-DRIVER.md#4-run-in-60-seconds-with-omc) and see [docs/COMPATIBILITY.md](../docs/COMPATIBILITY.md) for tested compatibility.
 
 The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Linux and x86-64 Linux under QEMU. Execution of this sample on a physical GB10 was `NOT_RUN`.
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `seed/out/omc` (AArch64 Linux) | 7,285,292 | `b6ae8265fecd11d68bdd55e318cb2cb8e11ed3c5ecb971c8f0698a6a4e93b163` |
-| `seed/out/omc-macos` (Apple Silicon) | 7,480,096 | `4a10e7b199b6c5e84adcc3885f516a94db2b1345f30ca76aa7f3aadb7ce8a0f4` |
-| `seed/out/omc-x86_64` (x86-64 Linux) | 8,507,035 | `7d543cafbcf81ba04df061d0854be6f0507259c8db33fc5b3a569fba9f1d5140` |
-| `seed/omc/omc.om` (Rung-5 source) | 889,423 | `09f174791013835ac8f5cc07a4f148f4e06fd7d6503e9d89232e40bd26c5d1a0` |
+| `seed/out/omc` (AArch64 Linux) | 7,384,656 | `d1f6aab0aef93aa784b6b1e5e6c433bc0892e3bf922c884e56d81325bdaab6fe` |
+| `seed/out/omc-macos` (Apple Silicon) | 7,595,680 | `20484a8b7dbd149fbb6bd3faab5811abe8c76d6b63c176654c766597b5526954` |
+| `seed/out/omc-x86_64` (x86-64 Linux) | 8,636,323 | `13ce0d3d99b504a8c0284b299828222acd6287e45d43e388f7825383a58e1fa7` |
+| `seed/omc/omc.om` (Rung-5 source) | 895,682 | `af886e27b86f5b6b71592a6fa10d0c4bed6d2684c3400397832102b978ceb84f` |
 | `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
 
-Compiler verification runs all **14 stages** of `seed/omc/verify-compiler.sh` (`[1/14]` corpus, `[2/14]` differential, `[3/14]` encoding, `[4/14]` compiler suites, `[5/14]` AIEN Crucible, `[6/14]..[13/14]` `gate-uni-m1.sh`..`gate-uni-m8.sh`, `[14/14]` `gate-release-strict.sh`, with shared NUL-safe `seed/omc/omc-manifest.sh`).
+Compiler verification runs all **15 stages** of `seed/omc/verify-compiler.sh` (`[1/15]` corpus, `[2/15]` differential, `[3/15]` encoding, `[4/15]` compiler suites, `[5/15]` AIEN Crucible, `[6/15]..[13/15]` `gate-uni-m1.sh`..`gate-uni-m8.sh`, `[14/15]` `test_omega_201.sh`, `[15/15]` `gate-release-strict.sh`, with shared NUL-safe `seed/omc/omc-manifest.sh`).
 
 ### Additional subdirectories under `seed/` (beyond the core Rung 0-5 ladder)
 

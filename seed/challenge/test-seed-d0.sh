@@ -22,6 +22,7 @@ SELF="$SELF_DIR/$(basename "$0")"
 R=$(CDPATH= cd -- "$SELF_DIR/../.." && pwd)
 EXP="$R/seed/challenge/expected-d0-v2.0.0.txt"
 TREE="$R"
+TREE_EXPLICIT=0
 OUT=""
 ONLY_VERIFY=0
 SKIP_INPUT_CHECK=0
@@ -39,7 +40,7 @@ while [ $# -gt 0 ]; do
       EXP="$2"; shift 2 ;;
     --tree)
       [ $# -ge 2 ] && [ -n "$2" ] || usage
-      TREE="$2"; shift 2 ;;
+      TREE="$2"; TREE_EXPLICIT=1; shift 2 ;;
     --out)
       [ $# -ge 2 ] && [ -n "$2" ] || usage
       OUT="$2"; shift 2 ;;
@@ -226,9 +227,49 @@ if ! validate_table "$EXP" 2> "$B/table.err"; then
 fi
 
 PIN=$(awk '$1=="pin" { print $2; exit }' "$EXP")
-if [ -e "$TREE/.git" ] && command -v git >/dev/null 2>&1; then
-  if ! git -C "$TREE" cat-file -e "${PIN}^{commit}" 2>/dev/null; then
-    bad "pin commit $PIN not found in $TREE"
+LIVE_VER=""
+LIVE_A64_PAIR=""
+if [ -r "$R/si/release/CURRENT.tsv" ]; then
+  LIVE_VER=$(awk -F'\t' '$1=="release_version"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  _la_sha=$(awk -F'\t' '$1=="omc_a64_sha256"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  _la_b=$(awk -F'\t' '$1=="omc_a64_bytes"{print $2; exit}' "$R/si/release/CURRENT.tsv")
+  [ -n "$_la_sha" ] && [ -n "$_la_b" ] && LIVE_A64_PAIR="$_la_sha $_la_b"
+fi
+EXP_UNI_PAIR=$(awk '$1=="rung" && $2=="omc_uni_s2_D"{print $3" "$4; exit}' "$EXP")
+EXP_OMC_PAIR=$(awk '$1=="input" && $2=="seed/omc/omc.om"{print $3" "$4; exit}' "$EXP")
+LIVE_OMC_PAIR=""
+if [ -r "$TREE/seed/omc/omc.om" ]; then
+  LIVE_OMC_PAIR="$(sha "$TREE/seed/omc/omc.om") $(fbytes "$TREE/seed/omc/omc.om")"
+fi
+EXP_IS_LIVE=0
+if [ -n "$LIVE_A64_PAIR" ] && [ "$EXP_UNI_PAIR" = "$LIVE_A64_PAIR" ] && [ "$EXP_OMC_PAIR" = "$LIVE_OMC_PAIR" ]; then
+  EXP_IS_LIVE=1
+fi
+if [ -e "$R/.git" ] && command -v git >/dev/null 2>&1; then
+  if ! git -C "$R" cat-file -e "${PIN}^{commit}" 2>/dev/null; then
+    bad "pin commit $PIN not found in $R"
+  elif [ "$TREE_EXPLICIT" -eq 0 ] && [ "$EXP_IS_LIVE" -eq 0 ]; then
+    TREE="$WORK/pin_src"
+    mkdir -p "$TREE"
+    _plist="$WORK/pin_paths.txt"
+    _units="$WORK/pin_units.txt"
+    : > "$_units"
+    if git -C "$R" cat-file -e "${PIN}:seed/omc/uni/omc-uni.units" 2>/dev/null; then
+      git -C "$R" show "${PIN}:seed/omc/uni/omc-uni.units" > "$_units"
+    fi
+    {
+      printf '%s\n' seed/helix seed/omc seed/rung4/tests si/directives
+      awk '$1=="input" && NF>=2 { print $2 }' "$EXP"
+      awk '!/^[[:space:]]*#/ && NF>=2 { print $2 }' "$_units"
+    } | LC_ALL=C sort -u | grep -v '^seed/out' > "$_plist"
+    set --
+    while IFS= read -r _ap; do
+      [ -n "$_ap" ] || continue
+      set -- "$@" "$_ap"
+    done < "$_plist"
+    git -C "$R" archive "$PIN" -- "$@" > "$WORK/pin.tar" || { bad "git archive $PIN failed"; exit 1; }
+    tar -xf "$WORK/pin.tar" -C "$TREE" || { bad "tar extract $PIN failed"; exit 1; }
+    rm -f "$WORK/pin.tar"
   fi
 fi
 say "omega seed-d0 bootstrap challenge (Helix Strand D Ascetic, Omega 2.0.0)"
@@ -392,12 +433,16 @@ if [ "$STOP_AFTER_R5" -eq 0 ]; then
         bad "omc_uni_s2_D self-rebuild fixpoint diverged"
       fi
     fi
-    if [ ! -f "$TREE/seed/out/omc" ]; then
-      bad "missing shipped compiler seed/out/omc"
-    elif cmp -s "$B/omc_uni_s2_D" "$TREE/seed/out/omc"; then
-      say "PASS omc_uni_s2_D matches seed/out/omc bit-for-bit"
+    if [ "$EXP_IS_LIVE" -eq 1 ]; then
+      if [ ! -f "$TREE/seed/out/omc" ]; then
+        bad "missing shipped compiler seed/out/omc"
+      elif cmp -s "$B/omc_uni_s2_D" "$TREE/seed/out/omc"; then
+        say "PASS omc_uni_s2_D matches seed/out/omc bit-for-bit"
+      else
+        bad "omc_uni_s2_D differs from seed/out/omc"
+      fi
     else
-      bad "omc_uni_s2_D differs from seed/out/omc"
+      say "PASS omc_uni_s2_D matches historical pin $PIN (live CURRENT.tsv is v${LIVE_VER:-unknown})"
     fi
     if [ ! -f "$TREE/seed/rung4/tests/r5b_fwd.om" ]; then
       bad "missing probe seed/rung4/tests/r5b_fwd.om"
