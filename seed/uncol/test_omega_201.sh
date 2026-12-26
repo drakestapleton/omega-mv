@@ -1862,6 +1862,38 @@ int main(void) { return 42; }
 EOF
 check_parity "PRES" "simple WASM 42" c "$TMP/pres_wasm42.c" c "a64linux x86linux wasm"
 
+# Preserve integer entry types in IR and apply C conversions to narrow literals.
+printf '#include <stdint.h>\nuint64_t main(void){return (uint64_t)-1;}\n' > "$TMP/entry_u.c"
+printf '#include <stdint.h>\nuint64_t main(void){return -1;}\n' > "$TMP/entry_ui.c"
+printf 'int main(void){return -1;}\n' > "$TMP/entry_i.c"
+check_parity "PRES" "C uint64_t main returns low byte" c "$TMP/entry_u.c" c "a64linux x86linux wasm" 255
+printf '#include <stdint.h>\nint8_t main(void){return 255;}\n' > "$TMP/entry_i8.c"
+printf '#include <stdint.h>\nint16_t main(void){return 65535;}\n' > "$TMP/entry_i16.c"
+printf '#include <stdint.h>\nint8_t f(void){return 255;} int main(void){return f()+2;}\n' > "$TMP/ret_i8.c"
+printf '#include <stdint.h>\nuint8_t f(void){return 257;} int main(void){return 10/f();}\n' > "$TMP/ret_u8.c"
+printf '#include <stdint.h>\nint main(void){uint8_t x=257; return 10/x;}\n' > "$TMP/decl_u8.c"
+printf '#include <stdint.h>\nint main(void){int16_t x=0; x=65535; return x<0;}\n' > "$TMP/assign_i16.c"
+printf '#include <stdint.h>\nint main(void){return (int8_t)255<0;}\n' > "$TMP/cast_i8.c"
+check_parity "PRES" "C int8_t entry sign conversion" c "$TMP/entry_i8.c" c "a64linux x86linux wasm" 255
+check_parity "PRES" "C int16_t entry sign conversion" c "$TMP/entry_i16.c" c "a64linux x86linux wasm" 255
+for narrow in ret_i8 ret_u8 decl_u8 assign_i16 cast_i8; do
+  check_parity "PRES" "C narrow literal $narrow" c "$TMP/$narrow.c" c "a64linux x86linux wasm"
+done
+for entry in entry_u entry_ui entry_i; do
+  timeout 20 "$OMC" --mode c --emit-ir < "$TMP/$entry.c" > "$TMP/$entry.ir"
+  timeout 20 "$OMC" --mode c --sem-id < "$TMP/$entry.c" > "$TMP/$entry.id"
+  if [ -s "$TMP/$entry.ir" ] && [ "$(cat "$TMP/$entry.id")" = "SEMANTIC_ID=$(sha256_file "$TMP/$entry.ir")" ]; then
+    rec_pass "PRES" "$entry semantic ID matches emitted IR"
+  else
+    rec_fail "PRES" "$entry semantic ID" "missing or different from emitted IR"
+  fi
+done
+if cmp -s "$TMP/entry_u.ir" "$TMP/entry_ui.ir" && ! cmp -s "$TMP/entry_u.ir" "$TMP/entry_i.ir"; then
+  rec_pass "PRES" "C unsigned entry conversion survives ABI lowering"
+else
+  rec_fail "PRES" "C entry type" "expected equivalent unsigned forms and distinct signed IR"
+fi
+
 # Faithful semantic-ID honesty: JS f64 != C uint64_t on mix, while equivalent JS programs converge
 sem_mix_c=$(timeout --kill-after=5s 20s "$OMC" --mode c --sem-id < "$ROOT/examples/uncol/mix.c" 2>/dev/null) || sem_mix_c=""
 sem_mix_rs=$(timeout --kill-after=5s 20s "$OMC" --mode rust --sem-id < "$ROOT/examples/uncol/mix.rs" 2>/dev/null) || sem_mix_rs=""

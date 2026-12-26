@@ -474,7 +474,8 @@ check_omc_fail_closed() {
       return 0
     fi
   elif [ "$fc_require_line" = "mode" ]; then
-    if ! printf '%s' "$fc_err" | grep -qi 'invalid or missing --mode'; then
+    # An explicit unknown value must be named. Missing --mode has a separate diagnostic.
+    if [ "$fc_rc" -ne 2 ] || ! printf '%s' "$fc_err" | grep -Fq "omc: unsupported --mode '$fc_mode' (expected "; then
       echo "FAIL:missing_mode_diag(rc=$fc_rc)"
       return 0
     fi
