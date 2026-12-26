@@ -353,5 +353,59 @@ for t in a64linux x86linux; do
   check_run_eq "fparse_pos_valid" "$t" "$TMP/fp_pos1.om" 11
 done
 
+# ---------------------------------------------------------------------------
+# 10. Multi-header error line numbers (RT-S1-LSUB)
+# ---------------------------------------------------------------------------
+check_line_eq() {
+  cl_name="$1"
+  cl_src="$2"
+  cl_want_rc="$3"
+  cl_want_ln="$4"
+  cl_cli="${5:-}"
+  cl_err="$TMP/${cl_name}.err"
+  cl_rc=0
+  if [ -n "$cl_cli" ]; then
+    OMC_DIAGNOSTICS=1 timeout 15 "$OMC" --target "$cl_cli" < "$cl_src" >/dev/null 2>"$cl_err" || cl_rc=$?
+  else
+    OMC_DIAGNOSTICS=1 timeout 15 "$OMC" < "$cl_src" >/dev/null 2>"$cl_err" || cl_rc=$?
+  fi
+  if [ "$cl_rc" -eq "$cl_want_rc" ] && grep -F -q "line ${cl_want_ln}:" "$cl_err"; then
+    pass_case "$cl_name rc=$cl_rc line=$cl_want_ln"
+  else
+    fail_case "$cl_name rc=$cl_rc want=$cl_want_rc want_ln=$cl_want_ln err=$(tr '\n' ' ' < "$cl_err")"
+  fi
+}
+printf 'fn main to int\nret badvar\nend\n' > "$TMP/ls_bare.om"
+printf 'om2\nfn main to int\nret badvar\nend\n' > "$TMP/ls_om2.om"
+printf 'ir\nfn main to int\nret badvar\nend\n' > "$TMP/ls_ir.om"
+printf 'target a64linux\nfn main to int\nret badvar\nend\n' > "$TMP/ls_a64.om"
+printf 'target a64linux\nom2\nfn main to int\nret badvar\nend\n' > "$TMP/ls_a64_om2.om"
+printf 'target x86linux\nom2\nfn main to int\nret badvar\nend\n' > "$TMP/ls_x86_om2.om"
+printf 'target rv64\nfn main to int\nret badvar\nend\n' > "$TMP/ls_rv64.om"
+printf 'target rv64\nom2\nfn main to int\nret badvar\nend\n' > "$TMP/ls_rv64_om2.om"
+printf 'target rv64\nir\nfn main to int\nret badvar\nend\n' > "$TMP/ls_rv64_ir.om"
+printf 'target wasm\nfn main to int\nret badvar\nend\n' > "$TMP/ls_wasm.om"
+printf 'target wasm\nom2\nfn main to int\nret badvar\nend\n' > "$TMP/ls_wasm_om2.om"
+printf 'target wasm\nir\nfn main to int\nret badvar\nend\n' > "$TMP/ls_wasm_ir.om"
+printf 'target rv64\n\nom2\nfn main to int\nret badvar\nend\n' > "$TMP/ls_rv64_bl.om"
+printf 'target wasm\n\nom2\nfn main to int\nret badvar\nend\n' > "$TMP/ls_wasm_bl.om"
+check_line_eq "lsub_bare" "$TMP/ls_bare.om" 3 2
+check_line_eq "lsub_om2" "$TMP/ls_om2.om" 3 3
+check_line_eq "lsub_ir" "$TMP/ls_ir.om" 3 3
+check_line_eq "lsub_tgt_a64" "$TMP/ls_a64.om" 3 3
+check_line_eq "lsub_tgt_a64_om2" "$TMP/ls_a64_om2.om" 3 4
+check_line_eq "lsub_tgt_x86_om2" "$TMP/ls_x86_om2.om" 3 4
+check_line_eq "lsub_tgt_rv64" "$TMP/ls_rv64.om" 3 3
+check_line_eq "lsub_tgt_rv64_om2" "$TMP/ls_rv64_om2.om" 3 4
+check_line_eq "lsub_tgt_rv64_ir" "$TMP/ls_rv64_ir.om" 3 4
+check_line_eq "lsub_tgt_wasm" "$TMP/ls_wasm.om" 3 3
+check_line_eq "lsub_tgt_wasm_om2" "$TMP/ls_wasm_om2.om" 3 4
+check_line_eq "lsub_tgt_wasm_ir" "$TMP/ls_wasm_ir.om" 3 4
+check_line_eq "lsub_tgt_rv64_blank_om2" "$TMP/ls_rv64_bl.om" 3 5
+check_line_eq "lsub_tgt_wasm_blank_om2" "$TMP/ls_wasm_bl.om" 3 5
+check_line_eq "lsub_cli_a64_om2" "$TMP/ls_om2.om" 3 3 a64linux
+check_line_eq "lsub_cli_rv64_om2" "$TMP/ls_om2.om" 3 3 rv64
+check_line_eq "lsub_cli_wasm_om2" "$TMP/ls_om2.om" 3 3 wasm
+
 echo "BACKEND_IR_203 pass=$PASS fail=$FAIL omc=$OMC"
 [ "$FAIL" -eq 0 ]
