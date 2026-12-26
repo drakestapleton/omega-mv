@@ -1061,7 +1061,17 @@ pub fn main() i32 {
   return x;
 }
 EOF
-check_parity "#9" "Zig block shadowing var x=9 preserves outer x=1" zig "$TMP/i9_zig.zig" c "a64linux x86linux wasm" 1
+# Zig forbids hiding an active binding. Disjoint sibling scopes can reuse a name.
+check_reject "#9" "Zig nested binding hides x" zig "$TMP/i9_zig.zig" "a64linux x86linux rv64 wasm emit-om2 emit-ir sem-id" 1 "shadow"
+cat <<'EOF' > "$TMP/i9_zig_siblings.zig"
+pub fn main() i32 {
+  var total: i32 = 0;
+  if (true) { const x: i32 = 9; total = total + x; }
+  if (true) { const x: i32 = 1; total = total + x; }
+  return total;
+}
+EOF
+check_parity "#9" "Zig sibling scopes reuse x" zig "$TMP/i9_zig_siblings.zig" c "a64linux x86linux wasm" 10
 
 cat <<'EOF' > "$TMP/i9_adv.c"
 int main(void) {
@@ -1384,7 +1394,31 @@ int main(void){return 42;}
 EOF
 
 check_reject "#14" "early syntax error preserves --out" c "$TMP/i14_syntax.c" "a64linux x86linux wasm emit-om2 emit-ir sem-id" 1 "error|syntax|unexpected|token|@"
-check_reject "#14" "unresolved id preserves --out" c "$TMP/i14_undef.c" "a64linux x86linux wasm emit-ir sem-id" 1 "unknown|undef|banana|error 3|unresolved"
+check_reject "#14" "unresolved id preserves --out" c "$TMP/i14_undef.c" "a64linux x86linux rv64 wasm emit-om2 emit-ir sem-id" 1 "unknown|undef|banana|error 3|unresolved"
+
+# Require source errors before exposing translated code, IDs or executables.
+printf 'int f(int x) { return x }\nint main(void) { return f(1); }\n' > "$TMP/missing_semi.c"
+check_reject "#14" "C return needs semicolon" c "$TMP/missing_semi.c" "a64linux x86linux rv64 wasm emit-om2 emit-ir sem-id" 1 "semicolon"
+printf 'int main(void){ int x = 1 x++; return x; }\n' > "$TMP/decl_semi.c"
+check_reject "#14" "C declaration needs semicolon" c "$TMP/decl_semi.c" "emit-om2" 1 "semicolon"
+printf 'int main(void){ int x=0; while(x<2){ x++; break } return x; }\n' > "$TMP/break_semi.c"
+check_reject "#14" "C break needs semicolon" c "$TMP/break_semi.c" "emit-om2" 1 "semicolon"
+printf 'int main(void){ int x=0; x += 1 return x; }\n' > "$TMP/assign_semi.c"
+check_reject "#14" "C assignment needs semicolon" c "$TMP/assign_semi.c" "emit-om2" 1 "semicolon"
+printf 'int main(void){int x=-7\n; return\n x%%3+10\n;}\n' > "$TMP/split_semi.c"
+check_parity "#14" "C newline before terminator and negative remainder" c "$TMP/split_semi.c" c "a64linux x86linux wasm"
+printf 'int main(void){return (1<2)+3;}\n' > "$TMP/c_bool.c"
+check_parity "#14" "C comparison promotes to int" c "$TMP/c_bool.c" c "a64linux x86linux wasm"
+printf 'func f(x uint64) uint64 { return x + true }\nfunc main() int { return int(f(1)) }\n' > "$TMP/bool.go"
+check_reject "#14" "Go arithmetic rejects bool" go "$TMP/bool.go" "a64linux emit-om2 sem-id" 1 "bool"
+printf 'fn main() -> i32 { return true + 1; }\n' > "$TMP/bool.rs"
+check_reject "#14" "Rust arithmetic rejects bool" rust "$TMP/bool.rs" "a64linux emit-om2 sem-id" 1 "bool"
+printf 'pub fn main() i32 { return 1 + false; }\n' > "$TMP/bool.zig"
+check_reject "#14" "Zig arithmetic rejects bool" zig "$TMP/bool.zig" "a64linux emit-om2 sem-id" 1 "bool"
+printf 'fn main() -> i32 { if (true ^ false) == true { return 7; } return 8; }\n' > "$TMP/bool_good.rs"
+check_parity "#14" "Rust boolean XOR and equality" rust "$TMP/bool_good.rs" c "a64linux x86linux wasm" 7
+printf 'func main() int { if (1+2) == 3 { return 7 }; return 8 }\n' > "$TMP/grouped.go"
+check_parity "#14" "Go grouped left operand in condition" go "$TMP/grouped.go" c "a64linux x86linux wasm" 7
 
 # Invalid target preserves --out
 for dest_kind in prev fresh; do

@@ -701,6 +701,10 @@ text uf_e_sc "; "
 
 note Specific fail-closed diagnostic detail strings
 text uf_ed_dup_decl "duplicate declaration in same scope"
+text uf_ed_zig_shadow "declaration shadows an active binding"
+text uf_ed_bool_op "invalid boolean operands for binary operator"
+text uf_ed_semi "expected semicolon after C statement"
+text uf_ed_unknown_var "unknown identifier"
 text uf_ed_const_asg "reassignment to immutable/const binding"
 text uf_ed_uninit_const "uninitialized const declaration"
 text uf_ed_uninit_js "uninitialized JS binding (undefined)"
@@ -2891,6 +2895,20 @@ fn uf_skip_nl to void
   end
 end
 
+note Only simple statements reach this helper. For headers parse their own delimiters.
+fn uf_end_simple_stmt to void
+  if eq get uf_st 3 UF_LANG_C
+    uf_skip_nl
+    if ne uf_peek UF_TK_SEMI
+      uf_fail_cur_d UF_ERR_SYNTAX uf_ed_semi
+      ret
+    end
+  end
+  if eq uf_peek UF_TK_SEMI
+    uf_drop
+  end
+end
+
 fn uf_is_banned_tok u_idx ulong to bool
   if ne uf_tk u_idx UF_TK_IDENT
     ret false
@@ -3449,6 +3467,12 @@ end
 
 fn uf_var_decl u_tok ulong u_ty ulong u_is_mut ulong u_forbid_dup bool to ulong
   u_lg = get uf_st 3
+  if eq u_lg UF_LANG_ZIG
+    if ne uf_var_find u_tok 0
+      uf_fail_d UF_ERR_SYNTAX ulong get uf_tline u_tok add u_tok 1 uf_ed_zig_shadow
+      ret 255
+    end
+  end
   if eq get uf_ls_flags 0 UF_BS_INDENT
     u_mut = uf_is_cur_muted
     u_f = uf_var_find u_tok
@@ -5620,6 +5644,26 @@ fn uf_go_i32_operand u_n ulong to bool
   ret false
 end
 
+note Check the source types before algebraic folds or numeric promotion can erase them.
+fn uf_bool_op_ok u_lg ulong u_op ulong u_lt ulong u_rt ulong to bool
+  if not or eq u_lg UF_LANG_GO or eq u_lg UF_LANG_RUST or eq u_lg UF_LANG_ZIG eq u_lg UF_LANG_LEAN
+    ret true
+  end
+  if and ne u_lt UF_T_BOOL ne u_rt UF_T_BOOL
+    ret and ne u_op UF_OP_LAND ne u_op UF_OP_LOR
+  end
+  if or ne u_lt UF_T_BOOL ne u_rt UF_T_BOOL
+    ret false
+  end
+  if or eq u_op UF_OP_EQ or eq u_op UF_OP_NE or eq u_op UF_OP_LAND eq u_op UF_OP_LOR
+    ret true
+  end
+  if or eq u_lg UF_LANG_RUST eq u_lg UF_LANG_LEAN
+    ret or and ge u_op UF_OP_AND le u_op UF_OP_XOR and ge u_op UF_OP_LT le u_op UF_OP_GE
+  end
+  ret false
+end
+
 fn uf_build_binop u_op ulong u_lhs ulong u_rhs ulong to ulong
   u_lt = uf_node_ty u_lhs
   u_rt = uf_node_ty u_rhs
@@ -5630,6 +5674,20 @@ fn uf_build_binop u_op ulong u_lhs ulong u_rhs ulong to ulong
   u_lg = get uf_st 3
   if eq u_lg UF_LANG_JS
     ret uf_build_js_binop u_op u_lhs u_rhs
+  end
+  if not uf_bool_op_ok u_lg u_op u_lt u_rt
+    uf_fail_cur_d UF_ERR_UNSUP uf_ed_bool_op
+    ret 0
+  end
+  note Boolean bitwise operations evaluate both operands, unlike short-circuit logic.
+  if and eq u_lt UF_T_BOOL and eq u_rt UF_T_BOOL and ge u_op UF_OP_AND le u_op UF_OP_XOR
+    if or eq u_lg UF_LANG_RUST eq u_lg UF_LANG_LEAN
+      u_lhs = uf_mk_cast_imp UF_T_INT u_lhs 1
+      u_rhs = uf_mk_cast_imp UF_T_INT u_rhs 1
+      u_lhs = uf_mk_node UF_N_BINOP u_op u_lhs u_rhs
+      uf_set_nty u_lhs UF_T_INT
+      ret uf_mk_truth u_lhs
+    end
   end
   if eq u_lg UF_LANG_GO
     if and uf_is_unsigned_ty u_lt or eq u_op UF_OP_SHL eq u_op UF_OP_SHR
@@ -6473,6 +6531,10 @@ fn uf_e_handle_ident to ulong
       uf_fail_d UF_ERR_UNSUP ulong get uf_tline u_id add u_id 1 uf_ed_undecl
       ret 0
     end
+  end
+  if and eq u_vf 0 eq get uf_st 3 UF_LANG_C
+    uf_fail_d UF_ERR_SYNTAX ulong get uf_tline u_id add u_id 1 uf_ed_unknown_var
+    ret 0
   end
   u_n = uf_mk_node UF_N_IDENT u_id u_vf 0
   if ne u_vf 0
@@ -9596,7 +9658,10 @@ end
 fn uf_parse_cond to ulong
   u_bs = get uf_ls_flags 0
   u_has_p = false
-  if and eq u_bs UF_BS_BRACES eq uf_peek UF_TK_LPAREN
+  note Rust and Go allow a grouped left operand at the start of a longer condition.
+  u_lang = get uf_st 3
+  u_group = or eq u_lang UF_LANG_RUST eq u_lang UF_LANG_GO
+  if and not u_group and eq u_bs UF_BS_BRACES eq uf_peek UF_TK_LPAREN
     u_ig = uf_take
     u_has_p = true
   end
@@ -11761,9 +11826,7 @@ fn uf_parse_var_decl u_explicit_ty ulong u_dkind ulong to void
     end
     uf_onl
   end
-  if eq uf_peek UF_TK_SEMI
-    uf_drop
-  end
+  uf_end_simple_stmt
 end
 
 fn uf_tok_is_zero u_idx ulong to bool
@@ -12403,9 +12466,7 @@ fn uf_parse_ident_stmt to void
         uf_set_var_nat u_v 1
       end
     end
-    if eq uf_peek UF_TK_SEMI
-      uf_drop
-    end
+    uf_end_simple_stmt
     ret
   end
   u_cop = uf_comp_op u_k
@@ -12437,9 +12498,7 @@ fn uf_parse_ident_stmt to void
     end
     uf_emit_assign_slot u_sl u_vty u_bin
     uf_lnz_clear u_v
-    if eq uf_peek UF_TK_SEMI
-      uf_drop
-    end
+    uf_end_simple_stmt
     ret
   end
   if or eq u_k UF_TK_PLUSPLUS eq u_k UF_TK_MINUSMINUS
@@ -12453,9 +12512,7 @@ fn uf_parse_ident_stmt to void
     end
     uf_drop
     uf_emit_step u_v u_cop 0
-    if eq uf_peek UF_TK_SEMI
-      uf_drop
-    end
+    uf_end_simple_stmt
     ret
   end
   if eq u_k UF_TK_COLON
@@ -12485,9 +12542,7 @@ fn uf_parse_ident_stmt to void
     uf_emit_assign_slot u_slc u_vty u_e
     uf_set_var_nat u_v u_vn2
     uf_lnz_clear u_v
-    if eq uf_peek UF_TK_SEMI
-      uf_drop
-    end
+    uf_end_simple_stmt
     ret
   end
   if eq u_k UF_TK_LPAREN
@@ -12502,9 +12557,7 @@ fn uf_parse_ident_stmt to void
     end
     uf_emit_expr u_e
     uf_onl
-    if eq uf_peek UF_TK_SEMI
-      uf_drop
-    end
+    uf_end_simple_stmt
     ret
   end
   if eq u_k UF_TK_LBRACK
@@ -12565,9 +12618,7 @@ fn uf_emit_loop_ctrl u_is_break bool to void
       end
     end
   end
-  if eq uf_peek UF_TK_SEMI
-    uf_drop
-  end
+  uf_end_simple_stmt
 end
 
 fn uf_close_if_blk u_top ulong u_ed ulong u_nat ulong u_dead ulong to bool
@@ -12952,9 +13003,7 @@ fn uf_parse_fn_stmt u_bs ulong to void
       ret
     end
     uf_emit_step u_v0 u_op0 0
-    if eq uf_peek UF_TK_SEMI
-      uf_drop
-    end
+    uf_end_simple_stmt
     ret
   end
   if ne u_k UF_TK_IDENT
@@ -12986,6 +13035,9 @@ fn uf_parse_fn_stmt u_bs ulong to void
   end
   if or uf_tok_ls_eq u_cur UF_LS_RET_KW uf_tok_eq u_cur uf_kw_return
     uf_drop
+    if eq get uf_st 3 UF_LANG_C
+      uf_skip_nl
+    end
     u_nk = uf_peek
     if or eq u_nk UF_TK_SEMI or eq u_nk UF_TK_NL or eq u_nk UF_TK_RBRACE eq u_nk UF_TK_DEDENT
       if ne get uf_st 6 UF_T_VOID
@@ -13003,9 +13055,7 @@ fn uf_parse_fn_stmt u_bs ulong to void
       end
       uf_emit_ret u_c
     end
-    if eq uf_peek UF_TK_SEMI
-      uf_drop
-    end
+    uf_end_simple_stmt
     if gt get uf_blk_sp 0 0
       u_ctop = sub get uf_blk_sp 0 1
       if eq ulong get uf_blk_term u_ctop 0
