@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build pure seeded OM-2 omega-realizer linking ALL 5 real organs in one binary:
 #   1. omega-mv/seed/omc/omc.om (CoW fork clone, zero execve, zero temp files)

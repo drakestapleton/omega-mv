@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-zk`: Pure Seeded-Omega Goldilocks $F_{p^2}$ 128-Bit STARK / FRI (`OMZK01` v2)
 

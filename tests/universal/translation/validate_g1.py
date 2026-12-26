@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent G1 translation validation (#623) against spec/universal/translation-v1.md.
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # e1_host_rerun.sh -- the E1 host tier (no GPU) on the checked-out commit, as one record.
 #

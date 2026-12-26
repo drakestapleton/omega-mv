@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test-seed-b0.sh -- Standalone Strand B (396 B W^X seedB0.b0) convergence gate for Omega 2.0.0.
 #

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M23 G1 search-trace corpus + G3 sealed-holdout commitment format (pure seeded OM-2).
 # Picked up by `-include mk/*.mk`; built with seed/out/omc (no C compiler or libc).

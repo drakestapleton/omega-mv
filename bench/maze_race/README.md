@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded Omega vs. Rust, Forge 0.2.3 & Rattle (11x9 Maze BFS Race)
 

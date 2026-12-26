@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate9.sh -- grouping parentheses (OMEGESE 3). The lexer splits '(' and ')' even when they touch a
 # value, and a group returns exactly the value inside it. seed/out/omc is the compiler under test.

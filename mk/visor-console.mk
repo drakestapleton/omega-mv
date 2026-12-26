@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor lane 2 (console / REPL). Pure seeded OM-2, no C.
 # `make test-visor-console` runs the console test twice:

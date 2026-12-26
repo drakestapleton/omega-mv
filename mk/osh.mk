@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # osh shell core (aien-architecture#158). Picked up by `-include mk/*.mk`; not part of `all` or `test`.
 # Pure seeded OM-2 implementation built with seed/out/omc (standalone Pure Omega on the osh path).

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Milestone 2 (Hutter M3): Compact Neural Wikipedia Subword Predictor Loop
 

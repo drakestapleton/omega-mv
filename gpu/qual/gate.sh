@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/qual/gate.sh: compile and run pure-Omega x86 Linux & non-NVIDIA GPU qualification units.
 # Strictly separates HOST_TESTED / EMULATED from PHYSICAL hardware qualification:

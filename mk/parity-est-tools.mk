@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C-to-OM differential of the EST-2/EST-3 fit and evaluation tools (docs/migration/PARITY.tsv rows
 # tools/estimation/est_fit.c and tools/estimation/est_eval.c, retired at main commit 3f2c70dc5).

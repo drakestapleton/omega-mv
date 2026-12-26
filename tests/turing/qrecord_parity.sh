@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # qrecord_parity.sh -- differential qualification of the pure OM-2 TURING companion records
 # (src/turing/ty_qrecord.om, composed after src/turing/ty_core_lib.om as mk/turing_qrecord.mk

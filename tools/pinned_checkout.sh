@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Materialize or verify an exact, read-only checkout from a full commit id.
 # Replace refs and grafts are disabled, object identities are re-hashed, and the

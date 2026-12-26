@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: deterministic malformed-input corpus for om/tls/test/ec/driver.om. Every line is
 # a valid Wycheproof/CAVP case with its signature or public key damaged (byte flips, truncation,
 # extension, random replacement, DER length/tag bytes changed), so the expected result is a

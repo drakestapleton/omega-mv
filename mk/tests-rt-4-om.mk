@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 runtime test wave 4 (10 CPU-only host suites).
 # Host-only, no GPU, no physics checkout. Picked up automatically by `-include mk/*.mk`.

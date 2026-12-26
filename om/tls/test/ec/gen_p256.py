@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Writes the vectors for the P-256 p2_* section of om/tls/ec.om (p256_driver.om format) to stdout.
 # Test oracle only: Python integers and textbook affine arithmetic, no code shared with ec.om.
 # Usage: gen_vectors.py [N_RANDOM] [SEED]

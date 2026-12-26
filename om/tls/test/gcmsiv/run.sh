@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/gcmsiv.om (AES-GCM-SIV, RFC 8452).
 # Usage: sh om/tls/test/gcmsiv/run.sh OMC   (OMC = the pinned seed compiler, seed/out/omc)
 # Every test vector of RFC 8452 Appendix C (C.1 AEAD_AES_128_GCM_SIV, C.2 AEAD_AES_256_GCM_SIV,

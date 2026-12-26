@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/sha2.om and om/tls/hkdf.om. Usage (from the omega-mv root):
 #   sh om/tls/test/sha2/run.sh /tmp/omtls/seed/out/omc
 # Builds into build/tls/sha2/. Exits 0 only when every vector passes and every mutant and negative

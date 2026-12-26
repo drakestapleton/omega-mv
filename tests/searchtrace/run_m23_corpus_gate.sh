@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M23 G1 search-trace corpus gate (lane 7). Correctness only: no timing is measured.
 #  1. refuses a dirty tree (tracked or untracked changes outside build/)

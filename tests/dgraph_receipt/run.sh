@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/dgraph_receipt/run.sh TOOL JSON_CANON WORKDIR: host-only tests of tools/dgraph_receipt.c
 # (aien-architecture#233 P1, spec docs/perf/DECODE_GRAPH_RECEIPT.md). No GPU, reads evidence/ only.

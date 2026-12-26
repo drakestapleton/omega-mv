@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/one_layer/exp445/pack_dev.sh <outdir> -- pack and seal the PUBLIC exp445 dev tasks (omega#445,
 # HARNESS_INTERFACE_V2.md section 4) into <outdir>/tasks.tar + <outdir>/TASKS.sha256, exactly the

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OMEGA_AIENOS_CAP_ABI: src/runtime/aienos_cap.h is a hand-kept copy of aienos
 # native/capability/aienos_capability.h. The runtime compiles against the copy and

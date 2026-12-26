@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Go 1.24 stdlib competitor (M01..M14).
 // Zero external packages; uses idiomatic Go standard library:

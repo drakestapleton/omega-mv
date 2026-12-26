@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # program_realize_receipt.sh -- qualification receipt for program realization V0
 # (spec/program-realization.md): realization is driven by the actual Omega program.

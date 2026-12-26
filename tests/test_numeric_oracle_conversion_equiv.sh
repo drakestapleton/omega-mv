@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Proof that tools/numeric_oracle_mutations.sh, now an adapter over
 # tools/mutation_runner.sh, behaves exactly like the old standalone sweep from

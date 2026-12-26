@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M5 Qualification Gate: OM-4 Capability Language (omega.profile.4 & OM4C01)
 # Pure POSIX sh. Fail-closed across all M5 invariants.

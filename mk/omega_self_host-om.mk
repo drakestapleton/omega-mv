@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Self-hosting AArch64 bootstrap compiler (src/omega_self_host.om, twin of src/omega_self_host.c).
 # Pure seeded OM-2, physics-free, host-only.

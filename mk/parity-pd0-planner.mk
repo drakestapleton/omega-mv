@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0 experiment planner: differential qualification of the pure OM-2 planner
 # (src/physics0/planner/pd0_planner.om) against the C planner it replaced (pd0_planner.c, retired in

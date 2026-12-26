@@ -73,4 +73,4 @@ flag is accepted for compatibility. Native verification is the default.
 
 ## License
 
-Licensed under `Apache-2.0 WITH LLVM-exception` (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+Licensed under `MIT` (see [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE)).

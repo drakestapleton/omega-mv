@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 Set up and independently reproduce the merged Omega DeepSeek-V4.1-Flash expert-kernel benchmark on my hardware. Do the setup and run the checks yourself. The result I want is a reproducible local build, a checkpoint-backed FP4 versus FP8 comparison, and a short report of what passed on my machine.
 

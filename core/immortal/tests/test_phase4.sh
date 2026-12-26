@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # tests/test_phase4.sh -- End-to-end Phase 4 (OMGN01 Omega 0..5 + PAT-014 + PAT-018) verification & negative controls.
 # Pure Seeded OM-2 + POSIX sh only (never touches omega-immortal-sealed/).
 set -eu

@@ -1,5 +1,5 @@
 /-
-SPDX-License-Identifier: LicenseRef-SRCL-1.3
+SPDX-License-Identifier: MIT
 Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 T-002 items 7-10: the signed layered digit codebook (model of tools/codebook/codebook.om).
 Checked with Lean 4.35.0, core only (no Mathlib), no proof holes.

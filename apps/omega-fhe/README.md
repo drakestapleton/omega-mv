@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-fhe`: Pure Seeded-Omega 128-bit Security RNS/CRT-NTT Ring-LWE / Leveled BFV (`OMFHE1` v2)
 

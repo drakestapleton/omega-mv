@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing calibration (CAL-0 / EXP-001): shared bubblewrap jail helpers.
 # Sourced by candidate_env.sh, evaluator_env.sh, generate_sealed_data.sh and

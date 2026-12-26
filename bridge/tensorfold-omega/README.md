@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # bridge/tensorfold-omega: Zero-Touch Zig ABI v2 Plugin for TensorFold (`--backend omega`)
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A6 Qualification Gate: Backward Chemical Retrosynthesis (SYNTHESIZE opcode=13, 3x OMAR01, Obstruction Witnesses, Zero-Lean OMEV01)
 # Pure POSIX sh (zero Lean). Fail-closed across all A6 invariants.

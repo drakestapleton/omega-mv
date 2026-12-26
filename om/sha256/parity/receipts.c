@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* Section 7 / erratum E3 receipts for om/sha256/sha256-om2.om through the generated API (sha256.h ->
  * omega_api_decl.h -> omega2_sha256_*), against the historical C (src/sha256.c @ a647b6a9, renamed orc_*).

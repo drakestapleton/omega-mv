@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OSC-1 determinism gate (DESIGN section 8): compile every golden program
 # twice in separate processes and compare the printed IR digest, machine-code

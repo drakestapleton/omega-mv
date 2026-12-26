@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Micro-op stats for bench_micro.sh output: per config median/mean ops/s, op p50/p99, and the
 # paired per-round throughput change vs cfg 0 (mean, t-based 95% CI, as % of cfg 0's mean).

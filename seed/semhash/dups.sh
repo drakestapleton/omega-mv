@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/semhash/dups.sh: duplicate-function report (#827 M1) over the .om units of om/ and seed/.
 # Usage: seed/semhash/dups.sh SEMHASH [-i INDEX] [DIR...]   DIR defaults to "om seed", relative to

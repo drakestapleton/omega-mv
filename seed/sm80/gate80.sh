@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate80.sh -- the checks of seed/sm80 (Ampere sm_80/86/87, Ada sm_89): asm2 (rung 2, unchanged) with
 # sm80.tbl must write the exact words Mesa NAK's encoder writes. Run from the repo root:

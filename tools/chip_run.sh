@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # chip_run.sh MANIFEST [--physics-dir DIR] [--evidence-dir DIR] [-- gate args]
 # Run one chip binary under evidence. The one place that knows how (ground truth:

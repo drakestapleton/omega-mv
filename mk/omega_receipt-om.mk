@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EvidenceReceiptV1 parser, canonical encoder & BLAKE3 verifier in pure seeded OM-2 (src/omega_receipt.om, twin of src/omega_receipt.c).
 # Pure seeded OM-2, physics-free, host-only.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: MIT
 // rtl/rv64_om_core.v: Clean, minimal, synthesizable open-source RV64IM single-cycle RTL core.
 // Executes standard 32-bit RV64I + RV64M machine code emitted from frozen om/om_kernel.om.
 // Zero vendor IP, zero behavioral file I/O in core, deterministic cycle-by-cycle datapath.

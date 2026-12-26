@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/spark/test_units.sh: Host-only verification suite for Pure Seeded OM-2 Spark GPU units.
 # Compiles and verifies spark_nvrm_rt.om, sm121_disasm.om, cubin_pack.om, and bw_enc_sm121_v2.om

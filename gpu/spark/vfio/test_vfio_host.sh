@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only build and offline selftest gate for gpu/spark/vfio/.
 # Never opens /dev/vfio* or touches PCI, ACPI IORT, UEFI, or GPU hardware.

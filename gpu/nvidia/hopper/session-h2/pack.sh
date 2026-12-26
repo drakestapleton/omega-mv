@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/nvidia/hopper/session-h2/pack.sh: Build self-contained x86-64 NVIDIA Hopper/H200 Session H2 bundle.
 # Usage: sh gpu/nvidia/hopper/session-h2/pack.sh OUT_DIR

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Pure seeded-Omega cross-platform build script for omega-harness/om
 # (Linux AArch64 & x86-64 static ELF via omc; Darwin ARM64 Mach-O via @ng a64 macho).
 set -eu

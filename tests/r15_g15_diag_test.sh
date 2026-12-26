@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # G15 diagnostic in the reducer (tools/r15_reduce.c, m10_gpu_residency.worst_process_diagnostic).
 # Uses the real CAND-1 window-2 trial-SEQ-06 raw file (16348 of 19253 samples live),

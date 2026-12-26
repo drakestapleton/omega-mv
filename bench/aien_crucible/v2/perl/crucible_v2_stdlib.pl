@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 - Perl 5 stdlib entry (stock Perl 5 core modules only, zero CPAN).
 # Uses: Digest::SHA, JSON::PP, Compress::Zlib, Math::BigInt, native %hash (M03),

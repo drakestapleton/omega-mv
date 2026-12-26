@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # record_void.sh: record a VOID attempt of EXP-001 that no tool records by itself: a failed build or test of the
 # frozen tree at BLINDING_PROTOCOL.md step 7 (stage "tests"). It writes the next void receipt in the one EXP-001

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_tern_chip.sh PHASE EVIDENCE_DIR [PHYSICS_DIR]
 # Ternary engine T0 chip gate (2026-10-15): KT1 W2A8 ternary GEMV (omega_gpu_tern_api.h) plus the BitNet-shape runs of

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # gen_diff.py: test tooling only. A seeded random differential corpus for driver.om, with expected
 # values from the python `cryptography` package (OpenSSL), an implementation independent of ours.
 # Lengths cover 0..300 bytes (every block-boundary residue), random keys, nonces, counters, aad.

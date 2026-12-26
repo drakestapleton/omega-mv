@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Read-only host executor for an irwasm v7 module. It never generates code:
 // it instantiates the module irwasm emitted, runs a script and prints the

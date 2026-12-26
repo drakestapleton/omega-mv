@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/ecdh.om (ECDH P-256/P-384, SP 800-56A Rev. 3 ECC CDH primitive).
 # Usage: sh om/tls/test/ecdh/run.sh PATH_TO_PINNED_OMC
 # Builds om2 + ec.om + ecdh.om + test/ecdh/driver.om into build/tls/ecdh/, runs every vector file

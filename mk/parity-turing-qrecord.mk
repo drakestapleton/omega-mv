@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TURING companion records (src/turing/ty_qrecord.om): differential qualification of the OM-2
 # module against the C it replaced (src/turing/ty_qrecord.c, retired at main 3f2c70dc5). Host

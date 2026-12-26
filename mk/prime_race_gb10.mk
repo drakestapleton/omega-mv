@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Prime Drag Race: legacy C GB10 harness retired to pure seeded OM-2.
 ifndef PRIME_RACE_GB10_MK

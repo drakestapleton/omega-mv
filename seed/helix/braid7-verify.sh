@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/braid7-verify.sh -- N = 7, f = 2 Byzantine Self-Healing Compiler Braid Gate.
 #

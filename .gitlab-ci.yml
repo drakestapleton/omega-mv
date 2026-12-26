@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 variables:
   GIT_DEPTH: "0"
@@ -19,6 +19,8 @@ linux-arm64-phase1a:
   before_script:
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev make git ca-certificates file strace bubblewrap python3 gawk jq >/dev/null
   script:
+    - test "$(uname -sm)" = "Linux aarch64"
+    - sha256sum -c seed/out/omc.sha256
     - sh seed/omega-from-seed.sh
     - sh seed/effects/check.sh
     - |
@@ -183,9 +185,15 @@ linux-arm64-phase1a:
     - |
       { printf 'target a64macos\n'; cat seed/omc/omc.om; } | seed/out/omc > omc-macos
       chmod 755 omc-macos
+      git show HEAD:seed/out/omc.sha256 | sha256sum -c -
+      mkdir -p build/seed/challenge
+      printf "commit_sha=%s\narch=aarch64\nstatus=PASS\n" "$(git rev-parse HEAD)" > build/seed/challenge/aarch64-verdict.tsv
+    - sh si/release/test_release_gate.sh --capture linux-arm64
   artifacts:
     paths:
       - omc-macos
+      - build/seed/challenge/aarch64-verdict.tsv
+      - build/release/linux-arm64/
     expire_in: 1 day
 
 linux-x86_64-seed-verify:
@@ -195,7 +203,7 @@ linux-x86_64-seed-verify:
     - |
       set -eu
       uname -srm
-      test "$(uname -m)" = "x86_64"
+      test "$(uname -sm)" = "Linux x86_64"
       apt-get update -qq
       apt-get install -y -qq --no-install-recommends git ca-certificates perl >/dev/null
       if command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v make >/dev/null 2>&1; then
@@ -204,7 +212,7 @@ linux-x86_64-seed-verify:
       fi
       echo "PASS zero_c_toolchain_check"
 
-      printf '%s  LICENSE\n' c1a9fc97b26324bc04c3e173048f278fbba952082f1cb9d4d73a3a8d1dde032a | sha256sum -c -
+      sh si/harness/scripts/check-license.sh .
       sha256sum -c seed/out/omc-x86_64.sha256
 
       PIN=$(awk '$1=="pin"{print $2}' seed/challenge/expected-x86_64-guard16.txt)
@@ -379,6 +387,7 @@ linux-x86_64-seed-verify:
 
       printf "commit_sha=%s\narch=x86_64\nstatus=PASS\n" "$(git rev-parse HEAD)" > build/seed/challenge/x86_64-verdict.tsv
       echo "ALL_X86_64_SEED_VERIFY_PASS"
+    - sh si/release/test_release_gate.sh --capture linux-x86_64
   artifacts:
     when: always
     expire_in: 30 days
@@ -387,9 +396,9 @@ linux-x86_64-seed-verify:
       - build/seed/challenge-v2/challenge.log
       - build/seed/challenge-tree/challenge.log
       - build/seed/challenge/x86_64-verdict.tsv
+      - build/release/linux-x86_64/
 
-# GitLab SaaS macOS runners (saas-macos-medium-m1) require Premium/Ultimate (no_matching_runner on Free tier);
-# keep manual + allow_failure so a self-hosted or paid macOS runner can still execute gate-macos on the artifact.
+# Keep the cross-build diagnostic separate from the shipped Mac binary.
 macos-arm64-gate:
   tags:
     - saas-macos-medium-m1
@@ -413,6 +422,11 @@ macos-arm64-gate:
 release-governance-gate:
   image: ubuntu:24.04
   <<: *phase1a_rules
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null
+  needs:
+    - linux-arm64-phase1a
+    - linux-x86_64-seed-verify
   script:
     - |
       set -eu
@@ -427,16 +441,52 @@ release-governance-gate:
       fi
       sh si/release/test_release_gate.sh
 
-gitlab-release:
-  image: registry.gitlab.com/gitlab-org/release-cli:latest
-  needs:
-    - linux-arm64-phase1a
-    - linux-x86_64-seed-verify
-    - release-governance-gate
+.release_tags: &release_tags
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
+
+release-apple-silicon:
+  <<: *release_tags
+  tags: [saas-macos-medium-m1]
+  image: macos-14-xcode-15
+  script:
+    - sh si/release/test_release_gate.sh --capture macos-arm64
+  artifacts:
+    when: always
+    paths: [build/release/macos-arm64/]
+
+# The protected Spark runner must hold a Realizer lease for this process.
+release-nvidia:
+  <<: *release_tags
+  tags: [omega-gb10]
+  resource_group: omega-gb10
+  script:
+    - sh si/release/test_release_gate.sh --capture nvidia-gb10
+  artifacts:
+    when: always
+    paths: [build/release/nvidia-gb10/]
+
+release-hardware-gate:
+  <<: *release_tags
+  image: ubuntu:24.04
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null
+  needs:
+    - linux-arm64-phase1a
+    - linux-x86_64-seed-verify
+    - release-apple-silicon
+    - release-nvidia
+    - release-governance-gate
+  script:
+    - sh si/release/test_release_gate.sh --publish
+
+gitlab-release:
+  <<: *release_tags
+  image: registry.gitlab.com/gitlab-org/release-cli:latest
+  needs:
+    - release-hardware-gate
   script:
     - |
       set -eu

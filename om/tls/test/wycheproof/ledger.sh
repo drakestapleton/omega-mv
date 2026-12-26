@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Wycheproof ledger for om/tls: accounts for every test of every testvectors_v1 file at the pinned
 # C2SP/wycheproof commit, per file and per primitive, as pass, fail, na (not applicable, with the
 # written reason), not_run (applicable, but the suite or its log is absent) or unexplained.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Vector converter (test tooling only; the DRBG itself is om/tls/drbg.om). Writes the HMAC_DRBG
 # SHA-256 records that test/drbg/driver.om reads:
 #   python3 convert.py ACVP_DIR CAVP_DIR OUTDIR

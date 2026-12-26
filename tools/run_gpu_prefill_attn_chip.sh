@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_prefill_attn_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B L1 attention chip gate for omega_gpu_prefill_attn_api (tensor-core causal prefill attention, chunked, in-kernel

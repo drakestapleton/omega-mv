@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-metabd`: Sovereign Intelligence 2.0 Stage 4: Living Proof-Carrying Self-Specialization Daemon
 

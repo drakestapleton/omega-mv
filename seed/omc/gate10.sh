@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate10.sh -- compile-time layout queries (OMEGESE 9.11): sizeof T / sizeof S and offsetof S f.
 # Both are constants of type ulong over the same 8-byte-cell struct layout that new/get/put use.

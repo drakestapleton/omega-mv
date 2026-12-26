@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # badssl.com sweep for the om/tls client. Network: the badssl.com hosts only (plus 127.0.0.1).
 # usage: sh om/tls/test/net/badssl.sh OMC
 # Every host listed on https://badssl.com/ is tried live and, because badssl.com offers no TLS 1.3,

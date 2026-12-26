@@ -92,5 +92,5 @@ TELEPATHY_PEER=spark ./telepathy_mac                   # soak Spark over en6 Eth
 
 ## License & Notice
 
-Licensed under **`Apache-2.0 WITH LLVM-exception`** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
+Licensed under **`MIT`** (see [`LICENSE`](../../LICENSE) and [`NOTICE`](../../NOTICE)).
 Companion repos: [`omega-droids`](https://github.com/drakestapleton/omega-droids) · [`omega-helix`](https://github.com/drakestapleton/omega-helix) · Forge: [interplane.io/forge](https://interplane.io/forge/)

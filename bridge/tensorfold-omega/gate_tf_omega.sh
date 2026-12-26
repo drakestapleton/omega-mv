@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bridge/tensorfold-omega/gate_tf_omega.sh
 # End-to-end verification gate for the optional TensorFold Zig ABI v2 plugin on DGX Spark.

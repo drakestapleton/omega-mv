@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Standalone Pure Seeded Omega build & host-verification script for apps/omega-diffusion.
 # Compiles the full Image + HyperLoRA + Video (OMAV01 60fps / LTX-2.3) + 48 kHz Sound

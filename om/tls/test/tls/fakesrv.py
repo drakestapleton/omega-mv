@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (security review of omega-mv #813): a one-connection TLS 1.3 server on
 # 127.0.0.1:PORT, written with python3 `cryptography`, that completes a real handshake
 # (x25519, TLS_CHACHA20_POLY1305_SHA256, ecdsa_secp256r1_sha256 CertificateVerify with the

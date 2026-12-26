@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Realizer Tier 2 Neural Semantic Encoder (`realizer/embed_worker/`)
 
@@ -71,4 +71,4 @@ sh realizer/embed_worker/build.sh
 
 ## License
 
-`Apache-2.0 WITH LLVM-exception`.
+`MIT`.

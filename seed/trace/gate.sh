@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/trace/gate.sh -- host gate for the local trace segment (omega-mv #608).
 # Run from anywhere:  sh seed/trace/gate.sh

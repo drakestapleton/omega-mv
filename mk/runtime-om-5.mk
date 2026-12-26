@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 runtime wave 5 (rx_seq_reference, rx_plan_arrange, rx_fusion, rx_compose, rx_generation).
 # Host-only, no GPU, no physics checkout. Picked up automatically by `-include mk/*.mk`.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Test suite for om/meaning/meaning.om (FUNCTION_ID and the graph of meaning). Usage (from the
 # omega-mv root):

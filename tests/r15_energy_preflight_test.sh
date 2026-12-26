@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R15 energy-instrument preflight (tools/r15_machine_state.sh energy-preflight).
 # Spec §7: if package energy cannot be read by the physical SPBM source, R15

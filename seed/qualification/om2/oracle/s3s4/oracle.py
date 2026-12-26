@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Independent oracle for seed/qualification/om2/sec/s3s4 (#748, ledger L836, lane QualPhaseB.FixRotUnroll).
 # It models the documented semantics (contract omegese-om2.md sections 3-4, OMEGESE.md 9.3/9.4) of each

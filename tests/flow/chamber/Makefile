@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Run from the omega-mv root. All schedule decisions and fixture generation are seeded .om.
 OMC ?= seed/out/omc

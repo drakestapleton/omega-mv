@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M20 receipt writer mutation sweep (sibling of tools/tensor_mutations.sh,
 # which calls it). For each rule marked MUT:<name> at the end of a line in

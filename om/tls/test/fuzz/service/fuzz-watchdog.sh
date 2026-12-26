@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # fuzz-watchdog.sh: host orchestration (not part of the library). Pauses the om/tls fuzz workers
 # (systemd --user unit tlsfuzz.service) whenever the Spark needs quiet, resumes them when every
 # trigger has cleared, and stops the unit on the disk or size caps. Reads the same markers as

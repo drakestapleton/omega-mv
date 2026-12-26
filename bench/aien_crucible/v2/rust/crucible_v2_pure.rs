@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Pure Rust (LLVM -C opt-level=3) reference implementation.
 // Zero external crates; zero algorithmic stdlib helpers (std used only for heap/Vec/String,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Compare an ACVP response against ACVP-Server's expectedResults.json, field by field.
 
 usage: acvpcmp.py EXPECTED RESPONSE MAP LABEL [--subset] [--flip]

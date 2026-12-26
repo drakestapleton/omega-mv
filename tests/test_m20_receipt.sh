@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/test_m20_receipt.sh -- tests for tools/m20_receipt.sh (M20 receipt writer).
 # Fixture logs and tables under tests/fixtures/m20_receipt/. Each scenario

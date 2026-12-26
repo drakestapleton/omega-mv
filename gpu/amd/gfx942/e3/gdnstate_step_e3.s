@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v2 MI300X (gfx942) 384-wave Single-Pass GDN State Step + Fused gdnparams.
 // Grid: (48, 8) = 384 waves (>304 CUs = 100% chip utilization vs 48 waves in E2!).

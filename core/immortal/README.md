@@ -62,4 +62,4 @@ node ~/workspace/omega-harness/cli/dist/receipt-lint-cli.js all README.md docs/M
 
 ## License
 
-Licensed under Apache-2.0 WITH LLVM-exception. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Licensed under MIT. See [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE).

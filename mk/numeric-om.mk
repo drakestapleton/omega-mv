@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OMEGA-NUMERIC-0 host-pure FP32 substrate (src/omega_numeric.om,
 # twin of src/omega_numeric.c). Pure seeded OM-2, physics-free, host-only.

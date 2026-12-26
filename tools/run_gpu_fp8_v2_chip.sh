@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_fp8_v2_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B W-L2c chip gate for the FP8 GEMV variant 2 (omega_blackwell_codegen_moe2.c), run as a whole under the GB10 lock:

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: LicenseRef-SRCL-1.3
+-- SPDX-License-Identifier: MIT
 
 theorem two_plus_three : 2 + 3 = 5 := by rfl
 

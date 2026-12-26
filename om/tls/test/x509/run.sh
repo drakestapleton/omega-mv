@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/x509.om. Usage: sh om/tls/test/x509/run.sh OMC
 # Builds om2 + sha2 hkdf ec rsa x509 + driver.om into build/tls/x509/, runs vectors/cases.txt (plus a
 # record for the system store), compares every chain case with openssl verify (differential; the

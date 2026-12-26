@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TY-4/TY-5 wall amendment (docs/turing/TURING_YIELD_ENERGY_PROTOCOL_V0.md,
 # amendment 2): stage 2 only, S6 then S2, 3 rounds each, 30 s windows, with

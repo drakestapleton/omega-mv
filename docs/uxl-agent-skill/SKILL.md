@@ -2,7 +2,7 @@
 name: omega-verify-spv
 description: Run bounded static lint and negative controls for the six fixed OpenCL SPIR-V fixtures. Never use an audit result as permission to execute or score an unknown kernel.
 ---
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 
 # Review a kernel before scoring

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 echo "line 001 of a long quoted string xxxxxxxxxxxxxxxxxx
 line 002 of a long quoted string xxxxxxxxxxxxxxxxxx

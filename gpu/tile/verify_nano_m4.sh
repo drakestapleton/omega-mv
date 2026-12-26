@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # One-command CPU host verification for NemoChonk-Nano M4 (tekken v15, [THINK] parser,
 # SM121 lowering for ops 37/38/40, honest gate for op 41), chained with M0-M3 regressions.
 # No GPU access, no Python/C scaffolding, zero 33 MB tekken download.

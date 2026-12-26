@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: LicenseRef-SRCL-1.3
+-- SPDX-License-Identifier: MIT
 
 def helper (x y : UInt64) : UInt64 :=
   let a := (x * 3 + y) ^^^ (x >>> 2)

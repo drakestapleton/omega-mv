@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Local reproduction only. Shell moves files, invokes native tools and compares results.
 # All learning, probabilities, selection and gain calculations execute in seeded Omega.

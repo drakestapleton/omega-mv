@@ -172,7 +172,7 @@ All code strictly obeys `omc` single-pass constraints (`<= 4` parameters per `fu
 ### 6.1 Kernel Syscall & `nl80211` / Radiotap Constants
 
 ```
-note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note SPDX-License-Identifier: MIT
 note ~/workspace/omega-telepathy/src/omega_field.om
 note Pure Seeded OM-2 Sovereign 5745 MHz OMEGA-FIELD Transceiver & FIF_FCSFAIL Healer
 

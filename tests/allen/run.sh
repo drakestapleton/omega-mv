@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ALLEN v0 host gates (spec/allen.md; ARCH-0035 PROPOSED, OS-0018 PROPOSED).
 # Usage (from `make test-allen`): ALLEN_TOOL=<allen> ALLEN_OUT=<scratch dir> sh tests/allen/run.sh

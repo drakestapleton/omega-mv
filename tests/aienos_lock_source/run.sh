@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Test for tools/aienos_lock_source.sh and the Makefile rule that builds the trusted
 # capability root from it. Host only, no chip. Fixture git repositories stand in for aienos.

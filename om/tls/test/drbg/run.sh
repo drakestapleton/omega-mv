@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/drbg.om (HMAC_DRBG, SP 800-90A Rev.1, HMAC-SHA-256). Usage (from the
 # omega-mv root):
 #   sh om/tls/test/drbg/run.sh /tmp/omtls/seed/out/omc

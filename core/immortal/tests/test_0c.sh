@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # Milestone 0C verification suite (Pure Seeded OM-2 + POSIX sh).
 # Never writes inside /home/drakestapleton/work/omega-coder-20261211-SIDxkJhV/
 # and never reads /home/drakestapleton/work/omega-immortal-sealed/.

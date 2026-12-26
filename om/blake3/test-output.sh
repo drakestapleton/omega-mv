@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host output-contract regression. Pass a freshly compiled blake3.om binary.
 # Does not compile, access the GPU, or change the live server.

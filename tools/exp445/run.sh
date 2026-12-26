@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/exp445/run.sh -- generation driver of the machine-first representation experiment (omega#445,
 # docs/one_layer/EXP445_PROTOCOL.md, revision r3 = section 13). Shell + curl + jq + the repo's C tools; no Python.

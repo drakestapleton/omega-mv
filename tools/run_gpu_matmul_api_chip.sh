@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_matmul_api_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # FB-1 cut 1b chip gate for omega_gpu_matmul_api (run through lanes.sh queue --heavy, never killed).

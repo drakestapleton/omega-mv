@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: a one-connection fake TLS server on 127.0.0.1:PORT that reads the
 # ClientHello and answers with one crafted ServerHello (plaintext handshake record), to drive the
 # client's ServerHello refusal paths that a conforming server never reaches.

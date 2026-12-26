@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # One Omega compiler for native hosts, SM121 and RV64
 
@@ -316,6 +316,7 @@ bytes against the original Omega LLM sampler. These fixtures exercise the
 inference path and have no trained language ability. The second checks both
 Qwen profiles, graph counts, native strand replay and backend rejection.
 
-The compiler is LicenseRef-SRCL-1.3. Both model backends include
-LicenseRef-SRCL-1.3 code. Retain the source, license information and NOTICE when
-packaging the resulting model programs. Checkpoint terms are separate.
+The compiler and first-party model backend code use the [MIT License](../../LICENSE).
+Keep the copyright and license text with redistributed copies. See the
+[component notices](../../NOTICE) for separately licensed material. Checkpoint
+terms are separate.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R8 wall clock, interleaved configurations (speed2). Each config is NAME=DIR:CONSUMER, where
 # DIR holds rx_r8_aegis_test and CONSUMER is none|discard|ingest, optionally @CPULIST to pin the

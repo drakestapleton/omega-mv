@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/uncol/diff_pipeline/run_diff_pipeline.sh
 # Pure POSIX sh runner for Pure Seeded OM-2 multi-language differential compiler pipeline.

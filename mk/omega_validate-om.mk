@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Semantic object & graph validator in pure seeded OM-2 (src/omega_validate.om, twin of src/omega_validate.c).
 # Pure seeded OM-2, physics-free, host-only.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/challenge/test-seed-d0.sh -- Standalone POSIX challenge gate for Omega 2.0 Seed 7 (Helix Strand D Ascetic).
 #

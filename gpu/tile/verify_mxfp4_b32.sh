@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One-command CPU host verification for NemoChonk-Nano M0 + M1 and existing gpu/tile regressions.
 # No GPU access, no Python/C scaffolding.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate.sh -- seed/text/text.om against an independent oracle (tests/gen.om, seeded Omega).
 # Builds the case generator gen.om and txdrv (om2 + text.om + txdrv.om) with seed/out/omc, writes the

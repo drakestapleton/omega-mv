@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_decode_attn_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B cut 8 chip gate for omega_gpu_decode_attn_api (one-launch GQA decode attention, in-kernel KV append).

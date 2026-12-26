@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/verified/verify_all.sh: One-command cold-seeded master verification gate.
 #
@@ -214,7 +214,7 @@ printf '[PASS] Stage 2: prover rebuilt 2x from cold omc_uni (%s); a64=%s x86=%s 
 printf '\n--- Stage 3: 18-Slab Zero-Axiom Evidentia Proof Suite (01..18) ---\n'
 
 SLABS_TSV="$ROOT/seed/verified/proofs/SLABS.tsv"
-PIN_SLABS_TSV_SHA="5a1304e6be236d555e8b48761800a58fe62a0daaede707aaa1a396ae3e4343fa"
+PIN_SLABS_TSV_SHA="beadef0c159f152ed37f1b3bf3fbe71fa8648f90c48f522a26addcd12ea3be88"
 [ -f "$SLABS_TSV" ] || die "Stage 3 missing SLABS.tsv: $SLABS_TSV"
 SLABS_TSV_SHA=$(sha_of "$SLABS_TSV")
 [ "$SLABS_TSV_SHA" = "$PIN_SLABS_TSV_SHA" ] \

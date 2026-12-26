@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #627 Python lane (translation-compose-v1): python-explicit-u64-pure-v1 importer/exporter. Author self-test only.
 # SA_SEED_REPO: local clone holding the pinned bridge commit 0fc7d866 (tools/source-aware/build).

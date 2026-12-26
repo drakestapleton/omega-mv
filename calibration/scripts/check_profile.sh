@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # check_profile.sh: the experiment profile (EXP_ID, default EXP-001: Turing-profile-v1.0.toml; EXP-001R: v1.1) must agree with the code it describes.
 #

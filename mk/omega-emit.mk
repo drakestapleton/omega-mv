@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/omega_emit (aien-spark/omega#445, one-layer stage 2): legacy OSC binary IR tools
 # (omega_emit.c, x445.c, typediff.c) depended on removed src/compiler/ (bb7f2dd68) and are retired.

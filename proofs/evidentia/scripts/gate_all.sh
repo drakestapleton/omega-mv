@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # Copyright 2026 M. Drake Stapleton (Omega Evidentia)
 #
 # Native verification gate for Omega Evidentia Milestones 1 through 3.

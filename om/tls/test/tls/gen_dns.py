@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (security review of omega-mv #813, finding 8): writes vectors/dns.txt, crafted
 # DNS responses for dnsunit.om. Each case line is "R IIIIIIII HOST HEX": R is 0 (dns_parse must
 # return 0 and the address IIIIIIII) or E (it must return TLS_ERR_DNS, without trapping); HEX is

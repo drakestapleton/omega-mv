@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m11/run-m11-amd.sh: Remote MI325X 256GB M11 qualification (Arm 1: 35B-A3B, Arm 2: 122B-A10B).
 set -eu

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C3b: build and run the GB10 unwritten-output trap. Forge queue only; the chip
 # run is never killed and never timed out. No Python.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Unified Evidentia OMEV02 + Rumble OMRB01 gate built with omega-mv/seed/out/omc.
 set -eu

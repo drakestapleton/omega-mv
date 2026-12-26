@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Differential qualification of the pure OM-2 GPU completion wait src/omega_gpu_wait.om against the
 # live C primitive src/omega_gpu_wait.c it ports (identical at main commit 3f2c70dc5 and here).

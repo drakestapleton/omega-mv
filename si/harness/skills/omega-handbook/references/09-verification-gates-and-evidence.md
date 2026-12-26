@@ -116,5 +116,5 @@ sh om/gpu/q36/install-spark.sh .
 ### Canonical Forge, Licensing & Attribution
 
 - **Canonical repository:** `https://interplane.io/drakestapleton/omega-mv` (mirrored to GitHub).
-- **License:** Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`, root `LICENSE` SHA-256 `c1a9fc97b26324bc04c3e173048f278fbba952082f1cb9d4d73a3a8d1dde032a`; see `omega-mv/LICENSE` and `omega-mv/NOTICE` for Section 6 trademark reservations and prior-revision license retention).
+- First-party Omega uses the MIT license. See `omega-mv/LICENSE` and `omega-mv/NOTICE` for the text, attribution, component licenses and prior releases.
 - **Attribution:** Record work in `omega-mv/CONTRIBUTORS.md` and keep `omega-mv/FOLDERS.md` accurate whenever adding or changing a directory's purpose.

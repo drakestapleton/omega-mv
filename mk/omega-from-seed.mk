@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded-Omega build, birth, UXL, and release coordinators (seed/build/*.om).
 # Birth the Omega compiler from seed-0 through pure-Omega seed/build/birth.om (seed0 -> hex1 ->

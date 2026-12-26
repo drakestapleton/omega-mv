@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/amd/session-e/run-session-e.sh: Self-contained MI300X/MI325X Session E runner
 # (E4 5/6/8-wave kernels + pure-OM OpenAI server + vLLM ROCm H2H + RAS/XID delta).

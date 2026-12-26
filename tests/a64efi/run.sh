@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/a64efi/run.sh [OMC]: the x86efi test programs (tests/x86efi) compiled for `target a64efi` with
 # OMC (default seed/out/omc) and seed/a64efi/efirt.om, each booted as \EFI\BOOT\BOOTAA64.EFI on a fresh

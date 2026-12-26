@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* The SHA-256 API (sha256_ctx, SHA256_DIGEST_SIZE, SHA256_BLOCK_SIZE, sha256_init/update/final/hash).
  * Everything is generated: om/sha256/sha256-om2.om (OM-2) exports the four functions, bound through the

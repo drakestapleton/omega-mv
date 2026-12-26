@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # leakcheck.sh FILE...: fail if any learner-visible output carries a forbidden token.
 # The forbidden list is the PD-1 label-stripping checklist (physics docs/PD1_MACHINE_LAW_BENCHMARK.md).

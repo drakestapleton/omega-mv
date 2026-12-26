@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Convert one ACVP-Server sample vector set (gen-val/json-files/<FOLDER>/prompt.json) into records
 for acvp.om. Test-vector conversion only: no cryptography happens here. Everything the IUT computes
 (hashes, MACs, AES, signature checks, HKDF, the TLS 1.3 key schedule, X25519) is done by the .om

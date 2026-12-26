@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PRD2 mixture-capable prediction format + mixture scorer (EXP-002D Stage A).
 # Pure seeded OM-2: src/turing/ty_qcont_lib.om, tests/turing/test_ty_prd2.om (the C

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/verified/run_v1.sh: Fail-closed pure-Omega build & verification runner for omc_v1.
 # Compiles omc_v1 (2x bit-exact), test_v1 (2x bit-exact), unmodified seed/rv64/rv64_sim.om,

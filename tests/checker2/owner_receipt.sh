@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Positive production case for OWNER receipts (spec/one-layer-receipts.md section 11, omega#446):
 # one receipt signed on Drake's YubiKey (owner root, PIV slot 9c) must be accepted by

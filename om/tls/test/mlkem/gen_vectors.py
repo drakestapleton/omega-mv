@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (no primitive is implemented here): converts the upstream vector sources into the
 # flat record files driver.om reads. Usage, from the omega-mv root:
 #   python3 om/tls/test/mlkem/gen_vectors.py WYCHEPROOF_DIR NIST_DIR ACVP_DIR

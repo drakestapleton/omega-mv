@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/omega_emit/test_omega_emit.sh <build/omega_emit dir> <oscc> -- tests of omega_emit (omega#445).
 # Every check has a counterexample: each refusal is asserted with its stage and reason, and mutants of

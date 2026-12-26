@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (an oracle and a format converter, not part of the library): converts the NIST
 # CAVP ECC CDH primitive vectors and the Wycheproof ECDH files into the flat vector files read by
 # om/tls/test/ecdh/driver.om, and writes the edge-case file. A plain-integer reference (affine

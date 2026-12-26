@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/run_m8_gates.sh -- Master Qualification Gate Runner for Milestone 8 (OMEGA_PROGRAM_CORE)
 set -eu

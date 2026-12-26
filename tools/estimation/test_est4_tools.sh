@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION v4 tool tests (synthetic data only; never opens D1 or D2).
 #   tools/estimation/test_est4_tools.sh <est4-test-build> <workdir>

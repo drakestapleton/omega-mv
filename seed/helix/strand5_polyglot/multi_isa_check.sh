@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand5_polyglot/multi_isa_check.sh -- Strand E ("The Polyglot"):
 # Multi-ISA Deterministic Emission Braid (WebAssembly + SPIR-V + Tenstorrent Tensix RV32IM).

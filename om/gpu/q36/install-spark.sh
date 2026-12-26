@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Install the pure seeded-Omega native Qwen 3.6 35B-A3B + Arboris package on DGX Spark.
 # Installs binaries into ~/.local/opt/q36/, launchers into ~/.local/bin/{q36-35b,q36-serve},

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Continuous CPU-Only AIEN Crucible & NG E-Graph Superoptimizer Loop on DGX Spark.
 # Pinned to Grace cores 16-17, ZERO GPU usage. NEVER auto-commits to seed/omc/omc.om.

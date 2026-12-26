@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Expected refusal of each OM-2 fixture of sec/s3s4 by the pinned OM-1 compiler 734f0a39, from the
 # OM-1 rules, without running any compiler:

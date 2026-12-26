@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/challenge/test-seed-x86.sh -- x86-64 verification for standalone releases and the monorepo.
 # Minimal POSIX /bin/sh, standard POSIX coreutils, and native Omega binaries.

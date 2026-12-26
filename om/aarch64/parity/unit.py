@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """unit.py AARCH64.om NAME: print the function-mode unit that exports NAME.
 
@@ -70,7 +70,7 @@ def main():
     for n in order:
         a, b = span[n]
         parts.append("\n".join(lib[a:b + 1]))
-    sys.stdout.write("note SPDX-License-Identifier: Apache-2.0\nnote generated from om/aarch64/aarch64.om by parity/unit.py %s\n\n" % name)
+    sys.stdout.write("note SPDX-License-Identifier: MIT\nnote generated from om/aarch64/aarch64.om by parity/unit.py %s\n\n" % name)
     sys.stdout.write("\n\n".join(parts) + "\n")
 
 

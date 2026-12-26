@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 twin of tests/one_layer/acceptance/sample/mkopir.c.
 # mkopir.c stays live for tests/one_layer/acceptance/selftest.sh.

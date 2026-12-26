@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* bridge/tensorfold-omega/tests/test_c_abi.c
  * Independent C ABI v2 caller verifying:

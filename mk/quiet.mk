@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # HD-13: cooperative quiet-flag guard (pure shell check, standalone Lean 4 core).
 # Note: active DGX Spark GPU arbitration uses ~/handoffs/BOARD.md CLAIM/RELEASE.

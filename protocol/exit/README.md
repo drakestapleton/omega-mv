@@ -1,6 +1,6 @@
 # `omega-exit` — Sealed Pure-Omega Encrypted Exit Appliance (`OMTN01`)
 
-> **Zero-Ask Pledge:** Nothing for sale. No login, no email wall, no waitlist, no telemetry, no cookies, and zero trackers. Licensed under **Apache-2.0 WITH LLVM-exception**.
+> **Zero-Ask Pledge:** Nothing for sale. No login, no email wall, no waitlist, no telemetry, no cookies, and zero trackers. Licensed under **MIT**.
 
 ## Loop 4 — Sealed Single-Purpose Network Exit Appliance
 
@@ -160,4 +160,4 @@ Be clear-eyed about what `omega-exit` is—and is not—today:
 
 ## License
 
-Licensed under **Apache-2.0 WITH LLVM-exception**. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Licensed under **MIT**. See [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE).

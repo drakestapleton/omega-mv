@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/exp445/g0.sh --config A --out <run dir> -- G0, the sampling gate of protocol r3 (omega#445,
 # docs/one_layer/EXP445_PROTOCOL.md section 13.4), run before every stage and per configuration.

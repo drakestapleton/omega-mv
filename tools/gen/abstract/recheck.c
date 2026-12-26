@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /*
  * recheck.c -- strict validator of GEN records, schema v1 (tools/gen/abstract/RECORD_SCHEMA.md; GEN-3,

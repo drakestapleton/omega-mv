@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 #include <stdint.h>
 
 __device__ uint64_t gcd(uint64_t a, uint64_t b) {

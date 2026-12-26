@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test_gate14_combine.sh -- host-only tests (no GPU) for tools/gate14_combine.sh.
 # Feeds it synthetic leg receipts (digested with tools/json_canon.c) that are

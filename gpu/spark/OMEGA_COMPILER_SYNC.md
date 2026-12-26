@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega 2.0 (`v2.0.0`): Standalone MIT `omega-compiler` README & Sync Manifest Plan
 
@@ -80,7 +80,7 @@ In Section 4 (`Build dynamic slim standalone manifest`) of `~/.local/bin/aegis-o
 
 ### 1.3 Mandatory Sync Guardrails in `aegis-omega-compiler-sync`
 
-1. **MIT License Normalization (`git grep -q 'SRCL'`):** `aegis-omega-compiler-sync` automatically rewrites `SPDX-License-Identifier: LicenseRef-SRCL-1.3` to `SPDX-License-Identifier: MIT` on every extracted text file and then asserts `git grep -q 'SRCL'` returns zero matches across the entire synced `omega-compiler` tree. Every synced file under `docs/SPARK-GPU-DRIVER.md`, `gpu/spark/`, `examples/spark/`, `examples/uncol/`, `seed/uncol/uncol_front.om`, `seed/challenge/`, `seed/x86_64/`, and `seed/omc/gate-release-strict.sh` (`415cc33fdf8a...` in `0ed6a73bcb7e`) keeps zero `SRCL` references outside its top SPDX line.
+1. **MIT at the source.** Shared first-party files already carry MIT identifiers in `omega-mv`. Compare their original bytes and license declarations with the standalone copy. Retain independent notices, including Apache-2.0 WITH LLVM-exception and the dual-licensed VFIO portions. A legacy normalization pass must have no work to do on a new MIT release.
 2. **No Firmware Binaries:** Assert zero vendor firmware `.bin` files, zero `gsp_ga10x.bin`, and zero `spark-bundle.img` files enter the synced tree. Derive the allowed seed-binary inventory directly from the projected MIT manifest; only these exact **8** cold-bootstrap seed ladder `.bin` paths are permitted:
    - `seed/rung0/seed0.bin`
    - `seed/rung1/hex1.bin`
@@ -534,5 +534,5 @@ Seeded from `drakestapleton/omega-mv` tag `v2.0.0` (commit `00000000000000000000
 
 ## License
 
-MIT License. See [LICENSE](LICENSE). Seven embedded units under `core/physis/` retain their original `Apache-2.0 WITH LLVM-exception` SPDX headers. See [gpu/spark/LEGAL.md](gpu/spark/LEGAL.md) for clean-room provenance and vendor trademark non-affiliation notice.
+First-party compiler sources, including `core/physis/`, use the [MIT License](LICENSE). Retain the separate notices within the VFIO sources. See [gpu/spark/LEGAL.md](gpu/spark/LEGAL.md) for clean-room provenance and vendor trademark non-affiliation notice.
 ````

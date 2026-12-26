@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # est_tools_fixtures.sh -- writes the input tree of the est_fit / est_eval differential
 # (tests/estimation/est_tools_parity.sh) into <dir>: deterministic synthetic machine-state runs

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TEST HARNESS: PATH-1 mutation oracle. Each mutant edits a scratch copy of
 # src/path/rx_path.om, never the source. A mutant counts as killed only when it

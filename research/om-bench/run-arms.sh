@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # om-bench (#653) scored run: generate, judge, gate.om cross-judge (Omega arms), publishable summary.
 # Usage: run-arms.sh RUNROOT SPLIT ARM [ARM...]     e.g. run-arms.sh ~/handoffs/OmegaEval/runs/v1 heldA a fpy fc b

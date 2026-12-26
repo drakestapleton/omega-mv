@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # TEST INSTRUMENT ONLY (fixture builder; never on the product path): revocation signers with weak or
 # over-ceiling RSA keys (review omega-mv-tlscap-35d44b5a finding 1, revocation path: rev_sig ->
 # chain_sig reads the RSA key size). Writes vectors/revweak/*.der with python cryptography (>= 41).

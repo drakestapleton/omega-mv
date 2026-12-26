@@ -1,11 +1,11 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # The Omega Formal Handbook
 
 **A complete, human-readable formal reference to how Omega is structured, how it works, and how every claim is verified.**
 
-> **Snapshot:** Documented against Omega 2.0.3 (`v2.0.3`, 2026-12-26, `si/release/CURRENT.tsv`, **Omega 2.0: The Realized UNCOL**).
-> **Pinned compiler:** `seed/out/omc` (`7,507,932` bytes, SHA-256 `43fde93ff059a5f2d8b1b66e090316f0a74f9e46ff8b123f5cf81ab1263c4cab`), `seed/out/omc-macos` (`7,711,264` bytes, `ad0395e1bcf013d7d11a4406a4526d55a73763fc4837c51388ca4fdfefb8dde7`), `seed/out/omc-x86_64` (`8,793,403` bytes, `cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819`), built from Rung-5 `seed/omc/omc.om` (`897,502` bytes, SHA-256 `dfef97291317c373f1cf568e28378c782f37f6c39f7025e8552f062e5f3be9e5`) + Rung-6 `seed/omc/uni/` + `seed/uncol/`.
+> **Snapshot:** Documented against Omega 2.0.4 (`v2.0.4`, 2026-12-26, `si/release/CURRENT.tsv`, **Omega 2.0: The Realized UNCOL**).
+> **Pinned compiler:** `seed/out/omc` (`7,505,944` bytes, SHA-256 `9f4b27ad09d5f7016b11beb22a0517377d06ab81f6bdfc233c1df297c75a2af7`), `seed/out/omc-macos` (`7,711,264` bytes, `cf173afa44c843458ad34418be2e700780268edf49b948e2fc10f33133e9e645`), `seed/out/omc-x86_64` (`8,791,419` bytes, `fea6e96eea8d836bc78aaab57445cdaf710821b5d146b59b9cd976ee95e861d8`), built from Rung-5 `seed/omc/omc.om` (`897,454` bytes, SHA-256 `e4a1631cd390222ec963aa38b1b2b05c6601b34bab7c006a095e2ec2ca401e6a`) + Rung-6 `seed/omc/uni/` + `seed/uncol/`.
 > **Normative precedence:** Where this handbook summarizes a normative specification (such as `docs/one_layer/OMEGESE.md`, `spec/omegese-om2.md`, `spec/omegese-om3.md`, `spec/omegese-om4.md`, or `seed/ng/IR.md`), the normative specification and executable gates are authoritative.
 
 ---
@@ -73,7 +73,7 @@ Every subsystem in Omega obeys six standing engineering laws:
 
 ## Historical Repository Snapshot (Commit `97891cb36`, Pre-Omega 2.0 Baseline)
 
-> Historical Rung-6 M6 metrics recorded at commit `97891cb36`. Live Omega 2.0.3 compiler sizes and SHA-256 digests are pinned in `si/release/CURRENT.tsv` and the Snapshot header at the top of this page.
+> Historical Rung-6 M6 metrics recorded at commit `97891cb36`. Live Omega 2.0.4 compiler sizes and SHA-256 digests are pinned in `si/release/CURRENT.tsv` and the Snapshot header at the top of this page.
 
 | Metric | Value | Source |
 | --- | ---: | --- |

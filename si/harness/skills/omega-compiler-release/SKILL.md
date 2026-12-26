@@ -45,15 +45,19 @@ on `MINOR` and `MAJOR`. Never edit frozen prior releases (`docs/releases/v*.md`,
 
 ## 3. Full Qualification (Hard Blockers Before Tagging)
 
-All checks below must pass on the exact release commit:
+Start with [the mandatory live hardware minimum](../../../release/README.md).
+Require a fresh native pass on Linux ARM64, Apple Silicon macOS, Linux
+x86-64 and NVIDIA GB10 on the exact release commit. Missing, failed,
+blocked or emulated results hold publication across all channels.
+Verify the first-party MIT license with `sh si/harness/scripts/check-license.sh .`
+and preserve the separate terms in `NOTICE`.
 
 - **Spark AArch64:**
   - `sh seed/omega-from-seed.sh` (cold-seed fixpoint)
-  - `sh seed/omc/verify-compiler.sh` (all 11 stages: `gate-corpus.sh`,
-    `gate_diff.om`, `gate_enc.om`, core compiler suites, AIEN Crucible
-    3/3 golden + 7/7 mutants + 64 MiB timing vs baseline, Unified Rung-6
-    `gate-uni-m1.sh`..`gate-uni-m6.sh`; writes `omc-gate-stamp`)
-  - `sh si/release/test_release_gate.sh` (`release_gate.om` + 5 negative-control mutants)
+  - Run every stage in `sh seed/omc/verify-compiler.sh`, including AIEN
+    Crucible timing against the prior compiler, the unified compiler
+    suites and strict release checks. Keep the resulting `omc-gate-stamp`.
+  - `sh si/release/test_release_gate.sh` for release metadata and negative controls
   - `omega-inspector --strict` on changed `.om` compiler modules
   - `node ~/workspace/omega-harness/cli/dist/receipt-lint-cli.js` on release notes and receipts
   - Evidentia `OMEV02` replay (`evidentia_kernel_v2 --no-axioms`) for any proof artifacts
@@ -61,10 +65,11 @@ All checks below must pass on the exact release commit:
 - **GitLab dual-arch CI (hard blocker):**
   - Confirm `linux-arm64-phase1a`, pure-Omega `linux-x86_64-seed-verify`, and
     `release-governance-gate` are green on the exact release commit SHA.
-- **Native Apple Silicon macOS:**
-  - Whenever the Mac is reachable, run native self-rebuild fixpoint and
-    `sh seed/omc/gate-macos-lib.sh seed/out/omc-macos`. Hold the release if
-    broken; never silently skip.
+- **Publication on every channel**
+  - Run the native Apple Silicon and NVIDIA jobs as well as both Linux
+    jobs. Keep their independent launcher logs together for this pipeline.
+    Run `sh si/release/test_release_gate.sh --publish` before publication.
+    The release tag pipeline also requires `release-hardware-gate`.
 
 ## 4. Publish Autonomously (Interplane First, Then GitHub)
 
@@ -95,12 +100,11 @@ autonomously for `PATCH`, `MINOR`, and `MAJOR` without pausing for approval:
      (or packaged release tarballs matching `SHA256SUMS.txt`).
    - Verify HTTP 200 on the GitHub release URL and uploaded assets.
 3. **Standalone MIT `omega-compiler` sync & AEGIS 5 parity (automatic + verified):**
-   - AEGIS 5 automatically syncs `drakestapleton/omega-compiler` from signed
-     `~/git/omega-mv.git` `main:si/release/CURRENT.tsv` + `refs/tags/vX.Y.Z`
-     via `~/.local/bin/aegis-omega-compiler-sync` (invoked every 300s by
-     `omega-compiler-follow` under `aien-supervise` AND enforced every 300s by
-     `aegis-gitlab-sync` under AEGIS 5 `fleetd`, which alerts on drift and
-     triggers sync if behind).
+   - AEGIS can sync `drakestapleton/omega-compiler` from signed
+     `~/git/omega-mv.git` `main:si/release/CURRENT.tsv` and `refs/tags/vX.Y.Z`
+     via `~/.local/bin/aegis-omega-compiler-sync`. Shared first-party source
+     already has MIT headers. Preserve upstream exceptions and compare
+     the actual packaged sources and embedded inputs with the qualified tag.
    - To run immediately instead of waiting up to 300s, run
      `~/.local/bin/aegis-omega-compiler-sync` and verify
      `~/.local/bin/aegis-omega-compiler-sync --check-only --force-check`

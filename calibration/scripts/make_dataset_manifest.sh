@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EXP-001 dataset manifest (turing.cal.dataset_manifest.v1): the evaluator's
 # only description of the data it scores. See calibration/docs/EVALUATOR.md.

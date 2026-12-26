@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # gen_wycheproof.py: test tooling only. Converts Wycheproof testvectors_v1 JSON into driver records.
 #   aead    chacha20_poly1305_test.json -> A records. Expected code: "valid" 0; "invalid" with a
 #           96-bit nonce 1 (tag refused); "invalid" with any other nonce size 2 (refused by length).

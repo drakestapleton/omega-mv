@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # om/gpu/dsv41/build.sh -- thin compatibility shim over pure seeded-Omega seed/build/gpucoord.om.
 set -eu

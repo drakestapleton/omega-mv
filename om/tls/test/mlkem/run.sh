@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/sha3.om and om/tls/mlkem.om (ML-KEM-768, FIPS 203).
 # Usage: sh om/tls/test/mlkem/run.sh PATH_TO_PINNED_OMC
 # Builds om2 + sha3.om + mlkem.om + driver.om into build/tls/mlkem/, runs the NIST CAVP SHA-3/SHAKE,

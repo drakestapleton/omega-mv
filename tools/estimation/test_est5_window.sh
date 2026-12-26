@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION v5 window tests: the collector refuses without the flag, a foreign build is
 # recorded and voids the window, a clean run is clean, the checker rejects a dead monitor.

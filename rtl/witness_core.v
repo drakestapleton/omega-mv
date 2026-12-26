@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Milestone 8: Single-Cycle 4-Channel Witness Core ALU (Open Verilog-2001 RTL)
 //

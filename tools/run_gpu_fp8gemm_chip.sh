@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_fp8gemm_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B chip gate for omega_gpu_fp8gemm_api (prefill FP8 grouped GEMM: each distinct expert streamed once for all its rows).

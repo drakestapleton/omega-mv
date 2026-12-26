@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/architect-builder-cycle.sh
 # 4-Stage Batched Architect-Builder RLVR Cycle Orchestrator (Single DGX Spark / GB10).

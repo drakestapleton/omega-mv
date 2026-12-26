@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # r15_receipt.sh -- write the R15 receipt (spec/r15-performance-proof.md §12,
 # §13, §14) from one qualification run directory.

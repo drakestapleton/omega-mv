@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* bridge/tensorfold-omega/include/tf_omega_plugin.h
  * C ABI v2 declarations for the optional zero-touch TensorFold Omega plugin

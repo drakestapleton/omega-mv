@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #621 source-aware v2 (spec/universal/source-aware-v2.md), host/nativeCPU only.
 # The v1 codec, its gate and every consumer build stay on the unchanged v1 core (src/source-aware/core.om).

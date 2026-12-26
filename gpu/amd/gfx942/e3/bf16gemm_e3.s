@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched BF16 Prefill GEMM (up to 32 tokens per weight pass).
 // Grid: (M, ceil(B/32)), workgroup: 64 lanes, 128 VGPRs, v_pk_fma_f32.

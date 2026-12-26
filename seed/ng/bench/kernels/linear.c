@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* linear.c -- REFERENCE TWIN ONLY (gcc oracle) of linear.om: omega-bridge pytorch/kernels/linear.om
    (o[M,N] = c[N] + a[M,K] @ w[N,K]^T, each sum in double from the bias, rounded once to float) at

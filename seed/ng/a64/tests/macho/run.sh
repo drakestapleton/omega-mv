@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # The Mach-O mode of ng a64 (`@ng a64 macho`, DESIGN.md section 11), checked in two steps, as the output is for
 # another system than the one the compiler runs on.

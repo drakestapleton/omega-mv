@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/lean-opt`: Pure Seeded OM-2 Lean 4.36 Static Collision Analyzer & Conflict-Aware Bundler
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand5_polyglot/run_a64_seed_emu.sh -- Strand E ("The Polyglot"):
 # Builds pure-Omega a64_seed_emu.om and verifies ALL FOUR independent AArch64 seeds

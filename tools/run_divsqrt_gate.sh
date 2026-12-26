@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_divsqrt_gate.sh -- E1 row 7 chip gate: correctly rounded FP32 DIV and
 # SQRT on the GB10, bit-identical to the CPU semantic (omega_math_div/sqrt and

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_t3_baseline_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B T3 baseline: the existing FFMA FP8 grouped GEMM (omega_gpu_fp8gemm_api, commit 14ffa824 lineage) at the

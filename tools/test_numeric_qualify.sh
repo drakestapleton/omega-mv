@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test_numeric_qualify.sh -- host-only tests of the Gate 5 (OMEGA-NUMERIC-0)
 # qualifier in tests/run_numeric_gates.sh: physics pin checks, gate log

@@ -1,11 +1,11 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Artisan A0: Operation Inventory, Contracts, and `OMAR01` Binary Specification
 
 Status: `ACTIVE` (Milestone A0, zero collision verified against `aien-architecture-mv/registry/MAGIC_REGISTRY.tsv`)
 Date: 2026-12-13
 Owning Repository: `omega-mv`
-License: `Apache-2.0 WITH LLVM-exception` (see `LICENSE` and `NOTICE`)
+License: `MIT` (see `LICENSE` and `NOTICE`)
 
 ## What This Unlocks
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Arboris SM121 scoreboard oracle (tests/arboris/scoreboard_oracle.om). Pure seeded OM-2, host-only.
 ARBORIS_SCOREBOARD_OMC ?= seed/out/omc

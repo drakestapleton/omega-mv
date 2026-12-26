@@ -131,7 +131,7 @@ replacement for `extension.js`; it does not exist yet.
 
 ## Licence
 
-LicenseRef-SRCL-1.3. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+MIT. See [LICENSE](../../../LICENSE) and [NOTICE](../../../NOTICE).
 
 ## Human-Directed Agentic Engineering
 

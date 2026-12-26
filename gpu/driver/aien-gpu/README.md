@@ -19,7 +19,7 @@ History from `aien-gpu` `e2dce03ad44c9` (13 commits covering the 15 decision uni
 | `units/*.om` (16 files) | `MIT OR GPL-2.0-only` | GB20B function-mode decision units (`abi`, `boot`, `gb20b_policy`, `gmmu`, `ident`, `memchk`, `mqget`, `mqput`, `rm`, `rmarg`, `rmchan`, `rmchk`, `rmctl`, `rpdes`, `seal`, `seq`) |
 | `kcheck.om` | `MIT OR GPL-2.0-only` | Fail-closed AArch64 instruction allowlist checker (hardened for `>1 MiB` input -> exit 3) |
 | `gpu_selftest.om` | `MIT OR GPL-2.0-only` | Policy self-test for `ident`, `gmmu`, and `gb20b_policy` |
-| `aien_m16.om` | `LicenseRef-SRCL-1.3` | Standalone pure-Omega M16 hardware gate (compile-only in host gates) |
+| `aien_m16.om` | `MIT` | Standalone pure-Omega M16 hardware gate (compile-only in host gates) |
 | `tests/*.om` (6 files) | `MIT OR GPL-2.0-only` | Pure-OM-2 replacements for all upstream C host tests, `kcheck` controls, and GB20B boot package planner |
 
 Four units retained `omega-mv` multi-unit / bounds improvements during the history merge: `mqput.om` (`txrd32`), `rmchan.om` (`ch_*`), `rmctl.om` (`ctl_*`), and `kcheck.om` (`>1 MiB` rejection). The other 12 imported units are byte-identical to upstream `e2dce03ad44c9`.

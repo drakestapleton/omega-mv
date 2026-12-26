@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/build_gb10_runner.sh: Build Pure Seeded OM-2 Omega Forge GB10 Training Engine.
 set -eu

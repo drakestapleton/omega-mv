@@ -11,7 +11,7 @@ INSP="${INSP:-$HOME/.local/bin/omega-inspector}"
 [ -x "$OMC" ] || { echo "FAIL: missing omc at $OMC" >&2; exit 1; }
 [ -f "$SHA256_OM" ] || { echo "FAIL: missing sha256.om at $SHA256_OM" >&2; exit 1; }
 
-TMP="$(mktemp -d /tmp/stage3-lawgate.XXXXXX)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/stage3-lawgate.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 # 1. Compile pure-OM-2 tools/rules and om/law_gate
@@ -30,7 +30,10 @@ fi
 
 # 3. omega-law-gate built-in self-test + check-license + check-rules + check-source
 "$TMP/omega-law-gate" self-test | grep -q "^LAW_GATE_SELFTEST_PASS"
-"$TMP/omega-law-gate" check-license "$([ -f "$ROOT/LICENSE" ] && printf "%s" "$ROOT" || printf "%s" "$ROOT/../..")" | grep -q "^LAW_GATE_PASS check=license"
+PROJECT="$ROOT/../.."
+if [ -f "$ROOT/LICENSE" ]; then PROJECT="$ROOT"; fi
+"$TMP/omega-law-gate" check-license "$PROJECT" | grep -q "^LAW_GATE_PASS check=license"
+sh "$ROOT/scripts/check-license.sh" "$PROJECT"
 "$TMP/omega-law-gate" check-rules "$ROOT/rules/rules.txt" | grep -q "^LAW_GATE_PASS check=rules"
 "$TMP/rules" lint "$ROOT/rules/rules.txt" | grep -q "0 findings"
 "$TMP/omega-law-gate" check-source "$ROOT/tools/rules.om" | grep -q "^LAW_GATE_PASS check=source"
@@ -85,12 +88,79 @@ printf 'efibootmgr -o 0001\n' > "$TMP/bad_src.sh"
 set +e; "$TMP/omega-law-gate" check-source "$TMP/bad_src.sh" >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" -eq 15 ] || { echo "FAIL negD uefi hazard rc=$rc" >&2; exit 1; }
 
-# (e) Tampered LICENSE rejected (rc=11)
-mkdir -p "$TMP/badrepo"
-echo "MIT" > "$TMP/badrepo/LICENSE"
-echo "NOTICE" > "$TMP/badrepo/NOTICE"
-set +e; "$TMP/omega-law-gate" check-license "$TMP/badrepo" >/dev/null 2>&1; rc=$?; set -e
-[ "$rc" -eq 11 ] || { echo "FAIL negE bad license rc=$rc" >&2; exit 1; }
+# (e) Both entry points reject changes to the license and project notice.
+sample="$TMP/badrepo"
+mkdir "$sample"
+license_refusal() {
+  rc=0
+  "$TMP/omega-law-gate" check-license "$sample" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 11 ] || { echo "FAIL native license $1 rc=$rc" >&2; exit 1; }
+  rc=0
+  sh "$ROOT/scripts/check-license.sh" "$sample" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || { echo "FAIL shell license $1 rc=$rc" >&2; exit 1; }
+  echo "PASS rejected $1"
+}
+cp "$PROJECT/LICENSE" "$sample/"
+license_refusal missing-notice
+printf 'License identifier: MIT\nLicense identifier: other\n' > "$sample/NOTICE"
+license_refusal conflicting-notices
+printf 'License identifier: MIT-0\n' > "$sample/NOTICE"
+license_refusal different-license
+printf '%s\n' 'Drake Stapleton licenses the first-party software and its accompanying' \
+  'documentation in this revision under the MIT License in LICENSE.' > "$sample/NOTICE"
+"$TMP/omega-law-gate" check-license "$sample"
+sh "$ROOT/scripts/check-license.sh" "$sample"
+printf 'License identifier: other\n' >> "$sample/NOTICE"
+license_refusal conflicting-grant
+cp "$PROJECT/NOTICE" "$sample/"
+printf '\n' >> "$sample/LICENSE"
+license_refusal altered-mit-text
+if [ -f "$PROJECT/docs/srcl/LICENSE-1.3" ]; then
+  cp "$PROJECT/docs/srcl/LICENSE-1.3" "$sample/LICENSE"
+  license_refusal previous-license
+fi
+cp "$PROJECT/LICENSE" "$sample/"
+for alt in LICENSE.md LICENSE.txt; do
+  cp "$sample/LICENSE" "$sample/$alt"
+  license_refusal "$alt"
+  mv "$sample/$alt" "$TMP/$alt"
+done
+"$TMP/omega-law-gate" check-license "$sample"
+sh "$ROOT/scripts/check-license.sh" "$sample"
 
-echo "PASS 5/5 stage3 negative controls"
+# Audit the same revision through the public catalog path. Excluded upstream
+# mirrors are deliberately absent. A stale project notice must be detected.
+printf 'omega-mv\t-\t-\t-\tpublic\nggml\t-\t-\t-\tpublic\n' > "$TMP/catalog.tsv"
+git init -q "$sample"
+mkdir -p "$sample/seed/omc/uni" "$sample/evidence"
+printf 'raw shared.om\n' > "$sample/seed/omc/uni/omc-uni.units"
+printf 'note SPDX-License-Identifier: %s%s\n' 'LicenseRef-' 'SRCL-1.3' > "$sample/shared.om"
+cp "$sample/shared.om" "$sample/evidence/archived.om"
+git -C "$sample" add seed shared.om evidence
+rc=0
+sh "$ROOT/scripts/check-license.sh" "$sample" > "$TMP/result" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -qx 'shared.om' "$TMP/result" || exit 1
+printf 'note SPDX-License-Identifier: %s\n' 'srcl-1.3' > "$sample/shared.om"
+rc=0
+sh "$ROOT/scripts/check-license.sh" "$sample" > "$TMP/result" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -qx 'shared.om' "$TMP/result" || exit 1
+printf 'note SPDX-License-Identifier: MIT\n' > "$sample/shared.om"
+git -C "$sample" add shared.om
+sh "$ROOT/scripts/check-license.sh" "$sample"
+echo "PASS current source and historical receipt isolation"
+git -C "$sample" add LICENSE NOTICE
+git -C "$sample" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm mit
+git clone -q --bare "$sample" "$TMP/omega-mv.git"
+sh "$ROOT/scripts/check-license.sh" --spark-catalog "$TMP/catalog.tsv" "$TMP" |
+  grep -q 'pass=1 fail=0 excluded=1 '
+printf 'License identifier: wrong\n' > "$sample/NOTICE"
+git -C "$sample" -c user.name=fixture -c user.email=fixture@example.invalid commit -qam stale
+mv "$TMP/omega-mv.git" "$TMP/ok.git"
+git clone -q --bare "$sample" "$TMP/omega-mv.git"
+rc=0
+sh "$ROOT/scripts/check-license.sh" --spark-catalog "$TMP/catalog.tsv" "$TMP" > "$TMP/result" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -q 'pass=0 fail=1 excluded=1 ' "$TMP/result" || exit 1
+echo "PASS catalog migration and upstream exclusion"
+
+echo "PASS stage3 negative controls"
 echo "ALL STAGE 3 LAW-GATE & 8 KiB STUB TESTS PASS"

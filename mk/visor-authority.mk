@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1, lane 7 (authority / effect safety). "The Visor can ask. The Visor cannot grant."
 #

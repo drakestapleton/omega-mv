@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Aegis realization verification boundary (src/aegis_verification.om,
 # twin of src/aegis_verification.c). Pure seeded OM-2, physics-free, host-only.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M2 Qualification Gate: OM-2 Mathematical Independence (Native Authoring + Unforked Evidentia Replay)
 # Pure POSIX sh. Fail-closed across all M2 invariants.

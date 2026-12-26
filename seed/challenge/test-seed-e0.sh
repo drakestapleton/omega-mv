@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test-seed-e0.sh -- Standalone cold-start bootstrap, formal proof, and negative-control
 # verifier for Omega 2.0.0 Seed 3 (Authorship-Erased Clean-Room AArch64 E0, seedE0.hex).

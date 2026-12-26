@@ -174,4 +174,4 @@ spark-window run spark-receipt omega-qwen38-27b-bench -- sh scripts/bench.sh
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+The engine uses the [MIT License](../../../../LICENSE). Model weights retain their own terms.

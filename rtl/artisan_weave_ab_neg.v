@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Milestone A7 Negative Control RTL: 1-gate sign mutation on lane 0 (+hb >>> 2 instead of -hb >>> 2).
 // Yosys SAT MUST detect the mismatch against artisan_weave_ab and emit a concrete counterexample (FAIL).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* ORACLE (outside the delivered closure), L836 phaseB/sha-f5d14cb2, contract section 8 evidence (b).
  * Child of trace.py: makes pairs of calls into the bound OM-2 SHA unit that differ only in message

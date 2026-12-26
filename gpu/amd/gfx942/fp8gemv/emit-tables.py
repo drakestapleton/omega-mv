@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Rebuilds the gfx942 tables from one instruction list.
 # check.sh does not run this file. It assembles the .s with llvm-mc and packs the .isa
@@ -467,7 +467,7 @@ def build_probe():
     return p
 
 
-HEAD_KERNEL = """# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+HEAD_KERNEL = """# SPDX-License-Identifier: MIT
 # fp8gemv_stream. Packed by gpu/amd/gfx942/hsaco.om. Bytes must match fp8gemv_stream.s
 # assembled by llvm-mc-18 -triple=amdgcn -mcpu=gfx942.
 # One wave, one row. Lane L owns columns k+L*16 .. +15. Weight loads are
@@ -575,7 +575,7 @@ D 12 9 1 16 5
 D 12 10 1 24 8
 """
 
-HEAD_PROBE = """# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+HEAD_PROBE = """# SPDX-License-Identifier: MIT
 # Every cache-policy encoding the writer emits for this kernel family.
 # Field positions are the ones that reproduce llvm-mc-18 -mcpu=gfx942.
 K encprobe 8 8 0 0 16 8 0 64 64 2 0xaf0081 0x84 8

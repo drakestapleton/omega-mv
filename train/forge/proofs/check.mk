@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Run from the root with a private, empty PROOF_OUT for each invocation.
 EVIDENTIA_KERNEL_V2 ?= $(HOME)/.local/bin/evidentia_kernel_v2

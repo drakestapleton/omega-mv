@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION v5 (docs/estimation/protocols/est-v5.md): the v4 families (src/estimation/est_v4.om)
 # with the est5 tool (pure seeded OM-2) and an enforced collection window.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # run.sh: OMEGA-CRYPTO-REUSE-1 gates 1 and 2 (issue #639). Orchestration only; the checks are
 # in driver.om. Usage: sh om/tls/test/reuse/run.sh OMC   (run from the repository root)
 # Builds om2 + om/tls/chacha.om + om/tls/aesgcm.om + om/tls/gcmsiv.om + driver.om, expects all 27

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M1 Qualification Gate: Unified Native Witness Arithmetic (OMWN01/OMWD01, RNS17+256-bit limbs)
 # Pure POSIX sh. Fail-closed across all M1 invariants.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Compile Pure Seeded OM-2 omega_sort.om using the verified Rung-6 M6 compiler.
 # Pure Seeded Omega.

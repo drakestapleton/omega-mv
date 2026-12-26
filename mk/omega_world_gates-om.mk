@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Accelerator World M19/M19R qualification gates (src/omega_world_gates.om, twin of src/omega_world_gates.c).
 # Pure seeded OM-2, physics-free, CPU-only host test (zero /dev/nvidia* access).

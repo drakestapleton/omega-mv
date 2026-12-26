@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Lane T phases 1-2: TPS1 binariser with qint.v1 proof, hooked to the EXP-001 coders.
 # Pure seeded OM-2: tools/brownian/brw_tps_adapter.om, tests/brownian/test_brw_tps.om.

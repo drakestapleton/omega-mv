@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Byte-exact lock for the gfx942 encodings, then the CPU numeric reference.
 # llvm-mc-18 -triple=amdgcn -mcpu=gfx942 -show-encoding, the assembled .text,

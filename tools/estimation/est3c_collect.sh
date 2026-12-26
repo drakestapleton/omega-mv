@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EST-3c (protocol v3, docs/estimation/EST3C_PROTOCOL_V3.md) data collection
 # under a declared CPU load schedule.

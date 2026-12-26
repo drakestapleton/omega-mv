@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Realization ID and AArch64 binary realization emitters (src/omega_realize.om,
 # twin of src/omega_realize.c). Pure seeded OM-2, physics-free, host-only.

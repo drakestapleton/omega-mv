@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v2 MI300X (gfx942) 2-row/wave Fused gate_proj + up_proj + SiLU*up with v_pk_fma_f32.
 // Grid: (ceil(M/2), 1), workgroup: 64 lanes, 64 VGPRs (100% occupancy), 56 SGPRs.

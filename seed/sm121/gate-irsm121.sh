@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only CPU verification of seed/sm121/irsm121.om (OSC IR v1 -> Blackwell sm_121 SASS).
 # 100% pure seeded Omega tools (irsm121, sim_sm121, sm121dis, bwhz_cli, monk_check, hxp1_id):

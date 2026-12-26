@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Proof that tools/tensor_mutations.sh, now an adapter over
 # tools/mutation_runner.sh, behaves like the legacy sweep. Host only, CPU only.

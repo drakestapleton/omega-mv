@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # scripts/lift_0b.sh -- Milestone 0B Formal Verification, OSC1IR Lifting & Binary IR Mutant Gate
 #
 # Re-verifies:

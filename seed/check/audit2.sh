@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # audit2.sh <prog.s> <prog.bin> -- REFERENCE CHECK ONLY (never makes a byte of seed/).
 # For a program written in asm2's language (seed/rung2) and the bytes asm2 made from it: every

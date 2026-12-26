@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_numeric_transc_gate.sh -- E1 row 10 chip gate: GB10 realizations of the
 # frozen FP32 transcendental sequences (src/omega_numeric_transc.c; natural EXP

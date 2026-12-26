@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Lane 32: negative build test. The production program must REFUSE, at build
 # time, every test-only piece (docs/r16-production-entry-point.md). Each case

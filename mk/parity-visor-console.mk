@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Differential qualification of the pure OM-2 omega console (the omega binary built from
 # $(OMEGA_OM_SRCS): src/visor/visor_console.om, visor_parse_command.om, visor.om, tools/omega.om,

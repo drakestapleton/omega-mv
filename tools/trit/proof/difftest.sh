@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # difftest.sh -- Lean model (TritSignal.lean, namespace TritBin) vs trit.bin on N generated cases.
 # Usage: BIN=... N=600 SEED=1 sh tools/trit/proof/difftest.sh   (needs python3 and lean)

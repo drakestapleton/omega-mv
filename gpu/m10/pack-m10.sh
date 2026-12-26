@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m10/pack-m10.sh: Pack Pure-OM-2 M10 Blackwell Ultra B300 (sm_103) bundle.
 # Usage: sh gpu/m10/pack-m10.sh OUT_DIR

@@ -4,7 +4,7 @@ Version: 2
 Magic: `4f 4d 45 56 30 32 00 00` (`"OMEV02\0\0"`)
 Byte Order: Little-Endian (all multi-byte integers)
 Status: Normative (Milestone 1A)
-License: Apache-2.0 WITH LLVM-exception
+License: MIT
 
 ## 1. Design Goals and TCB Separation
 

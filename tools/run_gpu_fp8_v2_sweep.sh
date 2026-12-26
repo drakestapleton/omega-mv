@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_fp8_v2_sweep.sh EVIDENCE_DIR: one-variable chip sweep of the FP8 GEMV on the production shapes (kernel-only,
 # under the GB10 lock), variant 1 controls first and last in the same run. Each line: label, then the test flags.

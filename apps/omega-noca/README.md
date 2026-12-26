@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega-NOCA + Meta Muse Glimmer 1.5 (100% Pure Seeded OM-2)
 
@@ -61,4 +61,4 @@ Default model is `muse-glimmer-1.5-30b-nvfp4` (overridable via `--model` or `OME
 
 ## License
 
-Licensed under `Apache-2.0 WITH LLVM-exception` (see repository root `LICENSE` and `NOTICE`).
+Licensed under `MIT` (see repository root `LICENSE` and `NOTICE`).

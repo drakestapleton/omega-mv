@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # receipt.sh OUT REC [FILE...] -- compare a gate run's results (OUT, under build/) with the recorded receipt
 # (REC, under evidence/). REC is only read: a rerun never writes a recorded receipt (evidence/ is additions

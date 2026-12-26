@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Source composition and build only. Each output is an independent native binary.
 set -euo pipefail
@@ -20,7 +20,7 @@ check_source() {
   test "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" || { echo "Wrong source pin for $1" >&2; exit 2; }
 }
 math_declarations() {
-  check_source "$lib/ty_core_lib.om" 4f4f125f4f6167c33457c799b159dab4458523b049fce1e2e11d31fe85d5c12e
+  check_source "$lib/ty_core_lib.om" 3a1a4a6f25ee561d24acb49ada895df13dd36df9507f4ca11922a63f8b453075
   sed -n '2,4p; /^const TY_/p; /^global g_ty_/p; /^global g_qkt_/p' "$lib/ty_core_lib.om"
 }
 math_functions() {
@@ -51,7 +51,7 @@ emit_source() {
       check_source "$score" 3045ec6842895b6d2831b6988bbbb313d87152f3e4b31682bfc9f9a6add5fce4
       if [ "$1" = turing_score ]; then cat "$score"
       else
-        check_source "$lib/turing_core.om" 332a4ae420587db0d0e931cb821ac826769978b8c68a702987ef89cb50ceac9d
+        check_source "$lib/turing_core.om" abdf21ee8fee64b769171d81a7312fb2730d0309756127a6d9917b814754b70d
         sed '/^fn /,$d' "$score"
         sed '1d;/^fn /,$d' "$src/$1.om"
         sed -n '/^fn ob_flush /,/^fn main /{ /^fn main /!p; }' "$score"

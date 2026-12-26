@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure Evidentia OMEV02 replay & negative-control harness for the verified compiler chain (omc_v0..v4).
 # Authors all 18 .evp modules (01..18) deterministically into build/verified/proofs/ (or PROOFS_SLABS_DIR),
@@ -29,7 +29,7 @@ fi
 # Pinned canonical OMEV02 Merkle roots of Phase 2 (01..11) and full 18-module chain (01..18) + SLABS.tsv SHA-256
 PINNED_ROOT_11="88eb08f88a6ef41c6527114a9828e5459563f50c6d68b5722e4fef7b71d569f5"
 PINNED_ROOT_18="3e63d3b3cd7d100f694f1962694e20ba92ffda7430080b495034d361f18f1c77"
-PINNED_SLABS_TSV_SHA256="5a1304e6be236d555e8b48761800a58fe62a0daaede707aaa1a396ae3e4343fa"
+PINNED_SLABS_TSV_SHA256="beadef0c159f152ed37f1b3bf3fbe71fa8648f90c48f522a26addcd12ea3be88"
 
 UPDATE=0
 if [ "${1:-}" = "--update" ]; then

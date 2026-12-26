@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/one_layer/acceptance/ola.sh -- one-layer hostile acceptance harness (stage 1 omega#443, stage 2 omega#445).
 # Contracts: HARNESS_INTERFACE.md (v1) and HARNESS_INTERFACE_V2.md (v2) next to this file; their sha256

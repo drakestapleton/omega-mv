@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* BLAKE3 is implemented in Omega: om/blake3/b3unit.om, compiled by the seeded compiler and bound
  * through the omega-bridge native call ABI v1 as omega_omb3 (generated into src/omega_om_units.inc,

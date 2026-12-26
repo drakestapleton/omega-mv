@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Prime Drag Race (bench/prime_race/): implementation-side protocol + conventional CPU baseline.
 # Pure seeded OM-2 standalone module under bench/prime_race/. Picked up by `-include mk/*.mk`;

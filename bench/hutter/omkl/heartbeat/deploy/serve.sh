@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # The loaded programs never receive files with solutions, only public queries.
 # The audit path sees witnesses separately. Use a new root for every freeze.

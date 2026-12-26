@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 // HOST TOOLING, not part of the Omega library: a libFuzzer entry point that runs one compiled
 // om/tls fuzz target (aarch64, under qemu-aarch64-static on the amd64 OSS-Fuzz/ClusterFuzzLite
 // builders) on the input and aborts when the target exits >= 100 (an Omega trap), so the

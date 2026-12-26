@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Audit scope
 
@@ -139,7 +139,7 @@ make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-realize
 - No outside step on the seed path except POSIX `printf` (`seed/rung0/load0.sh`).
 - Sibling repositories pinned by lock files above.
 - Committed binaries: `seed/out/omc`, `seed/out/omc-macos`, `seed/out/omc-x86_64`; binary blobs and historical artifacts under `evidence/` are recorded artifacts, not build inputs.
-- Licence: `Apache-2.0 WITH LLVM-exception` (`LICENSE`, `NOTICE`).
+- Licence: `MIT` (`LICENSE`, `NOTICE`).
 
 ## Evidence
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # FP32 in the program IR (spec/program-fp32.md, E1 gap row 12). Physics-free, host-only.
 # Pure seeded OM-2 (src/omega_program_fp32.om + src/omega_program_ir.om + tests/realize/test_program_fp32.om).

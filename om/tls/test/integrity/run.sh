@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Software integrity test and show-version service of om/tls (fips.om fips_integ / fips_itool /
 # fips_version, build.sh integrity step).
 # usage: sh om/tls/test/integrity/run.sh OMC [OUTDIR]

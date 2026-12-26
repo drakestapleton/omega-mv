@@ -1,7 +1,7 @@
 # Omega Evidentia: 3-Axis Epistemic Diamond Lattice & OMEC01 Certificate Specification
 
 Status: Canonical Milestone 1 Specification (`omega-evidentia` v1.0)
-License: Apache-2.0 WITH LLVM-exception
+License: MIT
 Implementation: Pure Seeded OM-2 (`src/evidentia_cert.om` -> `build/evidentia_cert`)
 
 ## 1. Purpose and Two-Layer Isolation Invariant

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_fp8_slots_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # Expert Ribbon P1 chip gate (aienix#4 / omega#533): versioned replaceable FP8 expert slots on the GB10.

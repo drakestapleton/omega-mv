@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #624 G1 lowering lane: S1 upper envelope -> restricted Omegese unit (translation-v1 section 5).
 # The importer (build/L589) is built by its own unchanged target. Required, no $HOME defaults:

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M20 canonical machine identity (src/runtime/aien_machine_id.h). Host-only, no
 # Physics or Aienux sources needed. Run from the repo root.

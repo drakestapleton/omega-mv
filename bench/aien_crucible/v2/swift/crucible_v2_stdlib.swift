@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Stdlib Swift 6.2 competitor (Swift stdlib + Darwin + Synchronization).
 // Uses Swift Dictionary, Array.sort(), and Swift Regex (for M09 P0..P7).

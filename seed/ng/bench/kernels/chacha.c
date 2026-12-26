@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* bench oracle: plain RFC 8439 ChaCha20 in portable C, same input as chacha.om (key=0..31, nonce=32..43, ctr=1) */
 #include <stdint.h>

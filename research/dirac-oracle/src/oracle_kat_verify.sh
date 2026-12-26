@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # DIRAC-0 oracle corpus digest check. STATUS: NOT_RUN. POSIX sh plus sha256sum only.
 # usage: oracle_kat_verify.sh dirac-kat-<sha256>.txt

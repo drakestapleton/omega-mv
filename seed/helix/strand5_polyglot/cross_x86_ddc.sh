@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand5_polyglot/cross_x86_ddc.sh -- Strand E ("The Polyglot"):
 # Cross-ISA Diverse Double-Compiling (AArch64 <-> x86-64) and True x86-64 Self-Hosting Fixpoint.

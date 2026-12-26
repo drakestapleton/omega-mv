@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # real_parity.sh -- differential qualification of the pure OM-2 realization lab
 # (src/visor/visor_realization.om: vrl_realize_apply, vrl_realize_program, vrl_view, vrl_cost,

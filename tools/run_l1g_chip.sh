@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_l1g_chip.sh EVIDENCE_DIR [what...]  (W-L1G, OWN-30B L1 GEMM, 2026-10-14)
 # what: qmma (QMMA arithmetic probe + peak, then a confirmation seed), pfgemm (GEMM v2 chip gate, 4 shapes at 3600 tokens),

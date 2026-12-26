@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/nvidia/hopper/infer/gate.sh: Offline gate for Pure-OM-2 NVIDIA Hopper (sm_90) Qwen3.8-27B-FP8 inference & serve.
 set -eu

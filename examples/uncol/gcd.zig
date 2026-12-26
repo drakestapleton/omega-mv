@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 
 pub fn gcd(a: u64, b: u64) u64 {
     while (b != 0) {

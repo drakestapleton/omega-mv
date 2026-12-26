@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/substrate/m2_multi_isa/`: Non-Arm Cold-Birth Roots (`x86-64`, `RV64I`, Open-RTL & Bare-Metal `x86efi`)
 

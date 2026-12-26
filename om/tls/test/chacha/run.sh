@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/chacha.om (ChaCha20, Poly1305, AEAD_CHACHA20_POLY1305, RFC 8439).
 # Usage: sh om/tls/test/chacha/run.sh OMC   (OMC = the pinned seed compiler, /tmp/omtls/seed/out/omc)
 # Exits 0 only when every vector passes, the tamper controls are refused, every mutant is detected

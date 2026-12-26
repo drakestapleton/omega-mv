@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/substrate/m6_open_rtl_quorum/`: Open-RTL Yosys Netlist Sim, `3-of-4` `OMSQ01` Quorum & `OMWDR01` Revocation
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # fake_recheck.sh -- the stand-in validator of tests/gen_retrieval/genret_parity.sh. genret runs it as
 # `<it> --receipts <corpus dir>/receipts <record>...` (an empty environment under the OM genret), so its

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # sem_parity.sh -- differential qualification of the pure OM-2 semantic lane
 # (src/visor/visor_semantic.om, run by the omega binary) against the C it replaced

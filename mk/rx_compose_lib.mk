@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ---------------------------------------------------------------------------
 # COMPOSITION-2 host ABI facade in pure seeded OM-2 (src/runtime/rxc_host_abi.om,

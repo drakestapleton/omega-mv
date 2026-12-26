@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # aflpp.sh DEST: build the pinned AFL++ used by run.sh (host tooling, not part of the library).
 # AFL++ v4.40c at e5a8ba39ecf97d05e286fdd4e01da96554dbf64f + aflpp-exitrange.patch (AFL_CRASH_EXITCODE=LO-HI,
 # so every Omega trap exit 101..114 is a crash), qemu_mode for aarch64 built inside the pinned

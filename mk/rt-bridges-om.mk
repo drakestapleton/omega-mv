@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 runtime bridges & argus_replay wave (rxc_host_abi, rx_resident_gpu, argus_replay).
 # CPU-only host tests, zero /dev/nvidia* access, no physics checkout.

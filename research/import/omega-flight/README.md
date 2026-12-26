@@ -5,4 +5,4 @@
 - Imported Pure-OM `.om` files: 9 (`.evp`/`.omev2`: 0)
 - Standalone `fn main` 2x deterministic compiles on `seed/out/omc`: 2
 - Excluded non-OM upstream files: 11 (logged in `research/NOT-YET-OMEGA.tsv`)
-- License: `LicenseRef-SRCL-1.3` (prior revisions retain original licenses)
+- The first-party files in this checkout use MIT. Earlier revisions retain their original terms.

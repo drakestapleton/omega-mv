@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Source-aware v2 compatibility gate (spec/universal/source-aware-v2.md). Node is orchestration and
 // independent expectation only; every decision under test runs in the native seeded Omega codecs.

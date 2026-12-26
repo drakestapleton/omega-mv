@@ -1,10 +1,10 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Four-Generation Program: Arithmetic Doctrine v1.3
 
 Status: `FOUNDATIONAL_DESIGN_V1_3` (M0 Mathematical Falsification & Qualification)
 Date: 2026-12-13
-License: `Apache-2.0 WITH LLVM-exception` (see `LICENSE` and `NOTICE`)
+License: `MIT` (see `LICENSE` and `NOTICE`)
 Canonical Repository: `omega-mv` (frozen `seed/out/omc` C1/C2/C3 compatibility preserved byte-identically)
 
 ## What This Unlocks

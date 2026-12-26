@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION v5 (docs/estimation/protocols/est-v5.md) data collection under the declared
 # est_load schedule. The v4 collector (est4_collect.sh) with an ENFORCED WINDOW: it runs only

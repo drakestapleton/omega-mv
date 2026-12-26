@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # tests/test_phase3.sh -- Milestone 3 (Phase 3) End-to-End Verification Gate
 # Verifies:
 #   1. Pinned omc SHA-256, Pure Seeded OM-2 purity, omega-inspector --strict CLEAN (0 hazards/advisories)

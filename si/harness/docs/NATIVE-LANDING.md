@@ -79,4 +79,4 @@ After `status` reads `PUBLISHED`, confirm:
 
 ### 6. Canonical license
 
-First-party repositories use the Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`, root `LICENSE` SHA-256 `c1a9fc97b26324bc04c3e173048f278fbba952082f1cb9d4d73a3a8d1dde032a`). Prior revisions retain the licenses under which they were originally published. Preserve third-party and CC-BY-4.0 exclusions untouched.
+First-party projects use the [MIT license](../../../LICENSE). Run `sh si/harness/scripts/check-license.sh .` in Omega and `omega-law-gate check-license .` with the matching build. Check the complete license bytes against the [pinned digest](CANONICAL_LICENSE.sha256) and include a single `License identifier: MIT` project line in `NOTICE`. Keep component notices, earlier revisions and [excluded projects](../LICENSE_EXCLUSIONS.tsv) intact.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/om3/gate_all_m0_m9.sh -- Master Regression Gate for Omega Four-Generation Program (M0..M9)
 set -eu

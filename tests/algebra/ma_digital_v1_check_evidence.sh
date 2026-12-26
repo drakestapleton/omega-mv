@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Content check for MIXED_ALGEBRA_DIGITAL_V1 wrapper receipts
 # (spec/mixed-algebra-digital-v1.md, post-run addenda 2026-09-29).

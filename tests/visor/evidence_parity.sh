@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # evidence_parity.sh -- differential qualification of the pure OM-2 evidence lane
 # (src/visor/visor_evidence.om: vev_scan, vev_for_id, vev_load, vev_set_max_files,

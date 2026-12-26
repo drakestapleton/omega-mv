@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Convert Wycheproof x25519_test.json to om/tls/test/x25519/vectors/wycheproof.txt (test tooling only).
 
 Usage: python3 gen_wycheproof.py WYCHEPROOF_CHECKOUT OUT_TXT

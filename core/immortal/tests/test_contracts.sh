@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # tests/test_contracts.sh -- Positive and negative-control contract verification suite
 # for Pure Seeded OM-2 om/contract_check.om (Amendments #1-#6).
 set -eu

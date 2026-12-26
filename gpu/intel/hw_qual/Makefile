@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/intel/hw_qual/Makefile: Build & run pure seeded OM-2 Intel Hardware Qualification Package.
 

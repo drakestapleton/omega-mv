@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v3 MI300X (gfx942) 4-row/WG x 4-wave (256-thread) Split-K streaming FP8 b128f GEMV.
 // Grid: (ceil(M/4), 1), workgroup: 256 threads (4 waves), 64 VGPRs (100% occ), 64 B LDS.

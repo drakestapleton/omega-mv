@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # runtime_digest.sh: the runtime_digest of Turing-profile-v1.0 (rule turing.cal.runtime.v1).
 #

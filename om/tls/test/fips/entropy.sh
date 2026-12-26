@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # NIST SP 800-90B entropy assessment of the bytes fips.om draws (Linux getrandom), with the NIST
 # reference tool usnistgov/SP800-90B_EntropyAssessment (pinned commit below, built separately).
 # What this grades: the Linux kernel's getrandom output, which the kernel has already conditioned

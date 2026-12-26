@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: write the crafted X.509 fixtures of the security review (omega-mv #813) into
 # vectors/crafted/ with Python cryptography (>= 41). Keys are fresh random keys, so a rerun produces
 # different (equally valid) fixtures; cases.txt does not depend on key bytes.

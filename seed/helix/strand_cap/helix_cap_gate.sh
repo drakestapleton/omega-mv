@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand_cap/helix_cap_gate.sh -- Capability Containment, W^X & Seccomp cBPF Gate for Helix.
 #

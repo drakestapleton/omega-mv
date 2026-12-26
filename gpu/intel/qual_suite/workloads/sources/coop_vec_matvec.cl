@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // R5 Qualification Workload: coop_vec_matvec (TI_OP_COOP_VEC_MATVEC)
 // OpenCL C cooperative matrix-vector multiply + bias kernel for Intel IGC (ocloc).

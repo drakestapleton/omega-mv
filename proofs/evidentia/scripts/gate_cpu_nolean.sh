@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # Copyright 2026 M. Drake Stapleton (Omega Evidentia)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

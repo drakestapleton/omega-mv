@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test_e1_combine.sh -- host-only tests (no GPU) for tools/e1_combine.sh.
 # Builds a scratch git repository with a "candidate" and a "main" commit, a

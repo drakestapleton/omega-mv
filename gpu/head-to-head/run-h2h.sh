@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/h2h/run-h2h.sh: Fair same-box cloud H2H benchmark harness:
 #   Pure Seeded OM-2 (omega-e4) vs vLLM vs SGLang on AMD MI325X & NVIDIA H200/H100.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R16-G2 inventory tool self-test. Usage: run.sh <path-to-r16_loop_inventory>
 # Copies the fixture repos to a scratch directory, makes each a git repo, and

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/architect-builder-gate.sh
 # Dual-Strand AArch64 Host Verification Gate for the 4-Strand Architect-Builder RLVR Pipeline.

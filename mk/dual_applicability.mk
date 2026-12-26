@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # DUAL applicability experiment (ARCH-0031 / ADR 0031, offline evidence lane):
 # when is aggregate (macroscopic) load control predictive, and when must

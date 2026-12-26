@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Native realization exec cache & QEMU runner builder (src/omega_exec.om, twin of src/omega_exec.c).
 # Pure seeded OM-2, physics-free, host-only.

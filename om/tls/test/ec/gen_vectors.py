@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (no primitive is implemented here): converts the Wycheproof ECDSA JSON files and
 # the NIST CAVP 186-4 SigVer.rsp into the flat vector files read by om/tls/test/ec/driver.om.
 # hashlib computes the reference digest column, which the driver cross-checks against its own

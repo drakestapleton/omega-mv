@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OM-2 qualification, lane s5s7 (#748, ledger L836): independent expected values for the
 # fixtures in sec/s5s7/. Run from the worktree root:

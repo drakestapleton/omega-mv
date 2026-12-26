@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/qualification/om2/oracle/leak/fuzz.py: decoder differential for leakscan.om (ORACLE, outside the
 # delivered closure). It builds a word file from the 32-bit instruction constants written in omc.om

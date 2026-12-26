@@ -1,6 +1,6 @@
 # `omega-halo` - Self-Reproducing Post-Quantum Multi-Seed VPN, Verifiable Compute Grid, Universal Carriers & Zero-Lean Immortality (M1-M7 Shipped)
 
-> **Zero-Ask Pledge:** Nothing for sale. No login, no email wall, no waitlist, no telemetry, no cookies, and zero trackers. Licensed under **Apache-2.0 WITH LLVM-exception**.
+> **Zero-Ask Pledge:** Nothing for sale. No login, no email wall, no waitlist, no telemetry, no cookies, and zero trackers. Licensed under **MIT**.
 
 ## What This Unlocks For You
 
@@ -192,4 +192,4 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 - **Architecture & Master Roadmap:** [OM_WAIST_V1.1 Specification](docs/WAIST_V1.md) and [M1 to M7 Master Roadmap](docs/ROADMAP.md)
 - **Canonical Interplane Git:** [Interplane Bare Git Refs](https://interplane.io/drakestapleton/omega-halo.git/info/refs)
 - **GitHub Mirror:** [drakestapleton/omega-halo](https://github.com/drakestapleton/omega-halo)
-- **License:** **Apache-2.0 WITH LLVM-exception** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+- **License:** **MIT** (see [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE)).

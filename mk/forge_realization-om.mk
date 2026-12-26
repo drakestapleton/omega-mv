@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Typed FORGE realization request/lowering/submission boundary (src/forge_realization.om,
 # twin of src/forge_realization.c). Pure seeded OM-2, physics-free, host-only.

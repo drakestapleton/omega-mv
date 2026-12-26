@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 #include <stdint.h>
 
 uint64_t helper(uint64_t x, uint64_t y) {

@@ -97,5 +97,5 @@ Full receipts: [`receipts/SCIENCE_DROID_COUNCIL_20261128.md`](receipts/SCIENCE_D
 
 ## License & Notice
 
-Licensed under **`Apache-2.0 WITH LLVM-exception`** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
+Licensed under **`MIT`** (see [`LICENSE`](../../LICENSE) and [`NOTICE`](../../NOTICE)).
 Website: [aienos.com/droids](https://www.aienos.com/droids/) · Forge: [interplane.io/forge](https://interplane.io/forge/) · GitHub: [omega-droids](https://github.com/drakestapleton/omega-droids)

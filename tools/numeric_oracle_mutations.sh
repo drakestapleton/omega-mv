@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # numeric_oracle_mutations.sh -- proves the Gate 5 CPU tier is not vacuous.
 # Each mutation below changes one piece of arithmetic (or the exit-status rule)

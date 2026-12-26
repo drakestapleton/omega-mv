@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Launch Qwen3.8-27B-FP8 on DGX Spark GB10 with maximum unified memory dedicated
 # to the model (full 262,144-token native context), bound to WireGuard 100.64.0.2:18099

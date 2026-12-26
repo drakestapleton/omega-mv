@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Encoding oracle for BW_IR_LOP3_LUT, BW_IR_SHF_L_U32, BW_IR_IMAD_HI_U32
 

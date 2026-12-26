@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Negative and positive controls for tools/runtime_portability_check.sh (omega-mv#596, slice R3).
 #   usage: runtime_portability_controls.sh <scratch-dir> <table.tsv> <engine.mk>

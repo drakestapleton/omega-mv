@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate6.sh -- R6 structs. The compiler under test is omc built by om4, then by itself.
 # Struct programs are not readable by om4 (it has no struct word). Results are exit

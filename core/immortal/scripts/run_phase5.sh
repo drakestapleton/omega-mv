@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # scripts/run_phase5.sh -- End-to-end Phase 5 (Immortal Omega / Omega 6) reproducible pipeline.
 # Pillar 1: Amendment #6 non-destructive zero-checkpoint bwrap reconstruction + 3-arm SEMANTIC_REPRESENTATION.
 # Pillar 2: Self-exceeding composed Omega 6 pipeline (mask-xor -> array_count -> u64_sort + RNS17 .omb).

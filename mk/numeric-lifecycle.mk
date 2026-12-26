@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure host lifecycle tests. The fake M16 header is confined to the C target;
 # test-numeric-lifecycle-om runs the pure seeded OM-2 port and its three mutants.

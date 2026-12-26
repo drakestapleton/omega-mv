@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Self-test for tools/r16_qualify.sh. No chip, no make target, no build: the script runs in
 # dry mode (R16_QUALIFY_DRY=1) inside a scratch git repo, reading fixture logs.

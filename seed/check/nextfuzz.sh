@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # nextfuzz.sh N REF [OTHER] -- the next-word fuzz over the om4 words (decision 22, OMEGESE.md section 9).
 # N random programs from nextgen.awk (seeds 1..N): REF must accept each. Then each program cut after every

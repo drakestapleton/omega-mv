@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* OM-2 qualification, lane s5s7 (#748, ledger L836): offsetof ORACLE for contract section 5
  * (spec/omegese-om2.md lines 163-165). Outside the delivered closure.

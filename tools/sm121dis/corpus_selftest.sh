@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A missing or failing producer, or one that exits 0 after a kernel could not be dumped whole, must invalidate the
 # disassembler corpus.

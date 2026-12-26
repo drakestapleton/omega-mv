@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # NOT BUILT (no Makefile hook)
 There is no Makefile hook and none may be added to Omega `src/`, `tests/` or `mk/`.

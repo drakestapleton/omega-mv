@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # tests/test_0b.sh -- Milestone 0B Pure Seeded OM-2 Kernel, Crumb Ledger & 17-Prime RNS Reflection Gate
 # Pure Seeded Omega. All builds and verifications wrapped in 60s timeouts.
 set -eu

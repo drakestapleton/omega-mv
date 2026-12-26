@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TY-7 session driver (docs/turing/TURING_YIELD_TY7_PROTOCOL.md section 7).
 # usage: tools/ty7_drive.sh OUTDIR PROMPTS

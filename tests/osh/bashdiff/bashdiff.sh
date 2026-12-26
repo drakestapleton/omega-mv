@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bashdiff.sh: run each case under REAL GNU bash 5.2 and under osh and compare (omega#344; grown from the #340 review
 # runner handoffs/osh-audit/L-diff.sh). Usage: bashdiff.sh OSH CASES [name-regex]

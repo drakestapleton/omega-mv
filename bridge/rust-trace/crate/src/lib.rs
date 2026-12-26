@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 #![forbid(unsafe_code)]
 //! Universal Byte-Traceable Safe Rust FFI Hook over `omega-bridge` ABI v2.

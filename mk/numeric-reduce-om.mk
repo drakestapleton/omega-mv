@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # E1 WP-D frozen-order FP32 reductions (src/omega_numeric_reduce.om,
 # twin of src/omega_numeric_reduce.c). Pure seeded OM-2, physics-free, host-only.

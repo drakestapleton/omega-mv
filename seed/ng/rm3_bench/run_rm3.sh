@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/ng/rm3_bench/run_rm3.sh: Reproducible Omega 1.0 RM3 Paired Efficiency Benchmark Runner.
 #

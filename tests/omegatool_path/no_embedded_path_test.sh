@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build omegatool from a copy of this tree at a distinctive path against $PHYSICS_DIR and
 # prove the binary contains neither the copy's absolute path nor the physics path, and

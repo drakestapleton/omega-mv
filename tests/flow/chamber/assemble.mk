@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build from the ordered fragments in <output>.parts. Preserve the relative
 # order of declarations, functions and NG annotations within each section.

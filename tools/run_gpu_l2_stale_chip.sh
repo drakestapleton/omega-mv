@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_l2_stale_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # omega #457 chip gate: after the host rewrites a GPU-cached (CPU_WRITE | GPU_READ) buffer the GPU already read, the next

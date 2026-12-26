@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C4 mutant check (pure seeded OM-2): each mutant weakens one recovery/isolation
 # guard in a COPY of src/runtime/rx_compose.om, rebuilds tests/runtime/rx_c4_requal.om

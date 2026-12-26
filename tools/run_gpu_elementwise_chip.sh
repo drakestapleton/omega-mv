@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/run_gpu_elementwise_chip.sh [OUT_ROOT]
 # FB-1 cut 4 chip gate (rmsnorm, rope, swiglu, EX2 and shared-exchange probes,

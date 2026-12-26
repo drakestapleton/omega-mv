@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R16 G6 operator control: every link from the outside request to the world's
 # stop is load-bearing. Each mutant changes one place in a temporary copy of the

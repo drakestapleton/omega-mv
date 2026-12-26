@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: runs every hostile.tsv case (or the ones named after the table) against a
 # build of test/tls/client.om and judges it. One hostile.py server per case on 127.0.0.1.
 # usage: hostile_run.py CLIENT PKIDIR TSV [CASE...]

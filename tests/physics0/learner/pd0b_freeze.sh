@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Print the PD0B_FREEZE facts in a stable text format (print only; nothing is written).
 # usage: pd0b_freeze.sh <harness-binary>

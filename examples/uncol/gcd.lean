@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: LicenseRef-SRCL-1.3
+-- SPDX-License-Identifier: MIT
 
 def gcd (a b : UInt64) : UInt64 := Id.run do
   while b != 0 do

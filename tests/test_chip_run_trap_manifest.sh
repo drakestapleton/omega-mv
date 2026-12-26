@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only check of tools/manifests/unwritten_trap.chiprun and its wrapper. No GPU, no build.
 #   tests/test_chip_run_trap_manifest.sh

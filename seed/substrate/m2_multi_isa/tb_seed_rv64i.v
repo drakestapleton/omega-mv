@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // tb_seed_rv64i.v: Open-Verilog simulation harness instantiating unmodified
 // omega-immortal/rtl/rv64_om_core.v to execute the native RV64I ELF64 cold-birth

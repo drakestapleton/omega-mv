@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Interop and refusal table for the om/tls client against local `openssl s_server` instances.
 # usage: sh om/tls/test/tls/interop.sh CLIENT [BIGSEND]   (CLIENT = a build of test/tls/client.om,
 #        BIGSEND = a build of test/tls/bigsend.om after seed/net/http.om and https.om)

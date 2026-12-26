@@ -1,10 +1,10 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Realizer Rung 2: Split-Class Racing Lowerer (`RACE` Stage)
 
 **What this unlocks:** Before committing a compute loop to production, `race_harness` compiles and races candidate lowerers head-to-head on your actual CPU in isolated copy-on-write forks, throws out any candidate that drops even a single bit of its FIPS 180-4 SHA-256 digest, refuses illegal optimizations by workload class, and fuses winning kernels into a single zero-FFI static binary.
 
-Every file in `realizer/race/` is 100% pure seeded Omega (`.om`) built by `seed/out/omc` in standalone Pure Omega, C, or `gcc` scaffolding. Licensed under `Apache-2.0 WITH LLVM-exception`.
+Every file in `realizer/race/` is 100% pure seeded Omega (`.om`) built by `seed/out/omc` in standalone Pure Omega, C, or `gcc` scaffolding. Licensed under `MIT`.
 
 ## Two Workload Classes (Kept Strictly Separated)
 

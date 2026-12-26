@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test oracle only: fetch the same URL with the Omega client (client.om build) and with Python's
 # ssl module (TLS 1.3, system trust store), each sending the identical HTTP/1.1 request bytes, and
 # compare the decoded response bodies byte for byte (headers carry per-request values such as Date

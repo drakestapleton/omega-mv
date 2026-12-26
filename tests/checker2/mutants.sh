@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Negative controls for checker2 (omega#446): every `note GUARD:<name>` tag in a pure OM-2
 # checker2 source and the guarded line immediately following it are removed, one at a time, in a

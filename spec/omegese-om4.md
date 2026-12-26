@@ -1,11 +1,11 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omegese Profile OM-4 (`omega.profile.4`): Capability Language & `OM4C01` Specification
 
 Status: `ACTIVE` (Registered in `aien-architecture-mv/registry/MAGIC_REGISTRY.tsv` under `OM4C01`)
 Date: 2026-12-13
 Owning Repository: `omega-mv`
-License: `Apache-2.0 WITH LLVM-exception` (see `LICENSE` and `NOTICE`)
+License: `MIT` (see `LICENSE` and `NOTICE`)
 
 ## What This Unlocks
 

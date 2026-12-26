@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/pi5/hailo/test_hailo_pci.sh: Host verification suite for Raspberry Pi 5 AI HAT+
 # Hailo/PCIe UEFI probe, parser unit tests, 5 Rule 24 mutants, omega-inspector --strict,
@@ -46,8 +46,8 @@ if grep -nE "$PERS_PAT" "$DIR"/*; then
 fi
 
 for f in $OM_FILES "$DIR/build-efi.sh" "$DIR/test_hailo_pci.sh"; do
-  grep -q 'SPDX-License-Identifier: LicenseRef-SRCL-1.3' "$f" || {
-    echo "FAIL: missing LicenseRef-SRCL-1.3 SPDX header in $f" >&2
+  grep -q 'SPDX-License-Identifier: MIT' "$f" || {
+    echo "FAIL: missing MIT SPDX header in $f" >&2
     exit 1
   }
 done

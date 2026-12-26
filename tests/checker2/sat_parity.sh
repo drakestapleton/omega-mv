@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # sat_parity.sh -- differential qualification of the pure OM-2 SAT solver
 # (src/checker2/untrusted/c2sat.om, built as $(C2_DIR)/c2sat by mk/checker2.mk) against the C

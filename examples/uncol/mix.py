@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 
 def helper(x: int, y: int) -> int:
     a = (x * 3 + y) ^ (x >> 2)

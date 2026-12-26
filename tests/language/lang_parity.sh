@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # lang_parity.sh -- parity of the pure OM-2 Omega language V0 lane (lexer, parser, lowering,
 # eval) with the retired C lane, against committed golden outputs.

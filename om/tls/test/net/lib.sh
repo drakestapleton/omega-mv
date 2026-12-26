@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Shared by hostile.sh and badssl.sh (sourced; needs $omc, $tls and $out set by the caller).
 # build NAME TLSFILE: compose test/tls/client.om after every unit (the given tls.om) into
 # $out/NAME/bin, exactly as test/tls/run.sh does; accepted only with rc 0 and empty stderr.
