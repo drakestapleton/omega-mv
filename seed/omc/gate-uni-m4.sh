@@ -549,20 +549,110 @@ fn main to int
   ret int next 72
 end
 EOF
-"$OMC" --target rv64 --out "$TMP/rv_relink.elf" < "$TMP/rv_relink.om" || fail "rv64 private calls"
-{ printf 'target rv64\nom2\n'; cat "$TMP/rv_relink.om"; } | "$OMC" --pack-native > "$TMP/rv_relink.omg" || fail "pack private calls"
-"$OMC" --native < "$TMP/rv_relink.omg" > "$TMP/rv_relink.packed" || fail "unpack private calls"
-cmp -s "$TMP/rv_relink.elf" "$TMP/rv_relink.packed" || fail "rv64 private call layout differs"
-sim_rc=0
-"$TMP/rv64_sim" "$TMP/rv_relink.elf" || sim_rc=$?
-[ "$sim_rc" = 73 ] || fail "rv64 private call fixups returned $sim_rc"
-if [ -n "$QEMU_RV64" ]; then
-  chmod 755 "$TMP/rv_relink.elf"
-  q_rc=0
-  "$QEMU_RV64" "$TMP/rv_relink.elf" || q_rc=$?
-  [ "$q_rc" = 73 ] || fail "qemu private call fixups returned $q_rc"
-fi
+check_private_rv64() {
+  p="$TMP/rv_$1"
+  "$OMC" --target rv64 --out "$p.elf" < "$p.om" || fail "rv64 $1 private calls"
+  { printf 'target rv64\nom2\n'; cat "$p.om"; } | "$OMC" --pack-native > "$p.omg" || fail "pack $1"
+  "$OMC" --native < "$p.omg" > "$p.packed" || fail "unpack $1"
+  cmp -s "$p.elf" "$p.packed" || fail "rv64 $1 private call layout differs"
+  sim_rc=0
+  "$TMP/rv64_sim" "$p.elf" || sim_rc=$?
+  [ "$sim_rc" = "$2" ] || fail "rv64 $1 returned $sim_rc, expected $2"
+  if [ -n "$QEMU_RV64" ]; then
+    chmod 755 "$p.elf"
+    q_rc=0
+    "$QEMU_RV64" "$p.elf" || q_rc=$?
+    [ "$q_rc" = "$2" ] || fail "qemu $1 returned $q_rc, expected $2"
+  fi
+}
+check_private_rv64 relink 73
 pass "4a rv64 re-emission resolves user calls and global accessors"
+
+# Each recursive activation owns its arrays and can still edit a caller's.
+cat > "$TMP/rv_recursive.om" <<'EOF'
+global calls ulong 1
+fn visit parent edit ulong 2 depth ulong to ulong
+  childbuf = new ulong 2 0
+  scratch = new ulong 2 0
+  put calls 0 add get calls 0 1
+  put childbuf 0 depth
+  put childbuf 1 20
+  put scratch 0 31
+  put parent 1 add get parent 1 1
+  if gt depth 0
+    r = visit childbuf sub depth 1
+    if ne get childbuf 1 21
+      ret 87
+    end
+    if ne get scratch 0 31
+      ret 89
+    end
+    ret add r get childbuf 0
+  end
+  ret get childbuf 0
+end
+fn main to int
+  top = new ulong 2 0
+  r = visit top 4
+  if ne get top 1 1
+    ret 91
+  end
+  if ne get calls 0 5
+    ret 92
+  end
+  ret int add r 63
+end
+EOF
+check_private_rv64 recursive 73
+
+# Two 16 KiB frames fit exactly and must be released between calls.
+cat > "$TMP/rv_limit.om" <<'EOF'
+fn fill n ulong to ulong
+  words = new ulong 2048 0
+  put words 2047 add 35 n
+  if ne n 0
+    x = fill sub n 1
+    ret add x get words 2047
+  end
+  ret get words 2047
+end
+fn main to int
+  x = fill 1
+  if ne x 71
+    ret 85
+  end
+  ret int fill 1
+end
+EOF
+check_private_rv64 limit 71
+{ printf 'global keep ulong 1\n'; cat "$TMP/rv_limit.om"; } > "$TMP/rv_exhaust.om"
+check_private_rv64 exhaust 103
+pass "4a rv64 recursive local frames, caller references and arena boundary"
+
+cat > "$TMP/rv_alias.om" <<'EOF'
+fn both x edit ulong 2 y edit ulong 2 to void
+  put x 0 73
+  put y 0 86
+end
+fn main to int
+  a = new ulong 2 0
+  both a a
+  ret int get a 0
+end
+EOF
+cat > "$TMP/rv_escape.om" <<'EOF'
+fn main to ulong
+  a = new ulong 2 0
+  put a 0 73
+  ret a
+end
+EOF
+for bad_local in alias escape; do
+  bad_rc=0
+  "$OMC" --target rv64 < "$TMP/rv_$bad_local.om" > "$TMP/local.out" 2> "$TMP/local.err" || bad_rc=$?
+  [ "$bad_rc" = 61 ] && [ ! -s "$TMP/local.out" ] && [ -s "$TMP/local.err" ] || fail "rv64 $bad_local refusal $bad_rc"
+done
+pass "4a rv64 refuses aliased and escaping local arrays"
 
 # An RTL image is byte-oriented readmemh with an input length and payload.
 printf 'fn main to int\nret 4\nend\n' > "$TMP/rtl.om"
