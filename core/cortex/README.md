@@ -174,7 +174,7 @@ included: 189 MB/s on a 900000-byte page (the earlier whole-page enc: 199 MB/s i
 - `tests/` the gates; `evidence/` their committed results
 - `tools/` compiler pins and `pageunit/` (page text to an om2 unit, above)
 
-License: Apache-2.0 WITH LLVM-exception (LICENSE).
+License: MIT (LICENSE).
 
 ## Human-Directed Agentic Engineering
 

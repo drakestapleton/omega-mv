@@ -1,7 +1,7 @@
 # `OM_WAIST_V1.1`: Omega Halo Globally Aligned Immortal Hourglass Waist Specification
 
 **Status:** Normative for Omega Halo Milestones 2 through 7 (Complete Immortal Compute Waist; pure Seeded Omega `OM-2`, standalone Pure Omega hot-path scaffolding; declarative manifest header remains `# OM_WAIST_V1` for wire/CLI backwards compatibility).
-**License:** Apache-2.0 WITH LLVM-exception (see [LICENSE](../LICENSE) and [NOTICE](../NOTICE)).
+**License:** MIT (see [LICENSE](../../../LICENSE) and [NOTICE](../../../NOTICE)).
 **Canonical Policy IRs:**
 - [src/halo_enroll_policy.om](../src/halo_enroll_policy.om) -> `artifacts/halo_enroll_policy.oir` (`SHA-256 0c6db1cdbfdcae793e179e3d745f597ebc807447406ce615e15f921f9394ef68`)
 - [src/halo_crdt_policy.om](../src/halo_crdt_policy.om) -> `artifacts/halo_crdt_policy.oir` (`SHA-256 3914bb4b840510dcb0d9e52b52e482c8332dd3f033234470cce857d9b40348b5`)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/tls.om (the TLS 1.3 handshake, record layer, DNS and TCP).
 # usage: sh om/tls/test/tls/run.sh OMC
 #   1. RFC 8448 section 3 known-answer test (kat.om): ECDHE, every key-schedule secret, handshake

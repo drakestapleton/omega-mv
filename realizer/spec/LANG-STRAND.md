@@ -3,7 +3,7 @@
 # `LANG-STRAND`: Open Language-Strand Fusion on `seed/ng/` `ΩIR` and `om/compiler/osc_*`
 
 - **Status:** Active specification (`omega-mv/realizer/`, Rung 4)
-- **License:** `Apache-2.0 WITH LLVM-exception`
+- **License:** `MIT`
 - **Scope:** Defines how two or more typed domain-specific language (DSL) strands lower into one zero-FFI pure seeded OM-2 executable with shared physical-unit verification, bounded control-flow inspection, `ΩIR` v9/v10 contract emission, and Goldilocks `F_p` `OMSC01` artifact sealing.
 
 ## What This Unlocks

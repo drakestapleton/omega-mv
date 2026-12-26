@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # Host build steps only. The store constructs terms. Only the kernel admits them.
 OMC ?= ../omega-mv/seed/out/omc
 MAC_OMC ?= $(HOME)/.local/bin/omc

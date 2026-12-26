@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: MIT
 // rtl/tb_rv64_om_core.v: Open Verilog/SystemVerilog simulation harness for rv64_om_core.
 // Connects rv64_om_core to flat 2 MiB byte-addressable RAM loaded via $readmemh and
 // bridges standard RISC-V ECALL host syscalls (write/read/fopen/fclose/argcnt/argread/exit).

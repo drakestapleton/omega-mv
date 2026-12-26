@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # Host-only orchestration and independent fixtures. The packer,
 # semantic predicates and byte comparison run entirely in seeded OM-2.
 set -eu

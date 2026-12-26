@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling: build the OpenSSL 3.5.4 command-line tool (the X25519MLKEM768 interop oracle for
 # interop.sh, OPENSSL35) into PREFIX, from the release tarball verified against its pinned sha256.
 # usage: sh om/tls/test/tls/openssl35.sh PREFIX    -> PREFIX/bin/openssl (static, no shared libs)

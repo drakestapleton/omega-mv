@@ -80,4 +80,4 @@ sha256sum -c docs/evidence/SHA256SUMS.txt
 - **Canonical Interplane Git:** [interplane.io/drakestapleton/bazinga.git/info/refs](https://interplane.io/drakestapleton/bazinga.git/info/refs) (`HTTP 200`; clone with `git -c http.version=HTTP/1.1 clone` against host `interplane.io` path `/drakestapleton/bazinga.git`).
 - **GitHub Mirror:** [drakestapleton/bazinga](https://github.com/drakestapleton/bazinga) (`HTTP 200`; local `x86_64` 268-case gate verified under `qemu-x86_64`).
 - **Forge HTML Status:** Interplane dumb-HTTP bare Git mirror is live (`HTTP 200`); Interplane Forge HTML page provisioning (`ipl init`) awaits MacBook owner-key execution.
-- **License:** [Apache-2.0 WITH LLVM-exception](LICENSE) and [NOTICE](NOTICE) (preserving the 9 reserved project marks; zero `TM` claims on descriptive terms).
+- **License:** [MIT](../../LICENSE) and [NOTICE](../../NOTICE) (preserving the 9 reserved project marks; zero `TM` claims on descriptive terms).

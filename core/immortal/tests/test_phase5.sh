@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # tests/test_phase5.sh -- Milestone 5 (Phase 5 Immortal Omega / Omega 6) Verification Gate.
 # Verifies:
 #   1. Pinned omc & immutable archival checkpoints (C5/C3/C4/C6/Qwen3.6) unchanged pre & post (Amendment #6).

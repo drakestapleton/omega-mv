@@ -140,6 +140,10 @@ git -C "$sample" add seed shared.om evidence
 rc=0
 sh "$ROOT/scripts/check-license.sh" "$sample" > "$TMP/result" 2>&1 || rc=$?
 [ "$rc" -eq 1 ] && grep -qx 'shared.om' "$TMP/result" || exit 1
+printf 'note SPDX-License-Identifier: %s\n' 'srcl-1.3' > "$sample/shared.om"
+rc=0
+sh "$ROOT/scripts/check-license.sh" "$sample" > "$TMP/result" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -qx 'shared.om' "$TMP/result" || exit 1
 printf 'note SPDX-License-Identifier: MIT\n' > "$sample/shared.om"
 git -C "$sample" add shared.om
 sh "$ROOT/scripts/check-license.sh" "$sample"

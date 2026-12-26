@@ -71,4 +71,4 @@ sh realizer/embed_worker/build.sh
 
 ## License
 
-`Apache-2.0 WITH LLVM-exception`.
+`MIT`.

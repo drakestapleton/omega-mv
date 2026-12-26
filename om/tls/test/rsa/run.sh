@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/rsa.om. Usage: sh om/tls/test/rsa/run.sh PATH_TO_PINNED_OMC
 # Builds om2 + om/tls/sha2.om + om/tls/rsa.om + test/rsa/driver.om into build/tls/rsa/, runs every
 # vector file (Wycheproof, edge, pyca differential), three library mutants and one expectation

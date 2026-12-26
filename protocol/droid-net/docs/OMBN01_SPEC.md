@@ -3,7 +3,7 @@
 - **Version:** `1.0.0-draft`
 - **Status:** `SPEC_FROZEN` (`bounty_market_ombn01.om` implementation = `OPEN` pending Rung 1 gate completion)
 - **Owning Repos:** `omega-droid-net` (transport, mirror, ledger) + `omega-principia` / `omega-drv` (domain verifiers)
-- **License:** `Apache-2.0 WITH LLVM-exception`
+- **License:** `MIT`
 
 ## 1. Purpose
 

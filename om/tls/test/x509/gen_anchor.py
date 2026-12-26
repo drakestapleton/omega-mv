@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # TEST INSTRUMENT ONLY (Python as a fixture builder; never on the product path): write the trust-anchor
 # key-policy fixtures of review omega-mv-tlscap-35d44b5a finding 1 into vectors/anchor/ with Python
 # cryptography (>= 41). Each root is a valid self-signed CA (operator-installed: it is only in its own

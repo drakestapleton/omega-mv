@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Judge driver.om R results against x509-limbo expectations (test oracle, not shipped).
 
 usage: python3 limbo.py META_TSV RESULTS_TXT ALLOW_TXT

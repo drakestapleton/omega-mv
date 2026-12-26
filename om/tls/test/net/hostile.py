@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: a scripted hostile TLS 1.3 server for the om/tls client (Omega has no TLS
 # server, so every misbehaviour is driven from this side). One connection on 127.0.0.1:PORT,
 # x25519 + TLS_CHACHA20_POLY1305_SHA256, written on python3 `cryptography` with its own record

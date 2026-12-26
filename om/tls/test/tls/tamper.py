@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: a one-connection TCP proxy 127.0.0.1:LISTEN -> 127.0.0.1:BACKEND that
 # forwards TLS records unchanged, except that it flips one bit inside the body of the first
 # server-to-client application_data record that follows the server's handshake flight, i.e. the

@@ -43,4 +43,4 @@ CK=/home/drakestapleton/work/ollm-apu-phase2-20261124/ckpt/champ_r17_p21_h231534
 
 ## License
 
-Apache-2.0 WITH LLVM-exception.
+MIT.

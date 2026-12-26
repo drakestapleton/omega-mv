@@ -1,7 +1,7 @@
 # Omega Evidentia: Kernel Soundness Re-Validation & Append-Only Self-Correction Ledger Specification
 
 Status: Canonical Milestone 1 Specification (`omega-evidentia` v1.0)
-License: Apache-2.0 WITH LLVM-exception
+License: MIT
 Implementation: Pure Seeded OM-2 (`src/evidentia_reval.om` -> `build/evidentia_reval`)
 
 ## 1. Purpose

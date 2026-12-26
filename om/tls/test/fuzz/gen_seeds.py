@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (om/tls fuzz targets, run.sh): writes the seed corpus of every fuzz target from
 # the repo's own vectors, plus a TLS 1.3 server flight built with python3 `cryptography` for the
 # deterministic ClientHello of fz_flight. Nothing here is the implementation under test.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Convert C2SP x509-limbo (limbo.json) into driver.om R records (test generator, not shipped).
 
 usage: python3 gen_limbo.py LIMBO_JSON OUTDIR

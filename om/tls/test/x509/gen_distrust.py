@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Mozilla partial-distrust table for om/tls/x509.om (generator, not shipped).
 
 usage: python3 gen_distrust.py CERTDATA_TXT [BUNDLE_PEM]

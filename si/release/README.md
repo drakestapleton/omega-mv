@@ -31,6 +31,12 @@ satisfy the native Mac requirement.
 
 ## Inspect the run
 
+The release gate runs the compiler composer with `--check-mit`. Each
+`.om` in `seed/omc/uni/omc-uni.units` must start with the MIT notice
+or place it after `om2`. The check reads each file before embedding and
+preserves separate notices inside it. Custom builds can still use the
+composer without the release flag.
+
 The job launcher binds the project, pipeline and commit from GitLab to
 the input hashes, job ID, platform, device, UTC start and end, command,
 exit status and checked output under `build/release/<target>/`.

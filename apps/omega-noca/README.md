@@ -61,4 +61,4 @@ Default model is `muse-glimmer-1.5-30b-nvfp4` (overridable via `--model` or `OME
 
 ## License
 
-Licensed under `Apache-2.0 WITH LLVM-exception` (see repository root `LICENSE` and `NOTICE`).
+Licensed under `MIT` (see repository root `LICENSE` and `NOTICE`).

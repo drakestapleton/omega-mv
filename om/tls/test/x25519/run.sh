@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/x25519.om. Usage: sh om/tls/test/x25519/run.sh PATH_TO_PINNED_OMC
 # Builds om2 + x25519.om + driver.om into build/tls/x25519/, runs the RFC 7748 and Wycheproof vector
 # files, a negative control, an expectation mutant and five library mutants (each must be detected:

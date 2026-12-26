@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # C2SP x509-limbo against om/tls/x509.om. Usage: sh om/tls/test/x509/limbo.sh OMC [LIMBO_DIR]
 # LIMBO_DIR is a clone of https://github.com/C2SP/x509-limbo (cloned into build/ when absent) and is
 # checked against the pinned commit below. gen_limbo.py turns limbo.json into driver R records,

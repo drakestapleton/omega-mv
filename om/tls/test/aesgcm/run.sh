@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/aesgcm.om (AES, FIPS 197; AES-GCM, NIST SP 800-38D; TLS AEAD_AES_128_GCM).
 # Usage: sh om/tls/test/aesgcm/run.sh OMC   (OMC = the pinned seed compiler, /tmp/omtls/seed/out/omc)
 # Exits 0 only when every vector passes, the tamper controls are refused, every mutant is detected and

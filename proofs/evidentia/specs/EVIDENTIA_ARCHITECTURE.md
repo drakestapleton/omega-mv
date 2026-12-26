@@ -2,7 +2,7 @@
 
 Version: 1.0
 Status: Canonical (Milestone 1)
-License: Apache-2.0 WITH LLVM-exception
+License: MIT
 
 ## 1. Purpose and What This Unlocks
 

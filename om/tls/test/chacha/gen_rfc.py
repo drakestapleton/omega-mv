@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # gen_rfc.py: test tooling only. Converts the test vectors of RFC 8439 (vectors/rfc8439.txt, a
 # byte copy of https://www.rfc-editor.org/rfc/rfc8439.txt) into driver records (see driver.om).
 # Hex dumps ("000  4c 61 ...", "02 00 ...", "9f:7b:...") are read mechanically from the RFC text.

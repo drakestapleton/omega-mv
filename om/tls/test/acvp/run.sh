@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # ACVP sample-vector suite for om/tls: runs NIST's published ACVP-Server sample vectors
 # (usnistgov/ACVP-Server, gen-val/json-files, pinned commit below) through the library and compares
 # every answer with NIST's expectedResults.json. This is testing against the CAVP/ACVP test methods

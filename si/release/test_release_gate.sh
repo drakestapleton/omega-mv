@@ -153,23 +153,52 @@ if [ ! -x "$OMC" ]; then
   exit 1
 fi
 
-{
-  if [ -n "$TARGET_HDR" ]; then printf "$TARGET_HDR"; fi
-  printf 'om2\n'
-  cat "$ROOT/seed/ng/sha256.om" "$ROOT/si/release/release_gate.om"
-} | $OMC > "$W/release_gate"
-chmod 755 "$W/release_gate"
-if [ "$(uname -s)" = "Darwin" ] && [ -z "$QEMU" ]; then
-  codesign -s - -f "$W/release_gate" >/dev/null 2>&1 || true
-fi
-
-run_gate() {
+run_host() {
   if [ -n "$QEMU" ]; then
-    "$QEMU" "$W/release_gate" "$@"
+    "$QEMU" "$@"
   else
-    "$W/release_gate" "$@"
+    "$@"
   fi
 }
+
+compile_host() {
+  { if [ -n "$TARGET_HDR" ]; then printf "$TARGET_HDR"; fi
+    cat
+  } > "$W/host.om"
+  run_host "$OMC" < "$W/host.om" > "$W/$1"
+  chmod 755 "$W/$1"
+  if [ "$(uname -s)" = Darwin ] && [ -z "$QEMU" ]; then
+    codesign -s - -f "$W/$1" >/dev/null 2>&1
+  fi
+}
+
+# Check every .om input using the actual manifest reader, including code
+# that will be embedded as a source literal. A tag or file name is not a grant.
+compile_host compose < "$ROOT/seed/omc/uni/omc_compose.om"
+run_host "$W/compose" --check-mit --root "$ROOT" \
+  --manifest "$ROOT/seed/omc/uni/omc-uni.units" --out "$W/checked.om"
+test -s "$W/checked.om"
+printf 'source:sample sample.om\n' > "$W/case.units"
+for header in 'note SPDX-License-Identifier: Apache-2.0' 'note no license'; do
+  printf 'om2\n%s\n' "$header" > "$W/sample.om"
+  rc=0
+  run_host "$W/compose" --check-mit --root "$W" --manifest "$W/case.units" \
+    --out "$W/rejected.om" 2>"$W/reject.log" || rc=$?
+  if [ "$rc" != 6 ] || [ -e "$W/rejected.om" ] ||
+     ! grep -Fqx "omc_compose: MIT header required for release unit: $W/sample.om" "$W/reject.log"; then
+    echo "FAIL composer release header control" >&2
+    exit 1
+  fi
+done
+run_host "$W/compose" --root "$W" --manifest "$W/case.units" --out "$W/custom.om"
+test -s "$W/custom.om"
+echo "PASS MIT composition and header refusal controls"
+
+{ printf 'om2\n'
+  cat "$ROOT/seed/ng/sha256.om" "$ROOT/si/release/release_gate.om"
+} > "$W/gate.om"
+compile_host release_gate < "$W/gate.om"
+run_gate() { run_host "$W/release_gate" "$@"; }
 
 publish_head=""
 gpu=build/release/nvidia-gb10/verdict.tsv
@@ -194,9 +223,7 @@ check_launch() (
   head -n "$(wc -l < start)" output.log | cmp - start || exit 1
   tail -2 output.log | cmp - end || exit 1
   test "$(tail -1 end)" = exit=0 || exit 1
-  head -1 start | grep -Eq "^run=$run_id job=[0-9]+ commit=$publish_head target=$2$" || exit 1
-  job_id=$(head -1 start | cut -d' ' -f2)
-  mkdir "$W/$job_id" || exit 1
+  head -1 start | grep -Eq "^run=$run_id job=[1-9][0-9]* commit=$publish_head target=$2$" || exit 1
   grep -Fxq "command=sh si/release/test_release_gate.sh --capture $2" start || exit 1
   stamp='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
   grep -Eq "^start=$stamp$" start || exit 1
@@ -231,10 +258,18 @@ check_launch() (
   fi
 )
 
+# Uniqueness is a property of the four jobs together. Rechecking a single
+# trace must exercise its contents, even if we already saw its job ID.
+record_job() {
+  job_id=$(head -1 "$1/start" | cut -d' ' -f2)
+  mkdir "$W/$job_id" 2>/dev/null
+}
+
 if [ "${1:-}" = --publish ]; then
   publish_head=$CI_COMMIT_SHA
   for target in linux-arm64 macos-arm64 linux-x86_64 nvidia-gb10; do
     check_launch "build/release/$target" "$target" || { echo "FAIL $target launcher record"; exit 1; }
+    record_job "build/release/$target" || { echo "FAIL $target duplicate or unreadable job ID"; exit 1; }
   done
   run_gate "$ROOT" "$publish_head" "$run_id"
 else
@@ -650,20 +685,27 @@ if [ -n "$publish_head" ]; then
   run_mutant x86_stale "FAIL $x86 different_source_commits" m_x86_stale
   run_mutant arm_skipped "FAIL $arm native_PASS_required" m_arm_skipped
   run_mutant arm_double "FAIL $arm bad_format" m_arm_double
-  cp -R "$ROOT/build/release/nvidia-gb10" "$W/relabel"
-  sed -i.bak 's/^end=.*/end=2000-01-01T00:00:00Z/' "$W/relabel/end"
-  if check_launch "$W/relabel" nvidia-gb10 >/dev/null 2>&1; then
-    echo "FAIL accepted changed timestamp" >&2; exit 1
+  original="$ROOT/build/release/nvidia-gb10"
+  check_launch "$original" nvidia-gb10
+  if record_job "$original"; then
+    echo "FAIL accepted duplicate job ID" >&2; exit 1
   fi
-  if (run_id=old; check_launch "$ROOT/build/release/nvidia-gb10" nvidia-gb10); then
+  cp -R "$original" "$W/relabel"
+  (cd "$W/relabel"
+    sed -i.bak 's/^end=.*/end=2000-01-01T00:00:00Z/' end output.log
+    digest start inputs output.log end verdict.tsv > launcher.sha256)
+  if check_launch "$W/relabel" nvidia-gb10; then
+    echo "FAIL accepted end before start" >&2; exit 1
+  fi
+  if (run_id=old; check_launch "$original" nvidia-gb10); then
     echo "FAIL accepted another run" >&2; exit 1
   fi
-  cp -R "$ROOT/build/release/nvidia-gb10" "$W/no-workload"
+  cp -R "$original" "$W/no-workload"
   (cd "$W/no-workload"; cat start end > output.log
     digest start inputs output.log end verdict.tsv > launcher.sha256)
   if check_launch "$W/no-workload" nvidia-gb10; then
     echo "FAIL accepted empty workload with updated checksums" >&2; exit 1
   fi
-  echo "PASS launcher refused changed time, mismatched run ID and missing workload"
+  echo "PASS launcher refused duplicate job ID, end before start, mismatched run ID and missing workload"
 fi
 echo "RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=$mutants/$mutants"

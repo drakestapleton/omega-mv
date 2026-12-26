@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Build an ACVP response JSON from acvp.om's output. Formatting only: values are copied from the
 driver's output; booleans come from the library's return codes (signature verify rc 0, GCM open rc
 0/1, KDA VAL flag decided in .om).

@@ -2,7 +2,7 @@
 
 Status: Normative (Milestone 2B)
 Implementation: `src/evidentia_bazinga_sync.om` (`build/evidentia_bazinga_sync`)
-License: Apache-2.0 WITH LLVM-exception
+License: MIT
 
 ## 1. Non-TCB Boundary and Architecture
 

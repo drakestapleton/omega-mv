@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # gen_rev.py: test oracle and fixture generator for om/tls/rev.om (not part of the product).
 # Writes vectors/pki/*.der (certificates, OCSP responses, CRLs, python cryptography 41.0.7) and
 # vectors/cases.txt (driver.om records). Keys are fixed scalars, so certificates and keys are stable;

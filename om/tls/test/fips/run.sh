@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/fips.om: self-tests, SP 800-90B health tests, approved-mode DRBG wiring,
 # the X25519 pairwise consistency test and the module error state. Tested against the FIPS 140-3 /
 # CAVP test methods, not NIST-validated.

@@ -534,5 +534,5 @@ Seeded from `drakestapleton/omega-mv` tag `v2.0.0` (commit `00000000000000000000
 
 ## License
 
-MIT License. See [LICENSE](LICENSE). Seven embedded units under `core/physis/` retain their original `Apache-2.0 WITH LLVM-exception` SPDX headers. See [gpu/spark/LEGAL.md](gpu/spark/LEGAL.md) for clean-room provenance and vendor trademark non-affiliation notice.
+First-party compiler sources, including `core/physis/`, use the [MIT License](LICENSE). Retain the separate notices within the VFIO sources. See [gpu/spark/LEGAL.md](gpu/spark/LEGAL.md) for clean-room provenance and vendor trademark non-affiliation notice.
 ````

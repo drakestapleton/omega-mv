@@ -51,7 +51,7 @@ check_omega_sources() {
   else
     set -- --no-index --exclude-standard
   fi
-  if git -C "$source_root" grep "$@" -IilE '[S]PDX-License-Identifier:[^[:cntrl:]]*LicenseRef-SRCL-' \
+  if git -C "$source_root" grep "$@" -IilE '[S]PDX-License-Identifier:([[:blank:]]*SRCL|[^[:cntrl:]]*LicenseRef-SRCL)([-.[:space:]]|$)' \
       -- . ':!evidence/**' ':!docs/evidence/**' ':!docs/releases/**' ':!docs/srcl/**' \
       ':!si/release-*/**' ':!intelligence/resir/receipts/**' ':!build/**'; then
     echo "LICENSE FAIL $source_root: stale license identifier in current Omega source" >&2

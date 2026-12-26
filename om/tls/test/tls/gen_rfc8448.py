@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: extract the RFC 8448 section 3 (Simple 1-RTT Handshake) values that the
 # key-schedule and record KAT (kat.om) checks, as "NAME HEX" lines.
 # usage: gen_rfc8448.py vectors/rfc8448.txt > vectors/rfc8448-1rtt.txt

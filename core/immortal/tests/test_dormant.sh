@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: MIT
 # tests/test_dormant.sh -- End-to-End Verification for Computational Necessity & Dormant-Substrate Experiment (Steps A-D)
 # Strictly READ-ONLY on /home/drakestapleton/work/omega_principia_1/ and /home/drakestapleton/work/arxiv-model/.
 # Pure Seeded OM-2 ONLY, CPU_ISOLATED (taskset -c 0-5,9-12), zero GPU launches, < 25 MiB disk cap.

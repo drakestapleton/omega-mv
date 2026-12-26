@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling for om/tls/rsa.om: converts Wycheproof RSA signature JSON to the flat vector format
 # read by driver.om, writes the hand-built edge file, and (with --pyca) the pyca/cryptography
 # differential file. No RSA arithmetic of the library is reimplemented here except as an oracle

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Malicious-server suite for the om/tls client (Omega has no TLS server: every case is a scripted
 # hostile TLS 1.3 server, hostile.py, against a build of test/tls/client.om).
 # usage: sh om/tls/test/net/hostile.sh OMC [CASE...]

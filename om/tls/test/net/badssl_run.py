@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (driver and oracle, no TLS logic of its own): the badssl.com sweep for the
 # om/tls client. Called by badssl.sh.
 # usage: badssl_run.py CLIENT PKIDIR DASHBOARD.html CACHEDIR OUT.tsv

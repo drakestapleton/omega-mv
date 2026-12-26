@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only (no primitive here): converts Wycheproof testvectors_v1/aes_gcm_test.json into
 # driver records "W TCID V|I KEY IV AAD MSG CT TAG" (hex, "-" for empty), with a provenance header.
 # Usage: python3 gen_wycheproof.py WYCHEPROOF_DIR > vectors/wycheproof_aes_gcm.txt

@@ -5,7 +5,7 @@
 Status: `ACTIVE` (Registered in `aien-architecture-mv/registry/MAGIC_REGISTRY.tsv` under `OM4C01`)
 Date: 2026-12-13
 Owning Repository: `omega-mv`
-License: `Apache-2.0 WITH LLVM-exception` (see `LICENSE` and `NOTICE`)
+License: `MIT` (see `LICENSE` and `NOTICE`)
 
 ## What This Unlocks
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # om/tls/test/fuzz/run.sh: orchestration for the om/tls fuzz targets (fz_*.om). The targets are
 # Omega; this script only builds, replays and drives AFL++ (qemu_mode, binary-only coverage).
 # A trap in a target exits 100+code (code 1..14); exit >= 100 on any input is a crash, because

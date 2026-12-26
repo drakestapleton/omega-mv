@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test tooling only: build the X.509 test PKI for om/tls/x509.om with the openssl CLI and write the
 # committed fixtures into vectors/pki/ (DER certificates, PEM stores, CertificateVerify messages and
 # signatures). Keys are fresh random keys, so a rerun produces different (equally valid) fixtures;

@@ -1,6 +1,6 @@
 # Omega Sovereign Agent CLI & Harness Specification (`omega`)
 
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+SPDX-License-Identifier: MIT
 
 ## What This Unlocks
 

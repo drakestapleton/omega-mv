@@ -2,7 +2,7 @@
 
 ![Omega Droid Network — 5-Continent K6 Encrypted Mesh](docs/omega-droid-net-release.png)
 
-> **Zero-Ask Pledge:** Nothing for sale. No login, no email wall, no waitlist, no telemetry, no cookies, and zero trackers. Licensed under **Apache-2.0 WITH LLVM-exception**.
+> **Zero-Ask Pledge:** Nothing for sale. No login, no email wall, no waitlist, no telemetry, no cookies, and zero trackers. Licensed under **MIT**.
 
 ## Loop 2 — Trustless Distributed Compute via Deterministic Verification
 
@@ -66,4 +66,4 @@ sh scripts/build.sh
 
 ## License & Trade Names
 
-Licensed under **Apache-2.0 WITH LLVM-exception** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+Licensed under **MIT** (see [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE)).

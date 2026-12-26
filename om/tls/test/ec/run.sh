@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Test suite for om/tls/ec.om (ECDSA P-256/P-384 verification).
 # Usage: sh om/tls/test/ec/run.sh PATH_TO_PINNED_OMC
 # Builds om2 + sha2.om + ec.om + test/ec/driver.om into build/tls/ec/, runs every vector file
