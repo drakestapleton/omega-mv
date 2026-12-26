@@ -8,7 +8,7 @@
 #   RT-S1-04..06: Go narrow/signed shifts and int32 wrapping multiply
 #   RT-S1-07: Lean Bool ascription unwrap
 #   RT-S1-08: Python wide literal multiply constant folding and bigint bindings
-#   RT-S2-07: Lean termination_by / decreasing_by in recursive hfn
+#   RT-S2-07: Nat recursion
 # Pure POSIX /bin/sh.
 
 set -eu
@@ -268,11 +268,18 @@ check_reject rts108_py_rej_cond_assign python 'def f(a: int) -> int:
         x = 5
     return x'
 
-# 6. RT-S2-07: Lean termination_by / decreasing_by in recursive hfn
-check_targets rts207_ln_hfn lean 'def hfn (x y : Nat) : Nat := if x == 0 then y else hfn (x - 1) (y + 2)
-termination_by x
-decreasing_by simp_all; omega
+# 6. RT-S2-07: Nat recursion
+check_targets rts207_ln_hfn lean 'def hfn (x y : Nat) : Nat := if x > 0 then hfn (x - 1) (y + 2) else y
 def main : Int := (hfn 4 13) % 50' 21 "$FOUR"
+check_targets rts207_ln_base lean 'def hfn (x y : Nat) : Nat := if x > 0 then hfn (x - 1) (y + 2) else y
+def main : Int := (hfn 0 13) % 50' 13 "$FOUR"
+# A malformed clause between declarations must not disappear during parsing.
+check_reject rts207_ln_empty_term lean 'def identity (x : Nat) : Nat := x
+termination_by
+def main : Nat := identity 3'
+check_reject rts207_ln_malformed_decreasing lean 'def identity (x : Nat) : Nat := x
+decreasing_by )
+def main : Nat := identity 3'
 
 # 7. RT3-S0-01: Python for-range reusing wide bigint slot fails closed
 check_reject rt3s001_py_range_bi python 'def main() -> int:

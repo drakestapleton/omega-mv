@@ -35,13 +35,19 @@ Use `--fuzz-only` with a count from 1 to 2000 or a seed. A seed alone requests
 case and a passing result for every case. A missing tool leaves a skip in
 the scorecard and fails strict fuzz coverage.
 
-To check the runner on a fully provisioned Spark, run these commands from
-the repository root. The first must exit 2 before generation. The second
-must report four fuzz passes and exit 0.
+To check the runner on a fully provisioned Spark, set `OMC` to the current
+compiler build with RV64 floating-point support. The third run also compiles
+a JavaScript case that needs this support. From the repository root, check
+that the first run exits 2 before generation and the second reports four
+passes and exits 0. The third run must pass all 24 cases. In its
+`fuzz_results.tsv`, check that the reference and WebAssembly both return
+22 for the recursive Nat function in `fz_d_11`.
 
 ```sh
 timeout 30 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh --fuzz-only --strict
 timeout 30 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh --fuzz-only --fuzz-count 4 --fuzz-seed 20261226 --strict
+timeout 60 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh --omc "$OMC" \
+  --fuzz-only --fuzz-count 24 --fuzz-seed 26122691 --strict --report /tmp/diff-recursion
 ```
 
 Generated reference programs must return their result silently. A nonzero

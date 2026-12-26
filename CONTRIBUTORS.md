@@ -781,3 +781,4 @@ Update this table in the same commit as the work it credits.
 - December 26, 2026. Codex assisted Drake Stapleton with UNCOL typed boolean checks, Zig shadow diagnostics, C statement terminators and name resolution, and grouped conditions in Rust and Go. Gemini Neon High and Helium High reviewed parser cases.
 - December 26, 2026. Codex assisted Drake Stapleton with the UNCOL JavaScript and Python changes and the signed Python semantic ID fixtures for issues #7 and #8. Gemini Neon High and Helium High assisted with frontend review. Helium High also reviewed the signed fixtures.
 - December 26, 2026. Codex corrected target selection and refusal checks for raw IR recursion and diagnostic parity in the UNCOL differential test runner under Drake Stapleton’s direction.
+- December 26, 2026. Codex corrected the recursive Nat example in the UNCOL fuzzer, restored rejection of malformed termination clauses and added regression tests under Drake Stapleton’s direction.
