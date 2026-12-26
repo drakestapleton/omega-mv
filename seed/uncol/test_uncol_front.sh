@@ -717,6 +717,10 @@ expect_refuse "js_tdz_loop" 'function main() { let x = 1; for (let x = x; x < 3;
 expect_refuse "js_tdz_init" 'function main() { let x = 1; if (1) { let x = x + 1; return x; } return 5; }\n' --mode js
 expect_refuse "js_tdz_read" 'function main() { let x = 1; if (1) { let y = x; let x = 9; return y; } return 5; }\n' --mode js
 expect_refuse "js_tdz_write" 'function main() { let x = 1; if (1) { x = 2; const x = 9; return x; } return 5; }\n' --mode js
+expect_refuse "js_triple_amp" 'function main() { return 3 &&& 1; }\n' --mode js
+expect_refuse "js_triple_pipe" 'function main() { return 1 ||| 2; }\n' --mode js
+expect_refuse "py_triple_amp" 'def main():\n    return 3 &&& 1\n' --mode python
+expect_refuse "py_triple_pipe" 'def main():\n    return 1 ||| 2\n' --mode python
 expect_refuse "js_eval" 'function f(x) { return eval("x"); }\n' --mode js
 expect_refuse "js_class" 'class Foo { f() { return 1; } }\n' --mode js
 expect_refuse "js_arrow" 'function f(x) { const g = (y) => y; return x; }\n' --mode js
