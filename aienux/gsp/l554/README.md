@@ -263,10 +263,11 @@ never maps pages, rings a doorbell or launches GPU work.
 
 `make -f gpu/tile/omgc.mk OUT_DIR=build/offline check-l554-proof` rebuilds
 the [Evidentia proof](../../../proofs/l554/channel.evp) and compares it
-with the checked-in OMEV02 bytes. It needs the local `evidentia_store`,
-`evidentia_kernel_v2` and the induction and arithmetic sources under
-`$HOME/workspace/omega-evidentia/specs/native`. The build pins both
-declaration roots and the final theorem's type and requires zero axioms.
+with the checked-in OMEV02 bytes. It uses the local `evidentia_store` and
+`evidentia_kernel_v2` with the [induction and arithmetic sources](../../../proofs/evidentia/specs/native)
+in this checkout. Set `L5_EV_DIR` to select another Evidentia checkout.
+The build checks both declaration roots, the final theorem's type and
+the zero-axiom requirement with either source.
 
 `L554.distinctChannelKeys` proves that a key in one generation differs
 from every key at or beyond the next generation's base over natural

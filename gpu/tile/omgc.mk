@@ -622,7 +622,7 @@ check-l554-rtl: check-l554 $(L5)/rtl-sim
 
 # The kernel checks the arithmetic model. The RV64 test independently
 # checks the generation bound on the actual implementation and a mutant.
-L5_EV_DIR ?= $(HOME)/workspace/omega-evidentia
+L5_EV_DIR ?= proofs/evidentia
 L5_STORE ?= $(HOME)/.local/bin/evidentia_store
 L5_KERNEL ?= $(HOME)/.local/bin/evidentia_kernel_v2
 L5_BASE_ROOT := f9ff1ecb3b92405fda2d007c30fc7575058b252acd03589dc7110a8549db23b6

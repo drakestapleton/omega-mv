@@ -17,7 +17,7 @@ default of raw Blackwell SM121 machine code from a Tile strand.
 | Tile | `omgc kernel.omg` | Raw SM121 instructions |
 | [Discovery G9](discovery/g9/README.md) | `omgc --pair g9 a64macos --sm121-reuse < training.tsv > scorer.omg 3> checker.omg 4> images 5> edges` | Two PROGRAM strands, two SM121 images and the marginal plan |
 | [Finite row function](../../train/forge/memc/README.md) | `omgc --memory --emit-om FIRST ROWS WIDTH < rows` | Exact OM-2 program for the given rows |
-| RV64 source | `omc --target rv64 < service.om` or `omgc --rv64 service.om` | RV64IM ELF |
+| RV64 source | `omc --target rv64 < service.om` or `omgc --rv64 service.om` | Linux ELF, RV64IM plus F/D for floating-point operations |
 
 Redirect stdout to a file. For a pair, also open fd 3 and, with
 `--sm121`, fd 4. Use the outputs only after successful exit. The programs
@@ -133,9 +133,10 @@ Build with `make -f gpu/tile/omgc.mk`. The
 [offline Aienux service](../../aienux/gsp/l554/README.md) exercises all
 four modes.
 
-* `--rv64` emits a static Linux RV64IM ELF with a single read-execute segment.
-  It uses standard input, standard output and exit only. Scalar programs
-  continue through the original `rv64_lib.om` emitter.
+* `--rv64` emits a static Linux ELF with a single read-execute segment.
+  It uses standard input, standard output and exit only. Integer programs
+  use RV64IM. Scalar floating-point instructions require the F/D extensions.
+  The [RV64 backend](../../seed/rv64/README.md) describes the supported IR.
 * `--rv64-virt` emits a freestanding ELF for QEMU's RISC-V virt machine,
   one CPU, 128 MiB RAM and no BIOS. This image boots at the RAM base.
 * `--rv64-virt-uart` uses the same virtual board and reads requests from
@@ -147,7 +148,9 @@ four modes.
 
 ### Supported subset
 
-Start with the scalar OSC1IR v1 dialect and a parameterless `main`.
+Start with scalar source and a parameterless `main`. Linux accepts scalar
+OSC1IR v1 and the v7 subset with floats and bitcasts. The virt, UART and
+RTL paths use the integer profile and refuse floating-point source.
 Use LF or CRLF and a space or tab between tokens. The added operations
 cover fixed `global` arrays of `uchar` and `ulong`, `get`, `put`, byte
 `read 0` and `write 1`, `text` literals, `len`, and fixed `new ulong N 0`
@@ -156,23 +159,26 @@ Declare storage before use. Names beginning
 with `ogv` belong to the compiler. Source is limited to 1 MiB. There are
 64 descriptors, a 32 KiB aligned arena and 128 private functions including
 up to 31 internal helpers. Decoded literals share a 4 KiB limit and
-cannot be written or used as input buffers. The scalar limits of 64 virtual registers and 32 blocks
-per function also apply. The ledger's host build remains the source type
+cannot be written or used as input buffers. The private linker checks
+up to 64 virtual registers per function. The ledger's host build remains the source type
 check. This restricted front end is intended for reviewed Omega units.
 
 The `omgc-core` composition mode wraps the shared expression parser so
 nested calls save and restore the enclosing call's six argument registers.
 Otherwise the last `word` in `dispatch word 0 word 8 word 16 word 24`
 overwrites the first argument with 24. This composition mode also enlarges
-the private function tables. The public OSC1IR v1 reader keeps its original
-32-function limit. The installed compiler remains unchanged.
+the private function tables. The public OSC1IR reader keeps its original
+32-function limit.
 
 The [front end](omgc_rv64_front.om) emits typed internal calls with
 trapping bodies. The [linker](omgc_rv64.om) uses the existing OSC1IR
 validator, then emits the RV64 implementations and re-emits the validated
-callers. The address of each array and its bounds come from the compiler.
-The arena is zeroed before entry. Nonrecursive call order lets each local
-array use a fixed slot, cleared on each evaluation. Before writing an
+callers. It resolves calls after the final layout, including calls to array
+helpers. Globals occupy the low end of the arena. Each active call reserves
+its own local arrays from the high end and releases them on return. Each
+`new` clears its array. A reference identifies the array and its offset so
+a nested call can still access a caller's array. Exhausting the arena
+traps with status 103 before any live storage is overwritten. Before writing an
 image, the linker checks reference origins, shapes, edit rights and aliasing
 against the decoded calls. It rejects scalar arguments in array positions,
 reference arithmetic and writes through read-only views. Invalid accesses trap
