@@ -120,7 +120,7 @@ UNCOL does **not** claim full compliance with ISO C, CPython, `rustc`, Go, Zig, 
 | --- | --- | --- | --- | --- |
 | 1 | `a64linux` | Linux AArch64 static ELF64 | OM-1/OM-2/OMi, all 8 UNCOL modes, `--lang-spec`, 34 `--build-app` apps | **Native execution verified** on Linux AArch64 (DGX Spark & GitLab ARM64 CI) |
 | 2 | `x86linux` | Linux x86-64 / WSL 2 static ELF64 | OM-1/OM-2/OMi, all 8 UNCOL modes, `--lang-spec`, 34 `--build-app` apps | **Native execution verified** on Linux x86-64 GitLab CI + **emulated** via `qemu-x86_64` on Spark |
-| 3 | `a64macos` | Apple Silicon arm64 Mach-O (`LC_CODE_SIGNATURE`) | OM-1/OM-2/OMi, portable UNCOL & portable `--build-app` tools (Linux-syscall apps refused `rc=25`) | **Native Apple Silicon verified** on `Darwin 25.6.0 ARM64_T8112` (`codesign --verify OK`, `gate-macos-lib.sh` verified, exact self-host fixpoint `4c011ef7...`) + Mach-O structure verified on Linux |
+| 3 | `a64macos` | Apple Silicon arm64 Mach-O (`LC_CODE_SIGNATURE`) | OM-1/OM-2/OMi, portable UNCOL & portable `--build-app` tools (Linux-syscall apps refused `rc=25`) | **Native Apple Silicon verified** on `Darwin 25.6.0 ARM64_T8112` (`codesign --verify OK`, `gate-macos-lib.sh` verified, exact self-host fixpoint `ad0395e1...`, `S1 == S2 == seed/out/omc-macos`, `GATE-MACOS-LIB PASS` 18/18) + Mach-O structure verified on Linux |
 | 4 | `a64efi` | AArch64 PE32+ UEFI Application | OM-2 EFI programs (`aienux/` UEFI probes) | **Generation + PE32+ header audit** (`HOST_VERIFIED`) + optional QEMU (`EMULATOR_VERIFIED`); **physical silicon UEFI boot `NOT_RUN`** |
 | 5 | `x86efi` | x86-64 PE32+ UEFI Application | OM-2 EFI programs (`m2_efi_seed_check.om`) | **Generation + PE32+ header audit** (`HOST_VERIFIED`) + optional OVMF (`EMULATOR_VERIFIED`); **physical x86 UEFI boot `NOT_RUN`** |
 | 6 | `wasm` | WebAssembly binary (`.wasm`) | OM-2/IR + all 8 UNCOL modes (including recursion, wide loops, and JS `f64` via OSC IR v7) | **Generation + `WebAssembly.validate` + execution verified** via Node.js on Linux |
@@ -129,11 +129,11 @@ UNCOL does **not** claim full compliance with ISO C, CPython, `rustc`, Go, Zig, 
 | 9 | `rv64` | RISC-V 64-bit ELF64 (32 KiB bounded) | Acyclic v1 integer OM-2/OIR modules (recursion and v7 float refused fail-closed) | **Generation + `rv64-sim` / `qemu-riscv64` execution** (`EMULATOR_VERIFIED`, `SIMULATOR_VERIFIED`); physical RV64 silicon `NOT_RUN` |
 | 10 | `sm121` | NVIDIA Blackwell GB10 128-bit SASS / `--cubin` | Tile kernels, `--op`, CUDA `__global__` (`.cu`) | **Generation + `--disasm sm121` + `--inspect-cubin`** (`HOST_VERIFIED`); **live GB10 execution** ONLY when `--gb10` hardware gate is explicitly run |
 | 11 | `sm103` | NVIDIA Blackwell Ultra B300 SASS | Tile / `--op` kernels | **Generation audit only** (`HOST_VERIFIED`); physical B300 silicon `NOT_RUN` (`BLOCKED_HARDWARE`) |
-| 12 | `sm90` | NVIDIA Hopper SASS | Tile kernels | **Generation audit only** in 2.0.2 (`HOST_VERIFIED`); live H100/H200 rerun `NOT_RUN` in 2.0.2 |
+| 12 | `sm90` | NVIDIA Hopper SASS | Tile kernels | **Generation audit only** in 2.0.3 (`HOST_VERIFIED`); live H100/H200 rerun `NOT_RUN` in 2.0.3 |
 | 13 | `intel-xe` (`xe`) | Intel Xe2/Xe3 GPU binary | Tile / Intel Xe kernels | **Generation audit only** (`HOST_VERIFIED`); physical Intel Xe silicon `NOT_RUN` (`BLOCKED_HARDWARE`) |
 | 14 | `spirv` (`spv`) | Khronos SPIR-V binary | Acyclic v1 integer modules, CUDA `__global__`, Tile kernels (recursion and v7 float refused fail-closed) | **Generation + `spirv-val` structural validation** (`HOST_VERIFIED`); physical Vulkan/OpenCL GPU execution `NOT_RUN` |
 | 15 | `wgsl` | WebGPU Shading Language text | Tile / portable compute kernels | **Generation audit only** (`HOST_VERIFIED`); browser/GPU WebGPU execution `NOT_RUN` |
-| 16 | `gfx942` (`amd-gfx942`) | AMD CDNA3 ISA | Tile / AMD KFD kernels | **Generation audit only** in 2.0.2 (`HOST_VERIFIED`); physical MI300X/MI325X silicon `NOT_RUN` (`BLOCKED_HARDWARE`) |
+| 16 | `gfx942` (`amd-gfx942`) | AMD CDNA3 ISA | Tile / AMD KFD kernels | **Generation audit only** in 2.0.3 (`HOST_VERIFIED`); physical MI300X/MI325X silicon `NOT_RUN` (`BLOCKED_HARDWARE`) |
 | 17 | `tile-a64` | AArch64 CPU Tile lowering | Tile kernels | **Generation + host audit** (`HOST_VERIFIED`) |
 
 ### Built-In Applications (`omc --build-app`)
@@ -152,8 +152,9 @@ UNCOL does **not** claim full compliance with ISO C, CPython, `rustc`, Go, Zig, 
 | --- | ---: | ---: | ---: |
 | `omega-mv` v2.0.0 (`0ed6a73bcb7e`, SRCL-1.3) | `7,285,292` B (`6.95 MiB`) | `7,480,096` B (`7.13 MiB`) | `8,507,035` B (`8.11 MiB`) |
 | `omega-compiler` v2.0.0 (standalone MIT, GitHub Release) | Per-release `SHA256SUMS.txt` | Per-release `SHA256SUMS.txt` | `8,505,195` B (`8.11 MiB`, SHA-256 `6ed2a2d2fc1ee9aa...`) |
-| `omega-mv` v2.0.2 (`si/release/CURRENT.tsv`, SRCL-1.3) | `7,426,724` B (`7.08 MiB`) | `7,628,704` B (`7.28 MiB`) | `8,694,339` B (`8.29 MiB`) |
-| `omega-compiler` v2.0.2 (standalone MIT, GitHub Release) | Published in v2.0.2 `SHA256SUMS.txt` | Published in v2.0.2 `SHA256SUMS.txt` | Published in v2.0.2 `SHA256SUMS.txt` |
+| `omega-mv` v2.0.2 (`cd4e8a353478`, SRCL-1.3) | `7,426,724` B (`7.08 MiB`) | `7,628,704` B (`7.28 MiB`) | `8,694,339` B (`8.29 MiB`) |
+| `omega-mv` v2.0.3 (`si/release/CURRENT.tsv`, SRCL-1.3) | `7,507,932` B (`7.16 MiB`) | `7,711,264` B (`7.35 MiB`) | `8,793,403` B (`8.39 MiB`) |
+| `omega-compiler` v2.0.3 (standalone MIT, GitHub Release) | Published in v2.0.3 `SHA256SUMS.txt` | Published in v2.0.3 `SHA256SUMS.txt` | Published in v2.0.3 `SHA256SUMS.txt` |
 
 Always verify the exact SHA-256 sidecar or release `SHA256SUMS.txt` shipped with the specific distribution you downloaded.
 

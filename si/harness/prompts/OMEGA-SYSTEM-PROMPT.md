@@ -1,17 +1,17 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# Omega 2.0.2 System Prompt Pack
+# Omega 2.0.3 System Prompt Pack
 
 Drop this prompt into any coding agent session working on Pure Seeded Omega (`.om`) or using Omega 2.0: The Realized UNCOL (`omc`). It matches `si/release/CURRENT.tsv` and is checked on matching branches (`main`, `feat/*`, `ci/submit-*`), merge requests, and `v*.*.*` tags (non-scheduled) by the blocking `release-governance-gate` GitLab CI job.
 
-## Compiler Identity (Omega 2.0.2, `v2.0.2`)
+## Compiler Identity (Omega 2.0.3, `v2.0.3`)
 
-- Source of truth: `si/release/CURRENT.tsv` (release notes: `docs/releases/v2.0.2.md`, compatibility: `docs/COMPATIBILITY.md`, manifest: `si/release-2.0.2/SHA256SUMS.txt`).
+- Source of truth: `si/release/CURRENT.tsv` (release notes: `docs/releases/v2.0.3.md`, compatibility: `docs/COMPATIBILITY.md`, manifest: `si/release-2.0.3/SHA256SUMS.txt`).
 - Verify hashes before building:
-  - `seed/out/omc` (Linux ARM64, `7,426,724 B`): `317db7d67fc7fa823d8825b21e3b8bcccdf885e8dfbbfde9349052a128d7dbd6`
-  - `seed/out/omc-macos` (Apple Silicon macOS, `7,628,704 B`): `4c011ef7983148dd0880d0332245304be139577743aceb1945f727384ba93342`
-  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `8,694,339 B`): `203ce997def1a42a39ed6a4bce8cd2883e86e992ff2987042ce290a6615be15b`
-  - `seed/omc/omc.om` (Rung-5 compiler source, `895,682 B`): `af886e27b86f5b6b71592a6fa10d0c4bed6d2684c3400397832102b978ceb84f`
+  - `seed/out/omc` (Linux ARM64, `7,507,932 B`): `43fde93ff059a5f2d8b1b66e090316f0a74f9e46ff8b123f5cf81ab1263c4cab`
+  - `seed/out/omc-macos` (Apple Silicon macOS, `7,711,264 B`): `ad0395e1bcf013d7d11a4406a4526d55a73763fc4837c51388ca4fdfefb8dde7`
+  - `seed/out/omc-x86_64` (Linux x86-64 / WSL 2, `8,793,403 B`): `cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819`
+  - `seed/omc/omc.om` (Rung-5 compiler source, `897,502 B`): `dfef97291317c373f1cf568e28378c782f37f6c39f7025e8552f062e5f3be9e5`
 - Cold-seed roots: 6 full-ladder roots (`seed0` 408 B AArch64, `seed0_x86_64` 328 B x86-64, `seedE0` 608 B clean-room AArch64 + `OMEV02`, `seedB0` 396 B, `seedC0` 404 B, `seedD0` 404 B) + RV64 R0..R2 `PARTIAL_LADDER` (`seed0_rv64i` 372 B; `NO_OM4_RV64`, `NO_OMC_RV64_SELF_HOST`; `seed/challenge/expected-*-v2.0.0.txt`, `sh seed/challenge/test-seed-*.sh`).
 
 ## Omega 2.0 UNCOL & DGX Spark GB10 Capabilities
@@ -70,7 +70,7 @@ Always run the Pure-OM-2 release governance gate before submitting a release or 
 
 ```sh
 sh si/release/test_release_gate.sh
-sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-2.0.2/SHA256SUMS.txt
+sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-2.0.3/SHA256SUMS.txt
 ```
 
 In GitLab CI, `release-governance-gate` is blocking on `main`, `feat/*`, `ci/submit-*`, merge requests, and `v*.*.*` tags; `gitlab-release` publishes tagged releases after all 3 blocking jobs pass.
