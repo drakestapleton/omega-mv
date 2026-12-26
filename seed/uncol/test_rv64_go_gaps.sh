@@ -169,6 +169,20 @@ check_go for_step_inner 'func main() int { i := 8; s := 0; for i := 0; i < 4; i 
 check_go guard_ret_shadow 'func main() int { x := 1; if false { x := 5; return x }; return x }' 1
 check_refuse_rc go_inner_out_of_scope 3 'error 3' 'func main() int { if true { y := 5 }; return y }\n' --mode go --target a64linux --out "$TMP/go_oos.a64"
 
+# Go fixed-width arithmetic. Compare with the host Go toolchain when installed.
+check_go wrap_add 'func main() int { var a int32 = 2147483647; a = a + 1; if a == -2147483648 { return 11 }; return 22 }' 11
+check_go wrap_sub 'func main() int { var a int32 = -2147483648; a -= 1; if a == 2147483647 { return 11 }; return 22 }' 11
+check_go wrap_lhs 'func main() int { var a int32 = 2147483647; if 1 + a == -2147483648 { return 11 }; return 22 }' 11
+check_go wrap_inc 'func main() int { var a int32 = 2147483647; a++; if a == -2147483648 { return 11 }; return 22 }' 11
+check_go wrap_negative 'func main() int { var a int32 = -2147483648; if a + -1 == 2147483647 { return 11 }; return 22 }' 11
+check_go shift_width 'func main() int { var x uint64 = 1; var y uint64 = x << 64; return int(y & 255) }' 0
+check_go shift_var 'func sh(n uint32) uint32 { var x uint32 = 1; return x << n }\nfunc main() int { return int(sh(32) & 255) }' 0
+check_go shift_wide_count 'func sh(n uint64) uint32 { var x uint32 = 15; return x >> n }\nfunc main() int { return int(sh(4294967296)) }' 0
+check_go shift_below_width 'func main() int { var x uint32 = 1; var n uint32 = 31; if x << n == 2147483648 { return 11 }; return 22 }' 11
+check_go shift_wide_right 'func main() int { var x uint64 = 127; var n int32 = 65; return int(x >> n) }' 0
+check_refuse_rc go_neg_shift 61 '' 'func main() int { var x uint32 = 1; return int(x << -1) }' --mode go --target rv64
+check_prog go_negative_count_trap go 'func sh(n int32) uint32 { var x uint32 = 1; return x << n }\nfunc main() int { return int(sh(-1)) }' 105
+
 # Rust shadowing and typed negation across the same three native targets.
 if [ -x "$RUSTC_BIN" ]; then
   printf 'fn main() { let x: i64 = 1; if true { let x: i64 = 5; let y = x + 1; if y != 6 { std::process::exit(99); } } std::process::exit(x as i32); }\n' > "$TMP/rs_if_ref.rs"
