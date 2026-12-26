@@ -43,6 +43,14 @@ while [ $# -gt 0 ]; do
       ;;
     --fuzz-count)
       [ $# -ge 2 ] || { echo "DIFF_PIPELINE FAIL missing value for --fuzz-count" >&2; exit 2; }
+      # Match diff_fuzz.om's bounded count before doing shell integer tests.
+      case "$2" in
+        ''|*[!0-9]*|?????*) echo "DIFF_PIPELINE FAIL expected --fuzz-count 1..2000" >&2; exit 2 ;;
+      esac
+      if [ "$2" -lt 1 ] || [ "$2" -gt 2000 ]; then
+        echo "DIFF_PIPELINE FAIL expected --fuzz-count 1..2000" >&2
+        exit 2
+      fi
       FUZZ_COUNT="$2"
       shift 2
       ;;
@@ -68,6 +76,10 @@ done
 
 if [ -n "$FUZZ_SEED" ] && [ "$FUZZ_COUNT" -eq 0 ]; then
   FUZZ_COUNT=24
+fi
+if [ "$FUZZ_ONLY" -eq 1 ] && [ "$FUZZ_COUNT" -eq 0 ]; then
+  echo "DIFF_PIPELINE FAIL --fuzz-only requires --fuzz-count or --fuzz-seed" >&2
+  exit 2
 fi
 if [ "$FUZZ_COUNT" -gt 0 ] && [ -z "$FUZZ_SEED" ]; then
   FUZZ_SEED=20261226
@@ -340,7 +352,7 @@ run_ref() {
         rval="SKIP_TOOL"
       else
         if timeout "$RUN_TIMEOUT" "$GCC_BIN" -std=c11 -O0 -x c "$rsrc" -o "$TMP/ref_c" 2>"$TMP/ref.err"; then
-          timeout "$RUN_TIMEOUT" "$TMP/ref_c" >/dev/null 2>&1 || rrc=$?
+          timeout "$RUN_TIMEOUT" "$TMP/ref_c" >/dev/null 2>"$TMP/ref.err" || rrc=$?
           rval="$rrc"
         else
           rval="REF_COMPILE_ERR"
@@ -375,7 +387,7 @@ run_ref() {
           END { print "func main() { os.Exit(omega_entry()) }" }
         ' "$rsrc" > "$TMP/ref_go.go"
         if timeout "$RUN_TIMEOUT" "$GO_BIN" build -o "$TMP/ref_go_bin" "$TMP/ref_go.go" 2>"$TMP/ref.err"; then
-          timeout "$RUN_TIMEOUT" "$TMP/ref_go_bin" >/dev/null 2>&1 || rrc=$?
+          timeout "$RUN_TIMEOUT" "$TMP/ref_go_bin" >/dev/null 2>"$TMP/ref.err" || rrc=$?
           rval="$rrc"
         else
           rval="REF_COMPILE_ERR"
@@ -395,7 +407,7 @@ run_ref() {
           ' "$rsrc" > "$TMP/ref_rs.rs"
         fi
         if timeout "$RUN_TIMEOUT" "$RUSTC_BIN" -A warnings -o "$TMP/ref_rs_bin" "$TMP/ref_rs.rs" 2>"$TMP/ref.err"; then
-          timeout "$RUN_TIMEOUT" "$TMP/ref_rs_bin" >/dev/null 2>&1 || rrc=$?
+          timeout "$RUN_TIMEOUT" "$TMP/ref_rs_bin" >/dev/null 2>"$TMP/ref.err" || rrc=$?
           rval="$rrc"
         else
           rval="REF_COMPILE_ERR"
@@ -407,9 +419,9 @@ run_ref() {
         rval="SKIP_TOOL"
       else
         { sed 's/^def main /def omega_entry /' "$rsrc"; printf '\n#eval omega_entry\n'; } > "$TMP/ref_lean.lean"
-        lout=$(timeout "$RUN_TIMEOUT" "$LEAN_BIN" --stdin < "$TMP/ref_lean.lean" 2>"$TMP/ref.err" || true)
+        lout=$(timeout "$RUN_TIMEOUT" "$LEAN_BIN" --stdin < "$TMP/ref_lean.lean" 2>"$TMP/ref.err") || rrc=$?
         rval=$(printf '%s\n' "$lout" | awk 'NF{last=$0} END{print last}')
-        if [ -z "$rval" ]; then
+        if [ "$rrc" -ne 0 ] || [ -z "$rval" ]; then
           rval="REF_LEAN_ERR"
         fi
       fi
@@ -418,6 +430,11 @@ run_ref() {
       rval="NO_REF"
       ;;
   esac
+  # These generated references return a byte silently. An exception or panic
+  # can otherwise look exactly like a valid return of 1 or 2.
+  if [ "$rrc" -ne 0 ] && [ "$rval" = "$rrc" ] && [ -s "$TMP/ref.err" ]; then
+    rval="REF_RUNTIME_ERR"
+  fi
   printf '%s\t%s\n' "$rid" "$rval" >> "$REF_CACHE"
   echo "$rval"
 }
@@ -558,7 +575,7 @@ while IFS="$TAB" read -r iss_id case_id lang kind expected ref_mode targets flag
         if [ "$ref_val" = "SKIP_TOOL" ]; then
           rec "$iss_id" "$case_id" "$lang" "ref" "$expected" "SKIP_TOOL" "SKIP_TOOL"
           want="$expected"
-        elif [ "$ref_val" = "REF_COMPILE_ERR" ] || [ "$ref_val" = "REF_LEAN_ERR" ]; then
+        elif [ "$ref_val" = "REF_COMPILE_ERR" ] || [ "$ref_val" = "REF_LEAN_ERR" ] || [ "$ref_val" = "REF_RUNTIME_ERR" ]; then
           rec "$iss_id" "$case_id" "$lang" "ref" "$expected" "$ref_val" "FAIL"
           want="$expected"
         elif [ "$ref_val" != "$expected" ]; then
@@ -798,6 +815,14 @@ run_fuzz_suite() {
   echo "$f_msg"
   f_man="$f_dir/fuzz_manifest.tsv"
   [ -s "$f_man" ] || { FUZZ_FAIL=$((FUZZ_FAIL + 1)); return 0; }
+  if [ "$STRICT" -eq 1 ] && ! awk -F '\t' -v requested="$FUZZ_COUNT" '
+    NF != 6 || $1 == "" || seen[$1]++ { bad=1 }
+    END { exit (bad || NR != requested) }
+  ' "$f_man"; then
+    echo "DIFF_PIPELINE FAIL expected $FUZZ_COUNT distinct fuzz cases" >&2
+    FUZZ_FAIL=$((FUZZ_FAIL + 1))
+    return 0
+  fi
 
   while IFS="$TAB" read -r fid flang fkind fmode ftgt ffile; do
     [ -n "$fid" ] || continue
@@ -815,7 +840,7 @@ run_fuzz_suite() {
           FUZZ_SKIP=$((FUZZ_SKIP + 1))
           continue
         fi
-        if [ "$fref" = "REF_COMPILE_ERR" ] || [ "$fref" = "REF_LEAN_ERR" ]; then
+        if [ "$fref" = "REF_COMPILE_ERR" ] || [ "$fref" = "REF_LEAN_ERR" ] || [ "$fref" = "REF_RUNTIME_ERR" ]; then
           printf '%s\t%s\t%s\t%s\t%s\tvalid_ref\t%s\tFAIL\n' "$fid" "$flang" "$fkind" "$fmode" "$ftgt" "$fref" >> "$FUZZ_TSV"
           FUZZ_FAIL=$((FUZZ_FAIL + 1))
           continue
@@ -1064,7 +1089,13 @@ emit_sarif
   awk -F '\t' 'NR>1 { printf "%-8s %6d %6d %10d  %s\n", "#"$1, $2, $3, $4, $5 }' "$SUMMARY_TSV"
 } | tee "$SUMMARY_TXT"
 
-if [ "$STRICT" -eq 1 ] && { [ "$FAIL_TOTAL" -ne 0 ] || [ "$FUZZ_FAIL" -ne 0 ]; }; then
-  exit 1
+if [ "$STRICT" -eq 1 ]; then
+  if [ "$FUZZ_COUNT" -gt 0 ] && { [ "$FUZZ_PASS" -ne "$FUZZ_COUNT" ] || [ "$FUZZ_SKIP" -ne 0 ]; }; then
+    echo "DIFF_PIPELINE FAIL incomplete fuzz coverage: requested=$FUZZ_COUNT passed=$FUZZ_PASS skipped=$FUZZ_SKIP failed=$FUZZ_FAIL" >&2
+    exit 1
+  fi
+  if [ "$FAIL_TOTAL" -ne 0 ] || [ "$FUZZ_FAIL" -ne 0 ]; then
+    exit 1
+  fi
 fi
 exit 0

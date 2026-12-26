@@ -18,6 +18,24 @@ OMC=/path/to/omc timeout 120 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh \
   --suite all --fuzz-seed 20261226 --fuzz-count 40 --report /tmp/diff-fuzz-report --strict
 ```
 
+Use `--fuzz-only` with a count from 1 to 2000 or a seed. A seed alone requests
+24 cases. Strict fuzz runs require one distinct manifest ID per requested
+case and a passing result for every case. A missing tool leaves a skip in
+the scorecard and fails strict fuzz coverage.
+
+To check the runner on a fully provisioned Spark, run these commands from
+the repository root. The first must exit 2 before generation. The second
+must report four fuzz passes and exit 0.
+
+```sh
+timeout 30 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh --fuzz-only --strict
+timeout 30 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh --fuzz-only --fuzz-count 4 --fuzz-seed 20261226 --strict
+```
+
+Generated reference programs must return their result silently. A nonzero
+exit with runtime diagnostics counts as `REF_RUNTIME_ERR`. This prevents an
+uncaught exception from matching a compiled program that returns 1.
+
 Artifacts emitted to `--report`:
 - `results.tsv`: per-case differential scorecard (`issue_id`, `case_id`, `lang`, `target`, `expected`, `actual`, `status`)
 - `fuzz_results.tsv`: per-case fuzzing scorecard (`fuzz_id`, `lang`, `kind`, `mode`, `target`, `expected`, `actual`, `status`)
