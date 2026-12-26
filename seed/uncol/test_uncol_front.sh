@@ -825,6 +825,9 @@ run_wasm_main python 'def sh(x: int, k: int) -> int:\n    return (x << k) >> k\n
 run_wasm_main python 'def main() -> int:\n    return 7 or (1 // 0)\n' 7 py_skip_div_zero
 run_wasm_main python 'def main() -> int:\n    return (9223372036854775807 + 1) > 0\n' 1 py_i64_sum_promote
 run_wasm_main python 'def main() -> int:\n    return (4611686018427387904 + 4611686018427387904) == 9223372036854775808\n' 1 py_i64_sum_exact
+run_wasm_main python 'def main() -> int:\n    return ((-9223372036854775807) + (-2)) < 0\n' 1 py_negative_sum
+run_wasm_main python 'def main() -> int:\n    return (9223372036854775807 - (-1)) > 0\n' 1 py_sub_neg
+run_wasm_main python 'def main() -> int:\n    return (-9223372036854775807 - 2) < 0\n' 1 py_sub_underflow
 run_wasm_main python 'def main() -> int:\n    return 0o77\n' 63 py_oct_0o77
 run_wasm_main c '#include <stdint.h>\nint main(void) { uint64_t a = 18446744073709551615ULL; uint64_t b = 0xffffffffffffffffULL; uint64_t c = 0b1111111111111111111111111111111111111111111111111111111111111111ULL; if (a == b && b == c) { return 1; } return 0; }\n' 1 c_u64_max
 run_wasm_main c 'int main(void) { return 0x10 + 020 + 0b10000; }\n' 48 c_multi_radix
