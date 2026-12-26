@@ -218,11 +218,10 @@ printf 'fn main to int\nx = f64 9223372036854775808.5\nret 0\nend\n' > "$TMP/z7_
 printf 'fn main to int\nx = f64 1e309\nret 0\nend\n' > "$TMP/z7_ovf3.om"
 printf 'fn main to int\nx = f64 1.\nret 0\nend\n' > "$TMP/z7_bad1.om"
 
-for t in a64linux x86linux wasm; do
+for t in a64linux x86linux rv64 wasm; do
   check_run_eq "zdb07_2p63_bits" "$t" "$TMP/z7_2p63.om" 11
   check_run_eq "zdb07_u64max_bits" "$t" "$TMP/z7_u64max.om" 11
 done
-check_compile_rc "zdb07_2p63_bits" rv64 "$TMP/z7_2p63.om" 7 "floating-point (f32/f64) or bitcast IR is not supported for target rv64"
 check_compile_rc "zdb07_ovf_2p64" a64linux "$TMP/z7_ovf1.om" 8
 check_compile_rc "zdb07_ovf_2p63_5" a64linux "$TMP/z7_ovf2.om" 8
 check_compile_rc "zdb07_ovf_1e309" a64linux "$TMP/z7_ovf3.om" 8
