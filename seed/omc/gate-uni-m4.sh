@@ -501,6 +501,52 @@ for board in --rv64-virt --rv64-virt-uart --rv64-rtl; do
 done
 pass "4a scalar F/D and bitcasts through Linux ELF, source and PROGRAM, IM boards rejected"
 
+# PROGRAM used to redirect before validation and exit without renaming the file.
+printf '%som2\nfn main to int\nret 73\nend\n' "$HOST_HDR" | "$OMC" --pack-native > "$TMP/host.omg" || fail "pack host PROGRAM"
+"$OMC" --native < "$TMP/host.omg" > "$TMP/host.program" || fail "host PROGRAM reference"
+printf 'previous file\n' > "$TMP/sentinel"
+mkdir "$TMP/directory"
+for arch in "$HOST_TGT" rv64; do
+  input="$TMP/host.omg"
+  reference="$TMP/host.program"
+  header="$HOST_HDR"
+  bare_rc=61
+  # The Mach-O emitter itself rejects bare units before ob_require_program.
+  if [ "$arch" = a64macos ]; then bare_rc=25; fi
+  if [ "$arch" = rv64 ]; then
+    input="$TMP/rv_fd.omg"
+    reference="$TMP/rv_scalar_fd.elf"
+    header="target rv64
+"
+  fi
+  cp "$TMP/sentinel" "$TMP/program.out"
+  "$OMC" --target "$arch" --out "$TMP/program.out" < "$input" > "$TMP/program.stdout" || fail "$arch PROGRAM --out"
+  [ ! -s "$TMP/program.stdout" ] && cmp -s "$reference" "$TMP/program.out" || fail "$arch PROGRAM --out bytes"
+  printf '%som2\nfn helper to int\nret 7\nend\n' "$header" | "$OMC" --pack-native > "$TMP/bare.omg" || fail "pack bare $arch"
+  program_rc=0
+  "$OMC" --out "$TMP/program.out" < "$TMP/bare.omg" > "$TMP/program.stdout" 2> "$TMP/program.err" || program_rc=$?
+  [ "$program_rc" = "$bare_rc" ] && [ ! -s "$TMP/program.stdout" ] && [ -s "$TMP/program.err" ] \
+    && cmp -s "$reference" "$TMP/program.out" || fail "$arch missing main changed output or returned $program_rc"
+  program_rc=0
+  "$OMC" --out "$TMP/directory" < "$input" > "$TMP/program.stdout" 2> "$TMP/program.err" || program_rc=$?
+  [ "$program_rc" = 2 ] && [ ! -s "$TMP/program.stdout" ] && [ -s "$TMP/program.err" ] && [ -d "$TMP/directory" ] \
+    || fail "$arch failed rename reported $program_rc"
+  for leftover in "$TMP"/*.omctmp.*; do
+    [ ! -e "$leftover" ] || fail "$arch PROGRAM leaked a temporary output"
+  done
+done
+pass "4a host and rv64 PROGRAM --out replacement, missing main and failed rename"
+
+# An RTL image is byte-oriented readmemh with an input length and payload.
+printf 'fn main to int\nret 4\nend\n' > "$TMP/rtl.om"
+printf '\000\377' > "$TMP/rtl.input"
+"$OMC" --rv64-rtl "$TMP/rtl.om" "$TMP/rtl.input" > "$TMP/rtl.hex" || fail "rv64-rtl image"
+printf '@000ffff8\n02\n00\n00\n00\n00\n00\n00\n00\n00\nff\n' > "$TMP/rtl.tail"
+tail -n 11 "$TMP/rtl.hex" | cmp -s "$TMP/rtl.tail" - || fail "rv64-rtl ROM input layout"
+grep -Eq '^[0-9a-f]{2}$' "$TMP/rtl.hex" && ! grep -Evq '^([0-9a-f]{2}|@000ffff8)$' "$TMP/rtl.hex" \
+  || fail "rv64-rtl emitted non-hex bytes"
+pass "4a rv64-rtl readmemh image and binary payload"
+
 cat <<'EOF' > "$TMP/rv_omi.omi"
 target rv64
 omi
@@ -602,7 +648,7 @@ neg_rc=0
 { printf 'target bogus99\n'; cat "$TMP/rv_arith.om"; } | "$OMC" > "$TMP/rv_bhdr.stdout" 2>"$TMP/rv_bhdr.err" || neg_rc=$?
 [ "$neg_rc" -eq 25 ] || fail "4c bad target header bogus99 expected rc=25 got $neg_rc"
 [ ! -s "$TMP/rv_bhdr.stdout" ] || fail "4c bad target header wrote stdout"
-pass "4c rv64 & target negative controls refused (20/21/22/24, --target=2, target hdr=25; empty stdout, no --out)"
+pass "4c rv64 v1/v7 malformed IR and target negative controls refused with empty stdout and no --out"
 
 # ---------------------------------------------------------------------------
 # 5. Rung-6 M4 self-host fixpoint via omc_compose (uni_s2 == uni_s3 bit-exact)
