@@ -116,7 +116,8 @@ if [ -z "$EXP" ]; then
       ;;
     Linux/x86_64)
       current="$R/si/release/CURRENT.tsv"
-      if [ -f "$R/seed/build-hosts.sh" ]; then
+      if [ -f "$R/seed/build-hosts.sh" ] || { [ -r "$current" ] && grep -Eq '^(release_layout|expected_x86_sha256)[[:space:]]' "$current"; }; then
+        [ -f "$R/seed/build-hosts.sh" ] || { echo "CHALLENGE FAIL missing seed/build-hosts.sh"; exit 1; }
         # A standalone source archive has the released tree but no Git history.
         [ -r "$current" ] || { echo "CHALLENGE FAIL missing si/release/CURRENT.tsv"; exit 1; }
         ver=$(awk -F '\t' '$1=="release_version"{print $2}' "$current")

@@ -1160,6 +1160,28 @@ run_section_negatives() {
   grep -q '^usage:' "$TMP/nc5c.err" || fail "NC5c missing usage diagnostic"
   pass_neg "NC5 empty --out / missing --out arg / unknown flag refused cleanly (exact rc=2)"
 
+  # The default standalone launcher must never fall back to a historical Git pin
+  # when only one of the two release markers is present.
+  if [ "$LAYOUT" = standalone ]; then
+    _pkg="$TMP/incomplete"
+    mkdir -p "$_pkg/seed/challenge" "$_pkg/si/release"
+    cp "$ROOT/seed/challenge/run.sh" "$_pkg/seed/challenge/"
+    for _missing in seed/build-hosts.sh si/release/CURRENT.tsv; do
+      case "$_missing" in
+        seed/build-hosts.sh) cp "$ROOT/si/release/CURRENT.tsv" "$_pkg/si/release/" ;;
+        si/release/CURRENT.tsv)
+          rm "$_pkg/si/release/CURRENT.tsv"
+          cp "$ROOT/seed/build-hosts.sh" "$_pkg/seed/"
+          ;;
+      esac
+      _rc=0
+      PATH="$RUN_SH_PATH" timeout 5 sh "$_pkg/seed/challenge/run.sh" > "$TMP/incomplete.log" 2>&1 || _rc=$?
+      [ "$_rc" = 1 ] && grep -Fxq "CHALLENGE FAIL missing $_missing" "$TMP/incomplete.log" \
+        || fail "incomplete standalone package missing $_missing gave rc=$_rc or wrong diagnosis"
+    done
+    pass "standalone launcher rejects missing CURRENT.tsv or build-hosts.sh before Git lookup"
+  fi
+
   # Prove zero tracked files were modified by negative controls.
   [ "$(sha_file "$ROOT/seed/substrate/m2_multi_isa/seed0_x86_64.hex")" = "$_pre_s0" ] \
     || fail "tracked seed0_x86_64.hex digest changed!"
