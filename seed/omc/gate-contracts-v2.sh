@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Milestone A9 gate: OIR v2 purity & physical contracts (@pure/@exact/@tol/@err/@deadline/@hard_deadline/@power)
 # and canonical per-function SEMANTIC_ID emission under om2 receipt.

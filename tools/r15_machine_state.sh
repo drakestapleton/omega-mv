@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # r15_machine_state.sh -- machine physical state for R15 runs
 # (spec/r15-performance-proof.md §18, clarification C3 of 2026-09-28,

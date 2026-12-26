@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 #
 # seed/challenge/test-seed-rv64.sh: Standalone Pure-POSIX RV64 Seed Ladder Verification Suite.

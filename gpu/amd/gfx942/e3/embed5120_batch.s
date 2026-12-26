@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched embed5120_batch: embeds B prompt tokens in parallel.
 // Grid: (80, B), workgroup: 64 lanes (80*64 = 5120).

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Continuous Pure-OM Tile SM121 Micro-Kernel Superoptimizer Loop on DGX Spark.
 # Pinned to CPU cores 12-13 with polite 2-second cooperative GB10 verification bursts.

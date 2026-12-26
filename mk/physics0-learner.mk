@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0 learner (Physics-0 Discovery Engine, Direction 4): src/physics0/learner,
 # tests/physics0/learner. Pure seeded OM-2: the learner links only the verifier's

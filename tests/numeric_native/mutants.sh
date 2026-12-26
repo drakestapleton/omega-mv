@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Compile pure seeded OM-2 lifecycle wrappers with one safety check disabled at a time.
 # Compilation failure is not a kill: each mutated binary must run and exit nonzero.

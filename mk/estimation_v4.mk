@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION v4 (docs/estimation/protocols/est-v4.md): lag / AR-change /
 # two-time-constant families (src/estimation/est_v4.om) and the est4 tool (pure OM-2).

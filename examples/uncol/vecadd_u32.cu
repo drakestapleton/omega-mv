@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 #include <stdint.h>
 
 __global__ void vecadd_u32(const uint32_t *a, const uint32_t *b, uint32_t *c, int n) {

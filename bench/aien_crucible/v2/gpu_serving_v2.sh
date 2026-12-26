@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 - Optional DGX Spark GB10 GPU & Serving Tier (M15 / M16)
 # Invoked by run_v2.sh --with-gpu.

@@ -1,4 +1,4 @@
-; SPDX-License-Identifier: LicenseRef-SRCL-1.3
+; SPDX-License-Identifier: MIT
 ; Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 ; asm2_rv64.s -- Native RISC-V RV64I Rung-2 assembler written in its own symbolic assembly language.
 ; Self-hosting fixpoint: cat seed/rv64/table_rv64.s2 seed/rv64/asm2_rv64.s | asm2_rv64.bin == asm2_rv64.bin

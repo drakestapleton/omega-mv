@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EST-3c protocol v3 tools: est3c_fit, est3c_eval, est3c_forensics, est_load and their tests
 # (docs/estimation/EST3C_PROTOCOL_V3.md). Pure seeded OM-2. Not part of `all` or `test`.

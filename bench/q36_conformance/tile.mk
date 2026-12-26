@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Run from bench/q36_conformance. Reuse the local registry and decoder
 # even when this fragment comes from a later comparison checkout.

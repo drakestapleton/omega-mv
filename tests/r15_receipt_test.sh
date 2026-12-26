@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # r15_receipt_test.sh -- host test for tools/r15_receipt.sh. Runs the writer on
 # the recorded attempt-1 raw data (evidence/R15/raw/20260929T020536Z-...) into

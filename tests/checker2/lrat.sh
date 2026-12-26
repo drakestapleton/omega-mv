@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # LRAT gate (omega#446): bounded integer programs proved trap-free by checker2.
 #   For every tests/checker2/lrat/*.osc (header lines "// prove: <func>", "// expect: holds|trap"):

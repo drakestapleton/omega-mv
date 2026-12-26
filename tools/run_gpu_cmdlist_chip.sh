@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_cmdlist_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B W-L2 chip gate for omega_gpu_cmdlist (many launches in one submission) + the decode glue kernels.

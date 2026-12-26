@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Folders: what each one is for
 
@@ -720,7 +720,7 @@ Active research subdirectories: `dirac-oracle/`, `m15/` (`pmu/`), `om-bench/` (m
 
 - `proofs/evidentia/` -- Pure Seeded OM-2 Evidentia `OMEV02` proof kernel & store (unified Linux AArch64 + macOS `a64macos` `pread` build) plus Cartesian cubical `OMRB01` Rumble kernel (`proofs/units.tsv`, provenance in `proofs/import/omega-evidentia/`).
 - `si/inspector/` -- Pure Seeded OM-2 `omega-inspector` (dynamic runtime pools, zero 256-fn cap) & `omega-proc` (`ir-lift-evp` native `OMEV02` emitter, `gen_fixtures.om`, provenance in `si/import/omega-inspector/`).
-- `si/harness/` -- M1-verified `SRCL-1.3` harness, dynamic `live_pulse.om` + `live_pulse_macos.om`, Pure-OM `receipt_lint.om`, and unified `execution_guard.om` (UEFI + Agy 4x + remote-process safety + Rule #11).
+- `si/harness/` -- MIT-licensed harness, dynamic `live_pulse.om` + `live_pulse_macos.om`, Pure-OM `receipt_lint.om`, and unified `execution_guard.om` (UEFI + Agy 4x + remote-process safety + Rule #11).
 - `si/architecture/` -- Canonical `registry/MAGIC_REGISTRY.tsv` (98 unique magics), `tools/magic_registry_check.om` scanner, and v1.5 Monorepo Master Plan (`AIEN_MASTER_ARCHITECTURAL_PLAN.md`).
 - `si/release-1.5/` -- Unified v1.5.0 release manifest (`MANIFEST-1.5.tsv`, zero `rad:` IDs) and multi-platform binary `SHA256SUMS.txt`.
 - `core/immortal/` -- Immortal Omega Wave 1-3 pure-OM modules, lifted MCP/IR caps, and 5 zero-axiom Evidentia `OMEV02` proofs (provenance in `core/import/omega-immortal/`).

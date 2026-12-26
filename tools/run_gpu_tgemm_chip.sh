@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_tgemm_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # Trainer lane E1 chip gate for the device-resident bf16 training GEMM (omega_gpu_tgemm_api.h, cut 1: NN, F32 overwrite).

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m11/gate.sh: Complete M11 offline verification gate (both Hopper SM90 & CDNA3 gfx942 + real-35B preflight).
 set -eu

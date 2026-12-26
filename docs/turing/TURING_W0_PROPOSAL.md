@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # TURING Wave 0: proposal (A-K), revision 2 (+ K.7 verdict and reframe, 2026-09-29)
 

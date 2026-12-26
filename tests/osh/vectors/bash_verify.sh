@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bash_verify.sh: prove the expectations in bash_vectors.tsv against REAL bash 5.2 (not the reference lexer).
 # For each vector it runs the input under bash and the "equivalent" script (the continuation-free form, or the

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # est_eval's prefix-invariance temp directory under the TMPDIR values the C est_eval
 # (tools/estimation/est_eval.c, retired) handled specially. The C formed

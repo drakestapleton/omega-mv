@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* OM-2 qualification, lane s5s7 (#748, ledger L836): SHA consumer-semantics ORACLE driver for
  * contract section 7 (spec/omegese-om2.md lines 212-223) and erratum E3. Outside the delivered

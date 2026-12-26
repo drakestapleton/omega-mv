@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Reproducible Pure Seeded OM-2 builder for Hutter M3/M4/M5/M6 tools.
 # Usage: sh bench/hutter/m3/build.sh <m3_lm_probs|omac_neural|omac_neural_v2|omac_xform_neural> <out_bin>

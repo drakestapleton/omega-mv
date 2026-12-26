@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build standalone pure seeded OM-2 omega-embed-worker (Tier 2 CPU BERT/BGE engine).
 # Pure Seeded Omega.

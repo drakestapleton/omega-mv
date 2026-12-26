@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # parity_check.sh -- the C-to-OM retirement check (REVIEW-LESSONS.md "C to OM migration";
 # corrective actions CA-1 and CA-2 of the waves 29-36 review). Run by `make check-retirement`.

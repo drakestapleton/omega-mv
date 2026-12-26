@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION-2 protocol v3: discrete predictive layer (src/estimation/est_pred.om).
 # Picked up by `-include mk/*.mk`; not part of `all` or `test`.

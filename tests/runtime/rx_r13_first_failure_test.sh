@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host test: the R13 receipt carries the FIRST failure message (omega #313 item 3).
 # Builds the R13 host test build twice into its own scratch OUT_DIR (never build/): the normal program

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 lane 4 (verification report and evidence explorer): differential qualification
 # of the OM-2 modules the omega binary runs (src/visor/visor_verify.om, src/visor/visor_evidence.om)

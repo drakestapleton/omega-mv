@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 #include <cuda_runtime.h>
 
 __global__ void vecadd(const float *a, const float *b, float *c, int n) {

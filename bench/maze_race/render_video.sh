@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Render 60fps MP4 BFS replay video from verified PSV results using Pure Seeded OM-2 render_video.om.
 # Pure Seeded Omega. Requires rsvg-convert and ffmpeg on PATH.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test_st_holdout_sig_cli.sh - end-to-end check of `searchtrace holdout sign`
 # and `verify --strict` with freshly generated random TEST keys (never an

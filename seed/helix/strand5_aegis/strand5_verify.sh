@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand5_aegis/strand5_verify.sh
 # End-to-end pure seeded OM-2 verification gate for Strand 5 (The Aegis) & OM-3:

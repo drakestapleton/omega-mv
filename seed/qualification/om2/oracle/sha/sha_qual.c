@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* ORACLE (outside the delivered closure). OM-2 qualification, L836 (#748), task phaseB/sha-f5d14cb2.
  * Independent C driver for the OM-2 SHA unit om/sha256/sha256-om2.om bound through the omega-bridge

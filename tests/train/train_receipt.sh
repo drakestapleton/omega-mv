@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train_receipt.sh -- receipt for the M22 optimizer substrate + E5 provenance
 # tests (mk/train.mk, pure seeded OM-2).

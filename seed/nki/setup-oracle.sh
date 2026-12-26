@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Prepare the NKI simulator oracle for seed/nki/gate-irnki.sh in DIR (user files only, no
 # root, no account). Interop oracle, not Omega-native; nothing here generates kernels.

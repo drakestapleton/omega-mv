@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION v5 window verdict for one collection folder (protocol est-v5.md section 4).
 #   est5_window_check.sh <folder> <seconds>

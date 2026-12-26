@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # effect_parity.sh -- differential qualification of the pure OM-2 effect-request lane
 # (src/visor/visor_effect_request.om: verq_build, verq_classify, verq_format_text,

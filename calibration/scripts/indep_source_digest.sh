@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # indep_source_digest.sh: independent_scorer_source_sha256 of EXP-001 (rule turing.cal.indep_source.v1).
 #

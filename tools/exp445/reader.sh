@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/exp445/reader.sh -- sourced by run.sh and score.sh: the one definition of how a request is built,
 # how an answer becomes a candidate and how a generation's log row follows from its raw files

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EST-3b fresh data collection (protocol v2, docs/estimation/EST23_PROTOCOL_V2.md;
 # protocol v1 section 7): a 1 Hz shell reader of /sys/class/thermal.

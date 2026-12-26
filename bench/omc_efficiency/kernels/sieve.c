@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* sieve.c -- REFERENCE TWIN ONLY (gcc oracle) of kernels/sieve.om: same passes, same output. */
 #include <stdio.h>

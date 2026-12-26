@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only qualification. GCC/QEMU/ptrace/Python are verification oracles only.
 # Never opens /dev/vfio or /dev/nvidia, alters bindings, or touches a GPU service.

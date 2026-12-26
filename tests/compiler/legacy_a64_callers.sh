@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OSC-2 item 4: the legacy AArch64 writer (src/aarch64_encoder.c) takes no new callers.
 # OSC-2 slice; not a general Omega compiler; no self-hosting.

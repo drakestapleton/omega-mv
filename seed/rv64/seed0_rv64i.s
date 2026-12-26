@@ -1,4 +1,4 @@
-; SPDX-License-Identifier: LicenseRef-SRCL-1.3
+; SPDX-License-Identifier: MIT
 ; Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 ; seed0_rv64i.s -- Symbolic RV64I assembly source of Rung-0 seed0_rv64i.bin (372 B, pure W^X).
 ; Assembled by asm2_rv64.bin with table_rv64.s2 to bit-exact seed/substrate/m2_multi_isa/seed0_rv64i.bin:

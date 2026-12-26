@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Decode-graph performance receipt (aien-architecture#233, lane P1): tools/dgraph_receipt.om turns an
 # existing decode-graph chip run (tools/run_gpu_decode_graph_chip.sh evidence) into one commit-bound

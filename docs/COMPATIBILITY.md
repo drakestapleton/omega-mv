@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Compiler Compatibility and Support Matrix
 
@@ -146,14 +146,14 @@ UNCOL does **not** claim full compliance with ISO C, CPython, `rustc`, Go, Zig, 
 
 ## 6. Measured Binary Sizes Per Build and Architecture
 
-**The ARM64 reference binary size is not universal.** Exact sizes depend on both target architecture (`a64linux` ELF64 vs `a64macos` Mach-O vs `x86linux` ELF64) and distribution packaging (`omega-mv` SRCL-1.3 monorepo vs SPDX-normalized standalone MIT `drakestapleton/omega-compiler`):
+Sizes depend on the target architecture and the exact build inputs. Both distributions now use MIT for their first-party code. The rows below retain each historical build’s original license. See the [current compiler measurements](../si/release/CURRENT.tsv) for this checkout.
 
 | Release & Distribution | `a64linux` (`omc`) | `a64macos` (`omc-macos`) | `x86linux` (`omc-x86_64`) |
 | --- | ---: | ---: | ---: |
 | `omega-mv` v2.0.0 (`0ed6a73bcb7e`, SRCL-1.3) | `7,285,292` B (`6.95 MiB`) | `7,480,096` B (`7.13 MiB`) | `8,507,035` B (`8.11 MiB`) |
 | `omega-compiler` v2.0.0 (standalone MIT, GitHub Release) | Per-release `SHA256SUMS.txt` | Per-release `SHA256SUMS.txt` | `8,505,195` B (`8.11 MiB`, SHA-256 `6ed2a2d2fc1ee9aa...`) |
 | `omega-mv` v2.0.2 (`cd4e8a353478`, SRCL-1.3) | `7,426,724` B (`7.08 MiB`) | `7,628,704` B (`7.28 MiB`) | `8,694,339` B (`8.29 MiB`) |
-| `omega-mv` v2.0.3 (`si/release/CURRENT.tsv`, SRCL-1.3) | `7,507,932` B (`7.16 MiB`) | `7,711,264` B (`7.35 MiB`) | `8,793,403` B (`8.39 MiB`) |
+| `omega-mv` v2.0.3 (`120c1ba22011`, SRCL-1.3) | `7,507,932` B (`7.16 MiB`) | `7,711,264` B (`7.35 MiB`) | `8,793,403` B (`8.39 MiB`) |
 | `omega-compiler` v2.0.3 (standalone MIT, GitHub Release) | Published in v2.0.3 `SHA256SUMS.txt` | Published in v2.0.3 `SHA256SUMS.txt` | Published in v2.0.3 `SHA256SUMS.txt` |
 
 Always verify the exact SHA-256 sidecar or release `SHA256SUMS.txt` shipped with the specific distribution you downloaded.

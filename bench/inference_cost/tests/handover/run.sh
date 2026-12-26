@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bench/inference_cost/tests/handover/run.sh [OMC]
 # Builds bench/inference_cost/handover.om with the pinned omc, runs every known-verdict case in

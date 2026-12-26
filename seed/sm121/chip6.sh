@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # chip6.sh OUTDIR -- rung 6 on the chip: the vector add that asm2 made (seed/sm121/vecadd.bin) runs on the
 # GB10 through the bytes tool (tools/omega_bytes, ledger L098; no CUDA library). Run from the repo root,

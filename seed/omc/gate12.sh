@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate12.sh -- documented capacities (OMEGESE 9.6, decision 23 as amended 2026-11-11). omc's tables live in
 # one arena, which itself grows at run time (a run-time pool, landing 2 of docs/RUNTIME-POOLS.md); what is

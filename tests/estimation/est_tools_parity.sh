@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # est_tools_parity.sh -- differential qualification of the pure OM-2 est_fit and est_eval
 # (tools/estimation/est_fit.om, tools/estimation/est_eval.om) against the C tools they replaced

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `core/cortex/` came from `cortex` (2026-11-18)
 
@@ -15,6 +15,6 @@ Commit messages, authors and dates are kept (`--preserve-commit-hashes`). The up
 ## v1.5 Delta Sync (`cc1881e7d0062e7b7aac246e25aab5f2876c23af`)
 
 - Synced `cortex/om/` (`547` `.om` files including `artisan_sync_main.om`, `brain_atlas_main.om`, `brain_io.om`, `brain_sha.om`, `digest_main.om`, and `lattice/`).
-- License updated to `LicenseRef-SRCL-1.3`.
+- First-party code in this checkout now uses MIT.
 - `enc.om` + `api2.om`: dynamic 384-d / 768-d embedding dimension handshake (`qemd`) matching live `:18081` `native-om2-bert` (`bge-small-en-v1.5`) with loud stderr mismatch alarms.
 - `realizer/src/rz_cortex.om`: reject empty, self-referential, and cyclic `CX_OP_SUPERSEDE` edges loudly (`cx_counts[18]`).

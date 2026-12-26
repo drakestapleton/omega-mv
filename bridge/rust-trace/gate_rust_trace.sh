@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bridge/rust-trace/gate_rust_trace.sh
 # End-to-end verification runner for the Universal Byte-Traceable Rust FFI Hook.

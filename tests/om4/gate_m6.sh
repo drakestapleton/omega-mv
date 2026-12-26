@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M6 Qualification Gate: First Portable OM-4 Capability Across 4 Independent Realizations
 # Realization 1: Lean 4.36.0 formal proof (proofs/om3_om4/BoolDistPortable.lean)

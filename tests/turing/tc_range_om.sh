@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/turing/tc_range_om.sh: gate glue for the Omega range coder src/turing/tc_range.om (L111).
 # POSIX sh, sequencing only (disclosed host glue, as tests/turing/origsel-run.sh): it builds the

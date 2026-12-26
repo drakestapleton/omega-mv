@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/omc/install-hooks.sh -- Opt-in git pre-commit installer so non-Antigravity
 # agents (Codex, omp, Claude, pi) hit the exact same omc-gate-stamp verification.

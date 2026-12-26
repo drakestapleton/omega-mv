@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R8 wall clock, interleaved RX_ARGUS=0 vs RX_ARGUS=2 (ingest consumer).
 # Usage: r8_wall.sh OUT_DIR CPUS ROUNDS > out.jsonl  (run under the bench flock)

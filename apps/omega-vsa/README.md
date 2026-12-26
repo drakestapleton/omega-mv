@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `omega-vsa`: 10,240-Bit Hyperdimensional Vector-Symbolic Associative Program Memory (`OMVSA1`)
 

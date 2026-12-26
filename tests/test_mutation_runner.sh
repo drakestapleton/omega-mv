@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Self-test of tools/mutation_runner.sh. Host only, CPU only, light. Builds a
 # tiny C project in a temp dir, runs the runner over fake mutants and checks

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v1.0 - Swift 6 competitor (zero external packages, checked arithmetic default).
 // Compile: swiftc -O -o crucible_swift crucible.swift

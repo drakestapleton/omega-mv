@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/orig4/run.sh: omega-mv#731 ORIG-4 host glue (POSIX sh, disclosed). It only sequences:
 # verify the seeded compiler and every pinned source against native/orig4/orig4.pin,

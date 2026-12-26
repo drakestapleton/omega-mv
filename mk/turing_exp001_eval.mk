@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing calibration EXP-001: pure seeded OM-2 primary evaluator turing-cal-eval.
 # Legacy C tools/turing_cal_eval.c and src/turing/*.c retired after byte-exact parity.

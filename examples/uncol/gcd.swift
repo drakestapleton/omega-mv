@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 
 func gcd(a: UInt64, b: UInt64) -> UInt64 {
     while b != 0 {

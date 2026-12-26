@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega capabilities
 
@@ -14,3 +14,5 @@
 | trace-vault | [OMK01 archive verification and record export](intelligence/semantic-memory/vault.om) | [Guide](intelligence/semantic-memory/VAULT.md) | host PASS | [Check](intelligence/semantic-memory/test/vault.sh) | Check indexed aliases and decoded SHA-256 across shard boundaries before exporting record-local IDs with a frozen dictionary. |
 | trace-collect | [OMK01 snapshot creation from selected files](intelligence/semantic-memory/collect.om) | [Guide](intelligence/semantic-memory/VAULT.md) | host PASS | [Check](intelligence/semantic-memory/test/collect.sh) | Deduplicate by payload, retain source paths and replay the new shards before publishing the catalog. |
 | trace-density | [Record density under a frozen motif vocabulary](intelligence/semantic-memory/vault.om) | [Guide](intelligence/semantic-memory/VAULT.md) | host PASS | [Check](intelligence/semantic-memory/test/vault.sh) | Compare byte and token counts with and without aliases after checking each selected payload. |
+| license | [First-party MIT license and notice](si/harness/om/law_gate.om) | [Guide](NOTICE) | host PASS | [Check](si/harness/tools/test_stage3.sh) | Check the canonical license text and identifier and keep third-party terms separate. |
+| release-hardware | [Native release requirements](si/release/release_gate.om) | [Guide](si/release/README.md) | publication NOT_RUN | [Check](si/release/test_release_gate.sh) | Check that Linux ARM64, Apple Silicon macOS, Linux x86-64 and NVIDIA GPU all passed on the same build and pipeline. |

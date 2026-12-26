@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build script for AIEN Crucible v2.0 - Firelang (--system AOT) competitor.
 # Pure POSIX shell + firec --system + cc -O3.

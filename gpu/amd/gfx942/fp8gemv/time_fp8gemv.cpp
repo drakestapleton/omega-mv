@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Times fp8gemv_stream and hipblasLtMatmul on a machine that has /dev/kfd.
 // bench.sh compiles this with hipcc and passes the hsaco path. Both arms run

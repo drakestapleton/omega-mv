@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/pi5/dory2/m2/build.sh: Deterministic Pure Seeded OM-2 builder for Raspberry Pi 5
 # Dory 2.0 Milestone 2 bare-metal BOOTAA64.EFI (Pi 5 & QEMU virt GICv2) and host tools.

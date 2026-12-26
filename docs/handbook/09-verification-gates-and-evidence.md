@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 9: Verification Gates, Receipts, and Operations
 
@@ -121,7 +121,7 @@ sh om/gpu/q36/install-spark.sh .
 ### Canonical Forge, Licensing & Attribution
 
 - **Canonical repository:** `https://interplane.io/drakestapleton/omega-mv` (mirrored to GitHub).
-- **License:** `LicenseRef-SRCL-1.3` (see [`LICENSE`](../../LICENSE) and [`NOTICE`](../../NOTICE) for trade-name reservations).
+- **License:** `MIT` (see [`LICENSE`](../../LICENSE) and [`NOTICE`](../../NOTICE) for trade-name reservations).
 - **Attribution:** Record work in [`CONTRIBUTORS.md`](../../CONTRIBUTORS.md) and keep [`FOLDERS.md`](../../FOLDERS.md) accurate whenever adding or changing a directory's purpose.
 
 ---

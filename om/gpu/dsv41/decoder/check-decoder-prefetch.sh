@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Decoder-level control for DSV41_ARBORIS_PREFETCH: runs the real dsv41-decode in pfcheck mode (host only,
 # no GPU), which parses the variable, loads the inputs and starts the payload workers exactly as gen does.

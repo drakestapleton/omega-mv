@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OSC-0B exit gate receipt (OMEGA_SYSTEMS_CORE_CODE_AUDIT.md II.11, III.8).
 #  1. refuses a dirty tree (any tracked or untracked change): receipts record an exact commit

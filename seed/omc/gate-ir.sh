@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Experimental scalar IR checkpoint; not the completed R6 gate.
 # Compare independent seeded omegese and op-list lowering with the compiler IR backend and checker2.

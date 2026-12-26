@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 - Ruby 2.6 stdlib mode (built-in Ruby stdlib only, zero external gems).
 # Uses: Digest::SHA256, JSON (max_nesting: 64), Zlib::Deflate/Inflate, Hash (ordered map/LRU),

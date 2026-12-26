@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/gen/retrieval/test_genret.sh <genret> <genret_anyrecheck> <recheck> <recheck source>: tests of the GEN-4
 # file-backed retrieval provider (CONTRACT.md, genret-cli-v3) on the SYNTHETIC record set tools/gen/retrieval/fixtures/corpus/

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # program_id_receipt.sh -- qualification receipt for program identity v2
 # (spec/program-identity.md): the program id binds the canonical semantic body.

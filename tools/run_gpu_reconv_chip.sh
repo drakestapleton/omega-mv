@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/run_gpu_reconv_chip.sh [OUT_ROOT] [-- extra gate args]
 # omega #308 chip gate: structured warp reconvergence. Runs the host part first (encoder

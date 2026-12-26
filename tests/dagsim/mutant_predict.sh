@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Drop the unsupported-return and refused checks. Leave the p.known test in
 # place. The named assertions must fail: a prediction can be marked known and

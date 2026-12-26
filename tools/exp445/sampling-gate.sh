@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OWN-8B stage S sampling gate: is seeded sampling observed and honoured by a running
 # aien-serve-http? Shared by the 30B (:18091) and the 8B (cut 2, cut 3); only the URL and the

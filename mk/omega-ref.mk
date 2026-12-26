@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/omega_ref: pure seeded OM-2 reference interpreter for the om4 language.
 # Picked up by `-include mk/*.mk`; not part of `all` or `test`. CPU only, no model, no GPU.

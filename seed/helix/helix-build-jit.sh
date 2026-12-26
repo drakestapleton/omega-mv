@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/helix-build-jit.sh -- Build dual-strand native Proof-Carrying SM121 JIT binaries
 # (`q36-helix-native` and `q36-helix-decode`) without modifying any file in `om/gpu/q36/`.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Import the unchanged OMK-L parser and the independent definition expander.
 set -euo pipefail
@@ -8,7 +8,7 @@ export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 omc=$(realpath "${OMC:-$HOME/.local/bin/omc}")
 parser="$here/omcheck.om"
-test "$(sha256sum "$parser"|cut -d' ' -f1)" = db10449942265171eca2c7454089221a1a410977fa9faee8b6dd0ba324739fa1
+test "$(sha256sum "$parser"|cut -d' ' -f1)" = f8f20328fd79a6017798d5749b45d5bd557f83f0666aba6febabb9e59ebad5c0
 case "$(sha256sum "$omc"|cut -d' ' -f1)" in
   0ca853b6af366b294d3835640bac81b4251b15e42c6f174e9576cf262585a1d8|\
   1ab34108e7a96436cabbf530e3201349681534dafbeb2e8c68937d44e1221782) ;;

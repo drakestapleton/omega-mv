@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/uncol/test_lean_semantics.sh -- Verification gate for Lean #19 (Euclidean /, %, total zero-divisor)
 # and #18 (natural exponentiation ^ vs ^^^ bitwise XOR, C ^ untouched).

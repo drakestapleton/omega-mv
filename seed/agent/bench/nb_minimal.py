@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """TEST-ONLY launcher: nanobot's own CLI, reduced to omagent's four tools for the equal-work benchmark.
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/test_chip_run.sh -- host-only self-test of tools/chip_run.sh. No GPU, no chip sources.
 # Builds a throwaway fake omega and fake physics (git repos) in a mktemp dir and runs the module

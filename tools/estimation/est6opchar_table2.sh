@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # SIMULATION table 2 for est-v6 section 6 (appendix est-v6-appendix-prefreeze.md section 5b). Reads no data file.
 # usage: est6opchar_table2.sh <est6opchar binary> [reps]

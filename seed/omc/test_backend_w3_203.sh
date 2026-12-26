@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Disjoint Wave 3 backend regression suite (POSIX sh).
 # Covers RT-S1-09, RT-S2-11, RT-S2-06, RT-S2-12, and RT-S1-10.

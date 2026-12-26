@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/spark/sdk/test_sdk.sh: Host-only verification suite for all 6 Pure Seeded OM-2
 # Spark CUDA toolkit library units (0 GPU device opens, 0 hardware writes).

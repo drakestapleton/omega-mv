@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OSC-2 compiler slice receipt, one per item (docs/osc/OSC-2-DESIGN.md).
 # OSC-2 slice; not a general Omega compiler; no self-hosting.

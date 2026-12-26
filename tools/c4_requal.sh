@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C4 requalification gate: the complete local runtime (World -> J-Space ->
 # AEGIS/FORGE verify -> commit -> Cortex) on one machine, one repeatable task,

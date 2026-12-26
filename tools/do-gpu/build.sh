@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Reproducible double-build of pure-OM-2 DigitalOcean GPU runner (build/omega-do-gpu)
 # and test gate binary (build/do-gpu-gate) using pinned seed/out/omc + om/tls/build.sh.

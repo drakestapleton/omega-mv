@@ -1,10 +1,11 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 # Contributors
 
-Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table below credits the AI contributions to the project.
+Drake Stapleton designed Omega and wrote the 408-byte seed by hand. He coined AIEN (Artificial Intelligence Engineering Network) and Omegese. The table below credits the AI contributions to the project.
 
 | Model | What it did |
 |---|---|
+| Codex (under Drake Stapleton’s direction) | Migrated first-party Omega to MIT, updated license verification and added mandatory native Linux ARM64, Apple Silicon, Linux x86-64 and NVIDIA release checks. |
 | Codex with Gemini Neon High and Helium High (under Drake Stapleton’s direction) | Added sign comparisons for integer powers in the UNCOL frontend. Tested negative bases, parity, zero exponents and overflow checks on materialized results. |
 | Codex with Gemini Neon High and Helium High (under Drake Stapleton’s direction) | Corrected UNCOL conversions for narrow C literals in returns, assignments and call arguments. Checked output preservation and invalid language diagnostics. |
 | Codex with review from Gemini Neon High and Helium High (under Drake Stapleton’s direction) | Added scalar fused multiply-add for x86 Linux and WebAssembly, isolated compiler helpers from user names and exports, and wired the private RV64 instruction writer. Verified rounding, nested calls and diagnostics. |

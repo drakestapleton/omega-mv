@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test_chipwait_campaign.sh -- host-only tests of tools/chipwait_campaign.sh
 # with a STUB qualify script (CHIPWAIT_QUALIFY). No GPU, no real qualifier.

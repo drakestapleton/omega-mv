@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/substrate/m5_observer_stark/`: Anti-Lying-Eyes `OMZK01` v2 STARK, `OMTRED` Framing & `DM127` Fault Trapping
 

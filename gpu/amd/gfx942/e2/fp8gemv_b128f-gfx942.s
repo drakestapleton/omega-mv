@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // LLVM is an independent encoding oracle, never the production object producer.
 .amdgcn_target "amdgcn-amd-amdhsa--gfx942"

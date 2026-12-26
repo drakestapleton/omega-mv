@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Enumeration tool for the OM-2 C2 manifest (#748, ledger L836). NOT part of the delivered closure:
 # it ran once, outside it, to freeze seed/qualification/om2/manifest-c2.txt. The delivered checker is

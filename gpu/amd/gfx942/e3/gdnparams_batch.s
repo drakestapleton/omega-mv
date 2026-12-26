@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched gdnparams_batch: exact match with gdnparams over B tokens.
 // Grid: (1, B), workgroup: 64 lanes (first 48 active).

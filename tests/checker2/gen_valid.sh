@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Deterministic generator of valid OSC units for the checker2 gate (omega#446): writes
 # <out>/gen_NN.osc for NN in 00..(count-1). Each unit varies the scalar type, array length, loop

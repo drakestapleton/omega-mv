@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Per-thread perf counters for R8, interleaved RX_ARGUS=0 / 2 discard / 2 ingest.
 # Counters are counted, not sampled (period 1e12), plus one 2 ms cpu-clock sampler so

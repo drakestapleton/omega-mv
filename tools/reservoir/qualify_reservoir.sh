@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # qualify_reservoir.sh -- omega#440 Gate 2 receipt for the ionic-droplet reservoir
 # (docs/reservoir/RESERVOIR_REFERENCE.md sections 7, 7.1, 8, 10, 10.1).

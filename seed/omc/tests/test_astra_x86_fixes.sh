@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drakestapleton@users.noreply.github.com>
 # Permanent x86-64 regression tests for Astra 6.3 audit findings (omc.om H1/H2/M1-M4/L2,
 # infix_front.om H1-H6/M7-M13/L15) and Rule-24 trap codes under qemu-x86_64.

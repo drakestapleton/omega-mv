@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/build-synth-gb10.sh
 # Build native pure seeded OM-2 SM121 Observational-Equivalence Synthesizer (`om_synth_gb10`)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E4 MI300X/MI325X (gfx942) 2-row/WG x 5-wave (320-thread) single-shot Split-K Fused gate_proj + up_proj + SiLU*up for K=5120.
 // Grid: (ceil(M/2), 1), workgroup: 320 threads (5 waves), 64 VGPRs, 64 SGPRs, 80 B LDS.

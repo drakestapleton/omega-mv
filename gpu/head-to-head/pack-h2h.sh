@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/h2h/pack-h2h.sh: Pack Pure-OM-2 + H2H runner bundle for AMD MI325X or NVIDIA H200/H100.
 # Usage: sh gpu/h2h/pack-h2h.sh amd|nv OUT_DIR

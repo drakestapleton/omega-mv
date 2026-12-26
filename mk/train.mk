@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M22 OMEGA_OPTIMIZER substrate + E5 training provenance (Lane 21, pure seeded OM-2).
 # Transactional generation store over plain byte buffers (src/train/tg_store.om),

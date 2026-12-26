@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # SM121 numeric opcode provenance table & cross-check verifier
 # (src/omega_numeric_provenance.om, twin of src/omega_numeric_provenance.c).

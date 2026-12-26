@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Regenerates the wrapped struct run units nom_<name>.om from seed/omc/tests/struct/<name>.om.
 # ng front-ir lowers only `fn main to int`; these fixtures return uint, ulong or long, so main becomes `subject`

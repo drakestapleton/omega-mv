@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/omega/gate.sh: build the omega package from seed/out/omc and check it on every CPU this host can
 # run (docs/OMEGA-PACKAGE.md). The package and every check are seeded Omega; this script only builds,

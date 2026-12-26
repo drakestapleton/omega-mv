@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EST-0/EST-1 hostile review (omega-est, 7dbf33e)
 Scratch programs: <scratch>/a1.c a2.c a3.c a4.c, mutants in tmp/mut/. Nothing in the repo was edited.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host self-test for the evidence rules of tests/runtime/rx_operator_mutants.sh (omega #313 item 2, #314).
 # Runs the script inside a fake tree with a stub compiler and a stub operator test; no real build, no chip.

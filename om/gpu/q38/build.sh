@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # om/gpu/q38/build.sh -- Build pure seeded-Omega native Qwen 3.8 27B binaries (q38-decode, q38-serve).
 set -eu

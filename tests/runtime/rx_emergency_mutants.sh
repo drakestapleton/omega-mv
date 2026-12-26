@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R16 G6 operator emergency stop: each guard is load-bearing (pure seeded OM-2).
 # Every mutant below removes one guard from a temporary copy of the pure OM-2

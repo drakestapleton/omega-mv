@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Replays a gate-vkspirv.sh run on another Vulkan driver. DIR is a copy of the
 # gate's build/seed/vkspirv directory (modules, inputs, native expected outputs

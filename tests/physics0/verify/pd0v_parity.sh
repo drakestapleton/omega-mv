@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # pd0v_parity.sh -- differential qualification of the OM-2 ports of the PD-0 verifier library
 # (src/physics0/ladder/pd0_fmt.om, pd0_codes.om, src/physics0/controls/pd0_controls.om, pd0_receipt.om)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R16-G2 code-search gate, the entry point named in spec/r16-orchestrator-retirement.md.
 # Builds the pure OM-2 tool (tools/r16_loop_inventory.om) if needed and runs it from the omega

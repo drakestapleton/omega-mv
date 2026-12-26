@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # examples/spark/04_disasm_and_cubin.sh: Pure Seeded Omega SM121 SASS emit,
 # built-in disassembler, and ELF64 cubin packing walkthrough using only omc.

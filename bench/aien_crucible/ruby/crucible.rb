@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v1.0 - Ruby competitor (zero external gems/libraries).
 # Run: ruby crucible.rb [N_FRAMES]

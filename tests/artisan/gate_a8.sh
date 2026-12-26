@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A8 Qualification Gate: True Independent Breaker (Zero Hardcoded Modes, Zero Self-Certification)
 # Verifies:

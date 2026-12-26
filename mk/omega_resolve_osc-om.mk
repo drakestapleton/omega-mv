@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OSC import resolver hook adapter in pure seeded OM-2 (src/omega_resolve_osc.om, twin of src/omega_resolve_osc.c).
 # Pure seeded OM-2, physics-free, host-only.

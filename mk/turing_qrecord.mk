@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TURING companion records for continuous-value evidence (qprofile, qworld,
 # qfreeze, qgain) and their sidecar manifest formats, in pure seeded OM-2:

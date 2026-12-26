@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* R16 inventory fixture. while (1) { } in a comment is not a site. */
 static const char *s = "run_until_complete while(1) for(;;)";

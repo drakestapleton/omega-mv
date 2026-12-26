@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # scripts/test_pages.sh: Pure seeded OM-2 compile + live loopback E2E + negative/mutant gate
 # for Lane 4 (Interplane Pages over omega-zeroip + omega-browser Dual-Entry Resolver).

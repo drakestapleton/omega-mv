@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded-OM-2 CDCL SAT Solver & Independent RUP/DRAT/LRAT Proof Checker (`omega-sat`)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Fail-closed tests for turing-cal-eval (calibration/docs/EVALUATOR.md section 6), on the small committed
 # fixture only (seconds, little memory). Every refusal must exit 2 with the named code; the positive runs

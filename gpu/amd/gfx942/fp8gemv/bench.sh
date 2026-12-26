@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Correctness first. Then, only when /dev/kfd exists, one process times two
 # arms at the same shapes, each in a hot mode and a cold mode:

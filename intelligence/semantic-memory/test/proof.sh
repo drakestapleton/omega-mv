@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Sourced by check.sh. Pin the arithmetic foundation and the expected theorem.
 (
@@ -8,7 +8,7 @@
     sed -n '1,2p;6,24p;34,41p;59,72p' "$root/proofs/word_replay/m3_word_replay.evp"
     cat "$root/intelligence/lab/crystal/compose/arithmetic.evp"
   } >law.evp
-  echo 'ac2a68f87de7344bc0edcb81c198c0c15d76c38a0b5bc94d1de534736ea0f68f  law.evp' | sha256sum --quiet -c -
+  echo '0a07a0f16cb7b6b951a39a79bc1387b0d6b4c8e135a837cb69bb1430d34e6376  law.evp' | sha256sum --quiet -c -
   cat law.evp "$testdir/../observe.evp" >observed.evp
   sed 's/(f (WordReplay.add x x))/(f (WordReplay.add x Message.one))/' observed.evp >wrong.evp
   for case_name in observed wrong; do

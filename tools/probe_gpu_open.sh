@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/probe_gpu_open.sh OUT_DIR [N]
 # FB-1 cut 4b flake investigation: does the FIRST chip call of a fresh process fail

@@ -86,4 +86,4 @@ apps/omega-gpu-stack/build/omega-gpu-stack check --gb10
 
 ## License
 
-Sovereign Resource Commons License 1.3 (LicenseRef-SRCL-1.3). See repository root `LICENSE` and `NOTICE`.
+MIT License. See repository root `LICENSE` and `NOTICE`.

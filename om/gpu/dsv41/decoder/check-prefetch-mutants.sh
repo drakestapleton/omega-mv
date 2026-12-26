@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Self-judging qualification of the dsv41-decode prefetch switch and prefetch pipeline, with negative
 # controls. Builds the decoder (README composition and om/gpu/dsv41/build.sh, which must agree byte for

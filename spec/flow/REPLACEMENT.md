@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Blueprints, Bazinga Replication, Omega Studio, and Live Replacement (`OMBP01-BLUEPRINT-V1`, `F11`)
 

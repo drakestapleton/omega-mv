@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 runtime wave 4 (rx_argus, rx_coherent, rx_contract, rx_operator, rx_route, rx_semantic).
 # Host-only, no GPU, no physics checkout. Picked up automatically by `-include mk/*.mk`.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0 G5 isolation check (spec section 11 step 7, invariant I10).
 # The learner-side objects (everything a learner process may link: the channel,

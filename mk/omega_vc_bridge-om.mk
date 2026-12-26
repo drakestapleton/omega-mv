@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Verified Crumb Bridge (VC1 stage 6) receipt/VC minting and store admission
 # (src/omega_vc_bridge.om, twin of src/omega_vc_bridge.c). Pure seeded OM-2, physics-free, host-only.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 
 func helper(x: UInt64, y: UInt64) -> UInt64 {
     let a: UInt64 = (x * 3 + y) ^ (x >> 2)

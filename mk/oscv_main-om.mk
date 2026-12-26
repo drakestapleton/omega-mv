@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Verified OSC driver (VC1 stage 4, ADR 0029) path, metadata, build_id, and store check
 # (src/oscv_main.om, twin of src/oscv_main.c). Pure seeded OM-2, physics-free, host-only.

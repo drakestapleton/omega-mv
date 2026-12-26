@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Rebuilds the gfx942 tables from one instruction list.
 # check.sh does not run this file. It assembles the .s with llvm-mc and packs the .isa

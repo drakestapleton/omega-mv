@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_decode_attn256_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # Qwen3.8-27B chip gate for omega_gpu_decode_attn256_api (omega-mv#544: one-launch decode attention, head_dim 256, 24 q / 4 kv

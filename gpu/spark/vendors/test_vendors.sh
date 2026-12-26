@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/spark/vendors/test_vendors.sh: Host-only verification suite for Pure Seeded OM-2
 # multi-vendor GPU units (AMD KFD gfx942, Intel Xe2/Xe3 drm/xe, Khronos SPIR-V/OpenCL,

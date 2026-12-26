@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R15 preflight parser regression (tools/r15_machine_state.sh preflight-parse).
 # kernel-with-smmu-pmus.csv is the 2026-10-05 12:53Z preflight file whose SMMU

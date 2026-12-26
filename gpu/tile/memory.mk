@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Synthetic data only. omemc is the independent standalone entry used by
 # Spark. The installed compiler and the merged compiler both build it.

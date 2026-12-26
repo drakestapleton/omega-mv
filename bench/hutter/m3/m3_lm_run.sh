@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Polite cooperative Hutter M3 compact neural predictor loop on DGX Spark GB10.
 # Trains a compact 8-layer looped-core OLLMCK03 Wikipedia subword LM via Native

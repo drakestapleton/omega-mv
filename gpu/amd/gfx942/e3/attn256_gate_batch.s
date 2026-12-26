@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched attn256_gate_batch: exact match with attn256_gate across B tokens.
 // Grid: (96, B), workgroup: 64 lanes (96*64 = 6144 = 24 heads * 256 dims).

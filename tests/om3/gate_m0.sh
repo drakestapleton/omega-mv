@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M0 Qualification Gate for Omega Four-Generation Program (Arithmetic Doctrine v1.3)
 # Pure POSIX sh. Verifies all M0 invariants fail-closed.

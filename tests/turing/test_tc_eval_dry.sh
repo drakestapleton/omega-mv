@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EXP-001 evaluator dry run on DEVELOPMENT data (not evidence): group 1 = dev seed 7, group 2 = dev seed 6,
 # all seven candidates. The run root OUT has the sealed-run layout of calibration/docs/DATA_FORMAT.md section 4

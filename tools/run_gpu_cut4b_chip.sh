@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/run_gpu_cut4b_chip.sh [OUT_ROOT] [PROBE_N]
 # FB-1 cut 4b chip gate: the three native GPU APIs on ONE persistent session.

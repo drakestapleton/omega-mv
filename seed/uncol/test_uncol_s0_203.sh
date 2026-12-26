@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/uncol/test_uncol_s0_203.sh -- Focused regression gate for omega-203 uncol-s0:
 #   ZD-02: Go predeclared type aliases rune, byte, uintptr

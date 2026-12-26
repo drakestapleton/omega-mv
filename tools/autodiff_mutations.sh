@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M21 OMEGA_AUTODIFF mutation sweep. For each rule marked MUT:<name> in
 # src/autodiff, copy the sources to a scratch directory, break that one

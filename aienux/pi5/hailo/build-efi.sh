@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/pi5/hailo/build-efi.sh: Build deterministic Pure Seeded Omega AArch64 UEFI
 # BOOTAA64.EFI image with linear GOP framebuffer and Raspberry Pi 5 AI HAT+ Hailo/PCIe probe.

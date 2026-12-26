@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Paired statistics for r8_wall_ab.sh output: per config mean/sd; for each config vs BASE the
 # mean of per-round differences as % of BASE's mean, with a t-based 95% CI (t from df).

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C-to-OM retirement check (REVIEW-LESSONS.md "C to OM migration": a pre-review step for any change
 # that deletes C or switches a consumer to OM). Host only; needs git history (the base commit and

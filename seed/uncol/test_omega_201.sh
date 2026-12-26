@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/uncol/test_omega_201.sh -- Independent TDD & differential verification harness
 # for Omega 2.0.1 (GitHub issues #2 through #17 + v2.0.0 preservation checks).

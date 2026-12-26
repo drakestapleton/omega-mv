@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/pi5/dory2/test_dory2_pi5.sh: Host verification suite for Raspberry Pi 5
 # Dory 2.0 4B NVFP4 Milestone 1 packer (dory2_pack) and inference engine (dory2_infer).
@@ -49,8 +49,8 @@ fi
 OM_CNT=0
 for f in "$SRC"/*.om; do
   OM_CNT=$((OM_CNT + 1))
-  grep -q 'SPDX-License-Identifier: LicenseRef-SRCL-1.3' "$f" || {
-    echo "FAIL: missing LicenseRef-SRCL-1.3 SPDX header in $f" >&2
+  grep -q 'SPDX-License-Identifier: MIT' "$f" || {
+    echo "FAIL: missing MIT SPDX header in $f" >&2
     exit 1
   }
   grep -q 'Copyright (c) 2026 Drake Stapleton <drake@aienos.com>' "$f" || {
@@ -67,8 +67,8 @@ for f in "$DIR/build.sh" "$DIR/test_dory2_pi5.sh" "$DIR/README.md"; do
     echo "FAIL: missing required deliverable $f" >&2
     exit 1
   fi
-  grep -q 'SPDX-License-Identifier: LicenseRef-SRCL-1.3' "$f" || {
-    echo "FAIL: missing LicenseRef-SRCL-1.3 SPDX header in $f" >&2
+  grep -q 'SPDX-License-Identifier: MIT' "$f" || {
+    echo "FAIL: missing MIT SPDX header in $f" >&2
     exit 1
   }
 done

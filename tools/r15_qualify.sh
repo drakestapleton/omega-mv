@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # r15_qualify.sh -- the R15 qualification run (spec/r15-performance-proof.md
 # §9, §10, §12, §13, §16 C1 item 7).

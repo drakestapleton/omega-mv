@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Unified pure-Omega compiler performance & regression harness (22 workloads: 7 Fire-parity + 15 Forge-parity).
 # Measures direct compile time, best-of-N CPU time (user+sys), median wall time, binary size, and exact stdout parity.

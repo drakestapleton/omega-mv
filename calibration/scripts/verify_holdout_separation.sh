@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing calibration (CAL-0 / EXP-001, EXP-001R): prove the sealed test data is separate
 # from all development data, and was made after the freeze. Writes overlap_audit.json.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # rx_host_receipts.sh -- summarise and check the resident-reaction receipts in
 # the "Emit qualification receipt" step of .github/workflows/rx-host.yml.

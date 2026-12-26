@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TY-4/TY-5 timed run driver (docs/turing/TURING_YIELD_ENERGY_PROTOCOL_V0.md).
 #

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/uncol/test_rv64_go_gaps.sh -- Focused gate for RV64 recursion (#7) and Go := lexical scoping (#9).
 # Usage: sh seed/uncol/test_rv64_go_gaps.sh [path/to/omc]

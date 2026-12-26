@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # omegatool must not embed the omega checkout or physics path (CAND-2 prep). The physics
 # location is resolved at run time by src/omega_physics_dir.om; the resolution rule,

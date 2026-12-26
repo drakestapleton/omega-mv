@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Register-Stationary Chunked GDN State Prefill (pos 0..B-1).
 // Grid: (48, 2) = 96 waves (48 V-heads x 2 halves of 64 cols = 128 cols).

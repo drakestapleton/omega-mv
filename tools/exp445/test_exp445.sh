@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/exp445/test_exp445.sh <build/omega_emit dir> <oscc> <omegese> -- tests of the exp445 r3 tooling
 # (omega#445, docs/one_layer/EXP445_PROTOCOL.md section 13) without a model:

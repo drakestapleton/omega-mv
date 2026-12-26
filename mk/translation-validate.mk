@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #623 independent G1 translation validation (spec/universal/translation-v1.md). Host AArch64 only.
 # Needs: the pinned omc (OMEGA_NATIVE_OMC, sha256 734f0a39...6b61), an omega-bridge clone holding

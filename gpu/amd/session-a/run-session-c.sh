@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run-session-c.sh: Unattended MI300X (gfx942) Session C runner.
 #   C0: Bundle SHA256SUMS verification

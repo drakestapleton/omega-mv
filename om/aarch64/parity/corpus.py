@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """corpus.py DIR: write the deterministic parity corpus of om/aarch64/aarch64.om into DIR, one file per
 stream (STREAM.txt), and print "STREAM RECORDS" per stream on stdout.

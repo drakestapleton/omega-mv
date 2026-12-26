@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/nvidia/hopper/moe/gate.sh: Offline build + SASS disassembly + negative-control gate for Hopper SM90 MoE stack.
 set -eu

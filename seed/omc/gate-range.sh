@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-range.sh -- Positive and negative qualification gate for OM-2 solver-free local range propagation.
 # Tests both native AArch64 and cross-compiled x86linux (qemu-x86_64) for:

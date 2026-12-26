@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Clean-clone path, subprocess, capture, and tree-removal helpers (src/omega_clean_clone.om,
 # twin of src/omega_clean_clone.c). Pure seeded OM-2, physics-free, host-only.

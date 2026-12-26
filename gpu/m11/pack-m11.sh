@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m11/pack-m11.sh: Build M11 x86_64 Pure-OM-2 cloud bundle (/tmp/m11-bundle.tar.gz).
 set -eu

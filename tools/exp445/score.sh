@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/exp445/score.sh [--configs A] [--interim] <tasks.tar> <TASKS.sha256> <run dir> [<run dir> ...] -- score
 # the generated candidates of driver runs (run.sh) and write the results table (omega#445,

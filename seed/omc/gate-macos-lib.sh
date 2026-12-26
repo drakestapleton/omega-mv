@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Milestone A8 gate: target a64macos / target macos system library calls & callbacks (libfn, libptr, libcall, libback).
 # Usage: sh seed/omc/gate-macos-lib.sh [path/to/omc]

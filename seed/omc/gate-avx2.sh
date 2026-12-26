@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Milestone 0 gate: 256-bit SIMD (x86-64 AVX2 + FMA3 and bit-exact AArch64 paired-NEON) + vdot16.
 # Usage: sh seed/omc/gate-avx2.sh [path/to/omc] [x86linux|a64macos]

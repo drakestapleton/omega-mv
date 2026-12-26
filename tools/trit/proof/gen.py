@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """gen.py ROOT N SEED CODEBOOK.tsv -- write N random fixture dirs ROOT/<i>/inbox/... for difftest.sh.
 ASCII only. Lines mix valid/invalid timestamps, senders, tags, STOP near-misses, 5/6-field formats,

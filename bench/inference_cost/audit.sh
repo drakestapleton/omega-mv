@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Sourced only by driver.sh --self-test; all candidates below are disposable fixtures.
 summary_status() { awk '$1=="status"{v=$2} END{print v}' "$1"; }

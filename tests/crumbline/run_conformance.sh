@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Crumb v1 conformance: Omega's visible-crumb reader must decode every vector
 # produced by the crumbs crate (aien-sovereign-core, crates/crumbs) exactly as

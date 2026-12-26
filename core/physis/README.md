@@ -121,4 +121,4 @@ rm -rf /tmp/phslf_ipc15 && mkdir -p /tmp/phslf_ipc15
 
 ## License
 
-`Apache-2.0 WITH LLVM-exception` (see repository root `LICENSE` and `NOTICE`).
+`Apache-2.0 WITH LLVM-exception` (see [license and exception](../../docs/licenses/Apache-2.0-WITH-LLVM-exception.txt) and [notices](../../NOTICE)).

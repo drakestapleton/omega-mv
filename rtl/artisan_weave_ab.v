@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Milestone A7 Realization 3: Open Verilog RTL for Artisan Sequential Weave T_AB (CAST opcode=8)
 // Synthesizable combinational Verilog-2001 (zero vendor primitives).

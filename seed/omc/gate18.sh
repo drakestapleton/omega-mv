@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate18.sh -- keyword generator parity. genkw.awk is a text generator (not on the seed path), but it
 # must reproduce the committed keyword chain: every literal pack/id pair, plus the two computed entries

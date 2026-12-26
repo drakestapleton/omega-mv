@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/quietlock/run.sh -- negative tests for tools/quietlock (HD-13).
 # POSIX sh. Uses a private temp state dir via QUIETLOCK_DIR; never touches the

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TEST HARNESS: PATH-1 boundary check (spec 8.2 and 17.2).
 # A path is evidence, never authority: the PATH module must not reference

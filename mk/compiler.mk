@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Compiler verification suite. Pure seeded OM-2.
 # The frozen C OSC-1 compiler (src/compiler/) was removed in commit bb7f2dd68 in favor of

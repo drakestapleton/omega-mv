@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/gates/run.sh: the one entry point for the local verification gates of omega.
 # Every step runs the SAME command as the hosted job it mirrors (.github/workflows/pr-smoke.yml,

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing Yield TY-1 (math contract) + TY-2 (held-out predictive compression)
 # in pure seeded OM-2. docs/turing/TURING_YIELD_PROFILE_V0.md. Picked up by

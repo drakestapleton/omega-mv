@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Window lane evidence guard (omega #315). Source this from a window ladder (cand<N>_ladder.sh):
 #   . "$(dirname "$0")/window_lane_guard.sh"   (or from tools/ in the omega worktree)

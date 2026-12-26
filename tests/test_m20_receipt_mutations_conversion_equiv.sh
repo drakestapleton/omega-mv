@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Proof that tools/m20_receipt_mutations.sh (now a thin adapter over
 # tools/mutation_runner.sh) behaves exactly like the pre-conversion script

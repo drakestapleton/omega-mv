@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Neuralese supplement to Omega
 
@@ -327,7 +327,7 @@ It consumes the canonical LTP0 schema and `lpvalid` from
 [aien-protocols-mv #69](https://github.com/aien-dev/aien-protocols-mv/issues/69),
 not another envelope. Exact immutable native dependency commits, hashes, licenses
 and staging paths are in [`nl4-dependencies.json`](nl4-dependencies.json).
-The reused NL1 Hadamard unit is handwritten `.om`, licensed LicenseRef-SRCL-1.3.
+The reused NL1 Hadamard unit is handwritten `.om`, licensed MIT.
 Composed qualification executables retain that license; it is not silently
 reimplemented in a host language. No permanent foreign decoder/runtime is added.
 

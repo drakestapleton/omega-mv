@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # loadB0.sh -- turn seedB0.b0 (byte-pair hex with ';' comments) into the first 396-byte binary.
 # Strand B's one outside step (POSIX sh + printf only). Independent of Strand A's load0.sh.

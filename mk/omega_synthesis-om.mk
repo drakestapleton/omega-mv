@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Deterministic program synthesis (bank, equiv table, depth 1..3 search, affine/composed targets) in pure seeded OM-2 (src/omega_synthesis.om, twin of src/omega_synthesis.c).
 # Pure seeded OM-2, physics-free, host-only.

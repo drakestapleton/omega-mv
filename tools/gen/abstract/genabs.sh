@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/gen/abstract/genabs.sh -- shell library of the GEN-3 extractor and verifier (aien-spark/omega#478).
 # Sourced by tools/gen/abstract/extract and tools/gen/abstract/verify, so both run the same checks and write the

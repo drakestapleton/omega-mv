@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // barrier_persist_agent_nt.s: gfx942 persistent sense-reversing grid barrier (agent scope, sc0 nt — MALL no-allocate).
 .text

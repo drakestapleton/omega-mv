@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate8.sh [compiler] -- f32 and f64 (OMEGESE 9.9). The default seed/out/omc is built and
 # proved self-identical by seed/omega-from-seed.sh. Expected bit patterns were computed outside this

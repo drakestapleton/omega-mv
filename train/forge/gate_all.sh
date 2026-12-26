@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/gate_all.sh: Single-command M1-M6 regression runner for Omega Forge.
 # Fails closed if any milestone gate script is missing or returns non-zero.

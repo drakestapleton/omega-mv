@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/nvidia/hopper/session-h2/run-session-h2.sh: Hopper SM90 (H100/H200) Qwen3.8-27B-FP8 Session H2 runner.
 # Modes: --dry | --ktest-only | (default full Session H2 live run)

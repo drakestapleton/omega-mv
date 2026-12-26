@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ARGUS_PERFORMANCE micro-op: interleaved RX_ARGUS=0/1/2(discard)/2(ingest) runs of
 # bench_rx_argus pinned with taskset. Usage: bench_micro.sh OUT_DIR CPUS ROUNDS N S > out.jsonl

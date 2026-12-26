@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Bit-blaster semantics against the producer's compiled code (omega#446, finding 4 of the PR #448
 # review). Writes one tiny OSC program per blastable operation and type, compiles each with oscc

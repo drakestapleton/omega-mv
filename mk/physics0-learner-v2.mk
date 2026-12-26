@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0 learner v2 (adaptive-intelligence milestone 3, gap G3). Pure seeded OM-2.
 #   test-physics0-learner-v2   isolation of the v2 learner OM units + pure OM-2 unit tests + dev-driver smoke

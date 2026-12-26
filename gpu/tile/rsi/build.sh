@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Compose and compile Pure Seeded OM-2 gpu/tile/rsi/tile_rsi_search on DGX Spark.
 # Leaves immutable evidence-pinned gpu/tile/{hole_synth,word_replay,run_gb10,check_hole_gb10}.om untouched.

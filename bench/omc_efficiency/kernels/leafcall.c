@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* leafcall.c -- REFERENCE TWIN ONLY (gcc oracle) of kernels/leafcall.om: same calls, same output.
    noinline keeps the call a call, as in the Omega kernel. */

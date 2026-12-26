@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #741 Go lane (translation-compose-v2): go-u64-pure-v1 importer and S1-family Go exporter.
 # Author self-test only (TESTED). No host-path defaults; required environment:

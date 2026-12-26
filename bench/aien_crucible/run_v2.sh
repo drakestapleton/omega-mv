@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 Multi-Language Benchmark Harness
 # Clean POSIX sh + Pure Seeded Omega helper (bench/aien_crucible/v2/harness_calc.om).

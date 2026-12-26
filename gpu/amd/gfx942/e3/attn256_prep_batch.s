@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched attn256_prep_batch: QK RMSNorm + partial RoPE + BF16 KV cache write.
 // Grid: (24, B), workgroup: 64 lanes.

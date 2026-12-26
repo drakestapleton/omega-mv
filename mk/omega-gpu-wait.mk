@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Shared GPU completion wait primitive (src/omega_gpu_wait.om): pure seeded OM-2
 # host unit test with fake memory and fake clock, plus all three load-bearing

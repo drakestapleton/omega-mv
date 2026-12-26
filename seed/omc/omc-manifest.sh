@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/omc/omc-manifest.sh -- Single shared NUL-safe, fail-closed compiler
 # composition & policy manifest generator for verify-compiler.sh and install-hooks.sh.

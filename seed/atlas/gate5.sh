@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate5.sh -- the checks of rung 5, "Atlas reborn" (seed/README.md). Run from the repo root:
 #   sh seed/atlas/gate5.sh [<atlas folder>]      (default ~/workspace/atlas, only read)

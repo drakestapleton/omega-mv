@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_numeric_ldst_chip.sh -- E1 row 2 chip run: every spec of the load/store table
 # (tests/test_omega_ldst_gb10.c) executed on the GB10 and compared byte for byte with the host model.

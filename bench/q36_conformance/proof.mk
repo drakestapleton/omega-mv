@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Native Evidentia. Supply distinct executables, the checked-out specification
 # directory and a fresh OUT. The signed release of each tool is an external input.

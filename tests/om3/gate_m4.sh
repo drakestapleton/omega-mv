@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M4 Qualification Gate: Discrete Exterior Witness Calculus (Case 270 & General 6D Identities)
 # Pure POSIX sh. Fail-closed across all M4 invariants.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # R11 living run inside its own quiet hold (tests/runtime/rx_r11_aien.c
 # quiet_flag_state / quiet_flag_is_mine). With a fake HOME whose

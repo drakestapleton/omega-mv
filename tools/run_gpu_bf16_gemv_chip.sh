@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_bf16_gemv_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B chip gate for omega_gpu_bf16_gemv_api (bf16 streaming GEMV, the lm_head 151936 x 2048).

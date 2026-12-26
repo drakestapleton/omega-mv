@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v1.0 - C++20 competitor (zero external libraries).
 // Compile: clang++ -std=c++20 -O3 -o crucible_clangpp crucible.cpp | g++-15 -std=c++20 -O3 -o crucible_gpp crucible.cpp

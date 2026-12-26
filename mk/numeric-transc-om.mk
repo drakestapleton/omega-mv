@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # E1 WP-B frozen FP32 transcendental sequences (src/omega_numeric_transc.om,
 # twin of src/omega_numeric_transc.c). Pure seeded OM-2, physics-free, host-only.

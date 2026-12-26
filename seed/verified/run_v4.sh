@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/verified/run_v4.sh -- Fail-closed verification gate for omc_v4 (self-hosting OM-2 compiler).
 #

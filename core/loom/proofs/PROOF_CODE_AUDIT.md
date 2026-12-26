@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 # Omega Loom Native Evidentia OMEV02 Bridge Audit
 
 Ports the 4 legacy Lean bridge files (`QueuePolicy.lean`, `QueuePair.lean`, `LoomPairBounds.lean`, `LoomWeightBridges.lean`) plus the single-source fail-closed certificate precedence in `core/loom/src/loom_cert_common.om` to native axiom-free Evidentia `OMEV02`.

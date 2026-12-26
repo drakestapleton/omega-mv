@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/omc/gate-uni-m8.sh -- Fail-closed verification gate for Unified Rung-6 omc (Milestone 8).
 # Pure POSIX /bin/sh; self-contained host verification on Linux aarch64 and Darwin arm64.

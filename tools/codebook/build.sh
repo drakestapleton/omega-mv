@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # build.sh -- compile tools/codebook/codebook.om with the seeded omc, after the seeded SHA-256 core.
 # Run from the repo root:  sh tools/codebook/build.sh   (OMC defaults to seed/out/omc)

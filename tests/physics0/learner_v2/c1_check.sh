@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C1 acceptance on a receipt made by `make physics0-learner-v2-dev` (lines P0V2F learner=v1|v2 ...).
 # Acceptance (seeds 1-5): v2 hidden flag fires on L6 and stays silent on L0-L5 and null; v2 test errors on L0-L5/null are not worse than v1.

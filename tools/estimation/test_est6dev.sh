@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Tests for est6dev and est6opchar (pre-freeze development tools). Reads only the committed v5 D1
 # development folder; every held-out path must be refused before any file is opened.

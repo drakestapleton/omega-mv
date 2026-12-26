@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test-mutate.sh -- regression for the mutation driver tools/trit/mutate.sh itself (external shell
 # verification tool, not Omega production code). The defect it guards: the driver once exited 0 with

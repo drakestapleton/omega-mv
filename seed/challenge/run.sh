@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run.sh -- the seed-chain bootstrap challenge (seed/challenge/CHALLENGE.md).
 # Rebuilds omc from the 408-byte seed0 (seed0 -> hex1 -> asm2 -> om4 -> omc -> omc -> omc) out of the

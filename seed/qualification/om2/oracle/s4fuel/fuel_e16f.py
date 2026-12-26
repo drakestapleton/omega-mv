@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # E14/E16 fuel model, per-function form (oracle, outside the delivered closure; Python 3.12.3).
 # Reads a fixture in the subset used by sec/s4fuel (fn NAME ... [inline], `for V T K unroll`, a line that is

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bench/prime_race/tests/run_gb10_chip.sh -- AIEN Prime Drag Race: native GB10 sieve chip test.
 #

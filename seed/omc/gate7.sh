@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate7.sh -- break, continue and trap (OMEGESE 9.8). The compiler under test is seed/out/omc, which
 # seed/omega-from-seed.sh has already built and proved self-identical. om4 refuses all three words

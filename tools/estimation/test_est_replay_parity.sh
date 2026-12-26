@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # The OM-2 est_replay against the C est_replay reference goldens (generated from
 # est_replay.c -DEST_REPLAY_MAIN at f744696dd) on inputs with no size cap: more

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Program realization V0 (spec/program-realization.md). Pure seeded OM-2, physics-free, host-only.
 PROGRAM_REALIZE_OMC ?= seed/out/omc

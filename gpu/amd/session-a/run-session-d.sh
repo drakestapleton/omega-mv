@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run-session-d.sh: Unattended MI300X (gfx942) Session D runner (E3 Decode + Batched Prefill).
 #   D0: Bundle SHA256SUMS + AMDGPU_HSACO load validation for all 17 E3 kernels

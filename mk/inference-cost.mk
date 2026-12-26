@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Inference-cost benchmark: held-out evaluation of verified programs produced per unit of inference cost.
 # Picked up by `-include mk/*.mk`.

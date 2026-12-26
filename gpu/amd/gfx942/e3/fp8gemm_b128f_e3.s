@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v3 MI300X (gfx942) Double-Buffered CDNA3 MFMA 64x32 Matrix-Core Batched FP8 b128f GEMM.
 // Overlaps next-K HBM W + scale prefetch right behind all 16 v_mfma_f32_16x16x16_bf16 ops!

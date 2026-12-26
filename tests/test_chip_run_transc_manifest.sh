@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only check of tools/manifests/numeric_transc.chiprun and its wrapper
 # tools/run_numeric_transc_gate.sh. No GPU, no chip sources, no real build: a fake omega and

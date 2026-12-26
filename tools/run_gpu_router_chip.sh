@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_router_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B cut 8 item 2 chip gate for omega_gpu_router_api (one-launch MoE router: RMSNorm, logits, top-8, weights,

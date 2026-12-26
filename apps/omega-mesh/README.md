@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-mesh/`: Stage 5: Zero-Trust Personal Silicon Mesh (`omega-mesh`, DRA-1073)
 

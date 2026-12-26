@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Test instrument: compile concrete JSON compositions documented by the repository, not runtime
 # replacements. --base compares the base tree with the candidate; newer test-only applications

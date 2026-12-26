@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing calibration (EXP-001): the one VOID counter, shared by sealed generation, the frozen-tree tests and
 # the evaluator (FAILURE_REPORTING.md section 2; CAL-0 review 2 Q1). Sourced by generate_sealed_data.sh and

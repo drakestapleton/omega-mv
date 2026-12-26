@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # corpus_diff.sh NEW_OMC OLD_OMC OUT.tsv [asis|x86linux]
 # One TSV line per tracked .om file:

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Milestone A6 gate: 128-bit SIMD (AArch64 NEON + x86-64 SSE2 parity) and vectorized array fill.
 # Usage: sh seed/omc/gate-simd.sh [path/to/omc] [x86linux|a64macos]

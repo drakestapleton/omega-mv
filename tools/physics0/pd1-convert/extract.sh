@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # extract.sh: read the preserved GB10 campaign evidence (read-only) and print the
 # label-free TSV that pd1_convert consumes. Nothing is synthesised: a field that

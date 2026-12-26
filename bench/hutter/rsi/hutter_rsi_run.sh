@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure-OM-2 Hutter Turing RSI live supervisor (mirrors tmux omega-mp3-rsi).
 # M1 Turbo: 12-core dual-candidate parallel OMAC screening (slotA=0-5, slotB=6-11)

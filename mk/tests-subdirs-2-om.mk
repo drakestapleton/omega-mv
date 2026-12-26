@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Subdirectory tests/ CPU-only pure seeded OM-2 migration wave 2 (tests-subdirs-2).
 # Pure seeded OM-2 twins of:

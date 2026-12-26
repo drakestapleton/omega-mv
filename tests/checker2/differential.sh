@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Black-box differential: the producer's checker (oscc, run as a program; its source is not read by
 # checker2) against checker2, over every OSC unit in the repo plus the generated valid units.

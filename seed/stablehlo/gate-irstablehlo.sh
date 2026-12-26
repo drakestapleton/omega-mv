@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only verification of seed/stablehlo/irstablehlo.om on AArch64 Linux.
 # IREE (iree-compile, iree-run-module) and the XLA CPU PJRT client in jaxlib are

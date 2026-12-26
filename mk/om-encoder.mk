@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 sm_121 instruction encoder (om/encoder/bw_enc_sm121.om).
 # Legacy C encoder and freestanding C differentials retired after full OM-2 parity.

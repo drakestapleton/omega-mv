@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Self-Optimization, Protected Promotion, Trusted Evaluation Boundary, and Baseline Protocol (`OMFP01-PROMOTE-V1`, `F12`)
 

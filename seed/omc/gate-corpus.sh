@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/omc/gate-corpus.sh -- Auto-discovering real-world corpus build gate for omc.
 # Zero hardcoded GPU model or benchmark names: discovers om/gpu/*/build.sh and

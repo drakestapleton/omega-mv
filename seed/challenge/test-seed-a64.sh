@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test-seed-a64.sh -- standalone Omega 2.0.0 Primary AArch64 seed-ladder gate.
 # Cold-births the complete AArch64 chain from the 408-byte seed0.hex

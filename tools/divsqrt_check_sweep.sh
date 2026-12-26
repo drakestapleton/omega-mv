@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # divsqrt_check_sweep.sh -- proves each pre-submission check in
 # src/omega_numeric_divsqrt_gb10.c is load-bearing. Every check is one line

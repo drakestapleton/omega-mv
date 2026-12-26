@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Summarise turing-coder envelope CSVs (DIR/seed-<S>.<candidate>.csv) per candidate and coder:
 # the largest |overhead - 448| in bits over every file and every crumb, and the worst margin

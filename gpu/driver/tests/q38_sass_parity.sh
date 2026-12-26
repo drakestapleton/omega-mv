@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded-Omega Qwen3.8-27B sm_121 differential SASS + MONK parity gate:
 # - Compiles every pure-OM tool 2x deterministically (standalone Pure Omega invocation)

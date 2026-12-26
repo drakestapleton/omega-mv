@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m10/gate.sh: Offline gate for M10 Blackwell Ultra B300 (sm_103) stack and burst packager.
 set -eu

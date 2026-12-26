@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-objhost.sh [OMC] -- host effects in native objects (DRA-542; spec/omegese-modules.md, OMEGESE "Native object output").
 # Python is an independent test oracle (seed/omc/tests/objhost/check.py), not a build dependency.

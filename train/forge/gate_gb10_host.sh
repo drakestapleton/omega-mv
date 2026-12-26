@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/gate_gb10_host.sh: Host-only verification gate for Forge GB10 runner (opens no GPU).
 set -eu

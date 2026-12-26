@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/spirv/check.sh -- multi-platform native SPIR-V gate (AArch64 Linux, x86-64 Linux, Apple Silicon macOS).
 set -eu

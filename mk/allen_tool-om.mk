@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ALLEN host tool (tools/allen.om, pure seeded OM-2 replacement for tools/allen.c).
 # Pure seeded OM-2, physics-free, host-only.

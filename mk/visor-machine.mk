@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 lane 5 (machine + realization lab) test targets, pure seeded OM-2.
 # The retired C lane linked the Blackwell realize objects into its test (visor_machine.c held a

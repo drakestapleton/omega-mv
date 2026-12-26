@@ -4,7 +4,7 @@
 **Updated:** 2026-12-23
 **Canonical Repository:** `omega-mv` (https://interplane.io/drakestapleton/omega-mv)
 **Canonical Compiler:** Single `seed/out/omc` (Unified Rung-6, 3-host Linux AArch64 / macOS ARM64 / Linux x86-64)
-**Canonical License:** `LicenseRef-SRCL-1.3` (`SHA-256 c1a9fc97b26324bc04c3e173048f278fbba952082f1cb9d4d73a3a8d1dde032a`) + Section 6 `NOTICE` (12 exclusions in `si/harness/LICENSE_EXCLUSIONS.tsv`; `omega-pearl` and `aien-crypto` stay `EXCLUDED_LOCAL_CRYPTO`; `omega-mandate` stays private pilot)
+First-party code uses [MIT](../../LICENSE). The [license gate](../harness/docs/NATIVE-LANDING.md#6-canonical-license) checks the exact text and notice. Keep the [third-party and Creative Commons exclusions](../harness/LICENSE_EXCLUSIONS.tsv).
 
 ## 1. Monorepo Layer Architecture
 

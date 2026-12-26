@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/run.sh SOURCE: the gate. Installs into fresh home folders and checks what a person gets,
 # and that each thing that must be refused is refused.

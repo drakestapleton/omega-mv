@@ -3,21 +3,17 @@ set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-DEFAULT_EXPECTED="c1a9fc97b26324bc04c3e173048f278fbba952082f1cb9d4d73a3a8d1dde032a"
+# Read the same pin that the native gate compiles. A missing or divergent
+# checksum file is a packaging error, including on a fresh CI checkout.
+EXPECTED=$(awk '$1=="text" && $2=="lgt_lic_sha" {gsub(/"/, "", $3); print $3}' "$REPO_ROOT/om/law_gate.om")
 CANON_FILE="$REPO_ROOT/docs/CANONICAL_LICENSE.sha256"
 EXCLUSIONS_TSV="$REPO_ROOT/LICENSE_EXCLUSIONS.tsv"
 
-if [ -f "$CANON_FILE" ]; then
-  EXPECTED="$(awk "NR==1{print \$1}" "$CANON_FILE")"
-else
-  EXPECTED="$DEFAULT_EXPECTED"
-fi
-if [ "$EXPECTED" != "$DEFAULT_EXPECTED" ]; then
-  echo "LICENSE FAIL: $CANON_FILE hash=$EXPECTED does not match canonical SRCL-1.3 $DEFAULT_EXPECTED" >&2
+if [ "${#EXPECTED}" -ne 64 ] || ! printf '%s\n' "$EXPECTED" | grep -Eq '^[0-9a-f]{64}$' ||
+   ! printf '%s  LICENSE\n' "$EXPECTED" | cmp -s - "$CANON_FILE"; then
+  echo "LICENSE FAIL: $CANON_FILE disagrees with the native MIT pin" >&2
   exit 1
 fi
-
-TRADEMARK_MARKER="Section 6 of the Sovereign Resource Commons License 1\.3 \(SRCL-1\.3\) does not grant trademark rights\."
 
 hash_stdin() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -39,7 +35,30 @@ is_excluded() {
 }
 
 notice_has_marker() {
-  tr "\r\n" "  " | tr -s " " | grep -Eq "$TRADEMARK_MARKER"
+  awk '/^License identifier:/ {n++; if ($0 != "License identifier: MIT") bad=1}
+       grant && $0=="documentation in this revision under the MIT License in LICENSE." {n++}
+       {grant=($0=="Drake Stapleton licenses the first-party software and its accompanying")}
+       END {exit (n==1 && !bad ? 0 : 1)}'
+}
+
+# Check the original tree before a standalone copy can rewrite a header.
+# Preserve release history, archived terms and immutable evidence verbatim.
+check_omega_sources() {
+  [ -f "$1/seed/omc/uni/omc-uni.units" ] || return 0
+  source_root=$1
+  if [ -e "$source_root/.git" ]; then
+    set --
+  else
+    set -- --no-index --exclude-standard
+  fi
+  if git -C "$source_root" grep "$@" -IilE '[S]PDX-License-Identifier:[^[:cntrl:]]*LicenseRef-SRCL-' \
+      -- . ':!evidence/**' ':!docs/evidence/**' ':!docs/releases/**' ':!docs/srcl/**' \
+      ':!si/release-*/**' ':!intelligence/resir/receipts/**' ':!build/**'; then
+    echo "LICENSE FAIL $source_root: stale license identifier in current Omega source" >&2
+    return 1
+  else
+    [ "$?" -eq 1 ] || { echo "LICENSE FAIL $source_root: source scan failed" >&2; return 1; }
+  fi
 }
 
 if [ "${1:-}" = "--spark-catalog" ]; then
@@ -82,7 +101,7 @@ if [ "${1:-}" = "--spark-catalog" ]; then
       continue
     fi
     if ! git -C "$bare" show HEAD:NOTICE | notice_has_marker; then
-      echo "LICENSE FAIL $r: NOTICE missing SRCL-1.3 Section 6 trademark marker" >&2
+      echo "LICENSE FAIL $r: NOTICE must identify MIT exactly once" >&2
       fail=$((fail + 1))
       continue
     fi
@@ -99,7 +118,7 @@ fi
 
 fail=0
 for dir in "$@"; do
-  if [ ! -f "$dir/LICENSE" ]; then
+  if [ ! -f "$dir/LICENSE" ] || [ -L "$dir/LICENSE" ]; then
     echo "LICENSE FAIL $dir: missing root LICENSE" >&2
     fail=$((fail + 1))
     continue
@@ -110,18 +129,22 @@ for dir in "$@"; do
     fail=$((fail + 1))
     continue
   fi
-  if [ -e "$dir/LICENSE.md" ] || [ -e "$dir/LICENSE.txt" ]; then
+  if [ -e "$dir/LICENSE.md" ] || [ -e "$dir/LICENSE.txt" ] || [ -L "$dir/LICENSE.md" ] || [ -L "$dir/LICENSE.txt" ]; then
     echo "LICENSE FAIL $dir: conflicting LICENSE.md or LICENSE.txt at root" >&2
     fail=$((fail + 1))
     continue
   fi
-  if [ ! -f "$dir/NOTICE" ]; then
+  if [ ! -f "$dir/NOTICE" ] || [ -L "$dir/NOTICE" ]; then
     echo "LICENSE FAIL $dir: missing root NOTICE" >&2
     fail=$((fail + 1))
     continue
   fi
   if ! notice_has_marker < "$dir/NOTICE"; then
-    echo "LICENSE FAIL $dir: NOTICE missing SRCL-1.3 Section 6 trademark marker" >&2
+    echo "LICENSE FAIL $dir: NOTICE must identify MIT exactly once" >&2
+    fail=$((fail + 1))
+    continue
+  fi
+  if ! check_omega_sources "$dir"; then
     fail=$((fail + 1))
     continue
   fi

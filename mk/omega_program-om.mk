@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Program identity v2, realization, lifting, evaluation, composition & task eval in pure seeded OM-2 (src/omega_program.om, twin of src/omega_program.c).
 # Pure seeded OM-2, physics-free, host-only.

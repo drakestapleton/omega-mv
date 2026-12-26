@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched gdnrmsgate_batch: exact match with gdnrmsgate across B tokens.
 // Grid: (48, B), workgroup: 64 lanes.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # check.sh -- structs with bool fields (regression for: struct W a uint f bool end, new W 1 false,
 # which omc accepted and compiled to a program that dies by SIGILL). The compiler under test is

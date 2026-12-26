@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #740 Zig lane (translation-compose-v2): zig-u64-wrapping-pure-v1 importer and extended-family Zig exporter.
 # Author self-test only (TESTED). Everything the self-test uses is built in this tree: the v1 codec

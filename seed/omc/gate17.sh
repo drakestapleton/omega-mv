@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate17.sh -- differential fuzz against the pinned reference compiler. The reference is built from the
 # in-tree pinned source (seed/omc/pinned.om, the R5 compiler) with the seed-owned om4, and its digest is

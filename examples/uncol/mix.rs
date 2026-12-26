@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// SPDX-License-Identifier: MIT
 
 pub fn helper(x: u64, y: u64) -> u64 {
     let a: u64 = (x * 3 + y) ^ (x >> 2);

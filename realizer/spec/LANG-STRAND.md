@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `LANG-STRAND`: Open Language-Strand Fusion on `seed/ng/` `ΩIR` and `om/compiler/osc_*`
 

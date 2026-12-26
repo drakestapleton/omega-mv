@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #622 C export lane (translation-v1 section 6, translation-compose-v1 section 2): S1-family upper unit ->
 # generated C17. Author self-test only. Optional compose leg: C_EXPORT_RUST_ROOT / C_EXPORT_PYTHON_ROOT name

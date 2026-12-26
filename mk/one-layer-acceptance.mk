@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One-layer stage 1: hostile acceptance harness (omega#443, tests/one_layer/acceptance/).
 # Legacy OSC-1 C runner (ola.c, ola_runner.c, mkoscir.c) depended on removed src/compiler/ (bb7f2dd68)

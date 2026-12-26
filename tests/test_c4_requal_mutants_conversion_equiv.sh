@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Conversion proof: tools/c4_requal_mutants.sh (now an adapter over
 # tools/mutation_runner.sh) must behave exactly like the pinned old script

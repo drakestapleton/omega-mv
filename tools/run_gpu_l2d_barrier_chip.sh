@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_l2d_barrier_chip.sh EVIDENCE_DIR [PHYSICS_DIR]   (OWN-30B W-L2d, 2026-10-14; run under flock /tmp/aien-gb10.lock)
 # One variable: the barrier between the launches of one command list. Kernel-only (no model load).

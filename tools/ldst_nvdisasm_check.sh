@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ldst_nvdisasm_check.sh -- offline provenance for the E1 row 2 load/store kernels.
 # Builds the CPU-only test, dumps every table kernel (src/omega_numeric_ldst_gb10.c: load/store

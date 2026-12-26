@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test-seed-c0.sh -- Standalone Strand C ("The Trickster") 404-byte W^X seed-chain bootstrap
 # and Direct Trickster-NG Twist verification gate for Omega 2.0.0 (AArch64 Linux).

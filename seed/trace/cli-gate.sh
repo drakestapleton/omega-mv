@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/trace/cli-gate.sh: omega-mv #610 offline trace CLI.
 # Run from the repository root: sh seed/trace/cli-gate.sh

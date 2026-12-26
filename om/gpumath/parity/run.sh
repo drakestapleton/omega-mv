@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Parity of om/gpumath/gpumath.om against the C it ports (src/omega_gpu_hostmath.c, src/omega_gpu_fp8_pack.c,
 # src/omega_gpu_fmt.c), by recorded oracle output: corpus.py regenerates the corpus, the .om harness runs every

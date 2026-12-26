@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # pd0p_parity.sh -- differential qualification of the pure OM-2 PD-0 experiment planner
 # (src/physics0/planner/pd0_planner.om: pd0p_propose, pd0p_validate, pd0p_prereg_bytes, pd0p_plan_write,

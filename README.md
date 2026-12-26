@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega 2.0: The Realized UNCOL
 
@@ -6,13 +6,13 @@
 
 ![Omega 2.0 GPU-Native Pure Seeded Omega compiler and NVIDIA DGX Spark Blackwell GB10 driver, hero photograph rendered natively on Blackwell GB10 via Pure Seeded Omega omega-sd-worker-gb10.](docs/img/launch/32-Omega-2-0-Hero.jpg)
 
-In 1958, Melvin Conway and the SHARE committee proposed **UNCOL**: `M` front ends targeting `N` machines through one shared intermediate fabric instead of `M x N` incompatible compiler silos. **Omega 2.0 (`v2.0.3`, `omc`) realizes UNCOL symmetrically on both ends inside one `7.16 MiB` standalone binary on Linux ARM64 (`8.39 MiB` on Linux x86-64, `7.35 MiB` on Apple Silicon macOS) cold-bootstrapped from a 408-byte AArch64 seed** (verified across 6 full-ladder roots including 328-byte x86-64, clean-room `seedE0` with zero-axiom `OMEV02`, and Helix Strands B/C/D, plus the honestly scoped RISC-V RV64 R0..R2 partial ladder):
-- **Any Language In (`20` built-in front ends + runtime `--lang-spec <spec.tsv>` + `--print-langs`):** Feed **C, Python, Rust, Go, Zig, JavaScript, CUDA (`__device__` and ordered-cast parsed-AST `__global__`), Lean 4 (`def` and equational `theorem` -> zero-axiom Evidentia `.evp`), all 12 Omega/IR/MLIR modes, or external languages via TSV (`lua.lang.tsv`, `swift.lang.tsv`)** straight into `omc` -> **11-way byte-identical canonical `OSC1IR` & SHA-256 `SEMANTIC_ID`**.
+In 1958, Melvin Conway and the SHARE committee proposed **UNCOL**: `M` front ends targeting `N` machines through one shared intermediate fabric instead of `M x N` incompatible compiler silos. **Omega 2.0 (`v2.0.4`, `omc`) realizes UNCOL symmetrically on both ends inside one `7.16 MiB` standalone binary on Linux ARM64 (`8.38 MiB` on Linux x86-64, `7.35 MiB` on Apple Silicon macOS) cold-bootstrapped from a 408-byte AArch64 seed** (verified across 6 full-ladder roots including 328-byte x86-64, clean-room `seedE0` with zero-axiom `OMEV02`, and Helix Strands B/C/D, plus the honestly scoped RISC-V RV64 R0..R2 partial ladder):
+- **Any Language In (`20` built-in front ends + runtime `--lang-spec <spec.tsv>` + `--print-langs`):** Feed **C, Python, Rust, Go, Zig, JavaScript, CUDA (`__device__` and ordered-cast parsed-AST `__global__`), the [supported Lean subset](docs/COMPATIBILITY.md) (`def` and equational `theorem` inputs), all 12 Omega/IR/MLIR modes, or external languages via TSV (`lua.lang.tsv`, `swift.lang.tsv`)** straight into `omc` -> **11-way byte-identical canonical `OSC1IR` & SHA-256 `SEMANTIC_ID`**.
 - **Any Hardware Out (`17` targets + embedded `chips.tsv` + `--print-chips` + `8` single-file GPU drivers + `34` built-in `--build-app` apps):** Compile straight to native CPU/UEFI/RV64/WASM/WGSL/SPIR-V/StableHLO/NKI/GPU machine code, drive all 48 SMs on NVIDIA DGX Spark GB10 directly through the GSP (replacing CUDA), target B300 (`sm_103`), Hopper (`sm_90`), AMD KFD (`gfx942`), and Intel `drm/xe` (`Xe2`/`Xe3`), link bidirectional C `.so` libraries (`bridge-shlib`), or materialize all **34** embedded drivers, Diffusion workers, and LLM engines from an empty folder in `1.56 s` (`1,555 ms`).
 
-**Your coding agent can now write Pure Omega code (or feed C, Python, Rust, Go, Zig, JavaScript, CUDA, or Lean 4) straight into `omc` to talk directly to DGX Spark GB10 through the GSP.**
+**Your coding agent can now write Pure Omega code (or feed C, Python, Rust, Go, Zig, JavaScript, CUDA, or supported Lean syntax) straight into `omc` to talk directly to DGX Spark GB10 through the GSP.**
 
-[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v2.0.3)](docs/releases/v2.0.3.md) · [Compatibility](docs/COMPATIBILITY.md) · [What It Is & Agent Setup](#what-it-is-how-we-do-it-and-how-to-set-up-your-coding-agent) · [Spark GPU Driver & UNCOL Guide](docs/SPARK-GPU-DRIVER.md) · [Start in 6 Steps](#start-in-6-steps-users-and-coding-agents) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md) · [System Prompt](si/harness/prompts/OMEGA-SYSTEM-PROMPT.md) · [Release Metadata](si/release/CURRENT.tsv)
+[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v2.0.4)](docs/releases/v2.0.4.md) · [Compatibility](docs/COMPATIBILITY.md) · [What It Is & Agent Setup](#what-it-is-how-we-do-it-and-how-to-set-up-your-coding-agent) · [Spark GPU Driver & UNCOL Guide](docs/SPARK-GPU-DRIVER.md) · [Start in 6 Steps](#start-in-6-steps-users-and-coding-agents) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md) · [System Prompt](si/harness/prompts/OMEGA-SYSTEM-PROMPT.md) · [Release Metadata](si/release/CURRENT.tsv)
 
 ---
 
@@ -20,11 +20,11 @@ In 1958, Melvin Conway and the SHARE committee proposed **UNCOL**: `M` front end
 
 ### What Omega 2.0 Is
 
-Omega 2.0 (`omc`, `v2.0.3`) is one standalone compiler binary (`7.16 MiB` / `7,507,932` bytes on Linux ARM64, `7.35 MiB` on Apple Silicon macOS, `8.39 MiB` on Linux x86-64) cold-bootstrapped from an auditable 408-byte seed. It replaces the multi-gigabyte CUDA compiler, developer toolkit, and userspace driver stack on NVIDIA DGX Spark (Blackwell GB10) while unifying **20 built-in modes** (8 external source modes plus 12 internal Omega/IR/MLIR modes, plus runtime `--lang-spec <spec.tsv>`) with **17 hardware targets** (`--target` plus `--print-chips`), with **34 native applications** built directly inside `omc` so nothing needs to sit next to it. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for tested syntax, entry points, target coverage, and limits.
+Omega 2.0 (`omc`, `v2.0.4`) is one standalone compiler binary (`7.16 MiB` / `7,505,944` bytes on Linux ARM64, `7.35 MiB` on Apple Silicon macOS, `8.38 MiB` on Linux x86-64) cold-bootstrapped from an auditable 408-byte seed. It replaces the multi-gigabyte CUDA compiler, developer toolkit, and userspace driver stack on NVIDIA DGX Spark (Blackwell GB10) while unifying **20 built-in modes** (8 external source modes plus 12 internal Omega/IR/MLIR modes, plus runtime `--lang-spec <spec.tsv>`) with **17 hardware targets** (`--target` plus `--print-chips`), with **34 native applications** built directly inside `omc` so nothing needs to sit next to it. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for tested syntax, entry points, target coverage, and limits.
 
 ### How We Do It (4 Concrete Steps)
 
-1. **Direct 128-bit Blackwell SM121 SASS and compile-time silicon proofs inside `omc`:** Whether you write Pure Seeded Omega or feed C, Python, Rust, Go, Zig, JavaScript, CUDA (`__device__` and parsed-AST `__global__`), Lean 4, or a runtime `--lang-spec` language, `omc` lowers inputs to canonical `OSC1IR` with an identical SHA-256 `SEMANTIC_ID` and emits raw 128-bit SM121 SASS directly. Before outputting code, `omc` runs compile-time address-WAR checks (`sm121_addresses.om`), enforces hardware latency floors (`>= 6` cyc ALU, `>= 22` cyc BF16 `HMMA`, `>= 29` cyc NVFP4 `OMMA.SF`), and seals every Tile kernel with SHA-256, a 96-byte `OM3C01` certificate, and an `HXP1` capsule.
+1. **Direct 128-bit Blackwell SM121 SASS and compile-time silicon proofs inside `omc`:** Whether you write Pure Seeded Omega or feed C, Python, Rust, Go, Zig, JavaScript, CUDA (`__device__` and parsed-AST `__global__`), the Lean subset, or a runtime `--lang-spec` language, `omc` lowers inputs to canonical `OSC1IR` with an identical SHA-256 `SEMANTIC_ID` and emits raw 128-bit SM121 SASS directly. Before outputting code, `omc` runs compile-time address-WAR checks (`sm121_addresses.om`), enforces hardware latency floors (`>= 6` cyc ALU, `>= 22` cyc BF16 `HMMA`, `>= 29` cyc NVFP4 `OMMA.SF`), and seals every Tile kernel with SHA-256, a 96-byte `OM3C01` certificate, and an `HXP1` capsule.
 2. **Mode A (`driver spark`, stock DGX Spark Ubuntu with no reboot):** A single `.om` file compiles host CPU machine code, 128-bit SM121 SASS, a 384-byte `QMDv5` descriptor, the `CB0` constant bank, GPFIFO pushbuffers, and direct Linux NVRM/UVM ioctls to the RISC-V GSP usermode doorbell (`+0x90`) into one `~70-100 KB` static ELF in `5-11 ms`.
 3. **Mode B (`omc --build-app spark-vfio-boot` and `spark-vfio-compute`, direct Linux VFIO + ARM SMMUv3 -> GSP-RM):** Uses an opt-in in-memory early-initrd ACPI IORT `RMR_NODE idx=50` override (no UEFI NVRAM or SPI flash writes), binds 9 MSI-X vectors, transmits the 868-byte SEC2 `COTv2` packet booting the host's signed `gsp_ga10x.bin`, drives GSP-RM RPC rings and 5-level Blackwell GMMU VER3 page tables (`PCF=0x11`), and rings BAR0 doorbell `0x00BB0090` directly behind fail-closed anti-FLR checks and shared custody quarantine.
 4. **34 embedded apps, multi-vendor GPUs, and bidirectional C `.so` bridge:** Materialize AMD (`driver amd-kfd`, `gfx942`), Intel (`driver intel-xe`, `Xe2`/`Xe3`), Blackwell Ultra B300 (`sm_103`), Hopper (`sm_90`), WebGPU/SPIR-V/WASM, bidirectional ELF64 shared-library linking (`bridge-shlib`), Omega Diffusion (Ultra-HD Image, HyperLoRA, 60fps Cinema Video, 48 kHz Sound), and the native GB10 LLM engine directly from an empty directory via `omc --build-app <name>`.
@@ -66,12 +66,12 @@ Read `docs/SPARK-GPU-DRIVER.md`, `docs/PROMPT-KIT.md`, and `si/harness/prompts/O
 
 The digests below pin the **`omega-mv` monorepo reference build** (`si/release/CURRENT.tsv`). The ARM64 reference binary size is not universal; exact sizes vary by architecture and distribution (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for supported syntax per language mode, explicit integer `main` entry points, runtime limits, tested target combinations, and measured standalone MIT sizes). Users of the SPDX-normalized standalone MIT `drakestapleton/omega-compiler` distribution verify their distribution's own `seed/out/{omc,omc-macos,omc-x86_64}.sha256` sidecars (source bootstrap) or GitHub Release archive `SHA256SUMS.txt` (prebuilt tarballs).
 
-| Host Binary | Architecture & Format | Monorepo Reference Size (`v2.0.3`) | Monorepo Reference SHA-256 (`si/release/CURRENT.tsv`) |
+| Host Binary | Architecture & Format | Monorepo Reference Size (`v2.0.4`) | Monorepo Reference SHA-256 (`si/release/CURRENT.tsv`) |
 | --- | --- | ---: | --- |
-| `seed/out/omc` | Linux AArch64 static ELF64 (DGX Spark, Pi 5, ARM64) | `7,507,932` B (`7.16 MiB`) | `43fde93ff059a5f2d8b1b66e090316f0a74f9e46ff8b123f5cf81ab1263c4cab` |
-| `seed/out/omc-macos` | Apple Silicon arm64 Mach-O (`LC_CODE_SIGNATURE`) | `7,711,264` B (`7.35 MiB`) | `ad0395e1bcf013d7d11a4406a4526d55a73763fc4837c51388ca4fdfefb8dde7` |
-| `seed/out/omc-x86_64` | Linux x86-64 / WSL 2 static ELF64 | `8,793,403` B (`8.39 MiB`) | `cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819` |
-| `seed/omc/omc.om` | Rung-5 self-hosted compiler source | `897,502` B | `dfef97291317c373f1cf568e28378c782f37f6c39f7025e8552f062e5f3be9e5` |
+| `seed/out/omc` | Linux AArch64 static ELF64 (DGX Spark, Pi 5, ARM64) | `7,505,944` B (`7.16 MiB`) | `9f4b27ad09d5f7016b11beb22a0517377d06ab81f6bdfc233c1df297c75a2af7` |
+| `seed/out/omc-macos` | Apple Silicon arm64 Mach-O (`LC_CODE_SIGNATURE`) | `7,711,264` B (`7.35 MiB`) | `cf173afa44c843458ad34418be2e700780268edf49b948e2fc10f33133e9e645` |
+| `seed/out/omc-x86_64` | Linux x86-64 / WSL 2 static ELF64 | `8,791,419` B (`8.38 MiB`) | `fea6e96eea8d836bc78aaab57445cdaf710821b5d146b59b9cd976ee95e861d8` |
+| `seed/omc/omc.om` | Rung-5 self-hosted compiler source | `897,454` B | `e4a1631cd390222ec963aa38b1b2b05c6601b34bab7c006a095e2ec2ca401e6a` |
 
 ```sh
 # Save checkout root ($REPO) and pick the host compiler + target for your OS/CPU
@@ -135,15 +135,18 @@ cd "$REPO"
 "$OMC" --mode python --sem-id < examples/uncol/mix.py
 "$OMC" --mode rust --sem-id < examples/uncol/mix.rs
 "$OMC" --lang-spec examples/uncol/lua.lang.tsv --sem-id < examples/uncol/mix.lua
-"$OMC" --mode lean --emit-evp --out /tmp/ident.evp < examples/uncol/ident.lean
 ```
 
-### Step 6: Verify every claim independently (408-byte seed, 14-stage compiler gate, strict empty-dir gate, live GB10)
+For the supported Lean subset, see the [UNCOL examples](docs/SPARK-GPU-DRIVER.md). The compiler can translate equational theorem inputs with `--mode lean --emit-evp`. Verify the output separately with the Evidentia kernel.
+
+### Step 6. Check the shipped compiler and release requirements
+
+Before publication, require a live pass on **each** of Linux ARM64, Apple Silicon macOS, Linux x86-64 and an NVIDIA GPU. The [release instructions](si/release/README.md) explain how each runner records its result and how the publication job checks all four.
 
 ```sh
 cd "$REPO"
 # Monorepo reference verification (standalone MIT users verify their own seed/out/omc*.sha256 or archive SHA256SUMS.txt)
-sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-2.0.3/SHA256SUMS.txt
+sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-2.0.4/SHA256SUMS.txt
 sh si/release/test_release_gate.sh
 # Linux AArch64 full compiler & empty-directory qualification gates:
 sh seed/omc/verify-compiler.sh seed/out/omc
@@ -156,12 +159,14 @@ bash seed/omc/gate-release-strict.sh --omc ./seed/out/omc --x86 ./seed/out/omc-x
 
 ![Omega 2.0 GSP architecture showing Mode A single-file driver spark and Mode B direct VFIO/SMMUv3 GSP dispatch onto 48-SM Blackwell GB10.](docs/img/launch/35-Omega-2-0-GSP-Architecture.jpg)
 
-1. **Symmetric UNCOL (`20` built-in front ends + runtime `--lang-spec` -> `17` hardware targets + embedded `chips.tsv`):** C, Python, Rust, Go, Zig, JavaScript, CUDA (`__device__` & ordered-cast 6-variant `__global__`), Lean 4 (`def` & `theorem` -> zero-axiom Evidentia `.evp`), Lua, Swift, and native OM-2 all produce **11-way byte-identical `OSC1IR` & SHA-256 `SEMANTIC_ID`** (`mix=aa60c27f6fcee62a...`, `gcd=0cea6d588fb2f087...`; `test_uncol_front.sh` `13/13`, `63` neg, `54/54` mutants, `24/24` meta).
+1. **Symmetric UNCOL (`20` built-in front ends + runtime `--lang-spec` -> `17` hardware targets + embedded `chips.tsv`):** C, Python, Rust, Go, Zig, JavaScript, CUDA (`__device__` & ordered-cast 6-variant `__global__`), the Lean subset (`def` and equational `theorem` inputs), Lua, Swift, and native OM-2 all produce **11-way byte-identical `OSC1IR` & SHA-256 `SEMANTIC_ID`** (`mix=aa60c27f6fcee62a...`, `gcd=0cea6d588fb2f087...`; `test_uncol_front.sh` `13/13`, `63` neg, `54/54` mutants, `24/24` meta).
 2. **Complete DGX Spark GB10 GPU Compiler & Direct GSP Driver Inside `omc`:** Single-file `driver spark[-nvrm|-blas|-dnn|-math|-all]`, `driver amd-kfd`, and `driver intel-xe` plus `kernel ... target sm121 chip sm121` compile host + 128-bit Blackwell SM121 SASS + static address/stall verification (`sm121_addresses.om`) + `OM3C01`/`HXP1` into one static ELF in `5-11 ms`, alongside built-in `--disasm sm121 [--pairs]` (392 forms), `--cubin`, `--inspect-cubin`, `--gpu-doctor`, and Mode B direct VFIO/SMMUv3 -> SEC2 COTv2 -> GSP-RM (`spark-vfio-boot` `247,300` B, `spark-vfio-compute` `294,972` B, `130` neg + `5` trace controls, canonical physical anti-FLR & `O_EXCL|O_NOFOLLOW` dual quarantine custody). See [docs/SPARK-GPU-DRIVER.md](docs/SPARK-GPU-DRIVER.md) and [gpu/spark/LEGAL.md](gpu/spark/LEGAL.md).
 3. **34 Built-In Empty-Directory Apps (`--build-app`), Bidirectional C `.so` Bridge & Raspberry Pi 5 Aienux Modules:** Materialize Mode B VFIO drivers (6), Omega Diffusion SDXL/HyperLoRA + 60fps LTX-2.3/OMAV01 Video + 48 kHz BigVGAN Sound workers (5), Native GB10 LLM Engine (1), CUDA compatibility `.so` emitters (4), bidirectional C/FFI/`.so` bridge `bridge-{shlib,native,toc}` (3), GPU dev tools (4), multi-vendor AMD/Intel/SPIR-V launchers (7), and `ommp-morph`/`oxir-check`/`rv64-sim`/`pjrt-x86-emit` (4) directly from memory inside `omc` in `0.37-1.56 s`. Omega 2.0 also folds in Pure Seeded Omega Raspberry Pi 5 Aienux foundations: [`aienux/pi5/hailo/`](aienux/pi5/hailo/README.md) (AI HAT+ Hailo-8/8L/10H PCIe1 ECAM driver & deterministic `BOOTAA64.EFI` probe, `HOST_VERIFIED` / `EMULATOR_VERIFIED`, `PI5_SILICON=NOT_RUN`) and [`aienux/pi5/dory2/`](aienux/pi5/dory2/README.md) (Dory 2.0 4B NVFP4/MXFP8 Milestone 1 packer, tokenizer, and inference engine plus Milestone 2 `aienux/pi5/dory2/m2/` 116 KiB bare-metal `BOOTAA64.EFI` with 48-bit EL1h W^X MMU, pure-MMIO GICv2 `dit=0 icc=0 ich=0 svc0=0`, 4-core Cortex-A76 PSCI SMP, and parallel BF16/MXFP8/NVFP4 GEMV, `HOST_VERIFIED` + `EMULATOR_VERIFIED` QEMU 4-core `3/3 PASS`, `PI5_SILICON=NOT_RUN`, M3-M5 pending).
 4. **Fail-Closed Verification All the Way Down (Seven-Seed Matrix & Zero Regression on Frozen Rung-5 `omc.om`):** Preserves Omega 1.7.2's `-53.7%` x86-64 hot-loop codegen (`for_clamp_sound.omev2` `decls=31`, `rg_ubnd_sound.omev2` `decls=20`, `axiom_mask=0`, safety traps `101..109` always on), verifies **6 full-ladder cold-birth seeds** (`seed0` AArch64, `seed0_x86_64` x86-64, clean-room `seedE0` with zero-axiom `OMEV02`, Helix `seedB0` Direct + Double Helix Twist, `seedC0` Direct + Trickster-NG Twist, `seedD0` Bytecode VM) plus the honestly scoped **RISC-V RV64 R0..R2 partial ladder** (`seed0_rv64i`: `PARTIAL_LADDER`, `NO_OM4_RV64`, `NO_OMC_RV64_SELF_HOST`; see [seed/challenge/CHALLENGE.md](seed/challenge/CHALLENGE.md)), and passes `verify-compiler.sh` **`14/14`** (`1,092`-file `composition_manifest_sha256` `2c9f63c61ae0...`, AIEN Crucible 64 MiB baseline parity **`min 138.96 ms` on Final Round 13 `--gb10` / `139.08 ms` on `verify-compiler.sh` vs `139.29 ms` base**), `gate-release-strict.sh --full-seed` **`76/76`** (`30` neg), `test-release-strict-mutants.sh` **`47/47`** strict-gate mutants, `test_release_gate.sh` **`32/32`** governance mutants, `si/seed-challenge/test.om` **`27/27`**, PR #102 `gpu/tsnc/tsnc_gate.om` (`10/10` neg, `11/11` mutants), and Pi 5 `test_hailo_pci.sh` (`5/5` mutants), `test_dory2_pi5.sh` (`5/5` mutants) & `m2/test_dory2_m2.sh` (`5/5` mutants, QEMU 4-core `3/3`).
 
-### Final Round 13 Live GB10, Apple Silicon & x86-64 Receipts
+### Historical Omega 2.0.0 hardware receipts
+
+These results belong to the [earlier build](docs/releases/v2.0.0.md). Each release must meet the [hardware minimum](si/release/README.md) again.
 
 - **Live 48-SM Blackwell GB10 (`--gb10`):** **`82/82 PASS`** (`FULL_WORKLOAD_GPU_PASS`, `workload_kind=gemm`, `payload_bytes=409600`, `gemm_shape=4096x2x16_mxfp4_moe`, `XID_DELTA=0`, window `20261226T023738Z-07576e`, `crucible_ms=138.96`; verifies `01_vecadd_spark` `MICROKERNEL_SASS_PASS` + `02_tile_mxfp4_spark`, `03_bf16_hmma_spark`, and empty-dir `diffusion-parity` `FULL_WORKLOAD_GPU_PASS` with monotonic `sudo -n dmesg` `XID_DELTA=0`).
 - **Native Apple Silicon macOS (`arm64`):** `NATIVE_MACOS_FIXPOINT=BIT_EXACT` + `GATE-MACOS-LIB PASS 18/18`.
@@ -181,7 +186,7 @@ bash seed/omc/gate-release-strict.sh --omc ./seed/out/omc --x86 ./seed/out/omc-x
 
 ![Omega 2.0 four-layer verification and measured speed infographic across cold seed, single-file compile, native ELF boot, and live 48-SM Blackwell GB10.](docs/img/launch/34-Omega-2-0-Speed-Infographic.jpg)
 
-Full details, hashes, and verification receipts live in [docs/releases/v2.0.3.md](docs/releases/v2.0.3.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) (prior [v2.0.3](docs/releases/v2.0.3.md), [v2.0.1](docs/releases/v2.0.1.md), [v2.0.0](docs/releases/v2.0.0.md), [v1.7.2](docs/releases/v1.7.2.md), [v1.7.1](docs/releases/v1.7.1.md), [v1.7.0](docs/releases/v1.7.0.md), and [v1.6.0](docs/releases/v1.6.0.md) notes stay frozen).
+Full details, hashes, and verification receipts live in [docs/releases/v2.0.4.md](docs/releases/v2.0.4.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) (prior [v2.0.3](docs/releases/v2.0.3.md), [v2.0.2](docs/releases/v2.0.2.md), [v2.0.1](docs/releases/v2.0.1.md), [v2.0.0](docs/releases/v2.0.0.md), [v1.7.2](docs/releases/v1.7.2.md), [v1.7.1](docs/releases/v1.7.1.md), [v1.7.0](docs/releases/v1.7.0.md), and [v1.6.0](docs/releases/v1.6.0.md) notes stay frozen).
 
 ---
 
@@ -330,8 +335,8 @@ Historical v1.5.0 baseline: with runtime bounds checks active on every run, the 
 Every binary digest, proof, and benchmark above is reproducible from this repository:
 
 ```sh
-# 1. Verify shipped compiler binaries and Omega 2.0.3 release manifest
-sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-2.0.3/SHA256SUMS.txt
+# 1. Verify shipped compiler binaries and Omega 2.0.4 release manifest
+sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-2.0.4/SHA256SUMS.txt
 
 # 2. Cold-bootstrap the compiler from the 408-byte seed (Linux ARM64)
 sh seed/omega-from-seed.sh
@@ -351,13 +356,13 @@ sh seed/qualification/om2/every.sh  # 31/31 OM-2 suites (1,642 cases, 77 mutants
 - **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU + pure-OM `mk_qemu_disk.om` gate is `HOST_AND_QEMU_VERIFIED`; physical Spark silicon USB boot remains `NOT_RUN` (zero UEFI NVRAM/SPI writes).
 - **Calibrated inline wattmeter & idle-host 18-trial energy sweep:** Spark GB10 wall energy uses 10 W-quantized host UPS telemetry (`calibration=UNKNOWN`); an idle-host multi-trial v1.5.0 sweep without parallel compiles remains `NOT_RUN`.
 - **Absent external cloud GPUs & native Windows `.exe`:** `H200`, `B200`, `MI325X`, `H100`, `Intel Xe`, and Pascal (`sm_61`) v1.5.0 reruns and a native Windows `.exe` compiler host remain `NOT_RUN` (Windows runs `omc-x86_64` inside WSL 2).
-- **Release history & citations:** Release notes live in [docs/releases/v2.0.3.md](docs/releases/v2.0.3.md), [docs/releases/v2.0.3.md](docs/releases/v2.0.3.md), [docs/releases/v2.0.2.md](docs/releases/v2.0.2.md), [docs/releases/v2.0.1.md](docs/releases/v2.0.1.md), [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md), [docs/releases/v1.7.2.md](docs/releases/v1.7.2.md), [docs/releases/v1.7.1.md](docs/releases/v1.7.1.md), [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md), [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md), [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); compatibility matrix lives in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md); citation metadata lives in [CITATION.cff](CITATION.cff).
+- **Release history & citations:** Release notes live in [docs/releases/v2.0.4.md](docs/releases/v2.0.4.md), [docs/releases/v2.0.3.md](docs/releases/v2.0.3.md), [docs/releases/v2.0.2.md](docs/releases/v2.0.2.md), [docs/releases/v2.0.1.md](docs/releases/v2.0.1.md), [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md), [docs/releases/v1.7.2.md](docs/releases/v1.7.2.md), [docs/releases/v1.7.1.md](docs/releases/v1.7.1.md), [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md), [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md), [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md), [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md), and [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md); compatibility matrix lives in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md); citation metadata lives in [CITATION.cff](CITATION.cff).
 
 ---
 
 ## License & contributing
 
-First-party code is licensed under the **Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`)**. You can compile, run, modify, and ship commercial apps without opening your app source; commercial network services modifying covered core runtime files and AI models trained on covered materials follow the 30-day reciprocity terms in [LICENSE](LICENSE) (see also [NOTICE](NOTICE) and [CORE-RUNTIME](CORE-RUNTIME)). Prior revisions remain under their original licenses. Zero tracking, zero telemetry, nothing for sale.
+First-party Omega code and documentation are available under the [MIT License](LICENSE), including the compiler, GPU runtimes, applications and training tools. See [NOTICE](NOTICE) for attribution, separately licensed components and prior releases.
 
 Contributions go through [Interplane](https://interplane.io/drakestapleton/omega-mv):
 

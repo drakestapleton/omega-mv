@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing Yield coder A in Omega (L111): src/turing/tc_range.om, built with the repository's own
 # seed/out/omc after seed/ng/sha256.om, checked against the C reference turing-coder

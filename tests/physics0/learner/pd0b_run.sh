@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0b run: the frozen learner against an external world binary, protocol v2 (play and truth from one binary).
 # usage: pd0b_run.sh <harness-binary> <world-binary> <seeds-file> [note]

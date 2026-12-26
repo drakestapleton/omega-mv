@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/uncol/test_uncol_w3_203.sh -- Regression gate for omega-203 Wave 3 UNCOL fixes:
 #   RT-S0-01: JS % exact IEEE-754 fmod reduction (a64linux, x86linux, wasm)

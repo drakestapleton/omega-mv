@@ -1,8 +1,8 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/: a compiler chain born from nothing
 
-## Omega 2.0.3
+## Omega 2.0.4
 
 One [Rung-6 manifest](omc/uni/omc-uni.units) builds [both commands](../gpu/tile/OMGC.md) for each host. The `omgc` names link to the matching `omc` binaries in [out/](out/). Each accepts all 20 built-in front-end modes (8 external UNCOL source modes + 12 internal modes) + runtime `--lang-spec`, all 17 hardware targets + embedded `chips.tsv`, 8 single-file GPU `driver` directives, 34 embedded `--build-app` native applications, native program strands, Discovery pairs, and memory compiler commands. For Tile input, `omgc` defaults to raw SM121 code and `omc` defaults to HXP. [Try the 60-second GPU and UNCOL examples](../docs/SPARK-GPU-DRIVER.md#4-run-in-60-seconds-with-omc) and see [docs/COMPATIBILITY.md](../docs/COMPATIBILITY.md) for tested compatibility.
 
@@ -10,10 +10,10 @@ The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Lin
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `seed/out/omc` (AArch64 Linux) | 7,507,932 | `43fde93ff059a5f2d8b1b66e090316f0a74f9e46ff8b123f5cf81ab1263c4cab` |
-| `seed/out/omc-macos` (Apple Silicon) | 7,711,264 | `ad0395e1bcf013d7d11a4406a4526d55a73763fc4837c51388ca4fdfefb8dde7` |
-| `seed/out/omc-x86_64` (x86-64 Linux) | 8,793,403 | `cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819` |
-| `seed/omc/omc.om` (Rung-5 source) | 897,502 | `dfef97291317c373f1cf568e28378c782f37f6c39f7025e8552f062e5f3be9e5` |
+| `seed/out/omc` (AArch64 Linux) | 7,505,944 | `9f4b27ad09d5f7016b11beb22a0517377d06ab81f6bdfc233c1df297c75a2af7` |
+| `seed/out/omc-macos` (Apple Silicon) | 7,711,264 | `cf173afa44c843458ad34418be2e700780268edf49b948e2fc10f33133e9e645` |
+| `seed/out/omc-x86_64` (x86-64 Linux) | 8,791,419 | `fea6e96eea8d836bc78aaab57445cdaf710821b5d146b59b9cd976ee95e861d8` |
+| `seed/omc/omc.om` (Rung-5 source) | 897,454 | `e4a1631cd390222ec963aa38b1b2b05c6601b34bab7c006a095e2ec2ca401e6a` |
 | `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
 
 Compiler verification runs all **15 stages** of `seed/omc/verify-compiler.sh` (`[1/15]` corpus, `[2/15]` differential, `[3/15]` encoding, `[4/15]` compiler suites, `[5/15]` AIEN Crucible, `[6/15]..[13/15]` `gate-uni-m1.sh`..`gate-uni-m8.sh`, `[14/15]` `test_omega_201.sh`, `[15/15]` `gate-release-strict.sh`, with shared NUL-safe `seed/omc/omc-manifest.sh`).

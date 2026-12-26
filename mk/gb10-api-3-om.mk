@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only host verification for GPU kernel-dispatch API / GEMM pure seeded OM-2 wave (wave-gb10-api-3).
 # Pure seeded OM-2 twins of:

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Drive check-prefetch-switch across DSV41_ARBORIS_PREFETCH cases.
 # usage: check-prefetch-switch.sh PATH/TO/check-prefetch-switch

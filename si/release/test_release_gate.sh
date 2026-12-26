@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 set -eu
 
@@ -7,6 +7,129 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 ARCH=$(uname -m)
 W=$(mktemp -d "${TMPDIR:-/tmp}/omega_relgate.XXXXXX")
 trap 'rm -rf "$W"' EXIT INT TERM
+
+# Each native runner starts with an empty output directory. The publish job
+# gets the run identity from GitLab independently of all four artifacts.
+digest() {
+  if [ "$(uname -s)" = Darwin ]; then shasum -a 256 "$@"; else sha256sum "$@"; fi
+}
+
+identify_run() {
+  cd "$ROOT"
+  test "$(git rev-parse HEAD)" = "${CI_COMMIT_SHA:?missing CI commit}"
+  git diff --exit-code HEAD --quiet || { echo "FAIL tracked changes since checkout" >&2; exit 1; }
+  test -z "${QEMU:-}${OMC_BIN:-}${OMC_TARGET:-}"
+  printf '%s\n' "${CI_PROJECT_ID:?}" "${CI_PIPELINE_ID:?}" "$CI_COMMIT_SHA" > "$W/identity"
+  digest "$W/identity" > "$W/id.sha"
+  run_id=$(cut -d' ' -f1 "$W/id.sha")
+}
+
+capture() {
+  identify_run
+  host=$(uname -sm)
+  case "$1/$host" in
+    "macos-arm64/Darwin arm64") compiler=seed/out/omc-macos ;;
+    "linux-x86_64/Linux x86_64") compiler=seed/out/omc-x86_64 ;;
+    "linux-arm64/Linux aarch64"|"nvidia-gb10/Linux aarch64") compiler=seed/out/omc ;;
+    *) echo "FAIL native runner required for $1, got $host" >&2; exit 1 ;;
+  esac
+  job=build/release/$1
+  mkdir -p build/release
+  mkdir "$job" || { echo "FAIL reused job directory $job" >&2; exit 1; }
+  digest si/release/CURRENT.tsv "$compiler" > "$job/inputs"
+  {
+    printf '%s\n' "$CI_COMMIT_SHA" "$run_id"
+    head -1 "$job/inputs" | cut -d' ' -f1
+    printf '%s\n' "$host"
+  } > "$job/verdict.tsv"
+  {
+    printf 'run=%s job=%s commit=%s target=%s\n' "$run_id" "${CI_JOB_ID:?}" "$CI_COMMIT_SHA" "$1"
+    date -u +start=%Y-%m-%dT%H:%M:%SZ
+    printf 'command=sh si/release/test_release_gate.sh --capture %s\n' "$1"
+    printf 'platform=%s\n' "$host"
+    uname -srm
+    cat "$job/inputs"
+    case "$1" in
+      macos-arm64) sysctl -n hw.model ;;
+      nvidia-gb10) nvidia-smi --query-gpu=name,driver_version --format=csv,noheader ;;
+      *) grep -m1 -E 'model name|CPU part' /proc/cpuinfo ;;
+    esac
+  } > "$job/start"
+  cat "$job/start" > "$job/output.log"
+  # Run the actual workload in a separate shell with errexit enabled.
+  status=0
+  sh "$ROOT/si/release/test_release_gate.sh" --workload "$1" "$compiler" >> "$job/output.log" 2>&1 || status=$?
+  {
+    date -u +end=%Y-%m-%dT%H:%M:%SZ
+    printf 'exit=%s\n' "$status"
+  } > "$job/end"
+  cat "$job/end" >> "$job/output.log"
+  cat "$job/output.log"
+  test "$status" = 0 || exit "$status"
+  git diff --exit-code HEAD --quiet || { echo "FAIL tracked changes during workload" >&2; exit 1; }
+  digest si/release/CURRENT.tsv "$compiler" > "$W/after"
+  cmp "$W/after" "$job/inputs"
+  case "$1" in
+    nvidia-gb10)
+      grep -q '^NVIDIA GB10,' "$job/start"
+      grep -q '^PASS 6E GB10 hardware gate XID_DELTA=0 ' "$job/output.log"
+      grep '^STRICT_GATE_TSV[[:space:]]' "$job/output.log" > "$W/strict"
+      cut -f2,3,4,17,18 "$W/strict" >> "$job/verdict.tsv" ;;
+    macos-arm64)
+      tail -1 "$job/inputs" | cut -d' ' -f1 >> "$job/verdict.tsv"
+      grep -q '^PASS live_a64macos_write ' "$job/output.log"
+      grep -q '^PASS neg_bad_type ' "$job/output.log"
+      grep -x 'GATE-MACOS-LIB PASS' "$job/output.log" >> "$job/verdict.tsv"
+      grep -x 'GATE-MACOS PASS' "$job/output.log" >> "$job/verdict.tsv" ;;
+    *)
+      tail -1 "$job/inputs" | cut -d' ' -f1 >> "$job/verdict.tsv"
+      grep -x 'PASS hello' "$job/output.log" >> "$job/verdict.tsv"
+      grep -x 'PASS err03_unknown_name' "$job/output.log" >> "$job/verdict.tsv" ;;
+  esac
+  (cd "$job"; digest start inputs output.log end verdict.tsv > launcher.sha256; cat launcher.sha256)
+}
+
+case "${1:-}" in
+  --capture) test "$#" = 2; capture "$2"; exit 0 ;;
+  --workload)
+    case "$2" in
+      macos-arm64)
+        test "$(sysctl -n hw.optional.arm64)" = 1
+        codesign -v "$3"
+        sh seed/omc/gate-macos-lib.sh "$3"
+        sh seed/macos/gate-macos.sh "$3" ;;
+      nvidia-gb10)
+        BOARD_FILE="$HOME/handoffs/BOARD.md" bash seed/omc/gate-release-strict.sh --gb10 ;;
+      linux-arm64|linux-x86_64)
+        for example in hello err03_unknown_name; do
+          { if [ "$2" = linux-x86_64 ]; then printf 'target x86linux\n'; fi
+            cat "si/harness/examples/$example.om"
+          } > "$W/source"
+          rc=0
+          "$3" < "$W/source" > "$W/program" || rc=$?
+          echo "$example compile=$rc"
+          if [ "$example" = hello ]; then
+            test "$rc" = 0
+            chmod +x "$W/program"
+            digest "$W/program"
+            "$W/program" > "$W/actual"
+            cmp si/harness/examples/hello.stdout "$W/actual"
+          else
+            test "$rc" = 3
+          fi
+          echo "PASS $example"
+        done ;;
+      *) exit 2 ;;
+    esac
+    exit 0 ;;
+  --publish) test "$#" = 1; identify_run ;;
+  "") test "$#" = 0 ;;
+  *) echo "usage: $0 [--capture TARGET|--publish]" >&2; exit 2 ;;
+esac
+
+# A matching manifest is insufficient when the declared project license
+# has changed. Verify the same MIT policy as the native and catalog gates.
+sh "$ROOT/si/harness/scripts/check-license.sh" "$ROOT"
 
 QEMU="${QEMU:-}"
 TARGET_HDR=""
@@ -42,14 +165,82 @@ fi
 
 run_gate() {
   if [ -n "$QEMU" ]; then
-    "$QEMU" "$W/release_gate" "$1"
+    "$QEMU" "$W/release_gate" "$@"
   else
-    "$W/release_gate" "$1"
+    "$W/release_gate" "$@"
   fi
 }
 
-# Positive test on live repo
-run_gate "$ROOT"
+publish_head=""
+gpu=build/release/nvidia-gb10/verdict.tsv
+mac=build/release/macos-arm64/verdict.tsv
+arm=build/release/linux-arm64/verdict.tsv
+x86=build/release/linux-x86_64/verdict.tsv
+
+check_launch() (
+  case "$2" in
+    macos-arm64) compiler=seed/out/omc-macos ;;
+    linux-x86_64) compiler=seed/out/omc-x86_64 ;;
+    linux-arm64|nvidia-gb10) compiler=seed/out/omc ;;
+    *) exit 1 ;;
+  esac
+  digest si/release/CURRENT.tsv "$compiler" > "$W/inputs" || exit 1
+  cd "$1" || exit 1
+  cmp inputs "$W/inputs" || exit 1
+  # Compare only these exact outputs, even if the uploaded manifest is empty
+  # or has extra paths. Timestamps and commands are part of the raw trace.
+  digest start inputs output.log end verdict.tsv > "$W/checked" || exit 1
+  cmp launcher.sha256 "$W/checked" || exit 1
+  head -n "$(wc -l < start)" output.log | cmp - start || exit 1
+  tail -2 output.log | cmp - end || exit 1
+  test "$(tail -1 end)" = exit=0 || exit 1
+  head -1 start | grep -Eq "^run=$run_id job=[0-9]+ commit=$publish_head target=$2$" || exit 1
+  job_id=$(head -1 start | cut -d' ' -f2)
+  mkdir "$W/$job_id" || exit 1
+  grep -Fxq "command=sh si/release/test_release_gate.sh --capture $2" start || exit 1
+  stamp='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
+  grep -Eq "^start=$stamp$" start || exit 1
+  grep -Eq "^end=$stamp$" end || exit 1
+  LC_ALL=C awk -F= '/^start=/{s=$2; n++} /^end=/{e=$2; m++}
+    END {exit !(n==1 && m==1 && s<=e)}' start end || exit 1
+  grep -Fxq "platform=$(sed -n '4p' verdict.tsv)" start || exit 1
+  grep -Fxq "$(head -1 inputs)" start || exit 1
+  grep -Fxq "$(tail -1 inputs)" start || exit 1
+  case "$2" in
+    nvidia-gb10)
+      grep -q '^NVIDIA GB10,' start || exit 1
+      grep -q '^PASS 6A BOARD.md active GPU CLAIM verified$' output.log || exit 1
+      grep -q '^PASS 6D .* FULL_WORKLOAD_GPU_PASS$' output.log || exit 1
+      grep -q '^PASS 6E GB10 hardware gate XID_DELTA=0 ' output.log || exit 1
+      grep '^STRICT_GATE_TSV[[:space:]]' output.log | cut -f2,3,4,17,18 > "$W/strict"
+      tail -1 verdict.tsv | cmp - "$W/strict" || exit 1
+      test "$(cut -f3 "$W/strict")" = "$(tail -1 inputs | cut -d' ' -f1)" || exit 1 ;;
+    macos-arm64)
+      grep -q '^PASS live_a64macos_write ' output.log || exit 1
+      grep -q '^PASS neg_bad_type ' output.log || exit 1
+      grep -x 'GATE-MACOS-LIB PASS\|GATE-MACOS PASS' output.log > "$W/controls"
+      tail -2 verdict.tsv | cmp - "$W/controls" || exit 1 ;;
+    linux-*)
+      grep -x 'hello compile=0' output.log >/dev/null || exit 1
+      grep -x 'err03_unknown_name compile=3' output.log >/dev/null || exit 1
+      grep -x 'PASS hello\|PASS err03_unknown_name' output.log > "$W/controls"
+      tail -2 verdict.tsv | cmp - "$W/controls" || exit 1 ;;
+  esac
+  if [ "$2" != nvidia-gb10 ]; then
+    test "$(sed -n '5p' verdict.tsv)" = "$(tail -1 inputs | cut -d' ' -f1)" || exit 1
+  fi
+)
+
+if [ "${1:-}" = --publish ]; then
+  publish_head=$CI_COMMIT_SHA
+  for target in linux-arm64 macos-arm64 linux-x86_64 nvidia-gb10; do
+    check_launch "build/release/$target" "$target" || { echo "FAIL $target launcher record"; exit 1; }
+  done
+  run_gate "$ROOT" "$publish_head" "$run_id"
+else
+  echo "Metadata checks only. Publication requires fresh native jobs for all four targets."
+  run_gate "$ROOT"
+fi
 
 tsv_get() {
   awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$2"
@@ -87,7 +278,9 @@ make_shadow() {
            "$dst/$(dirname "$IMG0")" "$dst/$(dirname "$IMG1")" \
            "$dst/$(dirname "$IMG2")" "$dst/$(dirname "$IMG3")" \
            "$dst/si/harness/prompts" "$dst/docs/handbook"
-  cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/AGENTS.md" "$ROOT/CITATION.cff" "$dst/"
+  cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/README.md" "$ROOT/AGENTS.md" "$ROOT/CITATION.cff" "$dst/"
+  mkdir -p "$dst/docs/licenses"
+  cp "$ROOT/docs/licenses/Apache-2.0-WITH-LLVM-exception.txt" "$ROOT/docs/licenses/omega-bridge-NOTICE.txt" "$dst/docs/licenses/"
   cp "$ROOT/seed/README.md" "$dst/seed/README.md"
   ln -s "$ROOT/seed/omc/omc.om" "$dst/seed/omc/omc.om"
   ln -s "$ROOT/$PROOF_EVP" "$dst/$PROOF_EVP"
@@ -103,6 +296,12 @@ make_shadow() {
   ln -s "$ROOT/seed/out/omc-x86_64" "$dst/seed/out/omc-x86_64"
   cp "$ROOT/seed/out/omc.sha256" "$ROOT/seed/out/omc-macos.sha256" "$ROOT/seed/out/omc-x86_64.sha256" "$dst/seed/out/"
   cp "$ROOT/si/release/CURRENT.tsv" "$dst/si/release/CURRENT.tsv"
+  if [ -n "$publish_head" ]; then
+    for record in "$arm" "$mac" "$x86" "$gpu"; do
+      mkdir -p "$dst/$(dirname "$record")"
+      cp "$ROOT/$record" "$dst/$record"
+    done
+  fi
   cp "$ROOT/$REL_SUMS" "$dst/$REL_SUMS"
   cp "$ROOT/$REL_NOTES" "$dst/$REL_NOTES"
   cp "$ROOT/docs/PROMPT-KIT.md" "$dst/docs/PROMPT-KIT.md"
@@ -119,7 +318,7 @@ make_shadow() {
 resign_sums() {
   dst="$1"
   (cd "$dst" && sha256sum \
-    LICENSE README.md "$REL_NOTES" \
+    LICENSE NOTICE docs/licenses/Apache-2.0-WITH-LLVM-exception.txt docs/licenses/omega-bridge-NOTICE.txt README.md "$REL_NOTES" \
     "$IMG0" "$IMG1" "$IMG2" "$IMG3" \
     seed/out/omc seed/out/omc-macos seed/out/omc-x86_64 \
     seed/omc/omc.om "$PROOF_EVP" "$PROOF_OMEV2" \
@@ -127,6 +326,7 @@ resign_sums() {
     > "$REL_SUMS")
 }
 
+mutants=0
 run_mutant() {
   name="$1"
   want_msg="$2"
@@ -135,7 +335,11 @@ run_mutant() {
   make_shadow "$d"
   "$@" "$d"
   set +e
-  out=$(run_gate "$d" 2>&1)
+  if [ -n "$publish_head" ]; then
+    out=$(run_gate "$d" "$publish_head" "$run_id" 2>&1)
+  else
+    out=$(run_gate "$d" 2>&1)
+  fi
   rc=$?
   set -e
   if [ "$rc" -ne 1 ]; then
@@ -148,6 +352,7 @@ run_mutant() {
     exit 1
   fi
   echo "PASS mutant $name caught rc=$rc msg=$first_line"
+  mutants=$((mutants + 1))
 }
 
 m_stale_pk() {
@@ -171,6 +376,20 @@ m_big_img() {
   pad=$((1048577 - cur_sz))
   dd if=/dev/zero bs="$pad" count=1 >> "$1/$IMG1" 2>/dev/null
   resign_sums "$1"
+}
+m_embedded_license() {
+  # Replace only the shadow symlink. Include a NUL before the stale text.
+  bin="$1/seed/out/omc-macos"
+  test -L "$bin"
+  rm "$bin"
+  printf 'example\000note SPDX-License-Identifier: %s%s' 'LicenseRef-' 'SrCl-1.3' > "$bin"
+}
+m_missing_notice() {
+  sed '/  NOTICE$/d' "$1/$REL_SUMS" > "$1/without-notice"
+  mv "$1/without-notice" "$1/$REL_SUMS"
+}
+m_changed_llvm() {
+  printf '\n' >> "$1/docs/licenses/Apache-2.0-WITH-LLVM-exception.txt"
 }
 m_banned() {
   printf '\nLanguage %s comparison\n' 'Index' >> "$1/$REL_NOTES"
@@ -357,6 +576,9 @@ run_mutant mut_stale_prompt_kit "FAIL prompt_kit missing_required_text" m_stale_
 run_mutant mut_stale_handbook_hash "FAIL handbook_readme sha256_mismatch" m_stale_hb
 run_mutant mut_stale_seed_readme "FAIL seed_readme sha256_mismatch" m_stale_seed
 run_mutant mut_oversized_image "FAIL image file_too_large" m_big_img
+run_mutant mut_missing_notice "FAIL release_sums missing_required_sum" m_missing_notice
+run_mutant mut_embedded_license "FAIL omc_macos legacy_license_in_compiler" m_embedded_license
+run_mutant mut_changed_llvm "FAIL release_sums sha256_mismatch" m_changed_llvm
 run_mutant mut_banned_word "FAIL release_notes banned_phrase" m_banned
 run_mutant mut_zero_cuda "FAIL readme banned_phrase" m_zero_cuda
 run_mutant mut_zero_python "FAIL prompt_kit banned_phrase" m_zero_python
@@ -386,4 +608,62 @@ run_mutant mut_dup_readme_row "FAIL readme duplicate_entry" m_dup_readme_row
 run_mutant mut_wrong_readme_mib "FAIL readme size_mismatch" m_wrong_readme_mib
 run_mutant mut_wrong_checkout_plus_right_tag "FAIL prompt_kit missing_required_text" m_wrong_checkout_plus_right_tag
 
-echo "RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=32/32"
+if [ -n "$publish_head" ]; then
+  m_mac_missing() { rm "$1/$mac"; }
+  m_mac_cross() { sed -i.bak 's/Darwin arm64/Darwin x86_64/' "$1/$mac"; }
+  m_mac_skipped() { sed -i.bak 's/GATE-MACOS-LIB PASS/GATE-MACOS-LIB NOT_RUN/' "$1/$mac"; }
+  m_mac_stale() { sed -i.bak '3s/^./x/' "$1/$mac"; }
+  m_mac_old_run() { sed -i.bak '2s/^./x/' "$1/$mac"; }
+  m_gpu_missing() { rm "$1/$gpu"; }
+  m_gpu_blocked() { sed -i.bak 's/FULL_WORKLOAD_GPU_PASS_XID_DELTA_0/BLOCKED_HARDWARE/' "$1/$gpu"; }
+  m_gpu_skipped() { sed -i.bak 's/FULL_WORKLOAD_GPU_PASS_XID_DELTA_0/NOT_RUN/' "$1/$gpu"; }
+  m_gpu_micro() { sed -i.bak 's/FULL_WORKLOAD_GPU_PASS/MICROKERNEL_SASS_PASS/' "$1/$gpu"; }
+  m_gpu_xid() { sed -i.bak 's/XID_DELTA_0/XID_DELTA_1/' "$1/$gpu"; }
+  m_gpu_stale() { sed -i.bak 's/strict-omega-2.0[[:space:]]./strict-omega-2.0	x/' "$1/$gpu"; }
+  m_gpu_mixed() { sed -i.bak '1y/0123456789abcdef/123456789abcdef0/' "$1/$gpu"; }
+  m_gpu_double() { cat "$ROOT/$gpu" >> "$1/$gpu"; }
+  m_gpu_fail() { sed -i.bak 's/^PASS/FAIL/' "$1/$gpu"; }
+  run_mutant mac_missing "FAIL $mac missing_or_unreadable" m_mac_missing
+  run_mutant mac_cross "FAIL $mac native_PASS_required" m_mac_cross
+  run_mutant mac_skipped "FAIL $mac native_PASS_required" m_mac_skipped
+  run_mutant mac_stale "FAIL $mac sha256_mismatch" m_mac_stale
+  run_mutant mac_old_run "FAIL $mac different_pipeline" m_mac_old_run
+  run_mutant gpu_missing "FAIL $gpu missing_or_unreadable" m_gpu_missing
+  run_mutant gpu_blocked "FAIL $gpu native_PASS_required" m_gpu_blocked
+  run_mutant gpu_skipped "FAIL $gpu native_PASS_required" m_gpu_skipped
+  run_mutant gpu_micro "FAIL $gpu native_PASS_required" m_gpu_micro
+  run_mutant gpu_xid "FAIL $gpu native_PASS_required" m_gpu_xid
+  run_mutant gpu_stale "FAIL $gpu sha256_mismatch" m_gpu_stale
+  run_mutant gpu_mixed "FAIL $gpu different_source_commits" m_gpu_mixed
+  run_mutant gpu_double "FAIL $gpu bad_format" m_gpu_double
+  run_mutant gpu_fail "FAIL $gpu native_PASS_required" m_gpu_fail
+
+  m_arm_missing() { rm "$1/$arm"; }
+  m_x86_missing() { rm "$1/$x86"; }
+  m_x86_dup() { cp "$1/$arm" "$1/$x86"; }
+  m_x86_stale() { sed -i.bak '1s/^./x/' "$1/$x86"; }
+  m_arm_skipped() { sed -i.bak 's/PASS hello/NOT_RUN hello/' "$1/$arm"; }
+  m_arm_double() { printf 'status=FAIL\n' >> "$1/$arm"; }
+  run_mutant arm_missing "FAIL $arm missing_or_unreadable" m_arm_missing
+  run_mutant x86_missing "FAIL $x86 missing_or_unreadable" m_x86_missing
+  run_mutant x86_dup "FAIL $x86 native_PASS_required" m_x86_dup
+  run_mutant x86_stale "FAIL $x86 different_source_commits" m_x86_stale
+  run_mutant arm_skipped "FAIL $arm native_PASS_required" m_arm_skipped
+  run_mutant arm_double "FAIL $arm bad_format" m_arm_double
+  cp -R "$ROOT/build/release/nvidia-gb10" "$W/relabel"
+  sed -i.bak 's/^end=.*/end=2000-01-01T00:00:00Z/' "$W/relabel/end"
+  if check_launch "$W/relabel" nvidia-gb10 >/dev/null 2>&1; then
+    echo "FAIL accepted changed timestamp" >&2; exit 1
+  fi
+  if (run_id=old; check_launch "$ROOT/build/release/nvidia-gb10" nvidia-gb10); then
+    echo "FAIL accepted another run" >&2; exit 1
+  fi
+  cp -R "$ROOT/build/release/nvidia-gb10" "$W/no-workload"
+  (cd "$W/no-workload"; cat start end > output.log
+    digest start inputs output.log end verdict.tsv > launcher.sha256)
+  if check_launch "$W/no-workload" nvidia-gb10; then
+    echo "FAIL accepted empty workload with updated checksums" >&2; exit 1
+  fi
+  echo "PASS launcher refused changed time, mismatched run ID and missing workload"
+fi
+echo "RELEASE_GOVERNANCE_SELFTEST PASS positive=1 mutants=$mutants/$mutants"

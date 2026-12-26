@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate11.sh -- reserved-word compatibility. The benchmark corpus used bits, min, max, abs and sqrt as
 # ordinary names, so those spellings are not keywords; the float words are bitcast/fsqrt/fabs/fmin/

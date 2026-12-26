@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_tcgemm_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # OWN-30B T3 cut 1 chip gate: tensor-core FP8 grouped GEMM (omega_gpu_tcgemm_api). Per point: 5 independent process runs,

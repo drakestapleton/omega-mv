@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # effect_cap64_om_trunc.sh -- the OM-2 half of the effect capability generation
 # truncation grep (spec/effect-cap64-migration.md section 2.5). The console

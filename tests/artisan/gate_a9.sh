@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A9 Part 1 Qualification Gate: Symbolic Blind Autonomous Discovery (Pure Seeded OM-2)
 # Verifies:

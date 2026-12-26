@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: LicenseRef-SRCL-1.3
+-- SPDX-License-Identifier: MIT
 
 function helper(x, y)
     local a = (x * 3 + y) ~ (x >> 2)

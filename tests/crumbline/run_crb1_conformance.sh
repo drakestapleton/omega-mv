@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CRB1 shared conformance (migration seam 1): Omega's C reader
 # (src/crumbline/cl_crumb.c via crumbline-learner --decode) against the

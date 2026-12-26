@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/h2h/tests/test_bench_sse.sh: Offline regression suite for gpu/h2h/run-h2h.sh bench_sse
 # and gpu/h2h/sse_validate.om (Pure Seeded OM-2). Zero network, zero live servers.

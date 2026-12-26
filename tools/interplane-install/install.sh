@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # install.sh: put Omega and your own Interplane on this machine, owned by you.
 # What it does and what it needs: `sh install.sh --help`. That text is in usage() below, in one

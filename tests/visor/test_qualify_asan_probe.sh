@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test_qualify_asan_probe.sh -- the sanitizer dry run of tools/qualify_visor.sh (step 4) records
 # what its probe actually showed:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # numeric_check_sweep.sh -- proves each pre-submission check in
 # src/omega_numeric.c is load-bearing. Every refusal line there ends in a
