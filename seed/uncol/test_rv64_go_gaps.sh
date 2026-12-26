@@ -116,6 +116,12 @@ check_refuse_rc() {
   pass_case "$name refused rc=$got_rc err=$(cat "$TMP/$name.err")"
 }
 
+# Rust nests block comments. C stops at the first closing delimiter.
+check_prog rs_nested_comment rust 'fn main() -> u64 { /* outer /* inner */ return 91; // */\nreturn 7; }\n' 7
+check_prog c_flat_comment c 'int main(void) { /* outer /* inner */ return 91; // */\nreturn 7; }\n' 91
+check_refuse_rc rs_open_outer 61 'error 3: unclosed' 'fn main() -> u64 { /* outer /* inner */ return 91; }\n' --mode rust --target a64linux
+check_refuse_rc rs_overlap 61 'error 3: unclosed' 'fn main() -> u64 { /*/*/ return 91; }\n' --mode rust --target a64linux
+
 # Gap 1: RV64 self-recursion, forward calls, mutual recursion, and multi-language fib
 check_prog c_fib10 c 'uint64_t fib(uint64_t n) { if (n <= 1) { return n; } return fib(n - 1) + fib(n - 2); }\nint main(void) { return (int)(fib(10) & 255); }\n' 55
 check_prog c_fib11 c 'uint64_t fib(uint64_t n) { if (n <= 1) { return n; } return fib(n - 1) + fib(n - 2); }\nint main(void) { return (int)(fib(11) & 255); }\n' 89
@@ -163,7 +169,7 @@ check_go for_step_inner 'func main() int { i := 8; s := 0; for i := 0; i < 4; i 
 check_go guard_ret_shadow 'func main() int { x := 1; if false { x := 5; return x }; return x }' 1
 check_refuse_rc go_inner_out_of_scope 3 'error 3' 'func main() int { if true { y := 5 }; return y }\n' --mode go --target a64linux --out "$TMP/go_oos.a64"
 
-# Rust let shadowing parity report (informational when verifying separate Rust #9 follow-up)
+# Rust shadowing and typed negation across the same three native targets.
 if [ -x "$RUSTC_BIN" ]; then
   printf 'fn main() { let x: i64 = 1; if true { let x: i64 = 5; let y = x + 1; if y != 6 { std::process::exit(99); } } std::process::exit(x as i32); }\n' > "$TMP/rs_if_ref.rs"
   timeout 30 "$RUSTC_BIN" -o "$TMP/rs_if_ref" "$TMP/rs_if_ref.rs"
@@ -178,8 +184,23 @@ if [ -x "$RUSTC_BIN" ]; then
   "$TMP/rs_if.a64"
   rs_got=$?
   set -e
-  echo "INFO rust_if_shadow [a64linux] got=$rs_got rustc=$rs_want (separate Rust #9 follow-up)"
+  if [ "$rs_got" = "$rs_want" ]; then
+    pass_case "rust_if_shadow [a64linux] rustc=$rs_want"
+  else
+    fail_case "rust_if_shadow [a64linux] got=$rs_got rustc=$rs_want"
+  fi
 fi
+check_prog rs_bang_i32 rust 'fn f(x: i32) -> i32 { return (!x) + 10; } fn main() -> i32 { return f(5); }' 4
+check_prog rs_bang_u32 rust 'fn f(x: u32) -> u32 { return !x; } fn main() -> i32 { if f(5) == 4294967290 { return 11; } return 22; }' 11
+check_prog rs_bang_u64 rust 'fn f(x: u64) -> u64 { return !x; } fn main() -> i32 { if f(0) > 4294967295 { return 11; } return 22; }' 11
+check_prog rs_bang_bool rust 'fn f(x: bool) -> bool { return !x; } fn main() -> i32 { if f(false) && !f(true) { return 11; } return 22; }' 11
+check_prog rs_range_outer rust 'fn main() -> i32 { let i: u64 = 9; for i in 0..3 { let _y: u64 = i; } return i as i32; }' 9
+check_prog rs_range_bounds rust 'fn main() -> i32 { let i: u64 = 3; let mut s: u64 = 0; for i in 0..i { s += i; } return (s + i) as i32; }' 6
+check_prog rs_nested_range rust 'fn main() -> i32 { let mut s: u64 = 0; for i in 0..3 { for i in 0..2 { s += i; } s += i; } return s as i32; }' 6
+check_prog rs_body_shadow rust 'fn main() -> i32 { let mut s: u64 = 0; for i in 0..3 { let i: u64 = i + 10; s += i; } return s as i32; }' 33
+check_refuse_rc rs_range_leak 61 '' 'fn main() -> i32 { for i in 0..3 {} return i as i32; }' --mode rust --target rv64
+check_refuse_rc rs_range_mut 61 'immutable' 'fn main() -> i32 { for i in 0..3 { i = 7; } return 0; }' --mode rust --target rv64
+check_refuse_rc rs_bang_float 61 '' 'fn main() -> i32 { let f: f64 = 1.0; if !f { return 2; } return 1; }' --mode rust --target a64linux
 check_prog rs_same_blk_shadow rust 'fn main() -> i64 { let x: i64 = 1; let x: i64 = x + 5; return x; }\n' 6
 check_prog rs_if_reassign rust 'fn main() -> i64 { let mut x: i64 = 1; if true { x = 5; x += 1; } return x; }\n' 6
 
