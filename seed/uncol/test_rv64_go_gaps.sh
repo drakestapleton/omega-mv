@@ -212,7 +212,15 @@ check_prog rs_range_outer rust 'fn main() -> i32 { let i: u64 = 9; for i in 0..3
 check_prog rs_range_bounds rust 'fn main() -> i32 { let i: u64 = 3; let mut s: u64 = 0; for i in 0..i { s += i; } return (s + i) as i32; }' 6
 check_prog rs_nested_range rust 'fn main() -> i32 { let mut s: u64 = 0; for i in 0..3 { for i in 0..2 { s += i; } s += i; } return s as i32; }' 6
 check_prog rs_body_shadow rust 'fn main() -> i32 { let mut s: u64 = 0; for i in 0..3 { let i: u64 = i + 10; s += i; } return s as i32; }' 33
-check_refuse_rc rs_range_leak 61 '' 'fn main() -> i32 { for i in 0..3 {} return i as i32; }' --mode rust --target rv64
+check_prog rs_signed_range rust 'fn main() -> i32 { let mut s: i32 = 0; for i in -2..2 { s += i; } return s + 10; }' 8
+check_prog rs_range_max rust 'fn main() -> i32 { let endval: u64 = 18446744073709551615; let mut n: i32 = 0; for i in endval..=endval { n += 1; if n > 1 { return 99; } } return n; }' 1
+check_prog rs_range_control rust 'fn main() -> i32 { let i: u64 = 9; let mut s: u64 = 0; for i in 0..=5 { if i == 1 { continue; } if i == 4 { break; } s += i; } return (s + i) as i32; }' 14
+check_prog rs_bang_wide rust 'fn flip() -> u64 { return !4294967296; } fn main() -> i32 { if flip() == 18446744069414584319 { return 11; } return 22; }' 11
+check_prog rs_range_signed_max rust 'fn main() -> i32 { let m: i64 = 9223372036854775807; let mut n: i32 = 0; for i in m..=m { n += 1; if n > 1 { return 99; } } return n; }' 1
+check_prog rs_range_empty rust 'fn main() -> i32 { let mut n: i32 = 0; for i in 3..=1 { n += 1; } return n; }' 0
+check_prog rs_bang_narrow rust 'fn main() -> i32 { let x: u8 = !0; return x as i32; }' 255
+check_refuse_rc rs_mixed_bounds 61 'unsupported' 'fn main() -> i32 { let x: u64 = 18446744073709551615; let y: i64 = 1; for i in x..y { return 11; } return 22; }' --mode rust --target a64linux
+check_refuse_rc rs_range_leak 61 'undeclared' 'fn main() -> i32 { for i in 0..3 {} return i as i32; }' --mode rust --target rv64
 check_refuse_rc rs_range_mut 61 'immutable' 'fn main() -> i32 { for i in 0..3 { i = 7; } return 0; }' --mode rust --target rv64
 check_refuse_rc rs_bang_float 61 '' 'fn main() -> i32 { let f: f64 = 1.0; if !f { return 2; } return 1; }' --mode rust --target a64linux
 check_prog rs_same_blk_shadow rust 'fn main() -> i64 { let x: i64 = 1; let x: i64 = x + 5; return x; }\n' 6

@@ -368,6 +368,7 @@ global uf_blk_sop uchar 128
 global uf_blk_snode uint 128
 global uf_blk_elif uchar 128
 global uf_blk_cid uint 128
+global uf_blk_inclusive_end uint 128
 global uf_blk_term uchar 128
 global uf_blk_allterm uchar 128
 global uf_blk_cwrap uint 128
@@ -4437,6 +4438,17 @@ end
 
 fn uf_mk_cast_imp u_to ulong u_ch ulong u_imp ulong to ulong
   u_ct0 = uf_node_ty u_ch
+  note In a typed Rust binding or return, invert an unsuffixed literal at
+  note the destination width. Explicit as-casts still convert the result.
+  if and eq get uf_st 3 UF_LANG_RUST and ne u_imp 0 uf_is_int_ty u_to
+    if and eq ulong get uf_nkind u_ch UF_N_UNOP eq ulong get uf_na u_ch UF_OP_BNOT
+      u_lit = ulong get uf_nb u_ch
+      if and eq uf_node_ty u_lit UF_T_UNKNOWN eq ulong get uf_nkind u_lit UF_N_NUM
+        uf_set_nty u_ch u_to
+        ret u_ch
+      end
+    end
+  end
   if or eq u_ct0 UF_T_VOID or eq u_ct0 UF_T_RANGE and eq u_to UF_T_BOOL ne u_ct0 UF_T_BOOL
     uf_fail_cur UF_ERR_UNSUP
     ret 0
@@ -9248,6 +9260,7 @@ fn uf_blk_push u_k ulong u_var ulong u_sop ulong u_sn ulong to bool
   put uf_blk_snode u_sp uint u_sn
   put uf_blk_elif u_sp uchar 0
   put uf_blk_cid u_sp uint 0
+  put uf_blk_inclusive_end u_sp uint 0
   put uf_blk_term u_sp uchar 0
   put uf_blk_allterm u_sp uchar 2
   put uf_blk_cwrap u_sp uint 0
@@ -9339,6 +9352,19 @@ fn uf_emit_step_blk u_slot ulong to void
   u_cid = ulong get uf_blk_cid u_slot
   if ne u_cid 0
     u_id = sub u_cid 1
+    note Stop at the inclusive endpoint before the counter could overflow.
+    u_end = ulong get uf_blk_inclusive_end u_slot
+    if ne u_end 0
+      uf_os uf_s_if
+      uf_emit_op_word UF_OP_EQ
+      uf_osp
+      uf_emit_cnt_tmp u_id
+      uf_osp
+      uf_emit_rng_tmp sub u_end 1
+      uf_onl
+      uf_os uf_s_break
+      uf_os uf_s_end
+    end
     uf_os uf_s_uc
     uf_ou64 u_id
     uf_osp
@@ -10947,14 +10973,51 @@ end
 
 note Evaluate both bounds in the enclosing scope. Only the generated counter
 note advances, even if a body declaration shadows the immutable iteration value.
+note Negative literals are represented as long before contextual typing.
+note A typed bound fixes the iterator width. Two incompatible types are invalid.
+fn uf_rust_range_ty u_st ulong u_en ulong to ulong
+  u_a = uf_node_ty u_st
+  u_b = uf_node_ty u_en
+  u_neg_a = uf_lean_is_neg_lit u_st
+  u_neg_b = uf_lean_is_neg_lit u_en
+  if u_neg_a
+    u_a = UF_T_UNKNOWN
+  end
+  if u_neg_b
+    u_b = UF_T_UNKNOWN
+  end
+  if eq u_a UF_T_UNKNOWN
+    u_a = u_b
+  end
+  if eq u_a UF_T_UNKNOWN
+    if or u_neg_a u_neg_b
+      ret UF_T_LONG
+    end
+    ret UF_T_ULONG
+  end
+  if or not uf_is_int_ty u_a and ne u_b UF_T_UNKNOWN ne u_a u_b
+    uf_fail_cur UF_ERR_UNSUP
+    ret UF_T_UNKNOWN
+  end
+  if and or u_neg_a u_neg_b not uf_is_signed_ty u_a
+    uf_fail_cur UF_ERR_UNSUP
+    ret UF_T_UNKNOWN
+  end
+  ret u_a
+end
+
 fn uf_rust_range u_var ulong u_st ulong u_en ulong u_cmp ulong to void
   u_cid = uf_alloc_tmp uf_s_uc
   u_tid = uf_alloc_tmp uf_s_ur
   if not uf_ok
     ret
   end
-  uf_emit_tmp_assign true u_cid UF_T_ULONG u_st
-  uf_emit_tmp_assign false u_tid UF_T_ULONG u_en
+  u_ty = uf_rust_range_ty u_st u_en
+  if not uf_ok
+    ret
+  end
+  uf_emit_tmp_assign true u_cid u_ty u_st
+  uf_emit_tmp_assign false u_tid u_ty u_en
   if not uf_ok
     ret
   end
@@ -10963,7 +11026,7 @@ fn uf_rust_range u_var ulong u_st ulong u_en ulong u_cmp ulong to void
     ret
   end
   uf_scope_enter
-  u_vs = uf_var_decl u_var UF_T_ULONG 0 false
+  u_vs = uf_var_decl u_var u_ty 0 false
   if not uf_ok
     ret
   end
@@ -10985,6 +11048,9 @@ fn uf_rust_range u_var ulong u_st ulong u_en ulong u_cmp ulong to void
   end
   u_slot = sub get uf_blk_sp 0 1
   put uf_blk_cid u_slot uint add u_cid 1
+  if eq u_cmp UF_OP_LE
+    put uf_blk_inclusive_end u_slot uint add u_tid 1
+  end
   if ne and u_ctrl 1 0
     uf_enter_cwrap u_slot u_ctrl 0
   end
@@ -11060,7 +11126,7 @@ fn uf_parse_for_range u_var ulong to void
   u_dir = uf_can_direct_range u_var u_en false
   if eq get uf_st 3 UF_LANG_RUST
     note Preserve the canonical direct loop only for a fresh unmodified name.
-    if or not u_dir uf_var_has_prior u_var
+    if or eq u_cmp UF_OP_LE or not u_dir or uf_var_has_prior u_var ne uf_rust_range_ty u_st u_en UF_T_ULONG
       uf_rust_range u_var u_st u_en u_cmp
       ret
     end
