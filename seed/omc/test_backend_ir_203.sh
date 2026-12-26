@@ -290,5 +290,48 @@ else
   fail_case "zdb12_valid_rope rc=$z12_rc"
 fi
 
+
+# ---------------------------------------------------------------------------
+# 8. Cross-backend parenthesized literal cast parity (Wave 1 #98)
+# ---------------------------------------------------------------------------
+printf 'fn main to long\nret add long (5) (6)\nend\n' > "$TMP/pr_add.om"
+printf 'fn main to long\nret add long ((5)) (6)\nend\n' > "$TMP/pr_nest.om"
+printf 'fn main to long\nret add (5) long (6)\nend\n' > "$TMP/pr_rhs.om"
+printf 'fn main to long\nx = long (11)\nret x\nend\n' > "$TMP/pr_asn.om"
+printf 'om2\nfn main to long\nret add long (5) (6)\nend\n' > "$TMP/pr_om2.om"
+printf 'fn main to byte\nret byte (127)\nend\n' > "$TMP/pr_b127.om"
+printf 'fn main to long\nx = int 7\nret long (x)\nend\n' > "$TMP/pr_var.om"
+printf 'fn main to ulong\nif eq ulong (9223372036854775808) ulong 9223372036854775808\nret 11\nend\nret 22\nend\n' > "$TMP/pr_u63.om"
+printf 'fn main to byte\nret byte (128)\nend\n' > "$TMP/pr_b128.om"
+printf 'fn main to bool\nret bool (2)\nend\n' > "$TMP/pr_bool2.om"
+printf 'fn main to long\nret long (9223372036854775808)\nend\n' > "$TMP/pr_l63.om"
+printf 'fn main to ulong\nret ulong (18446744073709551616)\nend\n' > "$TMP/pr_u64.om"
+printf 'fn main to long\nret long (5\nend\n' > "$TMP/pr_uncl.om"
+printf 'fn main to long\nret long (5))\nend\n' > "$TMP/pr_extra.om"
+printf 'fn main to long\nret add (5) (6)\nend\n' > "$TMP/pr_bare.om"
+printf 'fn main to long\nret long ()\nend\n' > "$TMP/pr_empty.om"
+for t in a64linux x86linux rv64 wasm; do
+  check_run_eq "paren_add_long" "$t" "$TMP/pr_add.om" 11
+  check_run_eq "paren_add_nested" "$t" "$TMP/pr_nest.om" 11
+  check_run_eq "paren_add_rhs" "$t" "$TMP/pr_rhs.om" 11
+  check_run_eq "paren_assign_long" "$t" "$TMP/pr_asn.om" 11
+  check_run_eq "paren_byte_max" "$t" "$TMP/pr_b127.om" 127
+  check_run_eq "paren_cast_var" "$t" "$TMP/pr_var.om" 7
+  check_run_eq "paren_ulong_2p63" "$t" "$TMP/pr_u63.om" 11
+  check_compile_rc "paren_byte_ovf" "$t" "$TMP/pr_b128.om" 8
+  check_compile_rc "paren_bool_ovf" "$t" "$TMP/pr_bool2.om" 8
+  check_compile_rc "paren_long_2p63_ovf" "$t" "$TMP/pr_l63.om" 8
+  check_compile_rc "paren_ulong_2p64_ovf" "$t" "$TMP/pr_u64.om" 8
+  check_compile_rc "paren_unclosed" "$t" "$TMP/pr_uncl.om" 16
+  check_compile_rc "paren_extra_close" "$t" "$TMP/pr_extra.om" 5
+  check_compile_rc "paren_bare_add" "$t" "$TMP/pr_bare.om" 11
+done
+check_run_eq "paren_add_long_om2" a64linux "$TMP/pr_om2.om" 11
+check_run_eq "paren_add_long_om2" x86linux "$TMP/pr_om2.om" 11
+check_compile_rc "paren_empty" a64linux "$TMP/pr_empty.om" 16
+check_compile_rc "paren_empty" x86linux "$TMP/pr_empty.om" 16
+check_compile_rc "paren_empty" rv64 "$TMP/pr_empty.om" 3
+check_compile_rc "paren_empty" wasm "$TMP/pr_empty.om" 3
+
 echo "BACKEND_IR_203 pass=$PASS fail=$FAIL omc=$OMC"
 [ "$FAIL" -eq 0 ]
