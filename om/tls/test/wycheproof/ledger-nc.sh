@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # Negative controls for ledger.sh. Each control runs ledger.sh on a scratch copy of om/tls/test (and
 # build/tls) with one planted defect, and must make it exit 1:
 #   row      one ledger.tsv row deleted (a JSON file is no longer accounted for)
