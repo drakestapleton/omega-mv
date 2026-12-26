@@ -713,6 +713,10 @@ expect_refuse "zig_import_top" 'const std = @import("std");\npub fn f(x: u64) u6
 expect_refuse "zig_import_body" 'pub fn f(x: u64) u64 { const s = @import("std"); return x; }\n' --mode zig
 expect_refuse "zig_ptr" 'pub fn f(p: *u64) u64 { return 0; }\n' --mode zig
 # JS (3)
+expect_refuse "js_tdz_loop" 'function main() { let x = 1; for (let x = x; x < 3; x += 1) { return x; } return 5; }\n' --mode js
+expect_refuse "js_tdz_init" 'function main() { let x = 1; if (1) { let x = x + 1; return x; } return 5; }\n' --mode js
+expect_refuse "js_tdz_read" 'function main() { let x = 1; if (1) { let y = x; let x = 9; return y; } return 5; }\n' --mode js
+expect_refuse "js_tdz_write" 'function main() { let x = 1; if (1) { x = 2; const x = 9; return x; } return 5; }\n' --mode js
 expect_refuse "js_eval" 'function f(x) { return eval("x"); }\n' --mode js
 expect_refuse "js_class" 'class Foo { f() { return 1; } }\n' --mode js
 expect_refuse "js_arrow" 'function f(x) { const g = (y) => y; return x; }\n' --mode js
@@ -1096,6 +1100,7 @@ run_wasm_main python 'def main() -> int:\n    x = 0\n    return 0 and (1 // x)\n
 run_wasm_main python 'def main() -> int:\n    return (0 or -5) < 0\n' 1 py_r10_py_or_neg
 run_wasm_main python 'def main() -> int:\n    return (1 == 2) or 7\n' 7 py_r10_py_bool_or
 run_wasm_main python 'def main() -> int:\n    return not (0 or 7)\n' 0 py_r10_py_not_or
+run_wasm_main js 'function main() { let x = 1; if (1) { x = 3; } if (x) { let x = 9; return x; } return 5; }\n' 9 js_shadow_sibling
 run_wasm_main js 'function main() { return 0 || 7; }\n' 7 js_r10_or
 run_wasm_main js 'function main() { return 3 && 5; }\n' 5 js_r10_and
 run_wasm_main js 'function main() { let x = 0; return 1 || (1 / x); }\n' 1 js_r10_sc_or
