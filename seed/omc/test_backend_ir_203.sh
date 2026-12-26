@@ -333,5 +333,25 @@ check_compile_rc "paren_empty" x86linux "$TMP/pr_empty.om" 16
 check_compile_rc "paren_empty" rv64 "$TMP/pr_empty.om" 3
 check_compile_rc "paren_empty" wasm "$TMP/pr_empty.om" 3
 
+
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 9. Float literal mantissa requirement (RT-S1-FPARSE)
+# ---------------------------------------------------------------------------
+printf 'om2\nfn f to f64\nret -e1f64\nend\nfn main to int\nret 0\nend\n' > "$TMP/fp_neg1.om"
+printf 'om2\nfn f to f64\nret -f64\nend\nfn main to int\nret 0\nend\n' > "$TMP/fp_neg2.om"
+printf 'om2\nfn f to f64\nret -e1\nend\nfn main to int\nret 0\nend\n' > "$TMP/fp_neg3.om"
+printf 'om2\nfn f to f64\nret -.f64\nend\nfn main to int\nret 0\nend\n' > "$TMP/fp_neg4.om"
+printf 'om2\nfn f to f64\nret .e1\nend\nfn main to int\nret 0\nend\n' > "$TMP/fp_neg5.om"
+printf 'om2\nfn f to f64\nret 0f64\nend\nfn g to f64\nret -0f64\nend\nfn h to f64\nret 0.0\nend\nfn k to f64\nret -.5\nend\nfn m to f64\nret 0e0\nend\nfn n to f64\nret -0.0\nend\nfn main to int\na = bitcast ulong g\nb = bitcast ulong k\nif and eq shr a 63 1 eq b 0xbfe0000000000000\nret 11\nend\nret 22\nend\n' > "$TMP/fp_pos1.om"
+for t in a64linux x86linux; do
+  check_compile_rc "fparse_neg_me1f64" "$t" "$TMP/fp_neg1.om" 6
+  check_compile_rc "fparse_neg_mf64" "$t" "$TMP/fp_neg2.om" 6
+  check_compile_rc "fparse_neg_me1" "$t" "$TMP/fp_neg3.om" 6
+  check_compile_rc "fparse_neg_mdotf64" "$t" "$TMP/fp_neg4.om" 6
+  check_compile_rc "fparse_neg_dote1" "$t" "$TMP/fp_neg5.om" 3
+  check_run_eq "fparse_pos_valid" "$t" "$TMP/fp_pos1.om" 11
+done
+
 echo "BACKEND_IR_203 pass=$PASS fail=$FAIL omc=$OMC"
 [ "$FAIL" -eq 0 ]
