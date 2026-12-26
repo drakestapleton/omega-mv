@@ -537,6 +537,33 @@ for arch in "$HOST_TGT" rv64; do
 done
 pass "4a host and rv64 PROGRAM --out replacement, missing main and failed rename"
 
+# A global forces the private linker to lay out both helpers and user code
+# again. Unpatched call sites used to be zero words (simulator fault 92).
+cat > "$TMP/rv_relink.om" <<'EOF'
+global cell ulong 1
+fn next n ulong to ulong
+  put cell 0 add n 1
+  ret get cell 0
+end
+fn main to int
+  ret int next 72
+end
+EOF
+"$OMC" --target rv64 --out "$TMP/rv_relink.elf" < "$TMP/rv_relink.om" || fail "rv64 private calls"
+{ printf 'target rv64\nom2\n'; cat "$TMP/rv_relink.om"; } | "$OMC" --pack-native > "$TMP/rv_relink.omg" || fail "pack private calls"
+"$OMC" --native < "$TMP/rv_relink.omg" > "$TMP/rv_relink.packed" || fail "unpack private calls"
+cmp -s "$TMP/rv_relink.elf" "$TMP/rv_relink.packed" || fail "rv64 private call layout differs"
+sim_rc=0
+"$TMP/rv64_sim" "$TMP/rv_relink.elf" || sim_rc=$?
+[ "$sim_rc" = 73 ] || fail "rv64 private call fixups returned $sim_rc"
+if [ -n "$QEMU_RV64" ]; then
+  chmod 755 "$TMP/rv_relink.elf"
+  q_rc=0
+  "$QEMU_RV64" "$TMP/rv_relink.elf" || q_rc=$?
+  [ "$q_rc" = 73 ] || fail "qemu private call fixups returned $q_rc"
+fi
+pass "4a rv64 re-emission resolves user calls and global accessors"
+
 # An RTL image is byte-oriented readmemh with an input length and payload.
 printf 'fn main to int\nret 4\nend\n' > "$TMP/rtl.om"
 printf '\000\377' > "$TMP/rtl.input"
