@@ -274,4 +274,157 @@ termination_by x
 decreasing_by simp_all; omega
 def main : Int := (hfn 4 13) % 50' 21 "$FOUR"
 
+# 7. RT3-S0-01: Python for-range reusing wide bigint slot fails closed
+check_reject rt3s001_py_range_bi python 'def main() -> int:
+    x = 100000000000000000000
+    for x in range(3):
+        if x == 0:
+            return 11
+    return 22'
+check_reject rt3s001_py_range0_bi python 'def main() -> int:
+    x = 100000000000000000000
+    for x in range(0):
+        return 11
+    if x == 100000000000000000000:
+        return 11
+    return 22'
+
+# 8. RT3-S0-02 & RT3-S1-04: Lean saturating Nat sub ascription & invalid ascriptions
+check_targets rt3s002_ln_nat_sub lean 'def main : Int :=
+  if (1 - 3 : Nat) == 0 then 11 else 22' 11 "$FOUR"
+check_targets rt3s002_ln_nat_sub_pos lean 'def main : Int :=
+  if (5 - 2 : Nat) == 3 then 11 else 22' 11 "$FOUR"
+check_targets rt3s002_ln_nat_sub_nest lean 'def main : Int :=
+  if (((1 - 3) + 5) : Nat) == 5 then 11 else 22' 11 "$FOUR"
+check_reject rt3s104_ln_bool_to_int lean 'def main : Int := (true : Int)'
+check_reject rt3s104_ln_u32_to_nat lean 'def main : Nat := ((2 : UInt32) : Nat)'
+
+# 9. RT3-S1-03 & RT3-S1-05: Go untyped-LHS shift & signed wrap
+check_targets rt3s103_go_untyped_shl go 'package main
+func main() int {
+    var s uint = 32
+    var x int32 = 1 << s
+    return int(x)
+}' 0 "$FOUR"
+check_targets rt3s105_go_i32_div_neg go 'package main
+func main() int {
+    var a int32 = -2147483648
+    var b int32 = -1
+    if a/b == -2147483648 && -a == -2147483648 && a%b == 0 {
+        return 11
+    }
+    return 22
+}' 11 "$FOUR"
+check_targets rt3s105_go_narrow_i64_wrap go 'package main
+func main() int {
+    var c int8 = 16
+    var d int8 = 127
+    var e int8 = -128
+    var f int16 = 256
+    var g int64 = 9223372036854775807
+    var h int64 = -9223372036854775808
+    var k int64 = -1
+    var m int8 = -1
+    var n int16 = -32768
+    var p int16 = -1
+    if c*c == 0 && d+1 == -128 && e-1 == 127 && e/m == -128 && e%m == 0 && f*f == 0 && n/p == -32768 && g+1 == -9223372036854775808 && h/k == -9223372036854775808 && h%k == 0 {
+        return 11
+    }
+    return 22
+}' 11 "$FOUR"
+# Negative control: Go divide by zero must still trap (never silently return 0)
+check_elf_trap rt3s105_go_i32_div0 go 'package main
+func main() int {
+    var a int32 = 10
+    var b int32 = 0
+    return int(a / b)
+}' 102
+check_elf_trap rt3s105_go_i64_div0 go 'package main
+func main() int {
+    var a int64 = 10
+    var b int64 = 0
+    return int(a / b)
+}' 102
+check_elf_trap rt3s105_go_i8_div0 go 'package main
+func main() int {
+    var a int8 = 10
+    var b int8 = 0
+    return int(a / b)
+}' 102
+
+# 10. RT3-S1-01/02/06/07: self-contained OSC1IR v9 binary probes
+oir_check_23() {
+  _name="$1"
+  _file="$2"
+  _modes="$3"
+  for _m in $_modes; do
+    case "$_m" in
+      a64) _arg="--target a64linux" ;;
+      x86) _arg="--target x86linux" ;;
+      *) _arg="$_m" ;;
+    esac
+    set +e
+    timeout 30 "$OMC" $_arg < "$_file" > "$TMP/oir.out" 2> "$TMP/oir.err"
+    _rc=$?
+    set -e
+    if [ "$_rc" -ne 23 ]; then
+      fail "$_name [$_arg] rc=$_rc want=23 err=$(cat "$TMP/oir.err")"
+    fi
+    if ! grep -q "class 23" "$TMP/oir.err"; then
+      fail "$_name [$_arg] missing class 23 diagnostic: $(cat "$TMP/oir.err")"
+    fi
+  done
+  pass "$_name (class 23 across $_modes)"
+}
+
+base64 -d <<'B64_M1' > "$TMP/tsize_wrap_minus1.bin"
+T1NDMUlSAAlvbWVnYS5uZy5pci52MQAAAwAAAAICAAAAgT1mAAIgAAAAgQIAAAIhAAAA////
+/wEAAAAiAAAAAQIAAAAAAAMAAAAIAAAACAAAAAgAAAAIAAAAAQAAAAAAAAAFAAAADAgAAAAB
+AAAAAgAAAAoIAAAABAAAAAMAAAABCAAAAAgAAAAAAAAADAgAAAAFAAAABgAAAD8AAAAAAAAA
+AAcAAAACAAAAAAAIAAAAAQAAAAAAAAAFAAAAAQgAAAADAAAAAAAAAAEIAAAABAAAAAAAAAAB
+CAAAAAUAAAAAAAAAQAgAAAADAAAAAAAAAAAAAAABAAAAAgAAAAMAAAA/AAAAAAQAAAAFAAAA
+B64_M1
+base64 -d <<'B64_Z0' > "$TMP/tsize_wrap_zero.bin"
+T1NDMUlSAAlvbWVnYS5uZy5pci52MQAAAgAAAAIFAAAAAAAAgAIgAAAAAAAAQAEAAAAhAAAA
+AQIAAAAAAAMAAAAIAAAACAAAAAgAAAAIAAAAAQAAAAAAAAAFAAAADAgAAAABAAAAAgAAAAoI
+AAAABAAAAAMAAAABCAAAAAgAAAAAAAAADAgAAAAFAAAABgAAAD8AAAAAAAAAAAcAAAACAAAA
+AAAIAAAAAQAAAAAAAAAFAAAAAQgAAAADAAAAAAAAAAEIAAAABAAAAAAAAAABCAAAAAUAAAAA
+AAAAQAgAAAADAAAAAAAAAAAAAAABAAAAAgAAAAMAAAA/AAAAAAQAAAAFAAAA
+B64_Z0
+base64 -d <<'B64_D16A' > "$TMP/d16_a.bin"
+T1NDMUlSAAlvbWVnYS5uZy5pci52MQAAEQAAAAICAAAAAQAAAAIgAAAAAQAAAAIhAAAAAQAA
+AAIiAAAAAQAAAAIjAAAAAQAAAAIkAAAAAQAAAAIlAAAAAQAAAAImAAAAAQAAAAInAAAAAQAA
+AAIoAAAAAQAAAAIpAAAAAQAAAAIqAAAAAQAAAAIrAAAAAQAAAAIsAAAAAQAAAAItAAAAAQAA
+AAIuAAAAAQAAAAIvAAAAAQAAAAAAAAABAAAAAAABAAAAMAAAAAgAAAABAAAAAAAAAAIAAAAB
+CAAAACoAAAAAAAAAPwAAAAAAAAAAAgAAAA==
+B64_D16A
+base64 -d <<'B64_D16B' > "$TMP/d16_b.bin"
+T1NDMUlSAAlvbWVnYS5uZy5pci52MQAAEQAAAAICAAAAAgAAAAIgAAAAAQAAAAIhAAAAAQAA
+AAIiAAAAAQAAAAIjAAAAAQAAAAIkAAAAAQAAAAIlAAAAAQAAAAImAAAAAQAAAAInAAAAAQAA
+AAIoAAAAAQAAAAIpAAAAAQAAAAIqAAAAAQAAAAIrAAAAAQAAAAIsAAAAAQAAAAItAAAAAQAA
+AAIuAAAAAQAAAAIvAAAAAQAAAAAAAAABAAAAAAABAAAAMAAAAAgAAAABAAAAAAAAAAIAAAAB
+CAAAACoAAAAAAAAAPwAAAAAAAAAAAgAAAA==
+B64_D16B
+base64 -d <<'B64_DAG12' > "$TMP/dag12.bin"
+T1NDMUlSAAlvbWVnYS5uZy5pci52MQAADAAAAAMBAAAAAQAAAAIAAAAAAAAAAAMEAAAABAAA
+ACAAAAAAAAAAACAAAAAAAAAAACAAAAAAAAAAACAAAAAAAAAAAAMEAAAABAAAACEAAAAAAAAA
+ACEAAAAAAAAAACEAAAAAAAAAACEAAAAAAAAAAAMEAAAABAAAACIAAAAAAAAAACIAAAAAAAAA
+ACIAAAAAAAAAACIAAAAAAAAAAAMEAAAABAAAACMAAAAAAAAAACMAAAAAAAAAACMAAAAAAAAA
+ACMAAAAAAAAAAAMEAAAABAAAACQAAAAAAAAAACQAAAAAAAAAACQAAAAAAAAAACQAAAAAAAAA
+AAMEAAAABAAAACUAAAAAAAAAACUAAAAAAAAAACUAAAAAAAAAACUAAAAAAAAAAAMEAAAABAAA
+ACYAAAAAAAAAACYAAAAAAAAAACYAAAAAAAAAACYAAAAAAAAAAAMEAAAABAAAACcAAAAAAAAA
+ACcAAAAAAAAAACcAAAAAAAAAACcAAAAAAAAAAAMEAAAABAAAACgAAAAAAAAAACgAAAAAAAAA
+ACgAAAAAAAAAACgAAAAAAAAAAAMEAAAABAAAACkAAAAAAAAAACkAAAAAAAAAACkAAAAAAAAA
+ACkAAAAAAAAAAAMEAAAABAAAACoAAAAAAAAAACoAAAAAAAAAACoAAAAAAAAAACoAAAAAAAAA
+AAAAAAABAAAAAAABAAAAKwAAAAgAAAABAAAAAAAAAAIAAAABCAAAACoAAAAAAAAAPwAAAAAA
+AAAAAgAAAA==
+B64_DAG12
+
+oir_check_23 rt3s101_oir_tsize_m1 "$TMP/tsize_wrap_minus1.bin" "--sem-id --opt --egraph a64 x86"
+oir_check_23 rt3s102_oir_tsize_z0 "$TMP/tsize_wrap_zero.bin" "--sem-id --opt --egraph a64 x86"
+oir_check_23 rt3s106_oir_d16_a "$TMP/d16_a.bin" "--sem-id"
+oir_check_23 rt3s106_oir_d16_b "$TMP/d16_b.bin" "--sem-id"
+oir_check_23 rt3s107_oir_dag12 "$TMP/dag12.bin" "--sem-id"
+
 printf 'UNCOL_W3_203 PASS cases=%d\n' "$PASS"
+
