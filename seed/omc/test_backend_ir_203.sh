@@ -407,5 +407,35 @@ check_line_eq "lsub_cli_a64_om2" "$TMP/ls_om2.om" 3 3 a64linux
 check_line_eq "lsub_cli_rv64_om2" "$TMP/ls_om2.om" 3 3 rv64
 check_line_eq "lsub_cli_wasm_om2" "$TMP/ls_om2.om" 3 3 wasm
 
+# ---------------------------------------------------------------------------
+# 11. OSC1IR v9 OOB type ID validation (RT-S1-SEMID-OOB)
+# ---------------------------------------------------------------------------
+printf '\117\123\103\061\111\122\000\011\157\155\145\147\141\056\156\147\056\151\162\056\166\061\000\000\000\000\000\000\000\000\000\000\002\000\000\000\000\000\003\000\000\000\010\000\000\000\010\000\000\000\010\000\000\000\010\000\000\000\001\000\000\000\000\000\000\000\005\000\000\000\014\010\000\000\000\001\000\000\000\002\000\000\000\012\010\000\000\000\004\000\000\000\003\000\000\000\001\010\000\000\000\010\000\000\000\000\000\000\000\014\010\000\000\000\005\000\000\000\006\000\000\000\077\000\000\000\000\000\000\000\000\007\000\000\000\002\000\000\000\000\000\010\000\000\000\001\000\000\000\000\000\000\000\005\000\000\000\001\010\000\000\000\003\000\000\000\000\000\000\000\001\010\000\000\000\004\000\000\000\000\000\000\000\001\010\000\000\000\005\000\000\000\000\000\000\000\100\010\000\000\000\003\000\000\000\000\000\000\000\000\000\000\000\001\000\000\000\002\000\000\000\003\000\000\000\077\000\000\000\000\004\000\000\000\005\000\000\000' > "$TMP/v9_valid.bin"
+cp "$TMP/v9_valid.bin" "$TMP/v9_bad_pos44.bin"
+printf '\002' | dd of="$TMP/v9_bad_pos44.bin" bs=1 seek=44 count=1 conv=notrunc 2>/dev/null
+cp "$TMP/v9_valid.bin" "$TMP/v9_bad_pos228.bin"
+printf '\377' | dd of="$TMP/v9_bad_pos228.bin" bs=1 seek=228 count=1 conv=notrunc 2>/dev/null
+cp "$TMP/v9_valid.bin" "$TMP/v9_bad_ret.bin"
+printf '\100' | dd of="$TMP/v9_bad_ret.bin" bs=1 seek=51 count=1 conv=notrunc 2>/dev/null
+
+for v9m in "--sem-id" "--opt" "--egraph" "--target a64linux" "--target x86linux"; do
+  v9_rc=0
+  timeout 15 "$OMC" $v9m < "$TMP/v9_valid.bin" >/dev/null 2>"$TMP/v9_ok.err" || v9_rc=$?
+  if [ "$v9_rc" -eq 0 ]; then
+    pass_case "v9_valid [$v9m] rc=0"
+  else
+    fail_case "v9_valid [$v9m] rc=$v9_rc err=$(tr '\n' ' ' < "$TMP/v9_ok.err")"
+  fi
+  for v9bad in v9_bad_pos44 v9_bad_pos228 v9_bad_ret; do
+    v9_rc=0
+    timeout 15 "$OMC" $v9m < "$TMP/${v9bad}.bin" >/dev/null 2>"$TMP/v9_bad.err" || v9_rc=$?
+    if [ "$v9_rc" -eq 24 ] && grep -F -q "oir refused class 24" "$TMP/v9_bad.err"; then
+      pass_case "${v9bad} [$v9m] rc=24"
+    else
+      fail_case "${v9bad} [$v9m] rc=$v9_rc err=$(tr '\n' ' ' < "$TMP/v9_bad.err")"
+    fi
+  done
+done
+
 echo "BACKEND_IR_203 pass=$PASS fail=$FAIL omc=$OMC"
 [ "$FAIL" -eq 0 ]
