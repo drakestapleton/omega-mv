@@ -455,13 +455,14 @@ rc=0
 [ ! -s "$TMP/neg_pairs.stdout" ] || fail "2h --pairs without --disasm leaked stdout"
 pass "2h neg --pairs without --disasm -> rc=2"
 
-# Unknown 16-byte word (0xdeadbeefcafebabe / 0x0102030405060708) -> rc=1 with "?? 0x"
+# Unknown 16-byte word (0xdeadbeefcafebabe / 0x0102030405060708) -> rc=1, empty stdout, stderr "?? 0x"
 printf '\276\272\376\312\357\276\255\336\010\007\006\005\004\003\002\001' > "$TMP/unk_word.bin"
 rc=0
 "$OMC" --disasm sm121 < "$TMP/unk_word.bin" > "$TMP/unk_word.txt" 2>"$TMP/unk_word.err" || rc=$?
-[ "$rc" -eq 1 ] || fail "2i unknown word expected rc=1 got $rc (out=$(cat "$TMP/unk_word.txt"))"
-grep -q '?? 0x' "$TMP/unk_word.txt" || fail "2i unknown word output missing '?? 0x': $(cat "$TMP/unk_word.txt")"
-pass "2i neg unknown SM121 word -> rc=1 with '?? 0x...'"
+[ "$rc" -eq 1 ] || fail "2i unknown word expected rc=1 got $rc (out=$(cat "$TMP/unk_word.txt") err=$(cat "$TMP/unk_word.err"))"
+[ ! -s "$TMP/unk_word.txt" ] || fail "2i unknown word leaked stdout: $(cat "$TMP/unk_word.txt")"
+grep -q '?? 0x' "$TMP/unk_word.err" || fail "2i unknown word stderr missing '?? 0x': $(cat "$TMP/unk_word.err")"
+pass "2i neg unknown SM121 word -> rc=1, empty stdout, stderr '?? 0x...'"
 
 # ---------------------------------------------------------------------------
 # 3. omc --target sm121 --op rope_f32 --cubin [--fn my_rope] + negative controls
