@@ -78,6 +78,9 @@ UNCOL does **not** claim full compliance with ISO C, CPython, `rustc`, Go, Zig, 
 - **Rust (`--mode rust`):** `fn`/`pub fn`, `let` (immutable) vs `let mut` (mutable), legal `let` shadowing, explicit integer types and `as` casts, explicit `return`.
 - **CUDA (`--mode cuda`):** `__device__` scalar helpers plus parsed-AST `__global__` kernels (`vecadd`, `vecadd_un`, `vecsub`, `vecmul`, `vecrev`, 5-param `axpy`) with signed/unsigned index bounds and ordered integer casts.
 - **Lean 4 (`--mode lean`):** Pure integer `def` functions and equational `theorem` declarations (`rfl`, `simp`, `omega`) lowered to Evidentia `OMEV02` `.evp`.
+  - A direct comparison of an `Int` power to zero can use the sign of the base. This also applies to a previously defined two-argument `Int`, `Nat` function whose entire body raises the first parameter to the second. The compiler evaluates the base once and preserves the exponent, so an even power of a negative base is positive and `0 ^ 0` is one.
+  - A returned or stored power, or a comparison that needs its magnitude, still requires a bounded integer. For example, a direct test of `power 2 64 > 0` succeeds, while binding `power 2 64` to an `Int` first traps on overflow. Compile-time rejection of out-of-range constant powers still applies.
+  - The [native sign proof](../seed/uncol/proofs/int_power_sign.evp) covers the arithmetic identity over exact integers. The [language tests](../seed/uncol/test_lean_semantics.sh) check the compiler's handling of expressions, calls and scalar overflow.
 
 ### Explicitly Rejected / Unsupported Constructs (Fail-Closed)
 

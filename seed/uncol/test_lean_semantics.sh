@@ -423,6 +423,24 @@ EV_KERN="${EVIDENTIA_KERNEL:-$HOME/.local/bin/evidentia_kernel_v2}"
 [ -x "$EV_STORE" ] || fail "missing evidentia_store: $EV_STORE"
 [ -x "$EV_KERN" ] || fail "missing evidentia_kernel_v2: $EV_KERN"
 
+# Replay the mathematical sign rule independently of source recognition.
+# A bad magnitude claim must encode successfully and fail kernel checking.
+proof="$ROOT/seed/uncol/proofs/int_power_sign"
+timeout 30 "$EV_STORE" author "$proof.evp" "$TMP/sign.omev2" >"$TMP/sign.out" 2>&1 \
+  || fail "power sign encoding failed: $(cat "$TMP/sign.out")"
+grep -qw 'goals=0' "$TMP/sign.out" || fail "open power sign goals"
+timeout 30 "$EV_KERN" --verify-v2 "$TMP/sign.omev2" --no-axioms >"$TMP/sign.verify" 2>&1 \
+  || fail "power sign verification failed: $(cat "$TMP/sign.verify")"
+grep -q 'OMEV02_KERNEL_V2_PASS' "$TMP/sign.verify" || fail "missing power sign verdict"
+grep -qw 'axiom_mask=0' "$TMP/sign.verify" || fail "nonzero power sign axiom mask"
+timeout 30 "$EV_STORE" author "$proof-broken.evp" "$TMP/magnitude.omev2" "$TMP/sign.omev2" >"$TMP/mag.out" 2>&1 \
+  || fail "power magnitude negative control did not encode"
+grep -qw 'goals=0' "$TMP/mag.out" || fail "open power magnitude goals"
+mag_rc=0
+timeout 30 "$EV_KERN" --verify-v2 "$TMP/magnitude.omev2" --no-axioms >"$TMP/mag.verify" 2>&1 || mag_rc=$?
+[ "$mag_rc" -eq 76 ] || fail "power magnitude kernel rc=$mag_rc, expected 76"
+pass "power sign law (OMEV02, no axioms, false magnitude rejected)"
+
 check_reject "rej24_false_num" lean 'theorem demo : 2 + 3 = 6 := by rfl' --emit-evp
 check_reject "rej24_false_num_default" lean 'theorem demo : 2 + 3 = 6 := by rfl'
 check_reject "rej24_zero_one" lean 'theorem bad : 0 = 1 := by rfl' --emit-evp
@@ -631,6 +649,41 @@ check_reject "zd09_int_pow64_const_rej" lean 'def main : Int := (-2) ^ 64' --emi
 check_trap_4tgt "zd09_int_pow64_rt_trap" '
 def f (a : Int) (b : Nat) : Int := a ^ b
 def main : Int := f 2 64
+'
+
+# A comparison with zero needs only the sign. Returning or using the
+# magnitude still requires a representable scalar, as checked above.
+check_4tgt "zd09_int_pow_sign" lean '
+def power (a : Int) (b : Nat) : Int := a ^ b
+def direct (a : Int) (b : Nat) : Int := if a ^ b < 0 then 1 else 0
+def main : Int := Id.run do
+  if power 2 64 <= 0 then return 1
+  if 0 >= power (-3) 100 then return 2
+  if power (-2) 65 >= 0 then return 3
+  if power 0 0 != 1 then return 4
+  if power 0 0 == 0 then return 5
+  if power 0 64 != 0 then return 6
+  if direct (-3) 99 != 1 then return 7
+  if direct (-3) 100 != 0 then return 8
+  if power 3 3 != 27 then return 9
+  if 0 < power (-2) 65 then return 10
+  if 0 > power 3 63 then return 11
+  return 42
+' 42 42
+check_trap_4tgt "zd09_int_pow_magnitude" '
+def power (a : Int) (b : Nat) : Int := a ^ b
+def main : Int := if power 2 64 > 1 then 11 else 22
+'
+check_trap_4tgt "zd09_int_pow_branch" '
+def choose (a : Int) (b : Nat) : Int := if a > 0 then a ^ b else 0
+def main : Int := if choose 2 64 > 0 then 11 else 22
+'
+check_trap_4tgt "zd09_int_pow_bound" '
+def power (a : Int) (b : Nat) : Int := a ^ b
+def main : Int := Id.run do
+  let value : Int := power 2 64
+  if value > 0 then return 11
+  return 22
 '
 
 check_reject "zd12_mut_shadow_if" lean '
