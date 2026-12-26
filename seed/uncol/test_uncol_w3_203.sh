@@ -434,4 +434,3 @@ oir_check_23 rt3s106_oir_d16_b "$TMP/d16_b.bin" "--sem-id"
 oir_check_23 rt3s107_oir_dag12 "$TMP/dag12.bin" "--sem-id"
 
 printf 'UNCOL_W3_203 PASS cases=%d\n' "$PASS"
-
