@@ -197,9 +197,9 @@ printf 'fn main to u64\na = f64 1\nn = bitcast f64 u64 9221120237041090560\nr = 
 printf 'ir\nfn main to u64\na = f64 2\nb = f64 3\nc = f64 1\nr = fma a b c\nret 11\nend\n' > "$TMP/z6_classic_fma.om"
 
 check_run_eq "zdb06_fma" a64linux "$TMP/z6_fma.om" 11
-check_compile_rc "zdb06_fma" x86linux "$TMP/z6_fma.om" 9
-check_compile_rc "zdb06_fma" rv64 "$TMP/z6_fma.om" 7 "floating-point intrinsic is unsupported for this IR target"
-check_compile_rc "zdb06_fma" wasm "$TMP/z6_fma.om" 7 "floating-point intrinsic is unsupported for this IR target"
+check_run_eq "zdb06_fma" x86linux "$TMP/z6_fma.om" 11
+check_run_eq "zdb06_fma" rv64 "$TMP/z6_fma.om" 11
+check_run_eq "zdb06_fma" wasm "$TMP/z6_fma.om" 11
 check_run_eq "zdb06_fsqrt" a64linux "$TMP/z6_fsqrt.om" 22
 check_run_eq "zdb06_fsqrt" x86linux "$TMP/z6_fsqrt.om" 22
 check_compile_rc "zdb06_fsqrt" rv64 "$TMP/z6_fsqrt.om" 7 "floating-point intrinsic is unsupported for this IR target"
