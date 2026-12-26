@@ -1879,6 +1879,23 @@ check_parity "PRES" "C int16_t entry sign conversion" c "$TMP/entry_i16.c" c "a6
 for narrow in ret_i8 ret_u8 decl_u8 assign_i16 cast_i8; do
   check_parity "PRES" "C narrow literal $narrow" c "$TMP/$narrow.c" c "a64linux x86linux wasm"
 done
+# Call arguments convert at the parameter boundary, including unsuffixed constants.
+cat > "$TMP/param_narrow.c" <<'EOF'
+#include <stdint.h>
+int mask(int8_t a, uint8_t b, int16_t c, uint16_t d) {
+  return (a == -1) + (b == 1)*2 + (c == -1)*4 + (d == 2)*8;
+}
+int main(void) { return mask(255, 257, 65535, 65538); }
+EOF
+cat > "$TMP/param_mixed.c" <<'EOF'
+#include <stdint.h>
+int pick(uint8_t x) { return x == 1; }
+int main(void) {
+  return pick(1) + pick(257U)*2 + pick((uint8_t)257)*4 + pick(257)*8;
+}
+EOF
+check_parity "#2" "C signed and unsigned narrow parameters" c "$TMP/param_narrow.c" c "a64linux x86linux wasm"
+check_parity "#2" "C equivalent parameter conversions" c "$TMP/param_mixed.c" c "a64linux x86linux wasm"
 for entry in entry_u entry_ui entry_i; do
   timeout 20 "$OMC" --mode c --emit-ir < "$TMP/$entry.c" > "$TMP/$entry.ir"
   timeout 20 "$OMC" --mode c --sem-id < "$TMP/$entry.c" > "$TMP/$entry.id"
