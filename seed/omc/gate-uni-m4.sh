@@ -552,7 +552,8 @@ EOF
 check_private_rv64() {
   p="$TMP/rv_$1"
   "$OMC" --target rv64 --out "$p.elf" < "$p.om" || fail "rv64 $1 private calls"
-  { printf 'target rv64\nom2\n'; cat "$p.om"; } | "$OMC" --pack-native > "$p.omg" || fail "pack $1"
+  # A PROGRAM has a mandatory om2 line immediately after its target.
+  { printf 'target rv64\nom2\n'; sed '/^om2$/d' "$p.om"; } | "$OMC" --pack-native > "$p.omg" || fail "pack $1"
   "$OMC" --native < "$p.omg" > "$p.packed" || fail "unpack $1"
   cmp -s "$p.elf" "$p.packed" || fail "rv64 $1 private call layout differs"
   sim_rc=0
@@ -567,6 +568,54 @@ check_private_rv64() {
 }
 check_private_rv64 relink 73
 pass "4a rv64 re-emission resolves user calls and global accessors"
+
+# Exercise the original cancellation, overflow, subnormal and NaN checks.
+# The source-only instruction is never part of the public OSC1IR format.
+cp seed/omc/tests/float/fma.om "$TMP/rv_fma.om"
+cp seed/omc/tests/float/globals.om "$TMP/rv_float_globals.om"
+cp seed/rv64/fd_fma.om "$TMP/rv_fma_order.om"
+check_private_rv64 fma 0
+check_private_rv64 float_globals 0
+check_private_rv64 fma_order 73
+"$OMC" --rv64 < "$TMP/rv_fma_order.om" > "$TMP/rv_fma.direct" || fail "rv64 direct om2 FMA"
+cmp -s "$TMP/rv_fma_order.elf" "$TMP/rv_fma.direct" || fail "rv64 direct om2 FMA differs"
+# Packed L554 programs have a mandatory om2 header and historical scalar
+# identifiers such as field. Do not enable unrelated keywords on this path.
+cat > "$TMP/rv_legacy_field.om" <<'EOF'
+fn number field ulong to int
+  ret int field
+end
+fn main to int
+  ret number 73
+end
+EOF
+check_private_rv64 legacy_field 73
+for literal in 0x 0X49 0xAC 0x00000000000000001 -0x1; do
+  rc=0
+  printf 'om2\nfn main to int\nret int %s\nend\n' "$literal" | "$OMC" --target rv64 \
+    > "$TMP/reject.out" 2> "$TMP/reject.err" || rc=$?
+  [ "$rc" = 6 ] && [ ! -s "$TMP/reject.out" ] || fail "rv64 malformed literal $literal rc=$rc"
+done
+printf 'target rv64\nomi\nfn main() -> int {\n  return int(fma(f64(2), f64(3), f64(1)))\n}\n' > "$TMP/rv_fma.omi"
+"$OMC" --out "$TMP/rv_fma_omi.elf" < "$TMP/rv_fma.omi" || fail "rv64 .omi FMA"
+sim_rc=0
+"$TMP/rv64_sim" "$TMP/rv_fma_omi.elf" || sim_rc=$?
+[ "$sim_rc" = 7 ] || fail "rv64 .omi FMA returned $sim_rc"
+printf 'fn main to int\nret int fma 2.0f64 3.0f64 1.0f64\nend\n' > "$TMP/rv_only.om"
+for dst in --emit-ir --sem-id --rv64-virt --rv64-virt-uart --rv64-rtl; do
+  rc=0
+  "$OMC" "$dst" < "$TMP/rv_only.om" > "$TMP/reject.out" 2> "$TMP/reject.err" || rc=$?
+  case "$dst" in --emit-ir|--sem-id) want=7 ;; *) want=3 ;; esac
+  [ "$rc" = "$want" ] && [ ! -s "$TMP/reject.out" ] && [ -s "$TMP/reject.err" ] || fail "$dst FMA rc=$rc"
+done
+for bad in fma_ir:3 fma_int:7 fma_int2:7 fma_int3:7 fma_ambig:11 fma_ambig2:11 fma_ambig3:11 fma_mix2:7 fma_mix3:7 int_put:7; do
+  rc=0
+  "$OMC" --target rv64 --out "$TMP/reject.elf" < "seed/omc/tests/float/neg_${bad%:*}.om" \
+    > "$TMP/reject.out" 2> "$TMP/reject.err" || rc=$?
+  [ "$rc" = "${bad#*:}" ] && [ ! -s "$TMP/reject.out" ] && [ ! -e "$TMP/reject.elf" ] && [ -s "$TMP/reject.err" ] \
+    || fail "rv64 negative $bad rc=$rc"
+done
+pass "4a rv64 private fused F/D, typed globals, operand order and target isolation"
 
 # Each recursive activation owns its arrays and can still edit a caller's.
 cat > "$TMP/rv_recursive.om" <<'EOF'
@@ -742,12 +791,13 @@ patch_byte "$TMP/rv_bits.ir" 9 1 "$TMP/rv_region.ir"
 patch_byte "$TMP/rv_bits.ir" 22 5 "$TMP/rv_width.ir"
 patch_byte "$TMP/rv_bits.ir" 52 1 "$TMP/rv_undef.ir"
 patch_byte "$TMP/rv_bits.ir" 49 6 "$TMP/rv_no_feature.ir"
+patch_byte "$TMP/rv_bits.ir" 49 34 "$TMP/rv_private_fma.ir"
 patch_byte "$TMP/rv_float.ir" 45 1 "$TMP/rv_high.ir"
 patch_byte "$TMP/rv_float.ir" 22 12 "$TMP/rv_tag.ir"
 { cat "$TMP/rv_bits.ir"; printf '\000'; } > "$TMP/rv_tail.ir"
 for spec in "rv_neg_20.ir:20" "rv_neg_21.ir:21" "rv_neg_22.ir:22" "rv_neg_24.ir:24" \
   "rv_ext.ir:25" "rv_region.ir:24" "rv_width.ir:26" "rv_undef.ir:26" \
-  "rv_no_feature.ir:21" "rv_high.ir:26" "rv_tag.ir:25" "rv_tail.ir:27"; do
+  "rv_no_feature.ir:21" "rv_private_fma.ir:24" "rv_high.ir:26" "rv_tag.ir:25" "rv_tail.ir:27"; do
   nf=${spec%%:*}
   ne=${spec#*:}
   uni_rc=0

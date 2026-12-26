@@ -151,6 +151,14 @@ four modes.
 Start with scalar source and a parameterless `main`. Linux accepts scalar
 OSC1IR v1 and the v7 subset with floats and bitcasts. The virt, UART and
 RTL paths use the integer profile and refuse floating-point source.
+Linux source also accepts fixed `f32` and `f64` globals and scalar `fma`.
+The compiler lowers `fma` to a single FMADD.S or FMADD.D with round-to-nearest,
+ties-to-even. The private instruction stays inside the source compiler.
+Public binary IR, explicit `ir`, `--emit-ir` and `--sem-id` refuse it.
+An `om2` line enables lowercase hexadecimal scalar literals in Linux
+source. The packed PROGRAM header keeps the scalar keyword set so that
+existing programs can still use identifiers such as `field`.
+
 Use LF or CRLF and a space or tab between tokens. The added operations
 cover fixed `global` arrays of `uchar` and `ulong`, `get`, `put`, byte
 `read 0` and `write 1`, `text` literals, `len`, and fixed `new ulong N 0`
@@ -160,7 +168,7 @@ with `ogv` belong to the compiler. Source is limited to 1 MiB. There are
 64 descriptors, a 32 KiB aligned arena and 128 private functions including
 up to 31 internal helpers. Decoded literals share a 4 KiB limit and
 cannot be written or used as input buffers. The private linker checks
-up to 64 virtual registers per function. The ledger's host build remains the source type
+up to 256 virtual registers per function. The ledger's host build remains the source type
 check. This restricted front end is intended for reviewed Omega units.
 
 The `omgc-core` composition mode wraps the shared expression parser so

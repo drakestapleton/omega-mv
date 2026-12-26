@@ -41,7 +41,14 @@ fixed arrays, including separate local storage per active call within
 the 32 KiB arena.
 
 Integer code runs on RV64IM. The floating-point path uses F/D instructions
-for arithmetic, comparisons and conversions. The simulator implements the
+for arithmetic, comparisons and conversions. Linux source supports fixed
+`f32` and `f64` globals. Scalar `fma` rounds once at the operand precision.
+The [mixed-precision fixture](fd_fma.om) checks nested evaluation order,
+NaN payload storage and a case where widening to binary64 would change
+the binary32 result. It exits with status 73. FMA is private to source
+compilation and leaves the public OSC1IR format unchanged.
+
+The simulator implements the
 emitted instruction subset with static rounding. It does not model accrued
 exception flags or floating-point control registers.
 

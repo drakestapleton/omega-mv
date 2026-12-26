@@ -22,11 +22,14 @@ text ogv_ref " h ulong i ulong to ulong\ntrap 3\nend\n"
 text ogv_set_ref " h ulong i ulong v ulong to void\ntrap 3\nend\n"
 text ogv_u8 "uchar"
 text ogv_u64 "ulong"
+text ogv_f32 "f32"
+text ogv_f64 "f64"
 text ogv_get "get"
 text ogv_put "put"
 text ogv_read "read"
 text ogv_write "write"
 text ogv_note "note"
+text ogv_om2 "om2"
 text ogv_pfx "ogv"
 text ogv_ir "ir\n"
 text ogv_fn "fn "
@@ -34,13 +37,21 @@ text ogv_load8 " i ulong to uchar\ntrap 3\nend\n"
 text ogv_load64 " slot ulong i ulong to ulong\ntrap 3\nend\n"
 text ogv_store8 " i ulong v uchar to void\ntrap 3\nend\n"
 text ogv_store64 " slot ulong i ulong v ulong to void\ntrap 3\nend\n"
+text ogv_load_f32 " slot ulong i ulong to f32\ntrap 3\nend\n"
+text ogv_store_f32 " slot ulong i ulong v f32 to void\ntrap 3\nend\n"
+text ogv_load_f64 " slot ulong i ulong to f64\ntrap 3\nend\n"
+text ogv_store_f64 " slot ulong i ulong v f64 to void\ntrap 3\nend\n"
 text ogv_io " off ulong count ulong to long\ntrap 3\nend\n"
 
 note [0] mode (1 Linux, 2 QEMU virt, 3 Omega RTL), [1] cursor, [2..3] token, [4] output,
 note [5] descriptors, [6] aligned global bytes, [7] intrinsics, [8] line end.
-note [9] current function id, [10] literal bytes.
+note [9] current function id, [10] literal bytes, [11] first code line seen.
 note Storage 0 global, 1 local, 2 view, 3 edit, 4 read-only text.
-global ogv_state ulong 11
+global ogv_state ulong 12
+note A packed PROGRAM always has an om2 header, even for historical
+note scalar programs which use OM-2 keywords such as field as identifiers.
+note Accept its number syntax without changing the IR keyword table.
+global ogv_hex_numbers ulong 1
 global ogv_strings uchar 4096
 global ogv_offset ulong 64
 global ogv_scope ulong 64
@@ -48,6 +59,8 @@ global ogv_storage ulong 64
 global ogv_name ulong 64
 global ogv_size ulong 64
 global ogv_width ulong 64
+note Scalar IR tag for Linux fixed floating globals. Other storage is zero.
+global ogv_float_ty ulong 64
 global ogv_count ulong 64
 global ogv_base ulong 64
 global ogv_kind ulong 31
@@ -58,6 +71,54 @@ const OGV_ARENA ulong 32768
 global ogv_local_bytes ulong 1
 global ogv_frame_bytes ulong 128
 
+note Route only a private Linux source capture. Public --emit-ir, --sem-id,
+note explicit ir and the IM-only board paths never enable this instruction.
+fn ogv_fma_enabled to bool
+  if eq get ir_rec 0 0
+    ret false
+  end
+  if ne get ogv_state 0 0
+    ret eq get ogv_state 0 1
+  end
+  ret ut_rv64_source
+end
+
+fn ogv_fma_ir ogv_dst ulong v_exp ulong to void
+  tok
+  ir_mark_v7
+  v_ty = ulong 0
+  for v_n ulong 3
+    ir_val 65534 0
+    note As in ffma, only an unsuffixed float is ambiguous. An integer
+    note operand is an ordinary type mismatch in any of the three slots.
+    if eq get ir_isb 0 2
+      put d2site 0 add 104 mul 2 v_n
+      fail 11
+    end
+    if eq v_n 0
+      v_ty = get ir_vt 0
+    end
+    if or eq get ir_isb 0 1 or eq ir_isflt v_ty 0 ne v_ty get ir_vt 0
+      put d2site 0 add 105 mul 2 v_n
+      fail 7
+    end
+    put ir_args v_n get ir_rr 0
+  end
+  if and ne v_exp 0 ne v_exp v_ty
+    put d2site 0 500
+    fail 7
+  end
+  v_d = ogv_dst
+  if or eq ogv_dst 65534 eq ogv_dst 65535
+    v_d = ir_newreg v_ty
+  end
+  omc_ir_op RV_OP_FMA v_d get ir_args 0 get ir_args 1 get ir_args 2
+  put ir_rr 0 v_d
+  put ir_vt 0 v_ty
+  put ir_isb 0 0
+  put ir_miss 0 0
+end
+
 note The shared scalar front end accumulates arguments in one six-word
 note buffer. A nested call would overwrite operands already evaluated by
 note its caller. Preserve that buffer for every value, including void calls.
@@ -66,7 +127,15 @@ fn ir_valb ogv_dst ulong v_exp ulong to void
   for v_i ulong 6
     put v_saved v_i get ir_args v_i
   end
-  omc_ir_valb_orig ogv_dst v_exp
+  v_is_fma = false
+  if ogv_fma_enabled
+    v_is_fma = eq peekw 227
+  end
+  if v_is_fma
+    ogv_fma_ir ogv_dst v_exp
+  else
+    omc_ir_valb_orig ogv_dst v_exp
+  end
   for v_j ulong 6
     put ir_args v_j get v_saved v_j
   end
@@ -307,7 +376,18 @@ fn ogv_declare v_storage ulong to ulong
     v_w = 1
   else
     if not ogv_is ogv_u64
-      ogv_fail
+      if or ne v_storage 0 ne get ogv_state 0 1
+        ogv_fail
+      end
+      if ogv_is ogv_f32
+        put ogv_float_ty v_g 13
+        v_w = 4
+      else
+        if not ogv_is ogv_f64
+          ogv_fail
+        end
+        put ogv_float_ty v_g 14
+      end
     end
   end
   if ne v_storage 0
@@ -352,8 +432,8 @@ fn ogv_intrinsic v_g ulong v_kind ulong to void
     v_id = get ogv_array v_i
     v_match = eq v_id v_g
     if lt v_kind 2
-      if eq get ogv_width v_g 8
-        v_match = eq get ogv_width v_id 8
+      if gt get ogv_width v_g 1
+        v_match = and eq get ogv_width v_id get ogv_width v_g eq get ogv_float_ty v_g get ogv_float_ty v_id
       end
     end
     if ge v_kind 5
@@ -410,7 +490,7 @@ fn ogv_use v_kind ulong to void
     end
   end
   ogv_intrinsic v_g v_kind
-  if eq get ogv_width v_g 8
+  if gt get ogv_width v_g 1
     ogv_char 32
     if ge v_g 10
       ogv_char uchar add 48 div v_g 10
@@ -446,23 +526,56 @@ fn ogv_local v_end ulong to bool
   ret true
 end
 
+fn ogv_emit_decimal v_n ulong to void
+  v_div = ulong 1
+  while ge div v_n v_div 10 bound 20
+    v_div = mul v_div 10
+  end
+  while gt v_div 0 bound 20
+    ogv_char uchar add 48 rem div v_n v_div 10
+    v_div = div v_div 10
+  end
+end
+
+note Match tok_hex: lowercase 0x and one through sixteen lowercase
+note hexadecimal digits. Leave malformed words for the normal diagnostic.
+fn ogv_hex_word to bool
+  v_a = get ogv_state 2
+  v_n = get ogv_state 3
+  if or lt v_n 3 gt v_n 18
+    ret false
+  end
+  if or ne get omgs_hex_in v_a 48 ne get omgs_hex_in add v_a 1 120
+    ret false
+  end
+  v_x = ulong 0
+  for v_i ulong sub v_n 2 bound 16
+    v_c = get omgs_hex_in add add v_a 2 v_i
+    v_digit = omgs_unhex_ch v_c
+    if or ge v_digit 16 and ge v_c 65 le v_c 70
+      ret false
+    end
+    v_x = or shl v_x 4 v_digit
+  end
+  ogv_emit_decimal v_x
+  ret true
+end
+
 fn ogv_word to void
+  if ne get ogv_hex_numbers 0 0
+    if ogv_hex_word
+      ret
+    end
+  end
   if ogv_is ogv_len
     ogv_next
     v_g = ogv_find
     if eq v_g 64
       ogv_fail
     end
-    v_count = get ogv_count v_g
     ogv_text ogv_u64
     ogv_char 32
-    v_div = ulong 10000
-    for v_d ulong 5
-      if or eq v_div 1 ge v_count v_div
-        ogv_char uchar add 48 rem div v_count v_div 10
-      end
-      v_div = div v_div 10
-    end
+    ogv_emit_decimal get ogv_count v_g
     ret
   end
   if ogv_is ogv_get
@@ -491,6 +604,18 @@ fn ogv_line v_end ulong to void
   end
   if ogv_is ogv_note
     ret
+  end
+  note Direct --rv64 source arrives before header removal. Permit exactly
+  note one standalone om2 line as the first code line, as for --target.
+  if eq get ogv_state 11 0
+    put ogv_state 11 1
+    if and eq get ogv_state 0 1 ogv_is ogv_om2
+      if or ne get ogv_hex_numbers 0 0 ogv_token v_end
+        ogv_fail
+      end
+      put ogv_hex_numbers 0 1
+      ret
+    end
   end
   if ogv_is ogv_literal
     ogv_next
@@ -590,6 +715,23 @@ fn ogv_prepare to void
     ogv_symbol v_j
     v_kind = get ogv_kind v_j
     v_byte = eq get ogv_width get ogv_array v_j 1
+    v_ft = get ogv_float_ty get ogv_array v_j
+    if eq v_ft 13
+      if eq v_kind 0
+        ogv_text ogv_load_f32
+      else
+        ogv_text ogv_store_f32
+      end
+      continue
+    end
+    if eq v_ft 14
+      if eq v_kind 0
+        ogv_text ogv_load_f64
+      else
+        ogv_text ogv_store_f64
+      end
+      continue
+    end
     if eq v_kind 0
       if v_byte
         ogv_text ogv_load8
