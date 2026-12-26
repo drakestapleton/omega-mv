@@ -338,19 +338,19 @@ func main() int {
     var a int32 = 10
     var b int32 = 0
     return int(a / b)
-}' 102
+}' 102 "a64linux x86linux rv64"
 check_elf_trap rt3s105_go_i64_div0 go 'package main
 func main() int {
     var a int64 = 10
     var b int64 = 0
     return int(a / b)
-}' 102
+}' 102 "a64linux x86linux rv64"
 check_elf_trap rt3s105_go_i8_div0 go 'package main
 func main() int {
     var a int8 = 10
     var b int8 = 0
     return int(a / b)
-}' 102
+}' 102 "a64linux x86linux rv64"
 
 # 10. RT3-S1-01/02/06/07: self-contained OSC1IR v9 binary probes
 oir_check_23() {
