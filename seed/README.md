@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/: a compiler chain born from nothing
 
-## Omega 2.0.1
+## Omega 2.0.2
 
 One [Rung-6 manifest](omc/uni/omc-uni.units) builds [both commands](../gpu/tile/OMGC.md) for each host. The `omgc` names link to the matching `omc` binaries in [out/](out/). Each accepts all 20 built-in front-end modes (8 external UNCOL source modes + 12 internal modes) + runtime `--lang-spec`, all 17 hardware targets + embedded `chips.tsv`, 8 single-file GPU `driver` directives, 34 embedded `--build-app` native applications, native program strands, Discovery pairs, and memory compiler commands. For Tile input, `omgc` defaults to raw SM121 code and `omc` defaults to HXP. [Try the 60-second GPU and UNCOL examples](../docs/SPARK-GPU-DRIVER.md#4-run-in-60-seconds-with-omc) and see [docs/COMPATIBILITY.md](../docs/COMPATIBILITY.md) for tested compatibility.
 
@@ -10,9 +10,9 @@ The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Lin
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `seed/out/omc` (AArch64 Linux) | 7,384,656 | `d1f6aab0aef93aa784b6b1e5e6c433bc0892e3bf922c884e56d81325bdaab6fe` |
-| `seed/out/omc-macos` (Apple Silicon) | 7,595,680 | `20484a8b7dbd149fbb6bd3faab5811abe8c76d6b63c176654c766597b5526954` |
-| `seed/out/omc-x86_64` (x86-64 Linux) | 8,636,323 | `13ce0d3d99b504a8c0284b299828222acd6287e45d43e388f7825383a58e1fa7` |
+| `seed/out/omc` (AArch64 Linux) | 7,426,724 | `317db7d67fc7fa823d8825b21e3b8bcccdf885e8dfbbfde9349052a128d7dbd6` |
+| `seed/out/omc-macos` (Apple Silicon) | 7,628,704 | `4c011ef7983148dd0880d0332245304be139577743aceb1945f727384ba93342` |
+| `seed/out/omc-x86_64` (x86-64 Linux) | 8,694,339 | `203ce997def1a42a39ed6a4bce8cd2883e86e992ff2987042ce290a6615be15b` |
 | `seed/omc/omc.om` (Rung-5 source) | 895,682 | `af886e27b86f5b6b71592a6fa10d0c4bed6d2684c3400397832102b978ceb84f` |
 | `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
 

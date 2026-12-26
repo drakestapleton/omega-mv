@@ -40,6 +40,8 @@
 #  15. gate-release-strict.sh (Strict Omega 2.0 empty-dir 8-gate qualification suite on Linux:
 #      17 targets, 12 frontends, 8 drivers, exact 34-app roster, x86_64 QEMU + macOS Mach-O
 #      with all 3 .sha256 digests, >=19 exact-rc negative controls, purity & inspector audits)
+#  16. seed/uncol/diff_pipeline/run_diff_pipeline.sh (optional multi-language differential
+#      gate enabled via DIFF_PIPELINE_GATE=1; suite via DIFF_PIPELINE_SUITE=quick|issue|matrix|all)
 # Atomically writes $(git rev-parse --git-path omc-gate-stamp) only if ALL stages pass.
 set -eu
 
@@ -363,6 +365,17 @@ else
   VERDICT_TAG="PARTIAL_HOST"
 fi
 
+DIFF_PIPE_STATUS="NOT_RUN_OPT_IN"
+if [ "${DIFF_PIPELINE_GATE:-0}" = "1" ]; then
+  DIFF_PIPE_SUITE="${DIFF_PIPELINE_SUITE:-quick}"
+  echo "=== [16/16] run_diff_pipeline.sh (suite=${DIFF_PIPE_SUITE}) ==="
+  [ -f seed/uncol/diff_pipeline/run_diff_pipeline.sh ] \
+    || { echo "VERIFY_COMPILER FAIL missing seed/uncol/diff_pipeline/run_diff_pipeline.sh" >&2; exit 1; }
+  timeout 120 sh seed/uncol/diff_pipeline/run_diff_pipeline.sh \
+    --omc "$OMC" --suite "$DIFF_PIPE_SUITE" --report "$TMP/diff-pipeline" --strict
+  DIFF_PIPE_STATUS="PASS"
+fi
+
 compute_composition_manifest
 STAMP=$(git rev-parse --git-path omc-gate-stamp)
 mkdir -p "$(dirname "$STAMP")"
@@ -405,8 +418,9 @@ uni_m7=$UNI_M7_STATUS
 uni_m8=$UNI_M8_STATUS
 omega_201=$OMEGA_201_STATUS
 strict_release=$STRICT_STATUS
+diff_pipeline=$DIFF_PIPE_STATUS
 host=$OS-$(uname -m)
 ts=$TS
 EOF
 mv -f "$TMP_STAMP" "$STAMP"
-echo "VERIFY_COMPILER $VERDICT_TAG stamp=$STAMP scope=$QUAL_SCOPE composition_manifest_sha256=$COMP_MANIFEST_SHA manifest_files=$COMP_MANIFEST_FILES omc_om_sha256=$OM_SHA crucible=$CRUC_STATUS crucible_wall_ms=$CRUC_WALL crucible_min_ms=$CRUC_MIN crucible_base_ms=$BASE_MIN uni_m1=$UNI_M1_STATUS uni_m2=$UNI_M2_STATUS uni_m3=$UNI_M3_STATUS uni_m4=$UNI_M4_STATUS uni_m5=$UNI_M5_STATUS uni_m6=$UNI_M6_STATUS uni_m7=$UNI_M7_STATUS uni_m8=$UNI_M8_STATUS omega_201=$OMEGA_201_STATUS strict_release=$STRICT_STATUS"
+echo "VERIFY_COMPILER $VERDICT_TAG stamp=$STAMP scope=$QUAL_SCOPE composition_manifest_sha256=$COMP_MANIFEST_SHA manifest_files=$COMP_MANIFEST_FILES omc_om_sha256=$OM_SHA crucible=$CRUC_STATUS crucible_wall_ms=$CRUC_WALL crucible_min_ms=$CRUC_MIN crucible_base_ms=$BASE_MIN uni_m1=$UNI_M1_STATUS uni_m2=$UNI_M2_STATUS uni_m3=$UNI_M3_STATUS uni_m4=$UNI_M4_STATUS uni_m5=$UNI_M5_STATUS uni_m6=$UNI_M6_STATUS uni_m7=$UNI_M7_STATUS uni_m8=$UNI_M8_STATUS omega_201=$OMEGA_201_STATUS strict_release=$STRICT_STATUS diff_pipeline=$DIFF_PIPE_STATUS"

@@ -658,17 +658,23 @@ EV_OUT=$("$EV_KERN" --verify-v2 "$TMP/ident.omev2" --no-axioms 2>&1) \
 echo "$EV_OUT" | grep -q 'OMEV02_KERNEL_V2_PASS' || fail "5a missing OMEV02_KERNEL_V2_PASS: $EV_OUT"
 echo "$EV_OUT" | grep -q 'axiom_mask=0' || fail "5a non-zero axiom_mask: $EV_OUT"
 
-# Negative control: false concrete Lean theorem MUST fail Evidentia kernel replay
-printf 'theorem bogus : 2 + 2 = 5 := by rfl\n' | "$TMP/uncol_a64" --mode lean > "$TMP/bogus.evp" \
-  || fail "5b bogus.lean should lower to testable .evp"
+# Negative control (#24): false concrete Lean theorem MUST fail closed in frontend,
+# and a tampered .evp candidate MUST still fail independent Evidentia kernel replay.
+rc_f=0
+printf 'theorem bogus : 2 + 2 = 5 := by rfl\n' | "$TMP/uncol_a64" --mode lean > "$TMP/bogus.evp" 2>"$TMP/bogus.err" || rc_f=$?
+[ "$rc_f" -eq 61 ] || fail "5b bogus.lean expected rc=61, got $rc_f"
+[ ! -s "$TMP/bogus.evp" ] || fail "5b bogus.lean expected empty stdout"
+grep -q 'line 1:' "$TMP/bogus.err" || fail "5b bogus.lean missing line 1:"
+sed 's/(Nat.succ (Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero)))))/(Nat.succ (Nat.succ (Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero))))))/ ' "$TMP/ident.evp" > "$TMP/bogus_tampered.evp"
+! cmp -s "$TMP/ident.evp" "$TMP/bogus_tampered.evp" || fail "5b tamper no-op"
 rc_b=0
-if "$EV_STORE" author "$TMP/bogus.evp" "$TMP/bogus.omev2" >/dev/null 2>&1; then
+if "$EV_STORE" author "$TMP/bogus_tampered.evp" "$TMP/bogus.omev2" >/dev/null 2>&1; then
   "$EV_KERN" --verify-v2 "$TMP/bogus.omev2" --no-axioms >/dev/null 2>&1 && rc_b=0 || rc_b=1
 else
   rc_b=1
 fi
-[ "$rc_b" -ne 0 ] || fail "5b false theorem 2+2=5 unexpectedly passed Evidentia!"
-pass "5 Lean 4 theorems (7/7) -> Evidentia OMEV02 PASS (axiom_mask=0) + false 2+2=5 rejected"
+[ "$rc_b" -ne 0 ] || fail "5b tampered ident.evp unexpectedly passed Evidentia!"
+pass "5 Lean 4 theorems (7/7) -> Evidentia OMEV02 PASS (axiom_mask=0) + false 2+2=5 refused + tampered .evp rejected"
 
 # ---------------------------------------------------------------------------
 # Stage 6: >= 35 Fail-Closed Negative Controls (rc=61, 0 stdout, diagnostic on stderr)
