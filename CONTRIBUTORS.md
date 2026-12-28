@@ -851,3 +851,4 @@ Update this table in the same commit as the work it credits.
 - December 27, 2026. Codex assisted Drake Stapleton with packed scalar Rust records, register accumulation and parallel compilation of seekable Rust source on Linux ARM64.
 - December 28, 2026. Codex assisted Drake Stapleton with Dew module constants, multiple source files and an opt-in upstream Dewdrop self-host check.
 - December 28, 2026. Codex assisted Drake Stapleton with Dew parameter immutability, source result typing, the explicit Linux object backend and a seed-to-release comparison using the upstream Dewdrop toolchain.
+| Codex | Added bounded Dew scratch frames and Linux process workers on x86-64, AArch64 and RV64, with a scratch depth restoration proof. |
