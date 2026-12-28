@@ -107,12 +107,33 @@ build_and_verify galaxy_gate \
   "$APP/galaxy_sim.om" \
   "$APP/galaxy_gate.om"
 
-# 5. Unified 20/20 CLI binary
+# 5. Unified 20/20 CLI binary (GB10 preserved + Ada SM89 wired via --ada)
+# Namespace private helper symbols in ampere_enc_sm86.om so both bw_enc_sm121 and ampere_enc_sm86 coexist in one static binary.
+ADA_ENC_NS="$OUT/.ampere_enc_ns.om"
+sed -E '
+  s/\b(NEG|NOPC|NOPW|ctl|enc1|enc_a|enc_b|enc_bra|enc_c|enc_d|isuld|off24|opnds|pred|preg|pres|put4|rb|rz|store|wa|wd|wda)\b/sm86_\1/g
+  s/note .*//
+' "$ROOT/gpu/nvidia/om/encoder/ampere_enc_sm86.om" > "$ADA_ENC_NS"
 # shellcheck disable=SC2086
-build_and_verify omega-gpu-stack $BASE_GPU \
+build_and_verify omega-gpu-stack \
+  "$ROOT/si/directives/om2.om" \
+  "$ADA_ENC_NS" \
+  "$ROOT/om/encoder/bw_enc_sm121.om" \
+  "$ROOT/gpu/nvidia/om/encoder/amp_runtime.om" \
+  "$ROOT/gpu/nvidia/om/encoder/amp_qmd.om" \
+  "$ROOT/gpu/nvidia/om/encoder/ada_launcher.om" \
+  "$ROOT/gpu/nvidia/native/nvrm/context.om" \
+  "$ROOT/gpu/nvidia/native/nvrm/ada_x86_launcher.om" \
+  "$ROOT/gpu/nvidia/native/nvrm/dispatch.om" \
+  "$ROOT/gpu/nvidia/native/blackwell/vector.om" \
+  "$ROOT/gpu/nvidia/native/blackwell/launch.om" \
+  "$ROOT/gpu/nvidia/native/blackwell/batch.om" \
+  "$APP/common.om" \
+  "$APP/gb10_exec.om" \
   "$APP/stack_cells_core.om" \
   "$APP/stack_cells_libs.om" \
   "$APP/stack_cli.om"
+rm -f "$ADA_ENC_NS"
 
 # 6. Unified Pure-OM-2 web showcase server (Linux AArch64 ELF64)
 # shellcheck disable=SC2086
