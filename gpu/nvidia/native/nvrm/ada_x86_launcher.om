@@ -1,0 +1,166 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Native pure-OM-2 Ada Lovelace (SM89 / ADA_COMPUTE_A 0xC9C0 = 51648) x86-64 /dev/nvidiactl RM launcher.
+note Production path matching blackwell/launch.om (gbopen + gblaunch):
+note   nvprof_select(0xC9C0, 0xC86F, 0xC8B5, 2057) -> nvfull -> nvchan
+note   -> nvalloc(cmd, qmd, cbank, sema, code) -> ada_launch_pack (op 5 -> SM86/89 SASS -> QMDV03_00)
+note   -> mapwrite(code, qmd) -> ada_build_pushbuf (SET_OBJECT 0xC9C0, PCAS, gbrel subc0 method 92 count 5)
+note   -> mapwrite(cmd) -> nvsend(cmd, 0, words) -> nvwait(sema, 0, marker, budget) -> nvstop.
+note
+note Host/mock-tested only on Spark; physical RTX 4090 (sm_89, x86-64, driver 620.85.02) is BLOCKED_HARDWARE.
+
+fn ada_put32 buf edit uchar 256 off ulong val uint to void
+  put buf off uchar and val 255
+  put buf add off 1 uchar and shr val 8 255
+  put buf add off 2 uchar and shr val 16 255
+  put buf add off 3 uchar and shr val 24 255
+end
+
+fn ada_get32 buf view uchar 256 off ulong to uint
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+note Builds the 12-word (48-byte) GPFIFO pushbuffer for Ada QMD launch + host completion semaphore.
+note Host semaphore release matches blackwell/launch.om gbrel (subchannel 0, method 92, count 5).
+note Returns byte count (48) on valid inputs, or 0 fail-closed.
+fn ada_build_pushbuf pb edit uchar 256 cls uint qmd_va ulong sema_va ulong marker uint to uint
+  for i ulong 256
+    put pb i uchar 0
+  end
+  if or ne cls uint 51648 or eq qmd_va 0 eq sema_va 0
+    ret 0
+  end
+  if or ne and qmd_va 255 0 ne and sema_va 3 0
+    ret 0
+  end
+  note Subchannel 1 (bit 13 = 0x2000): compute SET_OBJECT (method 0x0000, count 1 -> 0x20012000 = 536944640)
+  ada_put32 pb 0 uint 536944640
+  ada_put32 pb 4 cls
+  note Subchannel 1: SEND_PCAS_A (method 0x02B4, count 1 -> 0x200120AD = 536944813)
+  ada_put32 pb 8 uint 536944813
+  ada_put32 pb 12 uint shr qmd_va 8
+  note Subchannel 1: SEND_SIGNALING_PCAS_B (method 0x02C0, count 1 -> 0x200120B0 = 536944816), value 1
+  ada_put32 pb 16 uint 536944816
+  ada_put32 pb 20 uint 1
+  note Subchannel 0: host semaphore release matching blackwell/launch.om gbrel (method 92, count 5 -> 537198615)
+  ada_put32 pb 24 uint 537198615
+  ada_put32 pb 28 uint and sema_va 4294967295
+  ada_put32 pb 32 uint shr sema_va 32
+  ada_put32 pb 36 marker
+  ada_put32 pb 40 uint 0
+  ada_put32 pb 44 uint 1048577
+  ret uint 48
+end
+
+fn ada_x86_prepare adm edit ulong 16 launch edit ulong 16 ins view ulong 8192 phys view ulong 288 code edit uchar 16384 qmd edit uchar 256 to ulong
+  for i ulong 256
+    put qmd i uchar 0
+  end
+  if not nvprof_select uint 51648 uint 51311 uint 51381 uint 2057
+    ret 0
+  end
+  if not nvcls_admit uint 3
+    ret 0
+  end
+  if not nvsm_check npget 8
+    ret 0
+  end
+  put adm 0 5
+  put adm 1 ulong get nvsm 0
+  put adm 2 2057
+  put adm 3 ulong get nvcls 0
+  put adm 4 ulong get nvcls 2
+  put adm 5 ulong get nvcls 1
+  put adm 6 7
+  ret ada_launch_pack adm launch ins phys code qmd
+end
+
+note Real submission + synchronization helper (mirrors blackwell/launch.om gblaunch).
+fn ada_submit_and_wait cmd_m long sema_m long pb_bytes uint marker uint budget ulong to int
+  if or eq pb_bytes 0 ne and pb_bytes 3 0
+    ret 40
+  end
+  if eq marker uint 0
+    ret 41
+  end
+  if not nvsend cmd_m 0 div pb_bytes uint 4
+    ret 42
+  end
+  if not nvwait sema_m 0 marker budget
+    ret 43
+  end
+  if ne mapget sema_m 0 4 ulong marker
+    put nverr 0 neg long 5
+    put nvfault 0 1
+    ret 44
+  end
+  ret 0
+end
+
+fn ada_stage_and_go cmd_m long qmd_m long sema_m long code_m long code view uchar 16384 qmd view uchar 256 to int
+  pb = new uchar 256 0
+  marker = uint 1145324612
+  pblen = ada_build_pushbuf pb get nvcls 0 mapaddr qmd_m mapaddr sema_m marker
+  if eq pblen 0
+    ret 34
+  end
+  if ne mapwrite qmd_m 0 qmd 0 256 256
+    ret 35
+  end
+  if ne mapwrite cmd_m 0 pb 0 ulong pblen long pblen
+    ret 35
+  end
+  r0 = mapset sema_m 0 4 0
+  ret ada_submit_and_wait cmd_m sema_m pblen marker 5000000000
+end
+
+note Full live Ada /dev/nvidiactl path: admit -> nvfull -> nvchan -> nvalloc -> pack -> pushbuf -> nvsend -> nvwait -> nvstop.
+fn ada_x86_run_live launch edit ulong 16 ins view ulong 8192 phys view ulong 288 code edit uchar 16384 qmd edit uchar 256 to int
+  adm = new ulong 16 0
+  if not nvprof_select uint 51648 uint 51311 uint 51381 uint 2057
+    ret 10
+  end
+  if not nvfull
+    note Expected nonzero exit (30) when /dev/nvidiactl is absent or refuses Ada class/SM.
+    ret 30
+  end
+  if not nvchan
+    st = nvstop
+    ret 31
+  end
+  cmd_m = nvalloc 65536 false
+  qmd_m = nvalloc 4096 false
+  cb_m = nvalloc 4096 false
+  sema_m = nvalloc 4096 false
+  code_m = nvalloc 4096 false
+  if or le cmd_m 0 or le qmd_m 0 or le cb_m 0 or le sema_m 0 le code_m 0
+    st = nvstop
+    ret 32
+  end
+  put adm 0 5
+  put adm 1 ulong get nvsm 0
+  put adm 2 2057
+  put adm 3 ulong get nvcls 0
+  put adm 4 ulong get nvcls 2
+  put adm 5 ulong get nvcls 1
+  put adm 6 7
+  put launch 0 mapaddr code_m
+  put launch 1 mapaddr cb_m
+  put launch 2 mapaddr sema_m
+  nb = ada_launch_pack adm launch ins phys code qmd
+  if eq nb 0
+    st = nvstop
+    ret 33
+  end
+  if ne mapwrite code_m 0 code 0 nb long nb
+    st = nvstop
+    ret 35
+  end
+  src = ada_stage_and_go cmd_m qmd_m sema_m code_m code qmd
+  st = nvstop
+  ret src
+end
