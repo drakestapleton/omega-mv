@@ -133,7 +133,14 @@ harness-wide integration are separate from host reader qualification.
 fixtures independently with Python's HMAC and checks exact output, exits, tokens,
 silent consumption, legacy behavior and invalid requests. It is not a runtime
 dependency. Existing historical Lean/differential proofs cover the legacy interface only;
-the new entry points are host-tested, not claimed source-proved (new proofs use Evidentia OMEV02).
+for the daily entry points see the next paragraph.
+
+`sh tools/trit/proof/signal-gate.sh` checks `proof/signal.evp`, an Evidentia proof with no axioms of what
+trit prints for an inbox of any length: the daily modes never print `2`; `0` comes only from `--signal`, and
+never without a valid signature; `2` comes only from the old form, exactly when some line is a verified 3xx;
+trit is silent exactly when no line is work. The gate also runs trit.om's own `lvl`, `tmax` and `emit` on every
+input they can have and compares them with the proof's equations. Reading the facts from the bytes, the cursor,
+`--consume` and the emergency quota are tested, not proved.
 
 Mutation work directories must be fresh. A supplied existing `W` is refused and
 left intact; gate runs keep separate output directories so earlier failures survive.
