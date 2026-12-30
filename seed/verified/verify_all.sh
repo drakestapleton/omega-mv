@@ -214,7 +214,7 @@ printf '[PASS] Stage 2: prover rebuilt 2x from cold omc_uni (%s); a64=%s x86=%s 
 printf '\n--- Stage 3: 18-Slab Zero-Axiom Evidentia Proof Suite (01..18) ---\n'
 
 SLABS_TSV="$ROOT/seed/verified/proofs/SLABS.tsv"
-PIN_SLABS_TSV_SHA="beadef0c159f152ed37f1b3bf3fbe71fa8648f90c48f522a26addcd12ea3be88"
+PIN_SLABS_TSV_SHA="72d0a5e1b847aa7e8f3588f61dd5cafc686b373cd7b663cfebf0c919ad3e8534"
 [ -f "$SLABS_TSV" ] || die "Stage 3 missing SLABS.tsv: $SLABS_TSV"
 SLABS_TSV_SHA=$(sha_of "$SLABS_TSV")
 [ "$SLABS_TSV_SHA" = "$PIN_SLABS_TSV_SHA" ] \

@@ -29,7 +29,7 @@ fi
 # Pinned canonical OMEV02 Merkle roots of Phase 2 (01..11) and full 18-module chain (01..18) + SLABS.tsv SHA-256
 PINNED_ROOT_11="88eb08f88a6ef41c6527114a9828e5459563f50c6d68b5722e4fef7b71d569f5"
 PINNED_ROOT_18="3e63d3b3cd7d100f694f1962694e20ba92ffda7430080b495034d361f18f1c77"
-PINNED_SLABS_TSV_SHA256="beadef0c159f152ed37f1b3bf3fbe71fa8648f90c48f522a26addcd12ea3be88"
+PINNED_SLABS_TSV_SHA256="72d0a5e1b847aa7e8f3588f61dd5cafc686b373cd7b663cfebf0c919ad3e8534"
 
 UPDATE=0
 if [ "${1:-}" = "--update" ]; then
