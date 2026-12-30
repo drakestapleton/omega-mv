@@ -18,6 +18,7 @@ flowchart LR
     OMC -->|"target a64macos"| MACHO["macOS ARM64 Mach-O"]
     OMC -->|"target a64efi / x86efi"| EFI["UEFI PE32+ (.EFI)"]
     OMC -->|"target x86linux"| X86["x86-64 Linux ELF64"]
+    OMC -->|"target x86win"| WINX["x86-64 Windows .exe (PE32+)"]
     OMC -->|"ir"| OSCIR["OSC IR v1 (scalar)"]
     OSCIR --> WASM["irwasm.om -> WASM MVP"]
     OSCIR --> SPIRV["irspirv.om -> SPIR-V"]
@@ -118,6 +119,7 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 | **AArch64 macOS** | `target a64macos` (`seed/out/omc-macos`) | Native Apple Silicon Mach-O (embedded ad-hoc signature) | **Production / Qualified** on Apple Silicon macOS (3-stage bit-exact fixpoint + `./uxl-run.sh` PASS + Spark parity, [`multiplatform-native-qual-20261217`](../evidence/multiplatform-native-qual-20261217/RECEIPT.md)). |
 | **AArch64 UEFI** | `target a64efi` | Bare-metal PE32+ (`SPARK.EFI`) | **Implemented & Exercised** on physical DGX Spark and QEMU/EDK2 ([`docs/A64-EFI.md`](../A64-EFI.md)). |
 | **x86-64 Linux** | `target x86linux` (`seed/out/omc-x86_64`) | Static ELF64 | **Production / Qualified** on native x86-64 Linux hardware (H100/H200/MI325X droplets [`do-m12-final-qualification`](../evidence/do-m12-final-qualification/SUMMARY.md), bare-metal Intel iMac `omega-imac-qual@cbaf9de`). |
+| **x86-64 Windows** | `omc --target x86win` | Native PE32+ `.exe` | **Emulated**: programs and `omc.exe` itself pass under Wine; `NOT_RUN` on Windows itself ([`docs/X86-WIN.md`](../X86-WIN.md)). |
 | **x86-64 UEFI** | `target x86efi` | Bare-metal PE32+ | **Exercised** on physical Intel x86-64 iMac ([`docs/X86-EFI.md`](../X86-EFI.md)). |
 | **WebAssembly MVP** | `ir` → `seed/wasm/irwasm.om` (or unified `omc --target wasm`) | `.wasm` binary module | **Implemented & Host-Verified** against Node.js differential oracle (`seed/wasm/gate-irwasm.sh`, `gate-uni-m4.sh`). |
 | **RISC-V RV64IM** | `seed/rv64/rv64_lib.om` (unified `omc --target rv64`) | Static ELF64 | **Implemented & Emulated** (`qemu-riscv64` in `gate-uni-m4.sh`, `docs/evidence/omc-uni-m4-20261218/`). |

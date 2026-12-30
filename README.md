@@ -62,6 +62,9 @@ printf 'target a64macos\nfn main to int\nret 7\nend\n' | seed/out/omc-macos --ou
 # Linux ARM64
 printf 'fn main to int\nret 7\nend\n' | seed/out/omc --out seven && chmod +x seven && { ./seven; echo "exit=$?"; }
 
+# Windows x86-64: a native .exe, written on any host (run under Wine so far, not yet on Windows itself)
+printf 'fn main to int\nret 7\nend\n' | seed/out/omc --target x86win --out seven.exe
+
 # Linux x86-64 or Windows WSL 2
 printf 'target x86linux\nfn main to int\nret 7\nend\n' | seed/out/omc-x86_64 --out seven && chmod +x seven && { ./seven; echo "exit=$?"; }
 ```
@@ -201,7 +204,8 @@ sh seed/qualification/om2/every.sh
 
 - **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU and `mk_qemu_disk.om` checks are `HOST_AND_QEMU_VERIFIED`; physical Spark USB boot remains `NOT_RUN` (zero UEFI NVRAM or SPI flash writes).
 - **Calibrated inline wattmeter sweep:** Spark GB10 wall power uses 10 W-quantized host UPS readings (`calibration=UNKNOWN`); an idle-host calibrated sweep remains `NOT_RUN`.
-- **Additional GPU hardware and native Windows host:** `H200`, `B200`, `MI325X`, `H100`, `Intel Xe`, and `sm_61` v2.0 reruns and a native Windows `.exe` host binary remain `NOT_RUN` (Windows runs `omc-x86_64` inside WSL 2).
+- **Additional GPU hardware:** `H200`, `B200`, `MI325X`, `H100`, `Intel Xe`, and `sm_61` v2.0 reruns remain `NOT_RUN`.
+- **Native Windows:** `--target x86win` writes a Windows `.exe`, and the compiler itself builds as `omc.exe` ([docs/X86-WIN.md](docs/X86-WIN.md)). Both are `EMULATED`: they pass under Wine and are `NOT_RUN` on Windows itself, which can also run `omc-x86_64` inside WSL 2.
 - **Release history and citations:** Release notes live in [v2.1.4](docs/releases/v2.1.4.md), [v2.1.3](docs/releases/v2.1.3.md), [v2.1.2](docs/releases/v2.1.2.md), [v2.1.1](docs/releases/v2.1.1.md), [v2.0.4](docs/releases/v2.0.4.md), [v2.0.3](docs/releases/v2.0.3.md), [v2.0.2](docs/releases/v2.0.2.md), [v2.0.1](docs/releases/v2.0.1.md), [v2.0.0](docs/releases/v2.0.0.md), [v1.7.2](docs/releases/v1.7.2.md), [v1.7.1](docs/releases/v1.7.1.md), [v1.7.0](docs/releases/v1.7.0.md), [v1.6.0](docs/releases/v1.6.0.md), [v1.5.0](docs/releases/v1.5.0.md), [v1.4.0](docs/releases/v1.4.0.md), and [v1.3.0](docs/releases/v1.3.0.md). Compatibility details live in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), and citation metadata lives in [CITATION.cff](CITATION.cff).
 
 ---

@@ -25,7 +25,7 @@ A `.om` unit is a sequence of top-level declarations, one per line:
   - `om2`, `om2 diag`, or `om2 fmt`: opts into the **OM-2** profile.
   - `om3`: opts into the **OM-3** Zero-Pointer Linear Silicon Capability profile (verified by Strand 5 Aegis).
   - `ir`: emits OSC binary IR v1 (scalar subset) instead of machine code.
-  - `target <name>`: selects a non-default target (`a64macos`, `a64efi`, `x86linux`, `x86efi`).
+  - `target <name>`: selects a non-default target (`a64macos`, `a64efi`, `x86linux`, `x86win`, `x86efi`).
 - **Comments:** `note ...` comments out the rest of the line.
 - **Constants, globals, texts, structs, layouts, abstracts, and functions:**
   - `const <name> <type> <value>`: compile-time constant.

@@ -169,6 +169,7 @@ Omega 2.1.0 recognizes 19 target names. Target selection is separate from execut
 | 17 | `tile-a64` | AArch64 CPU Tile lowering | Tile kernels | **Generation + host audit** (`HOST_VERIFIED`) |
 | 18 | `gfx1201` (`amd-gfx1201`) | AMD RDNA 4 Wave32 HSACO v5 | ISA table, built-in `--op` or mixed kernel | Code generation only. Host code generation and replay. Physical R9700 **Unverified** (`NOT_RUN`) |
 | 19 | `cil` | Common Intermediate Language | Supported UNCOL subsets | [CIL and CLR checks](../seed/uncol/test_uncol_fsharp_csharp.sh) |
+| 20 | `x86win` (`windows`) | Windows x86-64 PE32+ console program (`.exe`) | OM-1/OM-2, `--mode` c, python and rust samples, the compiler itself | **Generation + image audit + execution under Wine** (`EMULATOR_VERIFIED`, `tests/x86win/run.sh`); **Windows itself `NOT_RUN`** |
 
 For the Radeon AI PRO R9700, see the [native gfx1201 compiler and device checks](../gpu/amd/gfx1201/README.md) and the [GPU roadmap](GPU-ROADMAP.md). Physical R9700 execution is **NOT_RUN**. The Linux `amd-rdna selftest` checks host behavior only.
 
@@ -209,5 +210,5 @@ To keep release claims strictly honest:
    - Physical **Raspberry Pi 5** silicon boot and Hailo/Dory execution (`PI5_SILICON=NOT_RUN`).
    - Physical USB **`SPARK.EFI`** console boot (`NOT_RUN`).
    - Non-attached GPU silicon (**NVIDIA B300 `sm103`**, **AMD `gfx942`**, **Intel `Xe2`/`Xe3`**, **H100/H200 `sm90`** reruns) (`BLOCKED_HARDWARE` / `NOT_RUN`).
-   - Native **Windows `.exe`** host compiler (`NOT_RUN`; Windows runs `omc-x86_64` under WSL 2).
+   - Native **Windows `.exe`** programs and `omc.exe` (`--target x86win`, [X86-WIN.md](X86-WIN.md)): `EMULATOR_VERIFIED` under Wine, `NOT_RUN` on Windows itself, which can also run `omc-x86_64` under WSL 2.
    - Unrun live GPU or LLM performance benchmarks are never inferred from host-only or emulator passes; any GPU claim requires a commit-pinned receipt from an explicit hardware run.

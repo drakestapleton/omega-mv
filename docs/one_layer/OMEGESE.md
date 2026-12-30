@@ -451,6 +451,12 @@ OS flag values remain target-native.
 See [the backend design and evidence](../X86-LINUX.md) for the register map,
 syscall adaptation, seed-chain boundaries and qualification status.
 
+An initial line `target x86win` (or `omc --target x86win`) selects a native Windows x86-64 program: the
+x86linux code in a PE32+ console image, with section 10's host words carried out by a runtime written in
+Omega. Results, error numbers and traps are the same as on Linux. Only whole programs (`fn main`) are
+accepted, and words with no meaning on Windows (processes, signals, sessions, ownership, limits,
+scheduling, devices) are refused with error 25. See [X86-WIN.md](../X86-WIN.md).
+
 An initial line `target x86efi` selects the x86-64 UEFI backend: the same x86-64 code
 generator wrapped in a PE32+ EFI application image with the UEFI entry/exit and Microsoft
 x64 firmware calls. Only whole programs (`fn main`) are accepted; a bare unit is refused
