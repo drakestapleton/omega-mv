@@ -24,7 +24,7 @@ no() { fail=$((fail+1)); printf 'FAIL %s: %s\n' "$1" "$2"; }
 # scratch NAME "mutant names kept": a repo copy whose driver runs only those mutants.
 scratch() {
   S=$W/$1; rm -rf "$S"; mkdir -p "$S/tools" "$S/seed/trace" "$S/seed/out"
-  cp -r tools/trit tools/codebook "$S/tools/"; cp seed/trace/sha256.om "$S/seed/trace/"
+  cp -r tools/trit tools/codebook tools/words "$S/tools/"; cp seed/trace/sha256.om "$S/seed/trace/"
   rm -f "$S/tools/trit/trit.bin" "$S/tools/codebook/codebook.bin"
   ln -s "$OMC" "$S/seed/out/omc"
   keep=$2

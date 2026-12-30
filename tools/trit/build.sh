@@ -13,7 +13,7 @@ B=${B:-build/trit}
 mkdir -p "$B"
 # omc refuses an `abstract` line after any `fn` (error 9), and the core ends in functions, so the
 # trit type line is lifted ahead of the core.
-{ printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om; cat tools/trit/trit.om; } > "$B/trit.full.om"
+{ printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om; sed '/^fn batch /,$d' tools/words/words.om; cat tools/trit/trit.om; } > "$B/trit.full.om"
 "$OMC" < "$B/trit.full.om" > "$B/trit"
 chmod +x "$B/trit"
 sha256sum "$OMC" tools/codebook/codebook.om tools/trit/trit.om "$B/trit.full.om" "$B/trit"

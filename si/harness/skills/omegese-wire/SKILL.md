@@ -13,7 +13,7 @@ Protocols, verification boundaries, and wake hygiene for Omega agent signaling a
 |---|---|---|---|
 | T-002 Trinary Wake (`trit`) | `omega-mv` `tools/trit/` | `MERGED`, host-`VERIFIED` | Gate `tests/gates/omega-trinary.gate`. Legacy read/ack is Lean-proved (`TritSignal.lean`) + differential-checked; daily `--inspect`/`--signal`/`--consume` are host-tested (`test-daily.py`, `mutate-daily.py`), not Lean-proved. Not deployed/hardware-qualified. |
 | T-002 Layered Codebook v1 | `omega-mv` `tools/codebook/` | `MERGED`, host-`VERIFIED` | Gate `tests/gates/omega-trinary.gate`. 50 data rows in `codebook.tsv`; `CodebookProof.lean` (0 `sorry`, 0 extra axioms) + `test.sh` + `mutate.sh`. |
-| T-002 generation 3 words (r8/r9 rebuild) | `omega-mv` `tools/words/` `gen3.tsv` | `MERGED`, host-`VERIFIED` | Anchors `000`/`111`/`222`, 75 rows, one damaged digit always noticed. A rebuild from the design notes, not the lost candidate. Not switched on: `trit` uses v1. |
+| T-002 generation 3 words (r8/r9 rebuild) | `omega-mv` `tools/words/` `gen3.tsv` | `MERGED`, host-`VERIFIED` | Anchors `000`/`111`/`222`, 75 rows, one damaged digit always noticed. A rebuild from the design notes, not the lost candidate. `trit` reads signed `ocb3` lines that use these words where `DIR/codebook/gen3.tsv` exists; no folder has it yet, so live wakes use v1. |
 | R45 Omegese Wire | `omega-mv` `train/aien-train/docs/omegese45/` | `MERGED`, `EXERCISED` | 41-row lexical vocabulary + deterministic `.om` translator (`en2goal`, `goal2en`, `rep2en`). Contract and translator suites run in `train/aien-train/tests/omegese45/`; Grace CPU receipts stay in `aien-train` `evidence/OMEGESE45/`. |
 | Bot-Wire Wake Hygiene | `omega-mv` `si/harness/docs/WIRE.md`, `si/harness/rules/rules.txt` | `MERGED` (policy) | `trit` enforces no wake for `fyi` and, in the daily modes, `result`. The digest, review and pace rules are followed by agents, not enforced. |
 | R45 `inst` words (`041-099`) | `omega-mv` `tools/inst/`, `tools/codebook/codebook-v2.tsv` | `MERGED`, host-`VERIFIED` | 50 words, bounded grammar, for outside agents that cannot read the record. Internal agents keep the Trinary Doctrine. |
@@ -93,7 +93,7 @@ sh tools/codebook/test.sh && sh tools/codebook/mutate.sh
 lean tools/codebook/proof/CodebookProof.lean
 ```
 
-### Generation 3 words (`tools/words`, not switched on)
+### Generation 3 words (`tools/words`, off until `DIR/codebook/gen3.tsv` is installed)
 
 `gen3.tsv` (3, 6 or 9 digits, damage noticed) and `gen5.tsv` (5 digits, one damaged digit corrected), read by one program
 with the anchors all-zeros stop, all-ones task, all-twos help. Read `tools/words/README.md` before use. Two rules hold in both:

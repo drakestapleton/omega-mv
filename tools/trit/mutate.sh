@@ -46,7 +46,7 @@ echo "mutate.sh: omc=$OMC sha256=$(sha256sum < "$OMC" | cut -c1-64) logs=$LOGS"
 # stage DIR: a private copy of the sources the build and both tests read.
 stage() {
   rm -rf "$1"; mkdir -p "$1/tools" "$1/seed/trace"
-  cp -r tools/trit tools/codebook "$1/tools/"; cp seed/trace/sha256.om "$1/seed/trace/"
+  cp -r tools/trit tools/codebook tools/words "$1/tools/"; cp seed/trace/sha256.om "$1/seed/trace/"
   rm -rf "$1/tools/trit/trit.bin" "$1/tools/codebook/codebook.bin"
 }
 # build DIR TAG: both binaries with $OMC; logs kept.

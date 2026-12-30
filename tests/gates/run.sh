@@ -816,6 +816,9 @@ case "$step" in
     tri_suite trit-test env BIN="$ROOT/$tri/trit/trit" CBIN="$ROOT/$tri/codebook/codebook" FIX="$ROOT/$tri/fix-trit" sh tools/trit/test.sh
     BIN="$ROOT/$tri/trit/trit" python3 tools/trit/test-daily.py > "$tri/daily.log" 2>&1 || { cat "$tri/daily.log" >&2; exit 1; }
     tail -n 1 "$tri/daily.log"
+    tri_suite gen3-test env BIN="$ROOT/$tri/trit/trit" CBIN="$ROOT/$tri/codebook/codebook" python3 tools/trit/test-gen3.py
+    sh tools/trit/proof/signal-gate.sh "$OMC" > "$tri/signal.log" 2>&1 || { cat "$tri/signal.log" >&2; exit 1; }
+    tail -n 1 "$tri/signal.log"
     COMPOSED="$ROOT/$tri/trit/trit.full.om" python3 tools/trit/mutate-daily.py > "$tri/daily-mutations.log" 2>&1 || { cat "$tri/daily-mutations.log" >&2; exit 1; }
     tail -n 1 "$tri/daily-mutations.log"
     sh tools/codebook/test-mutate.sh > "$tri/codebook-driver.log" 2>&1 || { cat "$tri/codebook-driver.log" >&2; exit 1; }

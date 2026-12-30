@@ -9,7 +9,7 @@ OMC=${OMC:-$R/seed/out/omc}; export OMC
 case $OMC in /*) ;; *) OMC=$(pwd)/$OMC; export OMC ;; esac
 for mode in baseline crash no-assertion survivor; do
   d="$W/$mode"; mkdir -p "$d/tools" "$d/seed/trace"
-  cp -r "$R/tools/codebook" "$d/tools/"
+  cp -r "$R/tools/codebook" "$R/tools/words" "$d/tools/"
   cp "$R/seed/trace/sha256.om" "$d/seed/trace/"
   cat > "$d/tools/codebook/test.sh" <<'STUB'
 #!/bin/sh

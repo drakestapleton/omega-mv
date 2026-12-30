@@ -18,6 +18,8 @@ Lean 4 replay proof (`proof/CodebookProof.lean`; new proofs use Evidentia OMEV02
   segment). Counter file `STATE/<sender>.ctr` is `<counter> <ts>` (strictly increasing counter,
   and ts ≥ last ts), replaced atomically. `sign` stdin is 9 pipe fields
   `lane|ts|from|to|tag|text|ref|counter|digits`; `verify` takes an optional lane (`n` or `e`).
+- **Generation 3.** `sign3 TAB KEY` and `verify3 TAB KEY STATE [LANE]` do the same for `ocb3` lines, whose digits
+  are words of `tools/words/gen3.tsv`; see `tools/words/README.md`.
 - **Trit.** `verify` prints `<verdict> <trit>`; trit 2 only for `ok` with a 3xx code, otherwise 1 (including every `ocb1:` line).
 
 ```

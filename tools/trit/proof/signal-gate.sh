@@ -29,7 +29,7 @@ awk 'BEGIN{ for(v=0;v<2;v++)for(m=0;m<2;m++)for(k=0;k<2;k++) print "l" v m k, (v
   for(a=0;a<3;a++)for(b=0;b<3;b++) print "m" a b, (a>b?a:b)
   for(c=0;c<3;c++)for(t=0;t<3;t++)for(h=0;h<2;h++) print "e" c t h, t==0?"-":c==0?t:(c==2&&h&&t==1)?0:1 }' > "$w/want"
 table() { # $1 = trit.om: its functions with a main that tries every input
-  { printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om
+  { printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om; sed '/^fn batch /,$d' tools/words/words.om
     sed '/^fn main /,$d' "$1"; cat << 'EOF'
 text zwork "2026-01-01T00:00Z|a|b|task|x|r\n"
 text zfyi "2026-01-01T00:00Z|a|b|fyi|x|r\n"

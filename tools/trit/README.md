@@ -28,6 +28,9 @@ Legacy exit status: 0 printed at least one line, 1 silent (no bot has work), 2 u
   `DIR/codebook/key` (mode `& 077` must be 0; the path must not contain a `boards/` segment),
   `DIR/codebook/codebook.tsv`; without both nothing verifies. Counters: `DIR/inbox/<bot>.<sender>.ctr`
   (`<counter> <ts>`, per receiving bot), lock `DIR/inbox/<bot>.ctr.lock`.
+- Generation 3 words: with `DIR/codebook/gen3.tsv` present, a last field `ocb3:<table id>:<counter>:<digits>:<mac>`
+  is verified the same way, over `ocb3|...`. Its digits are words of `tools/words/gen3.tsv`. An undamaged stop or
+  emergency word counts as a 3xx code, and a help word takes the place of `101` in a help record.
 - **2 only from a verified 3xx**: a line is 2 only when it verifies (codebook id, known codes, MAC,
   counter above the stored one and above any earlier verified line from that sender in this pass,
   and ts ≥ the last accepted ts)

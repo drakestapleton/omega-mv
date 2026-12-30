@@ -12,7 +12,7 @@ cd "$R"
 OMC=${OMC:-seed/out/omc}
 B=${B:-build/codebook}
 mkdir -p "$B"
-{ printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om; cat tools/codebook/main.om; } > "$B/codebook.full.om"
+{ printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om; sed '/^fn batch /,$d' tools/words/words.om; cat tools/codebook/main.om; } > "$B/codebook.full.om"
 "$OMC" < "$B/codebook.full.om" > "$B/codebook"
 chmod +x "$B/codebook"
 sha256sum "$OMC" tools/codebook/codebook.om tools/codebook/main.om tools/codebook/codebook.tsv "$B/codebook.full.om" "$B/codebook"

@@ -13,8 +13,12 @@ twos is **help**. Two tables, one program (`words.om`):
 | Two damaged digits in one word | may read as another word | 180 of 720 refused, 540 read as another word |
 | Stop produced by one damaged digit | never | never (nor by two) |
 
-**Not switched on.** `trit` and the signed inbox still use codebook v1 (`tools/codebook/`), whose `000` is padding, not
-stop. A frame carries no table name, so sender and receiver must agree on the table before using this one.
+**Off until its table is installed.** The signed inbox uses codebook v1 (`tools/codebook/`), whose `000` is padding, not
+stop. To let a folder take the short words too, put `gen3.tsv` beside its key, as `DIR/codebook/gen3.tsv`. A signed line
+then carries `ocb3:<table id>:<counter>:<digits>:<mac>` in place of `ocb2:...`, so it always names its table, and the
+signature covers the name. Without the file an `ocb3` line counts as unsigned and wakes `1`. Both kinds work side by
+side and share the sender's counter. `codebook sign3 TAB KEY` signs and `trit` reads; `python3 tools/trit/test-gen3.py`
+tests both. No folder has the file yet, and the 5-digit table is not used in signed lines.
 
 ```sh
 sh tools/words/build.sh

@@ -10,7 +10,7 @@ OMC=${OMC:-seed/out/omc}
 B=${B:-build/inst}
 SRC=${SRC:-tools/inst/inst.om}
 mkdir -p "$B"
-{ printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om; cat "$SRC"; } > "$B/inst.full.om"
+{ printf 'om2\n'; grep '^abstract ' tools/codebook/codebook.om; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v '^abstract ' tools/codebook/codebook.om; sed '/^fn batch /,$d' tools/words/words.om; cat "$SRC"; } > "$B/inst.full.om"
 "$OMC" < "$B/inst.full.om" > "$B/inst"
 chmod +x "$B/inst"
 sha256sum "$OMC" "$SRC" tools/codebook/codebook-v2.tsv "$B/inst"

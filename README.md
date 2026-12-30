@@ -202,7 +202,7 @@ sh seed/qualification/om2/every.sh
 
 ## Scope and What Is Ahead
 
-- **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU and `mk_qemu_disk.om` checks are `HOST_AND_QEMU_VERIFIED`; physical Spark USB boot remains `NOT_RUN` (zero UEFI NVRAM or SPI flash writes).
+- **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU and `mk_qemu_disk.om` checks are `HOST_AND_QEMU_VERIFIED`; the image also boots from an emulated USB stick (`run_usb_boot_qemu.sh`); physical Spark USB boot remains `NOT_RUN` (zero UEFI NVRAM or SPI flash writes).
 - **Calibrated inline wattmeter sweep:** Spark GB10 wall power uses 10 W-quantized host UPS readings (`calibration=UNKNOWN`); an idle-host calibrated sweep remains `NOT_RUN`.
 - **Additional GPU hardware:** `H200`, `B200`, `MI325X`, `H100`, `Intel Xe`, and `sm_61` v2.0 reruns remain `NOT_RUN`.
 - **Native Windows:** `--target x86win` writes a Windows `.exe`, and the compiler itself builds as `omc.exe` ([docs/X86-WIN.md](docs/X86-WIN.md)). Both are `EMULATED`: they pass under Wine and are `NOT_RUN` on Windows itself, which can also run `omc-x86_64` inside WSL 2.

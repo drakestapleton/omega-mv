@@ -44,8 +44,8 @@ hmac-ipad-55|s/mbyte uchar xor get kz i 54/mbyte uchar xor get kz i 55/
 long-key-not-hashed|/^fn mkk0 /,/^$/s/^if gt n 64$/if gt n 65/
 mac-compare-always-true|/^fn maceq /,/^$/s/^ret eq x 0$/ret true/
 mac-compare-first-byte-only|/^fn maceq /,/^$/s/^for i ulong 64$/for i ulong 1/
-replay-accepted|/^fn verl4 /,/^$/s/^if le ctr rdctr s sn$/if lt ctr rdctr s sn/
-counter-not-stored|/^fn verl4 /,/^$/s/^wrctr s sn c cn$//
+replay-accepted|/^fn verl5 /,/^$/s/^if le ctr rdctr s sn$/if lt ctr rdctr s sn/
+counter-not-stored|/^fn verl5 /,/^$/s/^wrctr s sn c cn$//
 cbsha-not-checked|/^fn verl3 /,/^$/s/^bad vcb$/put mo 0 get mo 0/
 trit-ignores-verification|/^fn ltrit /,/^$/s/^if and ok em$/if em/
 emergency-lower-bound-100|/^fn hasem /,/^$/s/ge g 300/ge g 100/
@@ -61,7 +61,7 @@ while IFS='|' read -r name expr; do
   n=$((n+1)); d=$M/$name; mkdir -p "$d"
   sed "$expr" "$SRC" > "$d/codebook.om"
   if cmp -s "$d/codebook.om" "$SRC"; then echo "MUTANT $name: sed did not change the source (BAD LIST)"; invalid=$((invalid+1)); continue; fi
-  { printf 'om2\n'; grep '^abstract ' "$d/codebook.om"; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v "^abstract " "$d/codebook.om"; cat tools/codebook/main.om; } > "$d/full.om"
+  { printf 'om2\n'; grep '^abstract ' "$d/codebook.om"; sed '/^fn sha256 /,$d' seed/trace/sha256.om; grep -v "^abstract " "$d/codebook.om"; sed '/^fn batch /,$d' tools/words/words.om; cat tools/codebook/main.om; } > "$d/full.om"
   if ! "$OMC" < "$d/full.om" > "$d/bin" 2>"$d/omc.err"; then echo "MUTANT $name: does not compile ($(cat "$d/omc.err"))"; invalid=$((invalid+1)); continue; fi
   chmod +x "$d/bin"
   out=$(check_test "$d/bin" "$d/fix" "$d/test.log")
