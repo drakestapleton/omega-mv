@@ -22,6 +22,11 @@ Linux includes the full command described below. The Apple Silicon preview has
 the compiler, project manager, modules and tile entry point. Native Mac execution
 is unverified and the Linux command driver is absent.
 
+## Version ranges
+
+A project can accept a range of versions: see [PACKAGE-RANGES.md](PACKAGE-RANGES.md). `omega-toolchain resolve` turns
+the ranges into the exact versions below.
+
 ## Use the runtime
 
 An ordinary standalone Linux program needs no package at execution time.

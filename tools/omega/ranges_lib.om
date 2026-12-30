@@ -1,0 +1,1156 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note tools/omega/ranges_lib.om: version ranges for packages (docs/PACKAGE-RANGES.md). Library part: reads a problem from
+note vr_in, picks one version of every needed package, checks a set of picks. All names begin with vr_.
+note
+note A problem is text, one record a line, fields split by one tab:
+note   pkg  NAME  VERSION  DEPS    a version that exists. DEPS is `-` or NAME@RANGE,NAME@RANGE...
+note   root DEPS                   what the project needs (one line)
+note A line that is empty or begins with # is skipped.
+note VERSION is MAJOR.MINOR.PATCH with an optional -PRERELEASE, as in Semantic Versioning 2.0.0 (no +BUILD).
+note RANGE is alternatives split by ||, each a list of conditions split by spaces that must all hold:
+note   1.2.3  =1.2.3   exactly that version         1.2  1.2.x  1.2.*   any 1.2 version       *   any
+note   ^1.2.3   from 1.2.3 up to, not including, the next change of the first number that is not zero
+note   ~1.2.3   from 1.2.3 up to, not including, 1.3.0      >  >=  <  <=   compared with that version
+note A prerelease fits only when a condition names a prerelease of the same MAJOR.MINOR.PATCH.
+note
+note The search is complete: forward checking in both directions with conflict-directed backjumping. It ends with
+note one version for each needed package, or with the finding that no choice fits; it never guesses. For each
+note package, in the order they are first needed, the newest version that still fits is tried first.
+global vr_in uchar 8388608
+global vr_n ulong 1
+note packages: name offset and length; vr_pb, vr_pe: their versions, vr_ord[pb .. pe), newest first
+global vr_pn ulong 2048
+global vr_pl ulong 2048
+global vr_pb ulong 2048
+global vr_pe ulong 2048
+global vr_np ulong 1
+note versions (candidates): package, text, dependency text, edges vr_eb .. vr_ee. Number 16384 is the root.
+global vr_cp ulong 16385
+global vr_cv ulong 16385
+global vr_cl ulong 16385
+global vr_do ulong 16385
+global vr_dl ulong 16385
+global vr_eb ulong 16385
+global vr_ee ulong 16385
+global vr_nc ulong 1
+global vr_ord ulong 16384
+global vr_tmp ulong 16384
+note dependencies (edges): the needed package, the range text, the next edge onto the same package (+1), the owner
+global vr_ep ulong 131072
+global vr_er ulong 131072
+global vr_el ulong 131072
+global vr_en ulong 131072
+global vr_eo ulong 131072
+global vr_ne ulong 1
+global vr_rh ulong 2048
+note search: the level (+1) that ruled a version out, why (a set of 2048 levels), the level that needs a package (+1),
+note the version picked (+1), the level's package, the order in which packages became needed
+global vr_kill ulong 16384
+global vr_why ulong *
+global vr_need ulong 2048
+global vr_pick ulong 2048
+global vr_lp ulong 2048
+global vr_seq ulong 2048
+global vr_nseq ulong 1
+global vr_set ulong 32
+global vr_level ulong 1
+global vr_steps ulong 1
+global vr_off uchar 131072
+note failure: a message number, the input line, and the package a search ended at (+1)
+global vr_err ulong 1
+global vr_line ulong 1
+global vr_bad ulong 1
+note one parsed version or partial version: numbers, how many were given, prerelease text
+note slots 0..7 hold one version, 8..15 the other
+global vr_v ulong 16
+
+fn vr_fail e ulong to void
+if eq get vr_err 0 0
+put vr_err 0 e
+end
+end
+
+fn vr_ch o ulong to uchar
+if ge o get vr_n 0
+ret 0
+end
+ret get vr_in o
+end
+
+fn vr_one b bool to ulong
+if b
+ret 1
+end
+ret 0
+end
+
+fn vr_min a ulong b ulong to ulong
+if lt a b
+ret a
+end
+ret b
+end
+
+fn vr_dig c uchar to bool
+ret and ge c 48 le c 57
+end
+
+fn vr_alnum c uchar to bool
+if vr_dig c
+ret true
+end
+if and ge c 65 le c 90
+ret true
+end
+if and ge c 97 le c 122
+ret true
+end
+ret eq c 45
+end
+
+fn vr_same a ulong b ulong n ulong to bool
+for i ulong n bound 8388608
+if ne get vr_in add a i get vr_in add b i
+ret false
+end
+end
+ret true
+end
+
+note vr_num: a number at o, before e, into vr_v[k]; its end, or 0 when it is not one (leading zero, too big)
+fn vr_num o ulong e ulong k ulong to ulong
+p = o
+v = ulong 0
+while and lt p e vr_dig vr_ch p bound 11
+v = add mul v 10 ulong sub get vr_in p 48
+p = add p 1
+end
+if or eq p o gt sub p o 10
+ret 0
+end
+if and eq get vr_in o 48 gt sub p o 1
+ret 0
+end
+if gt v 4294967295
+ret 0
+end
+put vr_v k v
+ret p
+end
+
+note vr_pre: the prerelease that starts at o (after the -) and must end at e: identifiers split by dots, none empty,
+note no number with a leading zero
+fn vr_pre o ulong e ulong to bool
+p = o
+s = o
+num = true
+while true bound 8388608
+if or eq p e eq vr_ch p 46
+if eq p s
+ret false
+end
+if and and num gt sub p s 1 eq get vr_in s 48
+ret false
+end
+if eq p e
+ret true
+end
+s = add p 1
+num = true
+else
+if not vr_alnum get vr_in p
+ret false
+end
+if not vr_dig get vr_in p
+num = false
+end
+end
+p = add p 1
+end
+ret false
+end
+
+note vr_ver: parse [o, e) into vr_v from slot bs on: 0..2 the numbers, 3 how many were given (0..3), 4 the prerelease's offset, 5 its
+note length. pt: a partial version, with x, X or * for a number left opn, is fine too
+fn vr_ver o ulong e ulong bs ulong pt bool to bool
+for i ulong 8
+put vr_v add bs i 0
+end
+p = o
+k = ulong 0
+opn = false
+while lt k 3 bound 3
+if ge p e
+if and pt gt k 0
+put vr_v add bs 3 k
+ret true
+end
+ret false
+end
+c = get vr_in p
+if or or eq c 42 eq c 120 eq c 88
+if not pt
+ret false
+end
+if not opn
+put vr_v add bs 3 k
+end
+opn = true
+p = add p 1
+else
+if opn
+ret false
+end
+p = vr_num p e add bs k
+if eq p 0
+ret false
+end
+end
+k = add k 1
+if eq p e
+if and lt k 3 not pt
+ret false
+end
+if not opn
+put vr_v add bs 3 k
+end
+ret true
+end
+if lt k 3
+if ne get vr_in p 46
+ret false
+end
+p = add p 1
+if eq p e
+ret false
+end
+end
+end
+if opn
+ret false
+end
+if ne get vr_in p 45
+ret false
+end
+put vr_v add bs 3 3
+put vr_v add bs 4 add p 1
+put vr_v add bs 5 sub e add p 1
+ret vr_pre add p 1 e
+end
+
+note vr_id: compare one identifier [a, ae) with [b, be): 0 less, 1 equal, 2 greater. Numbers sort below words.
+fn vr_id a ulong ae ulong b ulong be ulong to ulong
+na = true
+for i ulong sub ae a bound 8388608
+if not vr_dig get vr_in add a i
+na = false
+end
+end
+nb = true
+for i ulong sub be b bound 8388608
+if not vr_dig get vr_in add b i
+nb = false
+end
+end
+if and na not nb
+ret 0
+end
+if and nb not na
+ret 2
+end
+la = sub ae a
+lb = sub be b
+if na
+if ne la lb
+if lt la lb
+ret 0
+end
+ret 2
+end
+end
+i = ulong 0
+while and lt i la lt i lb bound 8388608
+x = get vr_in add a i
+y = get vr_in add b i
+if lt x y
+ret 0
+end
+if gt x y
+ret 2
+end
+i = add i 1
+end
+if lt la lb
+ret 0
+end
+if gt la lb
+ret 2
+end
+ret 1
+end
+
+fn vr_dot p ulong e ulong to ulong
+q = p
+while and lt q e ne vr_ch q 46 bound 8388608
+q = add q 1
+end
+ret q
+end
+
+note vr_cmp: order of the two whole versions in vr_v: 0 less, 1 equal, 2 greater
+fn vr_cmp to ulong
+for i ulong 3
+if lt get vr_v i get vr_v add 8 i
+ret 0
+end
+if gt get vr_v i get vr_v add 8 i
+ret 2
+end
+end
+la = get vr_v 5
+lb = get vr_v 13
+if eq la 0
+if eq lb 0
+ret 1
+end
+ret 2
+end
+if eq lb 0
+ret 0
+end
+p = get vr_v 4
+q = get vr_v 12
+pe = add p la
+qe = add q lb
+while true bound 8388608
+pd = vr_dot p pe
+qd = vr_dot q qe
+r = vr_id p pd q qd
+if ne r 1
+ret r
+end
+if eq pd pe
+if eq qd qe
+ret 1
+end
+ret 0
+end
+if eq qd qe
+ret 2
+end
+p = add pd 1
+q = add qd 1
+end
+ret 1
+end
+
+note vr_cond: does the version in slots 0..7 fit the one condition [o, e)? 0 no, 1 yes, 2 it is malformed.
+note Slot 14 is set when the condition names a prerelease of the same three numbers
+fn vr_cond o ulong e ulong to ulong
+c = get vr_in o
+d = vr_ch add o 1
+op = ulong 0
+p = o
+if eq c 94
+op = 1
+p = add o 1
+end
+if eq c 126
+op = 2
+p = add o 1
+end
+if eq c 61
+p = add o 1
+end
+if eq c 62
+op = 3
+p = add o 1
+if eq d 61
+op = 4
+p = add o 2
+end
+end
+if eq c 60
+op = 5
+p = add o 1
+if eq d 61
+op = 6
+p = add o 2
+end
+end
+if ge p e
+ret 2
+end
+if not vr_ver p e 8 true
+ret 2
+end
+k = get vr_v 11
+if ne get vr_v 13 0
+if and and eq get vr_v 0 get vr_v 8 eq get vr_v 1 get vr_v 9 eq get vr_v 2 get vr_v 10
+put vr_v 14 1
+end
+end
+if eq k 0
+note `*` with any sign: every version, but nothing is above or below every version
+if or eq op 3 eq op 5
+ret 0
+end
+ret 1
+end
+r = vr_cmp
+if eq k 3
+if eq op 0
+ret vr_one eq r 1
+end
+if eq op 3
+ret vr_one eq r 2
+end
+if eq op 4
+ret vr_one ne r 0
+end
+if eq op 5
+ret vr_one eq r 0
+end
+if eq op 6
+ret vr_one ne r 2
+end
+else
+note a partial version stands for all the versions that begin with it: below 0, inside 1 or above 2
+z = ulong 1
+for i ulong k
+if eq z 1
+if lt get vr_v i get vr_v add 8 i
+z = 0
+end
+if gt get vr_v i get vr_v add 8 i
+z = 2
+end
+end
+end
+if eq op 0
+ret vr_one eq z 1
+end
+if eq op 3
+ret vr_one eq z 2
+end
+if eq op 4
+ret vr_one ne z 0
+end
+if eq op 5
+ret vr_one eq z 0
+end
+if eq op 6
+ret vr_one ne z 2
+end
+if eq z 0
+ret 0
+end
+end
+if eq r 0
+if eq k 3
+ret 0
+end
+end
+note ^ and ~: the numbers before position m must be the same
+m = ulong 1
+if eq op 2
+if gt k 1
+m = 2
+end
+else
+if eq get vr_v 8 0
+if gt k 1
+m = 2
+if eq get vr_v 9 0
+if gt k 2
+m = 3
+end
+end
+end
+end
+end
+for i ulong m
+if ne get vr_v i get vr_v add 8 i
+ret 0
+end
+end
+ret 1
+end
+
+note vr_fits: does version text [v, v + vl) fit range [o, o + n)? 0 no, 1 yes, 2 the range is malformed
+fn vr_fits v ulong vl ulong o ulong n ulong to ulong
+if not vr_ver v add v vl 0 false
+ret 2
+end
+pre = ne get vr_v 5 0
+e = add o n
+p = o
+any = false
+bad = false
+while true bound 8388608
+note one alternative
+all = true
+named = false
+cnt = ulong 0
+while and lt p e ne vr_ch p 124 bound 8388608
+if eq vr_ch p 32
+p = add p 1
+else
+q = p
+while and and lt q e ne vr_ch q 32 ne vr_ch q 124 bound 8388608
+q = add q 1
+end
+r = vr_cond p q
+if eq r 2
+ret 2
+end
+if eq r 0
+all = false
+end
+if ne get vr_v 14 0
+named = true
+end
+cnt = add cnt 1
+p = q
+end
+end
+if eq cnt 0
+ret 2
+end
+if and all or not pre named
+any = true
+end
+if ge p e
+break
+end
+if ne vr_ch add p 1 124
+ret 2
+end
+p = add p 2
+if ge p e
+ret 2
+end
+end
+ret vr_one any
+end
+
+note vr_name: a package name: letters, digits, - and _, at most 63, first a letter
+fn vr_name o ulong n ulong to bool
+if or eq n 0 gt n 63
+ret false
+end
+c = get vr_in o
+if or vr_dig c eq c 45
+ret false
+end
+for i ulong n
+c = get vr_in add o i
+if not or vr_alnum c eq c 95
+ret false
+end
+end
+ret true
+end
+
+note vr_pkg: the number of package [o, o + n), made when new
+fn vr_pkg o ulong n ulong to ulong
+np = get vr_np 0
+for i ulong np
+if eq get vr_pl i n
+if vr_same get vr_pn i o n
+ret i
+end
+end
+end
+if ge np 2048
+vr_fail 9
+ret 0
+end
+put vr_pn np o
+put vr_pl np n
+put vr_rh np 0
+put vr_np 0 add np 1
+ret np
+end
+
+note vr_deps: the dependency text of owner c, into edges
+fn vr_deps c ulong to void
+o = get vr_do c
+e = add o get vr_dl c
+put vr_eb c get vr_ne 0
+put vr_ee c get vr_ne 0
+if and eq sub e o 1 eq vr_ch o 45
+ret
+end
+if eq e o
+ret
+end
+p = o
+while true bound 131072
+q = p
+apos = ulong 0
+while and lt q e ne vr_ch q 44 bound 8388608
+if and eq apos 0 eq vr_ch q 64
+apos = add q 1
+end
+q = add q 1
+end
+if eq apos 0
+vr_fail 4
+ret
+end
+if not vr_name p sub sub apos 1 p
+vr_fail 3
+ret
+end
+k = vr_pkg p sub sub apos 1 p
+if ne get vr_err 0 0
+ret
+end
+note one check against a plain version proves the range is well formed
+put vr_in 8388600 48
+put vr_in 8388601 46
+put vr_in 8388602 48
+put vr_in 8388603 46
+put vr_in 8388604 48
+if eq apos q
+vr_fail 5
+ret
+end
+if eq vr_fits 8388600 5 apos sub q apos 2
+vr_fail 5
+ret
+end
+n = get vr_ne 0
+if ge n 131072
+vr_fail 9
+ret
+end
+for i ulong sub n get vr_eb c
+if eq get vr_ep add get vr_eb c i k
+vr_fail 7
+ret
+end
+end
+if ne c 16384
+if eq get vr_cp c k
+vr_fail 8
+ret
+end
+end
+put vr_ep n k
+put vr_er n apos
+put vr_el n sub q apos
+put vr_eo n c
+put vr_ne 0 add n 1
+put vr_ee c add n 1
+if ge q e
+break
+end
+p = add q 1
+if ge p e
+vr_fail 4
+ret
+end
+end
+end
+
+note vr_field: the end of the field that starts at p, before e
+fn vr_field p ulong e ulong to ulong
+q = p
+while and lt q e ne vr_ch q 9 bound 8388608
+q = add q 1
+end
+ret q
+end
+
+fn vr_sort to void
+note a stable sort by package, then newest first: insertion into runs of a merge sort
+n = get vr_nc 0
+for i ulong n
+put vr_ord i i
+end
+w = ulong 1
+while lt w n bound 20
+i = ulong 0
+while lt i n bound 16384
+m = vr_min add i w n
+h = vr_min add i mul w 2 n
+a = i
+b = m
+o = i
+while lt o h bound 16384
+left = false
+if ge b h
+left = true
+else
+if lt a m
+x = get vr_ord a
+y = get vr_ord b
+if ne get vr_cp x get vr_cp y
+left = lt get vr_cp x get vr_cp y
+else
+t = vr_ver get vr_cv x add get vr_cv x get vr_cl x 0 false
+t = vr_ver get vr_cv y add get vr_cv y get vr_cl y 8 false
+left = ne vr_cmp 0
+end
+end
+end
+if left
+put vr_tmp o get vr_ord a
+a = add a 1
+else
+put vr_tmp o get vr_ord b
+b = add b 1
+end
+o = add o 1
+end
+i = h
+end
+for j ulong n
+put vr_ord j get vr_tmp j
+end
+w = mul w 2
+end
+end
+
+note vr_read: the problem in vr_in[0 .. n) into the tables. False and vr_err, vr_line when it is malformed.
+fn vr_read n ulong to bool
+put vr_n 0 n
+put vr_np 0 0
+put vr_nc 0 0
+put vr_ne 0 0
+put vr_err 0 0
+put vr_line 0 0
+if gt n 8388592
+vr_fail 9
+ret false
+end
+root = false
+note lines first: every version, so that sorting and the edges come after
+p = ulong 0
+ln = ulong 0
+put vr_n 0 n
+while lt p n bound 8388608
+ln = add ln 1
+put vr_line 0 ln
+e = p
+while and lt e n ne vr_ch e 10 bound 8388608
+e = add e 1
+end
+if and lt p e ne vr_ch p 35
+f1 = vr_field p e
+kind = ulong 0
+if and eq sub f1 p 3 and eq vr_ch p 112 and eq vr_ch add p 1 107 eq vr_ch add p 2 103
+kind = 1
+end
+if and eq sub f1 p 4 and and eq vr_ch p 114 eq vr_ch add p 1 111 and eq vr_ch add p 2 111 eq vr_ch add p 3 116
+kind = 2
+end
+if or eq kind 0 ge f1 e
+vr_fail 1
+ret false
+end
+if eq kind 2
+f2 = vr_field add f1 1 e
+if or root ne f2 e
+vr_fail 2
+ret false
+end
+root = true
+put vr_do 16384 add f1 1
+put vr_dl 16384 sub e add f1 1
+else
+f2 = vr_field add f1 1 e
+if ge f2 e
+vr_fail 1
+ret false
+end
+f3 = vr_field add f2 1 e
+if ge f3 e
+vr_fail 1
+ret false
+end
+f4 = vr_field add f3 1 e
+if ne f4 e
+vr_fail 1
+ret false
+end
+if not vr_name add f1 1 sub f2 add f1 1
+vr_fail 3
+ret false
+end
+if not vr_ver add f2 1 f3 0 false
+vr_fail 6
+ret false
+end
+c = get vr_nc 0
+if ge c 16384
+vr_fail 9
+ret false
+end
+k = vr_pkg add f1 1 sub f2 add f1 1
+put vr_cp c k
+put vr_cv c add f2 1
+put vr_cl c sub f3 add f2 1
+put vr_do c add f3 1
+put vr_dl c sub e add f3 1
+put vr_nc 0 add c 1
+end
+if ne get vr_err 0 0
+ret false
+end
+end
+p = add e 1
+end
+if not root
+vr_fail 2
+ret false
+end
+note the edges; the line number counts versions from here on, so say which version instead
+put vr_line 0 0
+put vr_n 0 8388608
+c = get vr_nc 0
+for i ulong c
+put vr_bad 0 i
+vr_deps i
+if ne get vr_err 0 0
+ret false
+end
+end
+put vr_bad 0 16384
+vr_deps 16384
+if ne get vr_err 0 0
+ret false
+end
+vr_sort
+for i ulong get vr_np 0
+put vr_pb i 0
+put vr_pe i 0
+end
+for i ulong c
+k = get vr_cp get vr_ord i
+if eq get vr_pe k 0
+put vr_pb k i
+end
+put vr_pe k add i 1
+if gt i get vr_pb k
+x = get vr_ord sub i 1
+y = get vr_ord i
+t = vr_ver get vr_cv x add get vr_cv x get vr_cl x 0 false
+t = vr_ver get vr_cv y add get vr_cv y get vr_cl y 8 false
+if eq vr_cmp 1
+put vr_bad 0 y
+vr_fail 10
+ret false
+end
+end
+end
+for i ulong get vr_ne 0
+k = get vr_ep i
+put vr_en i get vr_rh k
+put vr_rh k add i 1
+end
+ret true
+end
+
+note ---- the search ----
+
+fn vr_rule c ulong lv ulong to void
+note rule version c out at level lv because of lv's pick alone
+if eq get vr_kill c 0
+put vr_kill c add lv 1
+for i ulong 32
+put vr_why add mul c 32 i 0
+end
+if gt lv 0
+put vr_why add mul c 32 shr lv 6 shl ulong 1 and lv 63
+end
+end
+end
+
+fn vr_want k ulong lv ulong to void
+if eq get vr_need k 0
+put vr_need k add lv 1
+put vr_seq get vr_nseq 0 k
+put vr_nseq 0 add get vr_nseq 0 1
+end
+end
+
+fn vr_ok e ulong c ulong to bool
+ret eq vr_fits get vr_cv c get vr_cl c get vr_er e get vr_el e 1
+end
+
+note vr_take: pick version c (16384: the root) at level lv and rule out what it excludes
+fn vr_take c ulong lv ulong to void
+put vr_steps 0 add get vr_steps 0 1
+b = get vr_eb c
+for i ulong sub get vr_ee c b bound 131072
+e = add b i
+if eq get vr_off e 0
+k = get vr_ep e
+vr_want k lv
+pb = get vr_pb k
+for j ulong sub get vr_pe k pb bound 16384
+d = get vr_ord add pb j
+if eq get vr_kill d 0
+if not vr_ok e d
+vr_rule d lv
+end
+end
+end
+end
+end
+if eq c 16384
+ret
+end
+k = get vr_cp c
+put vr_pick k add c 1
+put vr_lp lv k
+x = get vr_rh k
+while ne x 0 bound 131072
+e = sub x 1
+o = get vr_eo e
+if ne o 16384
+if and eq get vr_kill o 0 eq get vr_pick get vr_cp o 0
+if not vr_ok e c
+vr_rule o lv
+end
+end
+end
+x = get vr_en e
+end
+end
+
+fn vr_undo lv ulong to void
+note forget every level from lv on
+for i ulong get vr_nc 0 bound 16384
+if gt get vr_kill i lv
+put vr_kill i 0
+end
+end
+n = ulong 0
+for i ulong get vr_nseq 0 bound 2048
+k = get vr_seq i
+if gt get vr_need k lv
+put vr_need k 0
+else
+put vr_seq n k
+n = add n 1
+end
+end
+put vr_nseq 0 n
+x = lv
+while le x get vr_level 0 bound 2049
+put vr_pick get vr_lp x 0
+x = add x 1
+end
+end
+
+note vr_top: the highest level in vr_set, 0 when it is empty
+fn vr_top to ulong
+i = ulong 32
+while gt i 0 bound 32
+i = sub i 1
+v = get vr_set i
+if ne v 0
+j = ulong 63
+while eq and shr v j 1 0 bound 64
+j = sub j 1
+end
+ret add mul i 64 j
+end
+end
+ret 0
+end
+
+note vr_solve: 1 found (vr_pick), 0 no choice fits, 2 the step limit was reached
+fn vr_solve limit ulong to ulong
+for i ulong get vr_nc 0 bound 16384
+put vr_kill i 0
+end
+for i ulong get vr_np 0 bound 2048
+put vr_need i 0
+put vr_pick i 0
+end
+put vr_nseq 0 0
+put vr_level 0 0
+put vr_steps 0 0
+put vr_bad 0 0
+r = enlarge vr_why ulong mul add get vr_nc 0 1 32
+if ne r 0
+vr_fail 9
+ret 2
+end
+vr_take 16384 0
+while le get vr_steps 0 limit bound 9223372036854775806
+note a needed package with no version left is a conflict; one with a single version left is taken first
+best = ulong 0
+one = false
+dead = ulong 0
+for i ulong get vr_nseq 0 bound 2048
+k = get vr_seq i
+if and eq dead 0 eq get vr_pick k 0
+live = ulong 0
+pb = get vr_pb k
+for j ulong sub get vr_pe k pb bound 16384
+if eq get vr_kill get vr_ord add pb j 0
+live = add live 1
+end
+end
+if eq live 0
+dead = add k 1
+else
+if eq best 0
+best = add k 1
+one = eq live 1
+else
+if and eq live 1 not one
+best = add k 1
+one = true
+end
+end
+end
+end
+end
+if ne dead 0
+k = sub dead 1
+for i ulong 32
+put vr_set i 0
+end
+pb = get vr_pb k
+for j ulong sub get vr_pe k pb bound 16384
+d = get vr_ord add pb j
+for i ulong 32
+put vr_set i or get vr_set i get vr_why add mul d 32 i
+end
+end
+q = sub get vr_need k 1
+if gt q 0
+put vr_set shr q 6 or get vr_set shr q 6 shl ulong 1 and q 63
+end
+t = vr_top
+if eq t 0
+ret 0
+end
+note back to level t: its pick is ruled out for the rest of the reasons, for as long as those hold
+c = sub get vr_pick get vr_lp t 1
+put vr_set shr t 6 xor get vr_set shr t 6 shl ulong 1 and t 63
+m = vr_top
+vr_undo t
+put vr_level 0 sub t 1
+put vr_kill c add m 1
+for i ulong 32
+put vr_why add mul c 32 i get vr_set i
+end
+put vr_steps 0 add get vr_steps 0 1
+else
+if eq best 0
+ret 1
+end
+k = sub best 1
+pb = get vr_pb k
+c = ulong 16384
+for j ulong sub get vr_pe k pb bound 16384
+d = get vr_ord add pb j
+if and eq c 16384 eq get vr_kill d 0
+c = d
+end
+end
+lv = add get vr_level 0 1
+if ge lv 2048
+vr_fail 9
+ret 2
+end
+put vr_level 0 lv
+vr_take c lv
+end
+end
+ret 2
+end
+
+note vr_check: independent of the search: are the picks a full and exact answer? Every pick's needs and the root's are
+note picked and fit, and every picked package is reachable from the root. 0 yes, else the reason.
+fn vr_check to ulong
+np = get vr_np 0
+for i ulong np
+put vr_tmp i 0
+end
+n = ulong 0
+c = ulong 16384
+apos = ulong 0
+while true bound 4096
+for i ulong sub get vr_ee c get vr_eb c bound 131072
+e = add get vr_eb c i
+if eq get vr_off e 0
+k = get vr_ep e
+if eq get vr_pick k 0
+ret 1
+end
+if ne get vr_cp sub get vr_pick k 1 k
+ret 2
+end
+if not vr_ok e sub get vr_pick k 1
+ret 3
+end
+if eq get vr_tmp k 0
+put vr_tmp k 1
+put vr_tmp add 4096 n k
+n = add n 1
+end
+end
+end
+if eq apos n
+break
+end
+c = sub get vr_pick get vr_tmp add 4096 apos 1
+apos = add apos 1
+end
+for i ulong np
+if and ne get vr_pick i 0 eq get vr_tmp i 0
+ret 4
+end
+end
+ret 0
+end
+
+note vr_order: the picked packages into vr_seq, each after all that it needs (Omega calls only what stands before);
+note their number, or 4096 when they need each other in a circle (vr_bad: one of them, +1)
+fn vr_order to ulong
+np = get vr_np 0
+n = ulong 0
+tot = ulong 0
+for i ulong np
+put vr_tmp i 0
+if ne get vr_pick i 0
+tot = add tot 1
+end
+end
+while lt n tot bound 2049
+hit = false
+for i ulong np
+if and ne get vr_pick i 0 eq get vr_tmp i 0
+c = sub get vr_pick i 1
+ready = true
+for j ulong sub get vr_ee c get vr_eb c bound 131072
+if eq get vr_tmp get vr_ep add get vr_eb c j 0
+ready = false
+end
+end
+if ready
+put vr_tmp i 1
+put vr_seq n i
+n = add n 1
+hit = true
+else
+put vr_bad 0 add i 1
+end
+end
+end
+if not hit
+ret 4096
+end
+end
+ret n
+end
