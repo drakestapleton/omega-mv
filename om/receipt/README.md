@@ -14,7 +14,7 @@ does:
 - `verify_bytes` requires the `id` field to equal that BLAKE3 value, in either hex case.
 
 It also covers `omega_tier_rank` and `omega_tier_satisfies`. Historical `#726`,
-`aien-architecture-mv#300` and `#316` (canonical forge `interplane.io/drakestapleton/omega-mv`). The historical C file `src/omega_receipt.c` has since been retired from `omega-mv`.
+`aien-architecture-mv#300` and `#316` (`https://github.com/drakestapleton/omega-mv`). The historical C file `src/omega_receipt.c` has since been retired from `omega-mv`.
 
 ## Layout
 

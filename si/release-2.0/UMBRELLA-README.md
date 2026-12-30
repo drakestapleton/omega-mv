@@ -77,7 +77,7 @@ omc < si_install_2_0.om > si_install_2_0 && chmod +x si_install_2_0
 
 ### 2. Verify the Pinned Compiler and Rebuild From the 408-Byte Seed
 ```sh
-git clone https://interplane.io/drakestapleton/omega-mv.git
+git clone https://github.com/drakestapleton/omega-mv.git
 cd omega-mv
 sha256sum -c seed/out/omc.sha256
 sh seed/omega-from-seed.sh
@@ -86,19 +86,21 @@ sh seed/omega-from-seed.sh
 ### 3. macOS Apple Silicon (`arm64`)
 Zero Apple signing or notarization fees:
 ```sh
-brew tap drakestapleton/omega https://interplane.io/drakestapleton/homebrew-omega.git
-brew install drakestapleton/omega/omc
+curl -fsSLO https://omegese.com/downloads/latest/omc-macos-arm64
+curl -fsSLO https://omegese.com/downloads/latest/SHA256SUMS.txt
+curl -fsSLO https://omegese.com/downloads/latest/install-omega-macos.sh
+sh install-omega-macos.sh omc-macos-arm64 SHA256SUMS.txt
 ```
 To train your own personal `OLLMSP01` strands locally in **Omega Studio** (`omega-helix`):
 ```sh
-git clone https://interplane.io/drakestapleton/omega-helix.git && cd omega-helix
+git clone https://github.com/drakestapleton/omega-helix.git && cd omega-helix
 sh install.sh
 omega-helix
 omega-helix agent --json
 ```
 
 ### 4. Windows 10/11 (WSL 2 + Online Compiler)
-No native Windows `.exe` is shipped. Run the verified static `x86linux` ELF inside **WSL 2** (`https://interplane.io/omega/#downloads`) after `sha256sum -c`, or compile directly in the zero-JS browser sandbox at `https://interplane.io/omega/compile/`.
+No native Windows `.exe` is shipped. Run the verified static `x86linux` ELF inside **WSL 2** (`https://omegese.com/downloads/`) after `sha256sum -c`, or compile directly in the zero-JS browser sandbox at `https://omegese.com/compile/`.
 
 ---
 
@@ -131,4 +133,4 @@ I keep unrun physical hardware checks clearly labeled so nothing is overstated:
 - [`launch-kit/LAUNCH-KIT-2.0.md`](launch-kit/LAUNCH-KIT-2.0.md) & [`launch-kit/llms.txt`](launch-kit/llms.txt): SI 2.0 launch playbook, AIO manifest, and verified `< 1 MB` banners
 - [`../release-1.0/PHYSICAL-BOOT-RUNBOOK.md`](../release-1.0/PHYSICAL-BOOT-RUNBOOK.md): Console-only physical DGX Spark cold-boot checklist (`DRA-938`)
 - [`../../docs/OM-1.0-PROFILE.md`](../../docs/OM-1.0-PROFILE.md), [`../../bridge/abi-v2-spec/ABI-V2-SPEC.md`](../../bridge/abi-v2-spec/ABI-V2-SPEC.md), and `DDC-INDEPENDENCE.md` (not yet present in this repository): Language profile, 6-language ABI v2 contract, and 3-path Diverse Double Compilation specs
-- Live project pages: `https://www.aienos.com/si-2/` and `https://interplane.io/si-2/`
+- Live project pages: `https://www.aienos.com/si-2/` and `https://github.com/drakestapleton/sovereign-intelligence`

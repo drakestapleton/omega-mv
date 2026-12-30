@@ -21,8 +21,8 @@ JSON_OUT=0
 BUNDLE_DIR=""
 PREFIX="${HOME:-/tmp}/.local"
 PROFILE="core"
-REPO_BASE="${SI_REPO_BASE:-https://interplane.io/drakestapleton}"
-OMEGA_WEB_BASE="${SI_OMEGA_BASE:-https://interplane.io/omega}"
+REPO_BASE="${SI_REPO_BASE:-https://github.com/drakestapleton}"
+OMEGA_WEB_BASE="${SI_OMEGA_BASE:-https://omegese.com}"
 
 # Pre-scan for --json so argument and validation errors also emit valid JSON.
 for _arg in "$@"; do
@@ -493,25 +493,25 @@ print_topology_guidance() {
         linux-aarch64-gb10)
             printf 'RUNTIME=pure-omega-aarch64-gb10-vfio\n'
             printf 'INSTALL_PATH=native-elf-and-pure-omega-vfio\n'
-            printf 'OMC_DOWNLOAD_PAGE=%s/\n' "$OMEGA_WEB_BASE"
+            printf 'OMC_DOWNLOAD_PAGE=%s/downloads/\n' "$OMEGA_WEB_BASE"
             printf 'NOTES=DGX Spark GB10 detected; pure seeded Omega native ELF plus userspace vfio-pci compute path (zero third-party GPU toolkit required)\n'
             ;;
         linux-aarch64)
             printf 'RUNTIME=pure-omega-aarch64-elf\n'
             printf 'INSTALL_PATH=native-static-elf\n'
-            printf 'OMC_DOWNLOAD_PAGE=%s/\n' "$OMEGA_WEB_BASE"
+            printf 'OMC_DOWNLOAD_PAGE=%s/downloads/\n' "$OMEGA_WEB_BASE"
             printf 'NOTES=Native Linux AArch64 pure seeded Omega ELF toolchain and SI 2.0 stack\n'
             ;;
         linux-x86_64)
             printf 'RUNTIME=pure-omega-x86linux-elf\n'
             printf 'INSTALL_PATH=static-x86linux-elf\n'
-            printf 'OMC_DOWNLOAD_PAGE=%s/\n' "$OMEGA_WEB_BASE"
+            printf 'OMC_DOWNLOAD_PAGE=%s/downloads/\n' "$OMEGA_WEB_BASE"
             printf 'NOTES=Native Linux x86_64 static x86linux omc ELF toolchain\n'
             ;;
         macos-arm64)
             printf 'RUNTIME=pure-omega-a64macos-macho\n'
-            printf 'INSTALL_PATH=homebrew-or-verified-terminal-codesign\n'
-            printf 'HOMEBREW_CMD=brew tap drakestapleton/omega %s/homebrew-omega.git && brew install drakestapleton/omega/omc\n' "$REPO_BASE"
+            printf 'INSTALL_PATH=verified-terminal-codesign\n'
+            printf 'OMC_RELEASES=%s/omega-compiler/releases/latest\n' "$REPO_BASE"
             printf 'MACOS_POST_VERIFY=xattr -d com.apple.quarantine <bin> && codesign -s - -f <bin> (run ONLY after archive and binary SHA-256 pass)\n'
             printf 'NOTES=Apple Silicon macOS Mach-O build; zero notarization fees; avoid raw browser archive launches\n'
             ;;
@@ -534,10 +534,10 @@ HELIX_PATH=$(find_bin_path omega-helix || true)
 OMC_INSTALL_CMD=""
 case "$TOPOLOGY" in
     macos-arm64)
-        OMC_INSTALL_CMD="brew tap drakestapleton/omega ${REPO_BASE}/homebrew-omega.git && brew install drakestapleton/omega/omc"
+        OMC_INSTALL_CMD="Download omc for macOS arm64 from ${REPO_BASE}/omega-compiler/releases/latest and check SHA256SUMS.txt"
         ;;
     *)
-        OMC_INSTALL_CMD="See ${OMEGA_WEB_BASE}/#downloads for SHA-256 verified static omc archive (or build from omega-mv seed/omega-from-seed.sh)"
+        OMC_INSTALL_CMD="See ${OMEGA_WEB_BASE}/downloads/ for SHA-256 verified static omc archive (or build from omega-mv seed/omega-from-seed.sh)"
         ;;
 esac
 HELIX_CLONE_CMD="git clone ${REPO_BASE}/omega-helix.git && cd omega-helix && sh install.sh --prefix \"$PREFIX\""

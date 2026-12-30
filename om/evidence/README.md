@@ -1,7 +1,7 @@
 # om/evidence: seeded Omega port of omega_vector.c and omega_evidence.c
 
 `evidence.om` ports the computing parts of historical `src/omega_vector.c` (113 lines) and `src/omega_evidence.c`
-(195 lines) to seeded Omega (historical `omega-mv#726`, `aien-architecture-mv#300/#316`; canonical forge `interplane.io/drakestapleton/omega-mv`). Those handwritten C files have since been retired from `omega-mv`. The part
+(195 lines) to seeded Omega (historical `omega-mv#726`, `aien-architecture-mv#300/#316`; `https://github.com/drakestapleton/omega-mv`). Those handwritten C files have since been retired from `omega-mv`. The part
 above the line `note ==== parity harness` is the library: 13 functions with array parameters and integer
 results, bindable through the omega-bridge native call ABI v1. The part below it is a program-mode parity
 harness. The harness also performs the C's process and file effects, because Omega allows host words

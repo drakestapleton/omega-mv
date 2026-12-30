@@ -42,7 +42,7 @@ Sovereign Intelligence 1.0 is grown deterministically from a **408-byte hand-wri
 ```
 
 - **Pure Omega forward path:** Zero C/Python on forward production paths, zero third-party GPU toolkits, zero analytics or phone-home traffic.
-- **Zero signing-fee gatekeepers:** macOS installs via Homebrew or SHA-256-verified Terminal quarantine-clear + ad-hoc `codesign`; Windows runs static `x86linux` ELF inside WSL 2 (or the in-browser zero-JS online compiler).
+- **Zero signing-fee gatekeepers:** macOS installs via a SHA-256-verified Terminal quarantine-clear + ad-hoc `codesign`; Windows runs static `x86linux` ELF inside WSL 2 (or the in-browser zero-JS online compiler).
 
 > **Release status (honest):** **Big-Bang 1.0 HOLD.** `si/release-1.0/si_release_gate.om` refuses to stamp `1.0-READY` (`REFUSED 1.0-HOLD`) until all 10 repositories in `si/release-1.0/MANIFEST-1.0.tsv` carry matching 40-hex commit SHAs, unified `omc` SHA-256 pins, zero unwaived blockers, and the attended physical DGX Spark boot ceremony (`DRA-938`) is recorded under `evidence/`.
 
@@ -111,21 +111,23 @@ sh si/release-1.0/install-si-1.0.sh --verify-bundle si/release-1.0/launch-kit --
 ```
 
 ### 3. macOS Apple Silicon (`arm64`)
-Lead with Homebrew (zero notarization gatekeeping):
+The installer checks SHA-256 first (zero notarization gatekeeping):
 ```sh
-brew tap drakestapleton/omega https://interplane.io/drakestapleton/homebrew-omega.git
-brew install drakestapleton/omega/omc
+curl -fsSLO https://omegese.com/downloads/latest/omc-macos-arm64
+curl -fsSLO https://omegese.com/downloads/latest/SHA256SUMS.txt
+curl -fsSLO https://omegese.com/downloads/latest/install-omega-macos.sh
+sh install-omega-macos.sh omc-macos-arm64 SHA256SUMS.txt
 ```
 Then install **Omega Helix** to train your own custom `OLLMSP01` DNA model strands:
 ```sh
-git clone https://interplane.io/drakestapleton/omega-helix.git && cd omega-helix
+git clone https://github.com/drakestapleton/omega-helix.git && cd omega-helix
 sh install.sh
 omega-helix          # Studio web UI (http://127.0.0.1:18420)
 omega-helix agent    # Machine-readable JSON cookbook for AI agents
 ```
 
 ### 4. Windows 10/11 (WSL 2 + Online Compiler)
-No native Windows `.exe` is shipped. Inside **WSL 2** (`x86_64`), verify the static `x86linux` `omc` archive from `https://interplane.io/omega/#downloads` with `sha256sum -c`, then clone and install `omega-helix` inside WSL 2. For zero-install browser compilation under Omega's kernel sandbox (`execpure`), use `https://interplane.io/omega/compile/`.
+No native Windows `.exe` is shipped. Inside **WSL 2** (`x86_64`), verify the static `x86linux` `omc` archive from `https://omegese.com/downloads/` with `sha256sum -c`, then clone and install `omega-helix` inside WSL 2. For zero-install browser compilation under Omega's kernel sandbox (`execpure`), use `https://omegese.com/compile/`.
 
 ---
 

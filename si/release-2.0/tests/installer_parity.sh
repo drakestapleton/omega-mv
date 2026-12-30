@@ -124,7 +124,7 @@ check macos 0 "TOPOLOGY=macos-arm64" -- --sim-os darwin --sim-arch arm64
 check macos-json 0 '"topology":"macos-arm64"' -- --sim-os darwin --sim-arch aarch64 --json
 check wsl2 0 "TOPOLOGY=wsl2-x86_64" -- --sim-os wsl2 --sim-arch amd64 --profile full
 check dry-run 0 "SI_INSTALL_2_0 PASS action=dry-run" -- $SIM --dry-run --install
-check env-bases 0 "OMC_DOWNLOAD_PAGE=https://interplane.io/omega/" -- $SIM
+check env-bases 0 "OMC_DOWNLOAD_PAGE=https://omegese.com/downloads/" -- $SIM
 
 # ---- usage errors
 check unknown-option 2 '"error":"unknown_option:--bogus"' -- --json --bogus
