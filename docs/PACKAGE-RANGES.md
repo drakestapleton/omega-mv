@@ -66,7 +66,7 @@ ones into `INTO/NAME`, with their own needs pinned.
 | 900,000 small problems, each also solved by trying every choice | PASS |
 | Four deliberate mistakes in the solver or its table | all caught |
 | The Arm build, under QEMU | same files as the x86-64 build |
-| `build` handing the picked modules to `ompkg` | PASS with a stand-in; NOT_RUN with `ompkg` itself, whose source is not in this repository |
+| `build` with the real `ompkg` (omegese.com commit e91442b, Arm Linux on a DGX Spark, 2026-12-30): two sets of ranges build and run with the versions they should, and a clash stops the build. Set `OMPKG` to its program to repeat this | PASS |
 
 Ranges against the online package list also need `ompkg`: `solve` takes that list as plain text, and `ompkg` has to
 supply it. The review of uploaded packages is a job for a person and cannot be built.
