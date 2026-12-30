@@ -136,6 +136,13 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 - **Compiler size:** Unified `seed/out/omc-x86_64` shrank from `6,185,006 B` (`v1.5.0`) to `4,583,078 B` (`-25.9%`).
 - **Formal interval proof:** `seed/omc/proofs/rg_ubnd_sound.omev2` replays zero-axiom (`decls=20`, `axiom_mask=0`), with weakened negative control `seed/omc/proofs/rg_ubnd_bad.evp` rejected (`rc=76`). Scope: Peano interval lemmas; compiler-to-ASM lowering correspondence is not yet formalized.
 
+## Division by a Constant: Proof and Compile-Time Check (`divconst.evp`)
+
+- **What is proved:** for an unsigned 64-bit dividend and a constant divisor that is not a power of two, omc multiplies by a constant and shifts instead of dividing. `seed/omc/proofs/divconst.evp` proves with zero axioms that these steps give the true quotient and remainder for every dividend, if the constant meets one condition.
+- **How omc uses it:** `xmagok` in `seed/omc/omc.om` tests that condition for each constant while compiling, on x86-64 and on 64-bit Arm. If it ever failed, omc would emit a divide instruction. The emitted bytes are the same as before.
+- **Gate:** `sh seed/omc/proofs/divconst-gate.sh OMC` checks the proof and two broken copies of it, the compiler's constants for 4.2 million divisors, the order of the emitted instructions, 3,000 divisors in whole programs, and a compiler with wrong constants, whose programs stay right.
+- **Not proved:** signed and narrow division, the step from the equations to the instruction bytes (tested, not proved), and the rest of omc's lowering. `seed/verified/` holds a separate, small compiler ladder that is proved from source to bytes.
+
 ## Omega 1.7 x86-64 Codegen & Loop-Clamp Proof (`for_clamp_sound.omev2`)
 
 - **Zero-RMW `xforval` loop-bound clamping:** Runtime-bounded `for` loops with unmodified `i` and `k` clamp `lim = min(k, N)` once (`cmova`/`cmovg`), rotate the exit branch to the latch (`jb`/`jl rel8`), and enforce trap `104` via a post-loop `cmp i, k` check bypassed by `break` and inner traps.
