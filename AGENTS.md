@@ -107,5 +107,5 @@ Gates whose manifest lists `gb10` under `requires:` (for example the `*-silicon`
 - `docs/UXL.md`: one-command UXL verification (`./uxl-run.sh`, `.\uxl-run.ps1`).
 - `docs/A64-EFI.md`, `docs/SPIRV.md`, `docs/baremetal/SPARK-LIVE-BOOT.md`: AArch64 UEFI backend, SPIR-V OpenCL kernel emitter, and bare-metal Spark boot runbook.
 - `si/STACK.tsv`: master ledger of Sovereign Intelligence pure-Omega layers in this repository.
-- `CONTRIBUTORS.md`: who designed Omega, and how work is signed.
+- `ACKNOWLEDGMENTS.md`: who designed Omega. `NOTICE`: third-party code, authors and licenses.
 - The kernel Omega is meant to run on, Aienux: https://github.com/drakestapleton/aienux

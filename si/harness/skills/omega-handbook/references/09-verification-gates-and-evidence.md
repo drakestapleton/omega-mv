@@ -117,4 +117,4 @@ sh om/gpu/q36/install-spark.sh .
 
 - **Canonical repository:** `https://github.com/drakestapleton/omega-mv` (mirrored to GitHub).
 - New first-party Omega code uses `SPDX-License-Identifier: MIT`. See `omega-mv/LICENSE` and `omega-mv/NOTICE` for the text, attribution, component licenses and prior releases.
-- **Attribution:** Record work in `omega-mv/CONTRIBUTORS.md` and keep `omega-mv/FOLDERS.md` accurate whenever adding or changing a directory's purpose.
+- **Attribution:** The git history is the record of each change. Keep `omega-mv/FOLDERS.md` accurate whenever adding or changing a directory's purpose.

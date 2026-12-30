@@ -33,8 +33,8 @@ unique temp directory per wave (`/tmp/om_<wave>`) so parallel lanes never collid
 1. **Update `mk/*.mk`** to compile and run the pure OM-2 binary via `*_OMC ?= seed/out/omc`.
 2. **Grep before deleting**: `grep -rn '<filename>' Makefile mk/ src/ tests/ tools/`. Delete only `.c`/`.h` files with zero remaining active C callers; keep shared C libraries still linked by unported targets.
 3. **Never touch** `evidence/`, `.aien/`, `tests/gates/`, `.github/workflows/`, `.forgejo/`, or `tools/aien-test/`.
-4. **Credit the wave** in `CONTRIBUTORS.md` in the same commit.
-5. **Parallel waves & recovery**: Before rewriting an interrupted wave, check `git worktree list` for existing `.om` drafts. When cherry-picking wave commits onto `main`, resolve `CONTRIBUTORS.md` append conflicts by keeping all wave entries.
+4. **Record the wave** in the commit message.
+5. **Parallel waves & recovery**: Before rewriting an interrupted wave, check `git worktree list` for existing `.om` drafts. Cherry-pick finished wave commits onto `main`.
 
 ## 4. `mk/*.mk` & Full-`Makefile` Verification Rules
 
@@ -49,7 +49,7 @@ unique temp directory per wave (`/tmp/om_<wave>`) so parallel lanes never collid
 
 ## 5. Parallel Swarm Landing Hygiene
 
-- **Keep wave diffs disjoint:** Never let parallel waves edit root `Makefile`, `CONTRIBUTORS.md`, or `docs/migration/C-TO-OM-INVENTORY.md` (batch docs updates on `main`).
+- **Keep wave diffs disjoint:** Never let parallel waves edit root `Makefile` or `docs/migration/C-TO-OM-INVENTORY.md` (batch docs updates on `main`).
 - **Resolve `docs/migration/PARITY.tsv` conflicts deterministically:** Strip conflict markers, deduplicate `c\t<path>` rows (preferring `retired` over `live`), run `GIT_EDITOR=true git cherry-pick --continue` (not bare `--continue`, which fails when `GIT_EDITOR=false`), then verify `PARITY_BASE=<prev-head> sh tools/migration/parity_check.sh`.
 - **Serialize `.git` mutations:** Never call `git worktree add` (e.g., `swarm add` with `workspace:"share"`) while a background `git rebase` or `cherry-pick` is running on the root repo: wait for the push/rebase task to finish first to avoid `.git/index.lock` collisions.
 

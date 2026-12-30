@@ -47,7 +47,7 @@ Never edit frozen prior releases (`docs/releases/v*.md`,
    (`si/release-X.Y/SHA256SUMS.txt` for `.0`), and update `README.md`,
    `AGENTS.md`, `CITATION.cff`, `docs/PROMPT-KIT.md`,
    `si/harness/prompts/OMEGA-SYSTEM-PROMPT.md`, `seed/README.md`,
-   `docs/handbook/*`, and `CONTRIBUTORS.md`.
+   and `docs/handbook/*`.
 
 ## 3. Full Qualification (Hard Blockers Before Tagging)
 

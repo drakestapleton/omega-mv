@@ -22,7 +22,7 @@ Those are development-branch documents, not files already integrated on `main`.
 
 Published Arm instruction and ELF formats are upstream specifications, not
 Omega inventions. The seed notes attribute them. Existing Linux, the shell and
-host utilities remain dependencies. [CONTRIBUTORS](../CONTRIBUTORS.md) names who
+host utilities remain dependencies. [ACKNOWLEDGMENTS](../ACKNOWLEDGMENTS.md) names who
 designed the project; this lesson does not invent a personal account of who typed
 the compiler.
 

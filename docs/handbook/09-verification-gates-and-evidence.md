@@ -122,7 +122,7 @@ sh om/gpu/q36/install-spark.sh .
 
 - **Canonical repository:** `https://github.com/drakestapleton/omega-mv` (mirrored to GitHub).
 - **License:** `MIT` (see [`LICENSE`](../../LICENSE) and [`NOTICE`](../../NOTICE) for trade-name reservations).
-- **Attribution:** Record work in [`CONTRIBUTORS.md`](../../CONTRIBUTORS.md) and keep [`FOLDERS.md`](../../FOLDERS.md) accurate whenever adding or changing a directory's purpose.
+- **Attribution:** The git history is the record of each change. Keep [`FOLDERS.md`](../../FOLDERS.md) accurate whenever adding or changing a directory's purpose.
 
 ---
 

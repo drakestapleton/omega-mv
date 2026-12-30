@@ -310,7 +310,7 @@ I want to contribute this change to Omega (`https://omegese.com/git/omega-mv.git
 2. Keep all first-party implementation in Pure Seeded Omega (`.om`). Do not modify `evidence/`, `.aien/`, `tests/gates/`, or `.github/workflows/` unless I explicitly ask.
 3. Add or update focused tests, plus at least one deliberate broken control or mutant showing your test actually catches the bug.
 4. Run every affected gate (and `sh seed/omc/verify-compiler.sh` if `seed/omc/` changed), plus `git diff --check`.
-5. Credit the contribution in `CONTRIBUTORS.md` if appropriate, commit with the exact commands and outputs in the commit message, and write the patch with `git format-patch main` and stop so I can inspect it before I send it.
+5. Commit with the exact commands and outputs in the commit message, and write the patch with `git format-patch main` and stop so I can inspect it before I send it.
 ```
 
 **What your agent should show back:** Clean isolated branch, full diff summary, passing test + mutant-killed evidence, clean `git diff --check`, and patch files awaiting your review.

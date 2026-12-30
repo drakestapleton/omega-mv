@@ -270,7 +270,7 @@ RS
       echo 'FAIL accepted incomplete gallery input' >&2
       exit 1
     fi
-    git ls-files -z -- LICENSE NOTICE CONTRIBUTORS.md si/release/CURRENT.tsv \
+    git ls-files -z -- LICENSE NOTICE ACKNOWLEDGMENTS.md si/release/CURRENT.tsv \
       docs/handbook docs/PROMPT-KIT.md si/harness/prompts si/harness/examples \
       'si/harness/skills/*/examples/*' apps/omega-diffusion/img/compiler.tsv \
       apps/omega-diffusion/docs/MEDIA.md >"$W/text"

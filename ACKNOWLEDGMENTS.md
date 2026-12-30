@@ -22,4 +22,6 @@ mathematicians, compiler writers, hardware engineers, and open-source
 maintainers. Thank you to everyone who publishes reproducible work, shares
 honest negative controls, and inspects systems down to the machine level.
 
-For who designed the project and how work is signed, see [CONTRIBUTORS.md](CONTRIBUTORS.md).
+Drake Stapleton designed Omega and wrote the 408-byte seed by hand. He coined
+AIEN (Artificial Intelligence Engineering Network) and Omegese. Third-party
+code, its authors and its licenses are listed in [NOTICE](NOTICE).
