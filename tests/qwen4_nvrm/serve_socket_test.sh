@@ -690,6 +690,39 @@ def run_kv_pressure_suite():
     finally:
         stop_server(proc)
 
+    # T14: Dead long client during ecPrefillTryInterleave must NOT poison prefix cache with short's B1 state
+    proc = start_server(chunk_us=15000, step_us=30000, quad_ns=0, max_pieces=0)
+    try:
+        long_p = [{"role": "user", "content": make_prompt_text(200, "POISONLONG")}]
+        st_ref, _, j_ref, _ = http_call(long_p, max_tokens=8, stream=False, timeout=15.0)
+        assert st_ref == 200
+        ref_p_sha = j_ref["token_sha256"]
+        # Overwrite prefix slot 1 with an unrelated prompt so long_p is not cached
+        http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPOISON")}], max_tokens=4, stream=False, timeout=10.0)
+
+        eb = json.dumps({"model": "qwen4-35b-a3b-nvfp4", "messages": long_p, "max_tokens": 8, "temperature": 0}).encode()
+        s_long = socket.create_connection(("127.0.0.1", PORT), timeout=5.0)
+        s_long.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(eb) + eb)
+        # Wait until long_p has prefilled >= 64 tokens (about 8 chunks * 15ms = 120ms -> wait 180ms)
+        time.sleep(0.18)
+        res_s = {}
+        def run_short():
+            res_s["r"] = http_call([{"role": "user", "content": make_prompt_text(24, "SHORTPOISON")}], max_tokens=6, stream=False, timeout=15.0)
+        ts = threading.Thread(target=run_short)
+        ts.start()
+        # Close long client while short is actively running inside ecPrefillTryInterleave
+        time.sleep(0.06)
+        s_long.close()
+        ts.join(timeout=15.0)
+        st_s = res_s.get("r", (0,))[0]
+        # Now resend long_p: must NOT hit a poisoned prefix containing SHORT's B1 state!
+        st_ag, _, j_ag, _ = http_call(long_p, max_tokens=8, stream=False, timeout=15.0)
+        ok14 = (st_s == 200 and st_ag == 200 and isinstance(j_ag, dict) and j_ag.get("token_sha256") == ref_p_sha and proc.poll() is None)
+        record("T14_interleave_dead_long_no_poisoned_prefix", ok14,
+               f"st_s={st_s} st_ag={st_ag} sha_ok={isinstance(j_ag, dict) and j_ag.get('token_sha256') == ref_p_sha} alive={proc.poll() is None}")
+    finally:
+        stop_server(proc)
+
 if MODE == "record-ref":
     run_bench_and_parity()
 elif MODE == "socket":
