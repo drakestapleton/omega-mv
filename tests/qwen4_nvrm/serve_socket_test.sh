@@ -583,6 +583,113 @@ def run_kv_pressure_suite():
     finally:
         stop_server(proc)
 
+    # T11: Dead client in slot 0 while slot 1 runs a 6048-token prompt on B1 (must NOT release slot 0 KV!)
+    proc = start_server(chunk_us=4000, step_us=4000, quad_ns=0, max_pieces=0)
+    try:
+        long6k = [{"role": "user", "content": make_prompt_text(6048, "LONG6KD0")}]
+        st_ref, _, j_ref, _ = http_call(long6k, max_tokens=8, stream=False, timeout=15.0)
+        assert st_ref == 200
+        ref6k_sha = j_ref["token_sha256"]
+        http_call([{"role": "user", "content": make_prompt_text(24, "FLUSH6K")}], max_tokens=4, stream=False, timeout=5.0)
+
+        # Send slot 0 (to be dropped mid-flight) and slot 1 (6048 tokens) at the same moment -> ecB8ChunkOneSlot(1, 0) uses B1 (KV slot 0)!
+        body0 = json.dumps({"model": "qwen4-35b-a3b-nvfp4", "messages": [{"role": "user", "content": make_prompt_text(6048, "DEAD0")}], "max_tokens": 8, "temperature": 0}).encode()
+        s0 = socket.create_connection(("127.0.0.1", PORT), timeout=5.0)
+        s0.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body0) + body0)
+        res1 = {}
+        def run_slot1():
+            res1["r"] = http_call(long6k, max_tokens=8, stream=False, timeout=20.0)
+        t1 = threading.Thread(target=run_slot1)
+        t1.start()
+        # Wait until slot 1 has crossed 4096 (piece 1 committed!) before closing slot 0!
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            _, hm, _ = get_health()
+            if isinstance(hm, dict) and hm.get("kv_pieces", 0) >= 2:
+                break
+            time.sleep(0.05)
+        time.sleep(0.25)
+        s0.close()
+        t1.join(timeout=20.0)
+        st1, _, j1, _ = res1.get("r", (0, {}, {}, 0.0))
+        ok11 = (st1 == 200 and isinstance(j1, dict) and j1.get("token_sha256") == ref6k_sha and proc.poll() is None)
+        record("T11_dead_slot0_while_slot1_uses_b1_6048", ok11,
+               f"st1={st1} sha_ok={isinstance(j1, dict) and j1.get('token_sha256') == ref6k_sha} alive={proc.poll() is None}")
+    finally:
+        stop_server(proc)
+
+    # T12: Interleave 6048-token prompt when slots 1..4 are busy -> saveB=6 (prefix slot 1!)
+    proc = start_server(chunk_us=4000, step_us=2000, quad_ns=0, max_pieces=0)
+    try:
+        long6k = [{"role": "user", "content": make_prompt_text(6048, "LONG6KS6")}]
+        st_ref, _, j_ref, _ = http_call(long6k, max_tokens=8, stream=False, timeout=15.0)
+        assert st_ref == 200
+        ref6k_sha = j_ref["token_sha256"]
+        http_call([{"role": "user", "content": make_prompt_text(24, "FLUSHS6")}], max_tokens=4, stream=False, timeout=5.0)
+
+        res_main = {}
+        def run_main():
+            res_main["r"] = http_call(long6k, max_tokens=8, stream=False, timeout=30.0)
+        tm = threading.Thread(target=run_main)
+        tm.start()
+        time.sleep(0.08)
+        # Fill slots 1, 2, 3, 4 with long (>2048) requests so saveB MUST be >= 5 (slot 6!)
+        extra_socks = []
+        for idx in range(4):
+            eb = json.dumps({"model": "qwen4-35b-a3b-nvfp4", "messages": [{"role": "user", "content": make_prompt_text(2500, f"FILL{idx}")}], "max_tokens": 2, "temperature": 0}).encode()
+            es = socket.create_connection(("127.0.0.1", PORT), timeout=5.0)
+            es.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(eb) + eb)
+            extra_socks.append(es)
+        # Wait until long6k crosses 4096 (kv_pieces >= 2)
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            _, hm, _ = get_health()
+            if isinstance(hm, dict) and hm.get("kv_pieces", 0) >= 2:
+                break
+            time.sleep(0.05)
+        st_s, _, j_s, _ = http_call([{"role": "user", "content": make_prompt_text(24, "SHORTS6")}], max_tokens=4, stream=False, timeout=10.0)
+        tm.join(timeout=30.0)
+        for es in extra_socks:
+            es.close()
+        st_m, _, j_m, _ = res_main.get("r", (0, {}, {}, 0.0))
+        ok12 = (st_s == 200 and st_m == 200 and isinstance(j_m, dict) and j_m.get("token_sha256") == ref6k_sha and proc.poll() is None)
+        record("T12_interleave_6048_save_slot6_pfx_clobber", ok12,
+               f"st_s={st_s} st_m={st_m} sha_ok={isinstance(j_m, dict) and j_m.get('token_sha256') == ref6k_sha} alive={proc.poll() is None}")
+    finally:
+        stop_server(proc)
+
+    # T13: New prompt read into slot 0 while slot 1 is actively decoding (must reset B8 slot 0 GDN/PLE state!)
+    proc = start_server(chunk_us=4000, step_us=25000, quad_ns=0, max_pieces=0)
+    try:
+        msg_c = [{"role": "user", "content": make_prompt_text(32, "SLOT0C")}]
+        st_rc, _, j_rc, _ = http_call(msg_c, max_tokens=8, stream=False, timeout=10.0)
+        assert st_rc == 200
+        ref_c_sha = j_rc["token_sha256"]
+
+        msg_a = [{"role": "user", "content": make_prompt_text(32, "SLOT0A")}]
+        msg_b = [{"role": "user", "content": make_prompt_text(24, "SLOT1B")}]
+        res_a, res_b = {}, {}
+        def run_a():
+            res_a["r"] = http_call(msg_a, max_tokens=2, stream=False, timeout=10.0)
+        def run_b():
+            res_b["r"] = http_call(msg_b, max_tokens=80, stream=False, timeout=20.0)
+        ta = threading.Thread(target=run_a)
+        tb = threading.Thread(target=run_b)
+        ta.start()
+        time.sleep(0.002)
+        tb.start()
+        ta.join(timeout=10.0)
+        # Slot 0 just finished A (dirty B8 slot 0 state) while slot 1 is still decoding B!
+        st_c, _, j_c, _ = http_call(msg_c, max_tokens=8, stream=False, timeout=15.0)
+        tb.join(timeout=20.0)
+        st_a = res_a.get("r", (0,))[0]
+        st_b = res_b.get("r", (0,))[0]
+        ok13 = (st_a == 200 and st_b == 200 and st_c == 200 and isinstance(j_c, dict) and j_c.get("token_sha256") == ref_c_sha and proc.poll() is None)
+        record("T13_slot0_read_while_slot1_decodes", ok13,
+               f"st_a={st_a} st_b={st_b} st_c={st_c} sha_ok={isinstance(j_c, dict) and j_c.get('token_sha256') == ref_c_sha} alive={proc.poll() is None}")
+    finally:
+        stop_server(proc)
+
 if MODE == "record-ref":
     run_bench_and_parity()
 elif MODE == "socket":
