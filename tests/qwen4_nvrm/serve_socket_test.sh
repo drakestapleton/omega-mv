@@ -625,7 +625,8 @@ def run_kv_pressure_suite():
         st_ref, _, j_ref, _ = http_call(long6k, max_tokens=8, stream=False, timeout=15.0)
         assert st_ref == 200
         ref6k_sha = j_ref["token_sha256"]
-        http_call([{"role": "user", "content": make_prompt_text(24, "FLUSHS6")}], max_tokens=4, stream=False, timeout=5.0)
+        http_call([{"role": "user", "content": make_prompt_text(24, "FLUSHS6A")}], max_tokens=4, stream=False, timeout=5.0)
+        http_call([{"role": "user", "content": make_prompt_text(24, "FLUSHS6B")}], max_tokens=4, stream=False, timeout=5.0)
 
         res_main = {}
         def run_main():
@@ -697,8 +698,9 @@ def run_kv_pressure_suite():
         st_ref, _, j_ref, _ = http_call(long_p, max_tokens=8, stream=False, timeout=15.0)
         assert st_ref == 200
         ref_p_sha = j_ref["token_sha256"]
-        # Overwrite prefix slot 1 with an unrelated prompt so long_p is not cached
-        http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPOISON")}], max_tokens=4, stream=False, timeout=10.0)
+        # Overwrite both conv prefix slots (1 & 2) with unrelated prompts so long_p is not cached
+        http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPOISON1")}], max_tokens=4, stream=False, timeout=10.0)
+        http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPOISON2")}], max_tokens=4, stream=False, timeout=10.0)
 
         eb = json.dumps({"model": "qwen4-35b-a3b-nvfp4", "messages": long_p, "max_tokens": 8, "temperature": 0}).encode()
         s_long = socket.create_connection(("127.0.0.1", PORT), timeout=5.0)
@@ -775,6 +777,75 @@ def run_kv_pressure_suite():
         ok15 = (len(c_single) > 0 and c_b8 == c_single and has_tc and fin_tc and proc.poll() is None)
         record("T15_b8_stream_tool_call_matches_single", ok15,
                f"eq={c_b8 == c_single} has_tc={has_tc} fin_tc={fin_tc} single_n={len(c_single)} b8_n={len(c_b8)}")
+    finally:
+        stop_server(proc)
+
+    # T16: Shared path (<=4 active slots) keeps untouched saved prefixes; 6+ slots invalidates touched prefixes
+    proc = start_server(chunk_us=4000, step_us=15000, quad_ns=0, max_pieces=0)
+    try:
+        turn1 = [{"role": "user", "content": make_prompt_text(320, "AGENTPFX")}]
+        turn2 = [
+            {"role": "user", "content": make_prompt_text(320, "AGENTPFX")},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "next turn question"},
+        ]
+        # Reference Turn 2 with cold cache
+        st_r2, _, j_r2, _ = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
+        assert st_r2 == 200
+        ref_t2_sha = j_r2["token_sha256"]
+        # Flush with unrelated prompt, then warm cache with Turn 1
+        http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPFX16A")}], max_tokens=4, stream=False, timeout=10.0)
+        http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPFX16B")}], max_tokens=4, stream=False, timeout=10.0)
+        st_t1, _, j_t1, _ = http_call(turn1, max_tokens=4, stream=False, timeout=15.0)
+        assert st_t1 == 200
+        # Run 2 concurrent requests (slots 0 & 1, B<=4 -> prefix slots 5..7 untouched!)
+        r_b1, r_b2 = {}, {}
+        def run_b1():
+            r_b1["r"] = http_call([{"role": "user", "content": make_prompt_text(40, "SHAREPFX1")}], max_tokens=8, stream=False, timeout=15.0)
+        def run_b2():
+            r_b2["r"] = http_call([{"role": "user", "content": make_prompt_text(40, "SHAREPFX2")}], max_tokens=8, stream=False, timeout=15.0)
+        tb1 = threading.Thread(target=run_b1)
+        tb2 = threading.Thread(target=run_b2)
+        tb1.start()
+        tb2.start()
+        tb1.join(timeout=15.0)
+        tb2.join(timeout=15.0)
+        # Now Turn 2 arrives: prefix from Turn 1 MUST still be cached (cached_tokens >= 250) and exact!
+        st_t2, _, j_t2, _ = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
+        ct_single = (j_t2.get("usage", {}).get("prompt_tokens_details", {}) or {}).get("cached_tokens", 0) if isinstance(j_t2, dict) else 0
+        sha_single = isinstance(j_t2, dict) and j_t2.get("token_sha256") == ref_t2_sha
+
+        # Now Turn 2 arrives CONCURRENTLY with another request (shared path C=2): must STILL hit cached prefix and match!
+        r_c1, r_c2 = {}, {}
+        def run_c1():
+            r_c1["r"] = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
+        def run_c2():
+            r_c2["r"] = http_call([{"role": "user", "content": make_prompt_text(40, "SHAREPFX3")}], max_tokens=8, stream=False, timeout=15.0)
+        tc1 = threading.Thread(target=run_c1)
+        tc2 = threading.Thread(target=run_c2)
+        tc1.start()
+        tc2.start()
+        tc1.join(timeout=15.0)
+        tc2.join(timeout=15.0)
+        st_c1, _, j_c1, _ = r_c1.get("r", (0, {}, {}, 0.0))
+        ct_shared = (j_c1.get("usage", {}).get("prompt_tokens_details", {}) or {}).get("cached_tokens", 0) if isinstance(j_c1, dict) else 0
+        sha_shared = isinstance(j_c1, dict) and j_c1.get("token_sha256") == ref_t2_sha
+
+        # Negative control: 6 concurrent requests touch slot 5 / B=8 -> Turn 2 afterwards must still be exact (no stale prefix!)
+        six_res = [None] * 6
+        def run_six(idx):
+            six_res[idx] = http_call([{"role": "user", "content": make_prompt_text(32, f"SIX{idx}")}], max_tokens=6, stream=False, timeout=20.0)
+        ths = [threading.Thread(target=run_six, args=(i,)) for i in range(6)]
+        for th in ths: th.start()
+        for th in ths: th.join(timeout=20.0)
+        st_after6, _, j_after6, _ = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
+        sha_after6 = isinstance(j_after6, dict) and j_after6.get("token_sha256") == ref_t2_sha
+
+        ok16 = (st_t2 == 200 and ct_single >= 250 and sha_single and
+                st_c1 == 200 and ct_shared >= 250 and sha_shared and
+                st_after6 == 200 and sha_after6 and proc.poll() is None)
+        record("T16_shared_path_keeps_untouched_prefixes", ok16,
+               f"ct_single={ct_single} sha_s={sha_single} ct_shared={ct_shared} sha_sh={sha_shared} sha_after6={sha_after6}")
     finally:
         stop_server(proc)
 
