@@ -4,10 +4,10 @@
 # 1k/4k/16k/40k prompt speed, and 20-prompt token-parity test suite for qwen4-35b-nvrm.
 set -eu
 
-BIN="${1:-/home/drakestapleton/work/symphony-fresh-1231/tmp/qserve/mock_qwen4_serve}"
+BIN="${1:-${TMPDIR:-/tmp}/qserve/mock_qwen4_serve}"
 PORT="${2:-18291}"
 MODE="${3:-all}"
-REF_FILE="${4:-/home/drakestapleton/work/symphony-fresh-1231/tmp/qserve/ref20.json}"
+REF_FILE="${4:-${TMPDIR:-/tmp}/qserve/ref20.json}"
 
 [ -x "$BIN" ] || { echo "FAIL: server binary missing at $BIN"; exit 2; }
 

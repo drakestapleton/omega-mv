@@ -6,7 +6,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OMC="${OMC:-$ROOT/seed/out/omc}"
-OUT="${1:-/home/drakestapleton/work/symphony-fresh-1231/tmp/qserve/mock_qwen4_serve}"
+OUT="${1:-${TMPDIR:-/tmp}/qserve/mock_qwen4_serve}"
 UNI="$ROOT/om/gpu/engine/qwen4_nvrm_unified.om"
 CLI="$ROOT/om/gpu/engine/qwen4_nvrm_cli.om"
 MOCK="$ROOT/tests/qwen4_nvrm/mock_qwen4_core.om"

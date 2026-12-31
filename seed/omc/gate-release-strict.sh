@@ -3330,7 +3330,7 @@ if [ "$FULL_SEED" -eq 1 ]; then
   pass "5C 408B cold-seed bootstrap bit-exact fixpoint PASS (${COLD_SEED_MS} ms)"
 fi
 
-# 5D: AIEN Crucible 64 MiB timing regression <= 5% vs baseline (min_wall_ms across 5 rounds)
+# 5D: AIEN Crucible 64 MiB: exact answer, and at most 5% more processor time than the previous release's compiler
 if [ "$SKIP_CRUCIBLE" -eq 0 ]; then
   [ -f "$REPO_ROOT/bench/aien_crucible/run.sh" ] \
     || fail "5D missing bench/aien_crucible/run.sh (pass --skip-crucible only in standalone MIT trees)"
@@ -3341,23 +3341,29 @@ if [ "$SKIP_CRUCIBLE" -eq 0 ]; then
   CRUCIBLE_MS="$(awk '/^EXACT[[:space:]]+Omega/{s=$0; sub(/^.*\(min[[:space:]]*/,"",s); sub(/,.*$/,"",s); print s; exit}' "$WORK/cruc_cand.txt")"
   [ -n "$CRUCIBLE_MS" ] || fail "5D Crucible candidate missing EXACT min wall time: $(cat "$WORK/cruc_cand.txt")"
 
-  if [ -n "$BASE_OMC" ] && [ -x "$BASE_OMC" ]; then
-    run_t env OMC_BIN="$BASE_OMC" OMEGA_LABEL="Omega (strict-base)" \
-      sh "$REPO_ROOT/bench/aien_crucible/run.sh" --size 262144 --rounds 5 --only omega \
-      > "$WORK/cruc_base.txt" 2>"$WORK/cruc_base.err" \
-      || fail "5D Crucible 64 MiB base run failed: $(cat "$WORK/cruc_base.err")"
-    CRUCIBLE_BASE_MS="$(awk '/^EXACT[[:space:]]+Omega/{s=$0; sub(/^.*\(min[[:space:]]*/,"",s); sub(/,.*$/,"",s); print s; exit}' "$WORK/cruc_base.txt")"
-  elif [ -f "$REPO_ROOT/bench/aien_crucible/HISTORY.tsv" ]; then
-    CRUCIBLE_BASE_MS="$(awk -F '\t' '$3=="Linux_aarch64" && $4=="262144" && $5=="omega" && $7=="EXACT" { last=$9 } END { print last }' "$REPO_ROOT/bench/aien_crucible/HISTORY.tsv")"
+  # The base is the compiler of the previous release, taken from git. A time recorded on another day measures the machine:
+  # it refused 2.1.7 (2026-12-31), whose Crucible program is the same as 2.1.6.2's, byte for byte.
+  if [ -z "$BASE_OMC" ]; then
+    CRUC_CAND="$(git -C "$REPO_ROOT" hash-object "$OMC" 2>/dev/null || true)"
+    for c in $(git -C "$REPO_ROOT" log --format=%H -20 -- seed/out/omc 2>/dev/null); do
+      o="$(git -C "$REPO_ROOT" rev-parse -q --verify "$c:seed/out/omc" 2>/dev/null || true)"
+      if [ -n "$o" ] && [ "$o" != "$CRUC_CAND" ] && git -C "$REPO_ROOT" cat-file blob "$o" > "$WORK/base_omc" 2>/dev/null; then
+        BASE_OMC="$WORK/base_omc"; chmod 755 "$BASE_OMC"; break
+      fi
+    done
   fi
-  [ -n "$CRUCIBLE_BASE_MS" ] && [ "$CRUCIBLE_BASE_MS" != "-1" ] \
-    || fail "5D unable to determine Crucible 64 MiB baseline (pass --base-omc or ensure HISTORY.tsv has Linux_aarch64 omega)"
-
-  CRUC_REG="$(awk -v c="$CRUCIBLE_MS" -v b="$CRUCIBLE_BASE_MS" 'BEGIN{printf "%d", (c > b * 1.05) ? 1 : 0}')"
-  if [ "$CRUC_REG" -eq 1 ]; then
-    fail "5D Crucible 64 MiB regression > 5%: candidate_min=${CRUCIBLE_MS} ms vs base_min=${CRUCIBLE_BASE_MS} ms"
-  fi
-  pass "5D AIEN Crucible 64 MiB PASS (candidate_min=${CRUCIBLE_MS} ms vs base_min=${CRUCIBLE_BASE_MS} ms, <= 5% budget)"
+  [ -n "$BASE_OMC" ] && [ -x "$BASE_OMC" ] || fail "5D no previous compiler in git history to compare with (pass --base-omc)"
+  bash "$REPO_ROOT/seed/omc/test-crucible-speed.sh" "$OMC" > "$WORK/cruc_self.txt" 2>&1 \
+    || fail "5D the speed check fails its own test: $(cat "$WORK/cruc_self.txt")"
+  CRUC_RC=0
+  CRUC_SAYS="$(bash "$REPO_ROOT/seed/omc/crucible-speed.sh" "$OMC" "$BASE_OMC")" || CRUC_RC=$?
+  CRUCIBLE_BASE_MS="$(printf '%s\n' "$CRUC_SAYS" | sed -n 's/.*base \([0-9]*\) ms.*/\1/p')"
+  [ -n "$CRUCIBLE_BASE_MS" ] || CRUCIBLE_BASE_MS=SAME
+  case "$CRUC_RC" in
+    0) pass "5D AIEN Crucible 64 MiB PASS ($CRUC_SAYS, <= 5% budget; wall ${CRUCIBLE_MS} ms)" ;;
+    1) fail "5D Crucible 64 MiB regression > 5%: $CRUC_SAYS" ;;
+    *) fail "5D Crucible 64 MiB could not be compared: $CRUC_SAYS" ;;
+  esac
 else
   echo "INFO [5D] Crucible 64 MiB skipped via explicit --skip-crucible"
 fi

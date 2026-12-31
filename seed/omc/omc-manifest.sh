@@ -147,6 +147,8 @@ FIXED_PATHS=(
   "seed/omc/gate-uni-m8.sh"
   "seed/omc/gate-uni-m9.sh"
   "seed/omc/gate-release-strict.sh"
+  "seed/omc/crucible-speed.sh"
+  "seed/omc/test-crucible-speed.sh"
   "seed/omc/test-release-strict-mutants.sh"
   "seed/challenge/run.sh"
   "seed/out/omc"
@@ -273,6 +275,8 @@ is_monitored_prefix() {
     seed/omc/gate-uni-m8.sh|\
     seed/omc/gate-uni-m9.sh|\
     seed/omc/gate-release-strict.sh|\
+    seed/omc/crucible-speed.sh|\
+    seed/omc/test-crucible-speed.sh|\
     seed/omc/test-release-strict-mutants.sh|\
     seed/challenge/run.sh|\
     native/prefetch/compiler.sha256|\

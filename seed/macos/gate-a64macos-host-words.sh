@@ -93,6 +93,7 @@ ret int p
 end
 OM
 assert_dis hw_fork 'mov[[:space:]]+x16, #0x2' 'SYS_fork=2'
+assert_dis hw_fork 'mov[[:space:]]+x16, #0x30' 'SYS_sigprocmask=48 (child signal reset)'
 assert_dis hw_fork 'svc[[:space:]]+#0x80' 'Darwin svc #0x80'
 assert_dis hw_fork 'b\.cs' 'carry error branch'
 assert_dis hw_fork 'cmp[[:space:]]+x1, #0x0' 'XNU child flag check x1'
@@ -178,6 +179,7 @@ end
 OM
 assert_dis hw_exec 'mov[[:space:]]+x16, #0xc2' 'SYS_getrlimit=194'
 assert_dis hw_exec 'mov[[:space:]]+x16, #0x6' 'SYS_close=6'
+assert_dis hw_exec 'mov[[:space:]]+x16, #0x30' 'SYS_sigprocmask=48 (exec signal reset)'
 assert_dis hw_exec 'mov[[:space:]]+x16, #0x3b' 'SYS_execve=59'
 assert_not_dis hw_exec 'mov[[:space:]]+x16, #0x1b4' 'must not emit Linux close_range=436'
 echo "PASS hw_exec (execprog/execenv)"
@@ -225,6 +227,41 @@ assert_dis hw_net 'mov[[:space:]]+x16, #0xe6' 'SYS_poll=230'
 assert_dis hw_net 'mov[[:space:]]+x16, #0x86' 'SYS_shutdown=134'
 assert_not_dis hw_net 'mov[[:space:]]+x16, #0x4000' 'must not OR Linux MSG_NOSIGNAL=0x4000'
 echo "PASS hw_net (14 networking words)"
+
+# 7b. sigfd (SYS_sigprocmask=48, SYS_kqueue=362, SYS_kevent=363, SYS_fcntl=92) + read kqueue fallback
+compile_and_disasm hw_sigfd <<'OM'
+target a64macos
+om2
+fn main to int
+fd = sigfd ulong 16386 int 526336
+buf = new uchar 128 0
+n = read int fd buf 0 128
+c = fclose int fd
+ret int add n c
+end
+OM
+assert_dis hw_sigfd 'mov[[:space:]]+x16, #0x30' 'SYS_sigprocmask=48'
+assert_dis hw_sigfd 'mov[[:space:]]+x16, #0x16a' 'SYS_kqueue=362'
+assert_dis hw_sigfd 'mov[[:space:]]+x16, #0x16b' 'SYS_kevent=363'
+assert_dis hw_sigfd 'mov[[:space:]]+x16, #0x5c' 'SYS_fcntl=92'
+assert_dis hw_sigfd 'mov[[:space:]]+x16, #0x2e' 'SYS_sigaction=46 (clear pending signal after read)'
+assert_dis hw_sigfd 'cmn[[:space:]]+x0, #0x6' 'read -ENXIO kqueue check'
+assert_dis hw_sigfd 'lsr[[:space:]]+x13, x13, #1' 'mask bit shift'
+echo "PASS hw_sigfd (sigprocmask + kqueue + kevent + read fallback)"
+
+# 7c. utimens (SYS_setattrlist=221 + SYS_gettimeofday=116 for UTIME_NOW)
+compile_and_disasm hw_utimens <<'OM'
+target a64macos
+om2
+text p "/tmp/x"
+fn main to int
+r = utimens p 0 len p long 1700000000 long 123456789
+ret int r
+end
+OM
+assert_dis hw_utimens 'mov[[:space:]]+x16, #0xdd' 'SYS_setattrlist=221'
+assert_dis hw_utimens 'mov[[:space:]]+x16, #0x74' 'SYS_gettimeofday=116'
+echo "PASS hw_utimens (setattrlist + gettimeofday)"
 
 # 8. Negative controls: Linux-only host words must stay Error 25 on a64macos
 check_err e25_execpure 25 <<'OM'
