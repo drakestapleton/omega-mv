@@ -755,10 +755,11 @@ def run_kv_pressure_suite():
                     events.append(json.loads(line[6:]))
             return events
 
-        ev_single = call_stream_tools(make_prompt_text(24, "TCTOOLS1"))
+        tc_p = "MOCKTOOLCALL " + make_prompt_text(20, "TCTOOLS1")
+        ev_single = call_stream_tools(tc_p)
         res_t1, res_t2 = {}, {}
         def run_t1():
-            res_t1["ev"] = call_stream_tools(make_prompt_text(24, "TCTOOLS1"))
+            res_t1["ev"] = call_stream_tools(tc_p)
         def run_t2():
             res_t2["r"] = http_call([{"role": "user", "content": make_prompt_text(24, "TCTOOLS2")}], max_tokens=10, stream=False, timeout=15.0)
         th1 = threading.Thread(target=run_t1)
@@ -846,6 +847,59 @@ def run_kv_pressure_suite():
                 st_after6 == 200 and sha_after6 and proc.poll() is None)
         record("T16_shared_path_keeps_untouched_prefixes", ok16,
                f"ct_single={ct_single} sha_s={sha_single} ct_shared={ct_shared} sha_sh={sha_shared} sha_after6={sha_after6}")
+    finally:
+        stop_server(proc)
+
+    # T17: A failed step must fail ONLY that one request (HTTP 500 / SSE error, never fake 200), keeping peer & server alive
+    proc = start_server(chunk_us=4000, step_us=15000, quad_ns=0, max_pieces=0)
+    try:
+        good_msg = [{"role": "user", "content": make_prompt_text(24, "GOODPEER17")}]
+        st_ref, _, j_ref, _ = http_call(good_msg, max_tokens=8, stream=False, timeout=10.0)
+        assert st_ref == 200
+        ref_g_sha = j_ref["token_sha256"]
+
+        # Subtest 1: Single-request JSON step failure -> HTTP 500 + server survives
+        bad_msg = [{"role": "user", "content": "FAILSTEP trigger step failure"}]
+        st_b1, _, _, _ = http_call(bad_msg, max_tokens=6, stream=False, timeout=10.0)
+        st_after1, _, j_after1, _ = http_call(good_msg, max_tokens=8, stream=False, timeout=10.0)
+        ok_sub1 = (st_b1 == 500 and st_after1 == 200 and isinstance(j_after1, dict) and j_after1.get("token_sha256") == ref_g_sha)
+
+        # Subtest 2: Concurrent B8 -> failing slot gets HTTP 500, innocent peer gets HTTP 200 exact!
+        res_good, res_bad = {}, {}
+        def run_g():
+            res_good["r"] = http_call(good_msg, max_tokens=8, stream=False, timeout=15.0)
+        def run_b():
+            res_bad["r"] = http_call(bad_msg, max_tokens=6, stream=False, timeout=15.0)
+        tg = threading.Thread(target=run_g)
+        tb = threading.Thread(target=run_b)
+        tg.start()
+        tb.start()
+        tg.join(timeout=15.0)
+        tb.join(timeout=15.0)
+        st_g, _, j_g, _ = res_good.get("r", (0, {}, {}, 0.0))
+        st_b2, _, _, _ = res_bad.get("r", (0, {}, {}, 0.0))
+        ok_sub2 = (st_b2 == 500 and st_g == 200 and isinstance(j_g, dict) and j_g.get("token_sha256") == ref_g_sha)
+
+        # Subtest 3: Streaming step failure must NOT emit fake finish_reason=stop, and server stays alive
+        s_body = json.dumps({"model": "qwen4-35b-a3b-nvfp4", "messages": bad_msg, "max_tokens": 6, "temperature": 0, "stream": True}).encode()
+        ss = socket.create_connection(("127.0.0.1", PORT), timeout=10.0)
+        ss.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(s_body) + s_body)
+        raw_s = b""
+        ss.settimeout(10.0)
+        while True:
+            ch = ss.recv(65536)
+            if not ch:
+                break
+            raw_s += ch
+        ss.close()
+        txt_s = raw_s.decode("utf-8", errors="replace")
+        ok_sub3 = ('"finish_reason":"stop"' not in txt_s) and ('"error"' in txt_s or "500 Internal" in txt_s)
+        st_after3, _, j_after3, _ = http_call(good_msg, max_tokens=8, stream=False, timeout=10.0)
+        ok_alive = (st_after3 == 200 and isinstance(j_after3, dict) and j_after3.get("token_sha256") == ref_g_sha and proc.poll() is None)
+
+        ok17 = (ok_sub1 and ok_sub2 and ok_sub3 and ok_alive)
+        record("T17_failed_step_fails_one_request_server_stays_alive", ok17,
+               f"sub1={ok_sub1}(st={st_b1}) sub2={ok_sub2}(st_b={st_b2},st_g={st_g}) sub3={ok_sub3} alive={ok_alive}")
     finally:
         stop_server(proc)
 
