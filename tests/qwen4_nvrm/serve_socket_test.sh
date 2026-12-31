@@ -723,6 +723,61 @@ def run_kv_pressure_suite():
     finally:
         stop_server(proc)
 
+    # T15: With >= 2 active requests, streamed tool call SSE must equal single-request stream
+    proc = start_server(chunk_us=4000, step_us=20000, quad_ns=0, max_pieces=0)
+    try:
+        tools_def = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]
+        def call_stream_tools(prompt_txt):
+            body = json.dumps({
+                "model": "qwen4-35b-a3b-nvfp4",
+                "messages": [{"role": "user", "content": prompt_txt}],
+                "tools": tools_def,
+                "max_tokens": 16,
+                "temperature": 0,
+                "stream": True,
+            }).encode()
+            s = socket.create_connection(("127.0.0.1", PORT), timeout=10.0)
+            s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            raw = b""
+            s.settimeout(15.0)
+            while True:
+                c = s.recv(65536)
+                if not c:
+                    break
+                raw += c
+            s.close()
+            _, _, payload = raw.partition(b"\r\n\r\n")
+            events = []
+            for line in payload.decode("utf-8", errors="replace").splitlines():
+                if line.startswith("data: ") and line != "data: [DONE]":
+                    events.append(json.loads(line[6:]))
+            return events
+
+        ev_single = call_stream_tools(make_prompt_text(24, "TCTOOLS1"))
+        res_t1, res_t2 = {}, {}
+        def run_t1():
+            res_t1["ev"] = call_stream_tools(make_prompt_text(24, "TCTOOLS1"))
+        def run_t2():
+            res_t2["r"] = http_call([{"role": "user", "content": make_prompt_text(24, "TCTOOLS2")}], max_tokens=10, stream=False, timeout=15.0)
+        th1 = threading.Thread(target=run_t1)
+        th2 = threading.Thread(target=run_t2)
+        th1.start()
+        th2.start()
+        th1.join(timeout=15.0)
+        th2.join(timeout=15.0)
+        ev_b8 = res_t1.get("ev", [])
+        def norm_ev(evs):
+            return [e.get("choices") for e in evs]
+        c_single = norm_ev(ev_single)
+        c_b8 = norm_ev(ev_b8)
+        has_tc = any(ch and ch[0].get("delta", {}).get("tool_calls") for ch in c_b8)
+        fin_tc = bool(c_b8) and c_b8[-1][0].get("finish_reason") == "tool_calls"
+        ok15 = (len(c_single) > 0 and c_b8 == c_single and has_tc and fin_tc and proc.poll() is None)
+        record("T15_b8_stream_tool_call_matches_single", ok15,
+               f"eq={c_b8 == c_single} has_tc={has_tc} fin_tc={fin_tc} single_n={len(c_single)} b8_n={len(c_b8)}")
+    finally:
+        stop_server(proc)
+
 if MODE == "record-ref":
     run_bench_and_parity()
 elif MODE == "socket":
