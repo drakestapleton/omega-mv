@@ -781,25 +781,53 @@ def run_kv_pressure_suite():
     finally:
         stop_server(proc)
 
-    # T16: Shared path (<=4 active slots) keeps untouched saved prefixes; 6+ slots invalidates touched prefixes
+    # T16: Shared path (<=4 active slots) keeps untouched saved prefixes; invalidates whenever slot 0 KV or B8 slots 5..7 are touched
     proc = start_server(chunk_us=4000, step_us=15000, quad_ns=0, max_pieces=0)
     try:
         turn1 = [{"role": "user", "content": make_prompt_text(320, "AGENTPFX")}]
         turn2 = [
             {"role": "user", "content": make_prompt_text(320, "AGENTPFX")},
             {"role": "assistant", "content": "ok"},
-            {"role": "user", "content": "next turn question"},
+            {"role": "user", "content": "next turn question alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"},
         ]
-        # Reference Turn 2 with cold cache
+        turn3 = turn2 + [
+            {"role": "assistant", "content": "answer2"},
+            {"role": "user", "content": "third turn followup"},
+        ]
+        # References with cold cache
         st_r2, _, j_r2, _ = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
-        assert st_r2 == 200
+        st_r3, _, j_r3, _ = http_call(turn3, max_tokens=6, stream=False, timeout=15.0)
+        assert st_r2 == 200 and st_r3 == 200
         ref_t2_sha = j_r2["token_sha256"]
+        ref_t3_sha = j_r3["token_sha256"]
         # Flush with unrelated prompt, then warm cache with Turn 1
         http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPFX16A")}], max_tokens=4, stream=False, timeout=10.0)
-        http_call([{"role": "user", "content": make_prompt_text(100, "FLUSHPFX16B")}], max_tokens=4, stream=False, timeout=10.0)
         st_t1, _, j_t1, _ = http_call(turn1, max_tokens=4, stream=False, timeout=15.0)
         assert st_t1 == 200
-        # Run 2 concurrent requests (slots 0 & 1, B<=4 -> prefix slots 5..7 untouched!)
+        # Subtest 1: Turn 2 arrives CONCURRENTLY with a peer agent (B<=4): Turn 2 MUST hit Turn 1's prefix and match!
+        # And while Turn 2 decodes at pos >= 342 alongside the peer in slot 1, Turn 1's prefix stays UNTOUCHED!
+        r_c1, r_c2 = {}, {}
+        def run_c1():
+            r_c1["r"] = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
+        def run_c2():
+            r_c2["r"] = http_call([{"role": "user", "content": make_prompt_text(40, "SHAREPFX3")}], max_tokens=8, stream=False, timeout=15.0)
+        tc1 = threading.Thread(target=run_c1)
+        tc2 = threading.Thread(target=run_c2)
+        tc1.start()
+        time.sleep(0.002)
+        tc2.start()
+        tc1.join(timeout=15.0)
+        tc2.join(timeout=15.0)
+        st_c1, _, j_c1, _ = r_c1.get("r", (0, {}, {}, 0.0))
+        ct_shared = (j_c1.get("usage", {}).get("prompt_tokens_details", {}) or {}).get("cached_tokens", 0) if isinstance(j_c1, dict) else 0
+        sha_shared = isinstance(j_c1, dict) and j_c1.get("token_sha256") == ref_t2_sha
+
+        # Subtest 2: Turn 3 arrives AFTER the concurrent B<=4 Turn 2 + peer finished: prefix from Turn 1/2 MUST STILL BE CACHED and EXACT!
+        st_t3, _, j_t3, _ = http_call(turn3, max_tokens=6, stream=False, timeout=15.0)
+        ct_t3 = (j_t3.get("usage", {}).get("prompt_tokens_details", {}) or {}).get("cached_tokens", 0) if isinstance(j_t3, dict) else 0
+        sha_t3 = isinstance(j_t3, dict) and j_t3.get("token_sha256") == ref_t3_sha
+
+        # Negative control 1: Two UNRELATED requests overwrite slot 0 KV [0..40] -> Turn 2 afterwards MUST invalidate & recompute EXACTLY (no stale KV corruption!)
         r_b1, r_b2 = {}, {}
         def run_b1():
             r_b1["r"] = http_call([{"role": "user", "content": make_prompt_text(40, "SHAREPFX1")}], max_tokens=8, stream=False, timeout=15.0)
@@ -811,28 +839,11 @@ def run_kv_pressure_suite():
         tb2.start()
         tb1.join(timeout=15.0)
         tb2.join(timeout=15.0)
-        # Now Turn 2 arrives: prefix from Turn 1 MUST still be cached (cached_tokens >= 250) and exact!
-        st_t2, _, j_t2, _ = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
-        ct_single = (j_t2.get("usage", {}).get("prompt_tokens_details", {}) or {}).get("cached_tokens", 0) if isinstance(j_t2, dict) else 0
-        sha_single = isinstance(j_t2, dict) and j_t2.get("token_sha256") == ref_t2_sha
+        st_inv, _, j_inv, _ = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
+        ct_inv = (j_inv.get("usage", {}).get("prompt_tokens_details", {}) or {}).get("cached_tokens", 0) if isinstance(j_inv, dict) else 0
+        sha_inv = isinstance(j_inv, dict) and j_inv.get("token_sha256") == ref_t2_sha
 
-        # Now Turn 2 arrives CONCURRENTLY with another request (shared path C=2): must STILL hit cached prefix and match!
-        r_c1, r_c2 = {}, {}
-        def run_c1():
-            r_c1["r"] = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
-        def run_c2():
-            r_c2["r"] = http_call([{"role": "user", "content": make_prompt_text(40, "SHAREPFX3")}], max_tokens=8, stream=False, timeout=15.0)
-        tc1 = threading.Thread(target=run_c1)
-        tc2 = threading.Thread(target=run_c2)
-        tc1.start()
-        tc2.start()
-        tc1.join(timeout=15.0)
-        tc2.join(timeout=15.0)
-        st_c1, _, j_c1, _ = r_c1.get("r", (0, {}, {}, 0.0))
-        ct_shared = (j_c1.get("usage", {}).get("prompt_tokens_details", {}) or {}).get("cached_tokens", 0) if isinstance(j_c1, dict) else 0
-        sha_shared = isinstance(j_c1, dict) and j_c1.get("token_sha256") == ref_t2_sha
-
-        # Negative control: 6 concurrent requests touch slot 5 / B=8 -> Turn 2 afterwards must still be exact (no stale prefix!)
+        # Negative control 2: 6 concurrent requests touch slot 5 / B=8 -> Turn 2 afterwards must invalidate & recompute EXACTLY!
         six_res = [None] * 6
         def run_six(idx):
             six_res[idx] = http_call([{"role": "user", "content": make_prompt_text(32, f"SIX{idx}")}], max_tokens=6, stream=False, timeout=20.0)
@@ -842,11 +853,12 @@ def run_kv_pressure_suite():
         st_after6, _, j_after6, _ = http_call(turn2, max_tokens=6, stream=False, timeout=15.0)
         sha_after6 = isinstance(j_after6, dict) and j_after6.get("token_sha256") == ref_t2_sha
 
-        ok16 = (st_t2 == 200 and ct_single >= 250 and sha_single and
-                st_c1 == 200 and ct_shared >= 250 and sha_shared and
+        ok16 = (st_c1 == 200 and ct_shared >= 250 and sha_shared and
+                st_t3 == 200 and ct_t3 >= 250 and sha_t3 and
+                st_inv == 200 and ct_inv < 64 and sha_inv and
                 st_after6 == 200 and sha_after6 and proc.poll() is None)
         record("T16_shared_path_keeps_untouched_prefixes", ok16,
-               f"ct_single={ct_single} sha_s={sha_single} ct_shared={ct_shared} sha_sh={sha_shared} sha_after6={sha_after6}")
+               f"ct_shared={ct_shared} sha_sh={sha_shared} ct_t3={ct_t3} sha_t3={sha_t3} ct_inv={ct_inv} sha_inv={sha_inv} sha_after6={sha_after6}")
     finally:
         stop_server(proc)
 
