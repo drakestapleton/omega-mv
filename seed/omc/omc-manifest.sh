@@ -112,6 +112,7 @@ FIXED_PATHS=(
   "seed/omc/gate-inline-cond.sh"
   "seed/omc/gate-flag-loop.sh"
   "seed/omc/gate-ensures-result.sh"
+  "seed/omc/gate-silent-failure.sh"
   "seed/omc/gate-cross.sh"
   "seed/omc/gate_cross.om"
   "seed/omc/gate_vec.om"
@@ -250,6 +251,7 @@ is_monitored_prefix() {
     seed/omc/gate-inline-cond.sh|\
     seed/omc/gate-flag-loop.sh|\
     seed/omc/gate-ensures-result.sh|\
+    seed/omc/gate-silent-failure.sh|\
     seed/omc/gate-cross.sh|\
     seed/omc/gate_cross.om|\
     seed/omc/gate_vec.om|\

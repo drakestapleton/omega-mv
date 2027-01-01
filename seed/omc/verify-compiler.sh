@@ -9,6 +9,7 @@
 #   4. core compiler suites (gate-range, gate-simd, gate-avx2, gate-fma, gate-regalloc,
 #      gate-recursion, gate-params8, gate-global-view, gate-contracts-v2, gate-inline-float,
 #      gate-inline-cond, gate-flag-loop, gate-ensures-result,
+#      gate-silent-failure,
 #      gate-cross (the same programs through the x86-64 and the Arm compiler: both must give the known answer),
 #      gate-macos-lib on Darwin)
 #   5. AIEN Crucible (gate_crucible.sh golden 3/3 + 7/7 mutants, plus 64 MiB timing check;
@@ -270,6 +271,7 @@ if [ "$OS" = "Linux" ]; then
     seed/omc/gate-inline-cond.sh \
     seed/omc/gate-flag-loop.sh \
     seed/omc/gate-ensures-result.sh \
+    seed/omc/gate-silent-failure.sh \
     seed/omc/gate-cross.sh
   do
     sh "$g" "$OMC"
