@@ -19,6 +19,8 @@ note   fails PROG IN                              passes only when the compiled 
 note                                              to be stopped
 note   fails PROG IN work N                       passes only when PROG is refused or has to be stopped
 note   join A B ... > OUT                         OUT is A, then B, and so on: up to 13 names
+note   pack A B ... > OUT                         as join, with the length of each in decimal and a line end before it
+note   self NAME                                  NAME is this list
 note   same A B        differ A B                 by fingerprint
 note   is NAME SHA256                             NAME must have this fingerprint
 note   trust NAME SHA256                          NAME must have this fingerprint, and may then run without a signature:
@@ -26,7 +28,10 @@ note                                              for programs the list itself b
 note The first step that fails ends the list.
 note Composed with program.om (it uses pg_go and the page tools there) and sha2.om.
 
-const VS_ROOM ulong 16777216
+note Objects live in two blocks of VS_BLOCK bytes, the most one array can have. Places 0 to VS_BLOCK - 1 are in vs_mem,
+note the rest in vs_more. No object lies in both. Boot objects are loaded into the first.
+const VS_BLOCK ulong 16777216
+const VS_ROOM ulong 33554432
 note A compiled program leaves its output in the first VS_OUT bytes of its data (seed/omc/omc.om, aie_eof).
 const VS_OUT ulong 8388608
 const VS_ANSWER ulong 0xffffffffffffffff
@@ -35,6 +40,7 @@ global vs_list uchar 16384
 global vs_nlist ulong 1
 global vs_err ulong 1
 global vs_mem uchar 16777216
+global vs_more uchar 16777216
 global vs_used ulong 1
 global vs_off ulong 64
 global vs_len ulong 64
@@ -65,6 +71,8 @@ text vs_c_gt ">"
 text vs_c_work "work"
 text vs_c_bytes "bytes"
 text vs_c_join "join"
+text vs_c_pack "pack"
+text vs_c_self "self"
 text vs_c_trust "trust"
 text vs_t_start "\nVISOR list bytes="
 text vs_t_objs " objects="
@@ -106,17 +114,42 @@ end
 
 note The fingerprint of object o as hex, printed.
 fn vs_putid o ulong to void
-for i ulong 8
+for i ulong 32
 b = ulong get vs_id add mul o 32 i
 uart_putc vs_hexdig shr b 4
 uart_putc vs_hexdig and b 15
 end
 end
 
-note Make the n bytes at off in vs_mem an object. The same bytes are the same object.
+note The address of the n bytes at place off.
+fn vs_adr off ulong n ulong to ulong
+if lt off VS_BLOCK
+ret fwadr vs_mem off n
+end
+ret fwadr vs_more sub off VS_BLOCK n
+end
+
+note Make room for n bytes at vs_used: on to the second block when the first has too little left. False: no room.
+fn vs_room n ulong to bool
+u = get vs_used 0
+if gt n VS_BLOCK
+ret false
+end
+if and lt u VS_BLOCK gt add u n VS_BLOCK
+u = VS_BLOCK
+put vs_used 0 u
+end
+ret le add u n VS_ROOM
+end
+
+note Make the n bytes at place off an object. The same bytes are the same object.
 fn vs_object off ulong n ulong to ulong
 d = new uchar 32 0
+if lt off VS_BLOCK
 x = sha2_digest 256 part vs_mem off n d
+else
+x = sha2_digest 256 part vs_more sub off VS_BLOCK n d
+end
 o = ulong 0
 while lt o get vs_nobj 0 bound 64
 same = true
@@ -193,7 +226,7 @@ k = vs_path_set vs_p_obj
 put vs_path k uchar add 48 div i 10
 put vs_path add k 1 uchar add 48 rem i 10
 u = get vs_used 0
-n = vs_boot_size add k 2 sub VS_ROOM u
+n = vs_boot_size add k 2 sub VS_BLOCK u
 if ne n 0
 r = efi 12 2 vs_mem u n
 x = efi 12 4 vs_path 0 0
@@ -267,6 +300,26 @@ put vs_nbound 0 add b 1
 ret true
 end
 
+note Write v in decimal and a line end at address o; with o = 0 only count. Gives the number of bytes.
+fn vs_lenline o ulong v ulong to ulong
+p = ulong 1
+k = ulong 1
+while ge div v p 10 bound 24
+p = mul p 10
+k = add k 1
+end
+if ne o 0
+for i ulong k
+x = fwst add o i 1 add 48 rem div v p 10
+if gt p 1
+p = div p 10
+end
+end
+x = fwst add o k 1 10
+end
+ret add k 1
+end
+
 note Is object o's fingerprint the 64 hex digits in word w?
 fn vs_isid o ulong w ulong to bool
 if ne get vs_wn w 64
@@ -302,21 +355,31 @@ ret v
 end
 
 note Run object p on `work` zero bytes followed by object in_. 0: it ended by itself, and the first `keep`
-note bytes of its memory are at vs_mem + vs_used, their number in vs_kept. keep = VS_ANSWER: as many as it answers.
+note bytes of its memory are at place vs_used, their number in vs_kept. keep = VS_ANSWER: as many as it answers.
 note Otherwise the reason it did not.
 global vs_kept ulong 1
 fn vs_task p ulong in_ ulong work ulong keep ulong to ulong
 note The form is checked either way. A trusted object's bytes are fixed by its fingerprint, so it needs no signature.
 rc = int 0
+o = get vs_off p
+if lt o VS_BLOCK
 if eq get vs_trust p 1
-rc = art_parse part vs_mem get vs_off p get vs_len p
+rc = art_parse part vs_mem o get vs_len p
 else
-rc = art_verify part vs_mem get vs_off p get vs_len p
+rc = art_verify part vs_mem o get vs_len p
+end
+else
+o = sub o VS_BLOCK
+if eq get vs_trust p 1
+rc = art_parse part vs_more o get vs_len p
+else
+rc = art_verify part vs_more o get vs_len p
+end
 end
 if ne rc ART_OK
 ret 1
 end
-src = fwadr vs_mem get vs_off p get vs_len p
+src = vs_adr get vs_off p get vs_len p
 cp = get art_res 0
 dp = get art_res 1
 sp1 = get art_res 2
@@ -329,7 +392,7 @@ if ne keep VS_ANSWER
 if gt keep room
 ret 2
 end
-if gt keep sub VS_ROOM get vs_used 0
+if not vs_room keep
 ret 4
 end
 end
@@ -343,7 +406,7 @@ pg_zero code cp
 pg_zero data dp
 pg_zero stk sp1
 pg_copy code add src get art_meta 8 get art_sections 3
-pg_copy add data work fwadr vs_mem get vs_off in_ get vs_len in_ get vs_len in_
+pg_copy add data work vs_adr get vs_off in_ get vs_len in_ get vs_len in_
 arm64_dc_civac_range code mul cp MMU_PAGE
 x = fwop FWOP_IC_IALLU 0 0 0
 arm64_dsb_ish
@@ -373,14 +436,14 @@ r = 2
 keep = 0
 end
 end
-if gt keep sub VS_ROOM get vs_used 0
+if not vs_room keep
 r = 4
 keep = 0
 end
 end
 put vs_kept 0 keep
 if ne keep 0
-pg_copy fwadr vs_mem get vs_used 0 keep data keep
+pg_copy vs_adr get vs_used 0 keep data keep
 end
 end
 pg_zero code cp
@@ -472,7 +535,27 @@ end
 vs_die vs_w_obj
 ret false
 end
-if and vs_word 0 vs_c_join ge get vs_nw 0 4
+if and vs_word 0 vs_c_self eq get vs_nw 0 2
+if ne vs_named 1 VS_MAXOBJ
+vs_die vs_w_dup
+ret false
+end
+n = get vs_nlist 0
+if not vs_room n
+vs_die vs_w_full
+ret false
+end
+u = get vs_used 0
+pg_copy vs_adr u n fwadr vs_list 0 n n
+o = vs_object u n
+if or ge o VS_MAXOBJ not vs_bind 1 o
+vs_die vs_w_full
+ret false
+end
+ret true
+end
+pack = vs_word 0 vs_c_pack
+if and or pack vs_word 0 vs_c_join ge get vs_nw 0 4
 last = sub get vs_nw 0 1
 if or gt get vs_nw 0 15 not vs_word sub last 1 vs_c_gt
 vs_die vs_w_step
@@ -482,7 +565,7 @@ if ne vs_named last VS_MAXOBJ
 vs_die vs_w_dup
 ret false
 end
-u = get vs_used 0
+note First how long OUT will be, then the copy.
 n = ulong 0
 w = ulong 1
 while lt w sub last 1 bound 16
@@ -491,15 +574,29 @@ if eq p VS_MAXOBJ
 vs_die vs_w_name
 ret false
 end
-k = get vs_len p
-if gt k sub sub VS_ROOM u n
+n = add n get vs_len p
+if pack
+n = add n vs_lenline 0 get vs_len p
+end
+w = add w 1
+end
+if not vs_room n
 vs_die vs_w_full
 ret false
 end
-if ne k 0
-pg_copy fwadr vs_mem add u n k fwadr vs_mem get vs_off p k k
+u = get vs_used 0
+t = ulong 0
+w = 1
+while lt w sub last 1 bound 16
+p = vs_named w
+k = get vs_len p
+if pack
+t = add t vs_lenline vs_adr add u t 1 k
 end
-n = add n k
+if ne k 0
+pg_copy vs_adr add u t k vs_adr get vs_off p k k
+end
+t = add t k
 w = add w 1
 end
 o = vs_object u n

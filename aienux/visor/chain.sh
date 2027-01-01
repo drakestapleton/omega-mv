@@ -1,11 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# aienux/visor/chain.sh TEST_OUT: one Visor list goes from the 448-byte seed to the Omega compiler, the signer and this
-# kernel, on the kernel in TEST_OUT. Then lists that must fail. Emulated (QEMU virt), not physical hardware.
+# aienux/visor/chain.sh TEST_OUT: one Visor list goes from the 448-byte seed to the Omega compiler, the signer, this
+# kernel and the very disk it started from, on the kernel in TEST_OUT. Then lists that must fail.
 # Linux makes the same programs by another way (the 408-byte seed's ladder and check.awk) and gives the fingerprints.
+# disk.om makes every disk here. Emulated (QEMU virt), not physical hardware. VISOR_KVM=1 runs it on this machine's own
+# processor, where that is an arm64 one; the board around it is still QEMU's.
 set -eu
-[ -f "${1:-}/kernel.efi" ] && [ -f "$1/kernel.om" ] || { echo "usage: aienux/visor/chain.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
+[ -s "${1:-}/kernel.efi" ] && [ -f "$1/kernel.om" ] || { echo "usage: aienux/visor/chain.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
 W=$(cd "$1" && pwd); R=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd); cd "$R"
 V=$W/chain; rm -rf "$V"; mkdir "$V"; OMC=seed/out/omc; C=aienux/visor/chain
 h() { sha256sum < "$1" | cut -c1-64; }
@@ -25,6 +27,8 @@ S="om/tls/sha2.om protocol/omnet/om/sha512/sha512.om protocol/omnet/om/ed25519/e
 { echo om2; for f in $S aienux/visor/sign.om; do grep -vx om2 "$f"; done; } > "$V/sign.om"
 "$OMC" < "$V/sign.om" > "$V/sign.linux"; chmod +x "$V/sign.linux"
 cat "$V/tgt" "$V/sign.om" | "$OMC" > "$V/sign.un"; "$V/sign.linux" < "$V/sign.un" > "$V/sign"
+cat "$V/tgt" aienux/visor/disk.om | "$OMC" > "$V/mkdisk.un"; "$V/sign.linux" < "$V/mkdisk.un" > "$V/mkdisk"
+"$OMC" < aienux/visor/disk.om > "$V/mkdisk.linux"; chmod +x "$V/mkdisk.linux"
 cat "$V/tgt" seed/omc/omc.om | "$OMC" > "$V/omc.un"; "$V/sign.linux" < "$V/omc.un" > "$V/omc"
 # om4-out.edit carries the compiler's shared routines (omc.om aie_run) as words: 416 bytes at 240.
 for f in core omc.un; do tail -c +241 "$V/$f" | head -c 416 > "$V/$f.run"; done; same "$V/core.run" "$V/omc.un.run" "the shared routines in om4-out.edit are stale"
@@ -65,7 +69,7 @@ run edit m2 > omA4.s
 join tables omA4.s > m3
 run asmA2 m3 > omA4
 trust omA4 $(h "$V/omA4")"
-list chain $H $A om4-in=$C/om4-in.edit omc.om=seed/omc/omc.om "tgt=$V/tgt" "sign.om=$V/sign.om" "kernel.om=$W/kernel.om" <<X2
+list chain $H $A om4-in=$C/om4-in.edit omc.om=seed/omc/omc.om "tgt=$V/tgt" "sign.om=$V/sign.om" "kernel.om=$W/kernel.om" disk.om=aienux/visor/disk.om <<X2
 $TOOM4
 say om4 builds the compiler
 run omA4 omc.om > core
@@ -86,6 +90,16 @@ run omc c1 > c3
 same c3 c2
 run omc kernel.om > kernel
 is kernel $(h "$W/kernel.efi")
+say and the disk this machine started from
+join tgt disk.om > d1
+run omc d1 > d2
+run sign d2 > mkdisk
+is mkdisk $(h "$V/mkdisk")
+self list
+pack kernel list seedA0 edit.hex hexA1.edit hex1.hex asmA2.edit asm2.hex1 om4-out om4.s tables om4-in > d3
+pack omc.om tgt sign.om kernel.om disk.om > d4
+join d3 d4 > d5
+run mkdisk d5 > disk
 X2
 list nosig $E "tiny=aienux/visor/tiny" <<X2
 $E1
@@ -127,20 +141,38 @@ $TOOM4
 fails omA4 nomain
 run omA4 broken > x
 X2
+list badself "tiny=aienux/visor/tiny" <<X2
+self tiny
+X2
+list nopack "tiny=aienux/visor/tiny" <<X2
+self list
+pack list nosuch tiny > p
+X2
+list nokernel "mkdisk=$V/mkdisk" "tiny=aienux/visor/tiny" <<X2
+self list
+pack list tiny > p1
+fails mkdisk p1
+join list tiny > p2
+run mkdisk p2 > x
+X2
 
-boot() { I=$V/$1.img; truncate -s 128M "$I"; mformat -i "$I" -F ::; mmd -i "$I" ::/EFI ::/EFI/BOOT ::/EFI/VISOR
-  mcopy -i "$I" "$W/kernel.efi" ::/EFI/BOOT/BOOTAA64.EFI; mcopy -i "$I" "$V/$1.d"/* ::/EFI/VISOR/
-  timeout 600 qemu-system-aarch64 -M virt,gic-version=3,its=on,virtualization=on -cpu max -smp 4 -m 2048 -display none \
-    -bios "${A64EFI_CODE:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}" -drive if=none,id=d0,format=raw,file="$I" \
+# disk.om on Linux makes the disk, from the kernel, the list and the objects in order.
+pack() { for o in "$@"; do echo $(($(wc -c < "$o"))); cat "$o"; done; }
+if [ "${VISOR_KVM:-0}" = 1 ]; then M="-accel kvm -M virt,gic-version=3,its=on -cpu host"; HOW="THIS PROCESSOR, EMULATED BOARD"
+else M="-M virt,gic-version=3,its=on,virtualization=on -cpu max"; HOW=EMULATED; fi
+boot() { I=$V/$1.img; pack "$W/kernel.efi" "$V/$1.d/LIST" "$V/$1.d"/O* | "$V/mkdisk.linux" > "$I"
+  timeout 600 qemu-system-aarch64 $M -smp 4 -m 2048 -display none \
+    -bios "${A64EFI_CODE:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}" -drive if=none,id=d0,format=raw,readonly=on,file="$I" \
     -device virtio-blk-device,drive=d0 -net none -serial file:"$V/$1.raw" -monitor none -no-reboot </dev/null >/dev/null 2>&1 || true
-  tr -d '\r' < "$V/$1.raw" > "$V/$1.log"; rm -f "$I"; }
-for n in ${CHAIN_ONLY:-chain nosig wrongtrust nottrusted notprogram shorttrust norules badrules badasm badom4}; do boot $n & done; wait
+  tr -d '\r' < "$V/$1.raw" > "$V/$1.log"; }
+for n in ${CHAIN_ONLY:-chain nosig wrongtrust nottrusted notprogram shorttrust norules badrules badasm badom4 badself nopack nokernel}; do boot $n & done; wait
 bad=0
 line() { grep -nFx -- "$2" "$V/$1.d/LIST" | tail -1 | cut -d: -f1; }
 want() { if grep -Fq "$2" "$V/$1.log" && ! grep -Eq "$3" "$V/$1.log"; then echo "PASS $1: $4"
   else echo "FAIL $1: $4"; grep -B3 -A3 -E '^VISOR|PANIC' "$V/$1.log" || true; bad=1; fi; }
 F='VISOR PASS|PANIC'; no="the program's signature or form was refused"
 want chain 'VISOR PASS steps=' 'VISOR FAIL|PANIC' 'from the 448-byte seed to the compiler, the signer and this kernel, each byte for byte'
+want chain "  made disk $(h "$V/chain.img")" 'VISOR FAIL|PANIC' 'the list makes the disk it started from, byte for byte'
 want nosig "VISOR FAIL line $(line nosig 'run edit tiny > x'): $no" "$F" 'a program without a signature is refused unless it is trusted'
 want wrongtrust "VISOR FAIL line 4: the fingerprints are not as required" "$F" 'trust needs the right fingerprint'
 want nottrusted "VISOR FAIL line $(line nottrusted 'run other tiny > x'): $no" "$F" 'trust in one program does not cover a changed one'
@@ -153,4 +185,8 @@ want badasm 'asm2: line 1: error 3' "$F" 'asm2 says where'
 want badom4 "VISOR FAIL line $(line badom4 'run omA4 broken > x'): the program gave an error" "$F" 'om4 refuses an unknown name'
 want badom4 'om4: line 2: error 3' "$F" 'om4 says where'
 want badom4 'gave an error, as required: 9' "$F" 'om4 refuses a source without fn main'
-[ $bad -eq 0 ] && echo "VISOR_CHAIN PASS (EMULATED)"; exit $bad
+want badself "VISOR FAIL line $(line badself 'self tiny'): that name is already used" "$F" 'the list cannot take a name in use'
+want nopack "VISOR FAIL line $(line nopack 'pack list nosuch tiny > p'): no such name" "$F" 'pack refuses an unknown name'
+want nokernel "VISOR FAIL line $(line nokernel 'run mkdisk p2 > x'): the program gave an error" "$F" 'the disk maker refuses an input that is not packed'
+want nokernel 'gave an error, as required: 3' "$F" 'the disk maker refuses a disk that does not start with a kernel'
+[ $bad -eq 0 ] && echo "VISOR_CHAIN PASS ($HOW)"; exit $bad

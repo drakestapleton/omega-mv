@@ -18,7 +18,8 @@ cat seed/rung2/table.s2 $D/door/door-table.s2 $D/door/door.s | "$W/asm2" > "$W/d
 cmp "$W/door_words.om" $D/door_words.om || { echo "FAIL door_words.om is stale"; exit 1; }
 { echo 'target a64efi'; echo om2; for f in seed/a64efi/efirt.om $D/fwops.om $D/uart.om $D/frames.om $D/acpi.om $D/mmu.om \
   $D/gicv3.om $D/smp.om om/tls/sha2.om protocol/omnet/om/sha512/sha512.om protocol/omnet/om/ed25519/ed25519.om \
-  aienux/crates/aienos-artifact/artifact.om $D/door_words.om $D/program.om aienux/visor/visor.om $D/efi_boot.om; do grep -vx om2 $f; done; } > "$W/kernel.om"
+  aienux/crates/aienos-artifact/artifact.om $D/door_words.om $D/program.om aienux/visor/visor.om aienux/allen/font-data.om aienux/allen/font.om \
+  aienux/visor/screen.om $D/efi_boot.om; do case $f in */uart.om) sed 's/^fn \(uart_putc\|panichk\) /fn \1_line /' $f;; */font.om) sed 's/\<at\>/pos/g' $f;; *) grep -vx om2 $f;; esac; done; } > "$W/kernel.om"
 seed/out/omc < "$W/kernel.om" > "$W/kernel.efi"
 I=$W/disk.img; truncate -s 64M "$I"; mformat -i "$I" -F ::; mmd -i "$I" ::/EFI ::/EFI/BOOT ::/EFI/AIENOS ::/EFI/AIENOS/ARTIFACTS
 mcopy -i "$I" "$W/kernel.efi" ::/EFI/BOOT/BOOTAA64.EFI; mcopy -i "$I" seed/a0/programs/P*.AIEN ::/EFI/AIENOS/ARTIFACTS/

@@ -4,7 +4,7 @@
 # seed/a0/shell.sh TEST_OUT [hand]: boot the kernel that seed/a0/test.sh built in TEST_OUT with one program, shell0.
 # With `hand` the keyboard is yours. Without it a script sends the keys and checks the results. Emulated, not hardware.
 set -eu
-[ -f "${1:-}/kernel.efi" ] || { echo "usage: seed/a0/shell.sh TEST_OUT [hand] (TEST_OUT is made by seed/a0/test.sh)" >&2; exit 2; }
+[ -s "${1:-}/kernel.efi" ] || { echo "usage: seed/a0/shell.sh TEST_OUT [hand] (TEST_OUT is made by seed/a0/test.sh)" >&2; exit 2; }
 W=$(cd "$1" && pwd); R=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd); cd "$R"; A=seed/a0; bad=0
 { echo om2; for f in om/tls/sha2.om protocol/omnet/om/sha512/sha512.om protocol/omnet/om/ed25519/ed25519.om \
   aienux/crates/aienos-artifact/artifact.om $A/forge.om; do grep -vx om2 $f; done; } > "$W/forge.src"

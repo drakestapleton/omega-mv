@@ -5,7 +5,7 @@
 # 1. Flip every bit of the signed seedA0 file, one at a time, and ask the kernel's own checker. All must be refused.
 # 2. Boot with 24 hostile signed programs. After each one seedA0 must still build the 408-byte seed exactly.
 set -eu
-[ -f "${1:-}/kernel.efi" ] || { echo "usage: seed/a0/attack.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
+[ -s "${1:-}/kernel.efi" ] || { echo "usage: seed/a0/attack.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
 W=$(cd "$1" && pwd); R=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd); cd "$R"; bad=0
 { echo om2; for f in om/tls/sha2.om protocol/omnet/om/sha512/sha512.om protocol/omnet/om/ed25519/ed25519.om \
   aienux/crates/aienos-artifact/artifact.om seed/a0/forge.om; do grep -vx om2 $f; done; } > "$W/forge.src"

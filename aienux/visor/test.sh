@@ -4,7 +4,7 @@
 # aienux/visor/test.sh TEST_OUT: run Visor happy-path and adversarial suites against TEST_OUT/kernel.efi.
 # Emulated (QEMU virt), not physical hardware.
 set -eu
-[ -f "${1:-}/kernel.efi" ] || { echo "usage: aienux/visor/test.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
+[ -s "${1:-}/kernel.efi" ] || { echo "usage: aienux/visor/test.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
 W=$(cd "$1" && pwd)
 R=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 cd "$R"

@@ -5,7 +5,7 @@
 # There it builds the signer, itself and that same kernel, each byte for byte what Linux built. Then six lists that
 # must fail. Emulated (QEMU virt), not physical hardware.
 set -eu
-[ -f "${1:-}/kernel.efi" ] && [ -f "$1/kernel.om" ] || { echo "usage: aienux/visor/compiler.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
+[ -s "${1:-}/kernel.efi" ] && [ -f "$1/kernel.om" ] || { echo "usage: aienux/visor/compiler.sh TEST_OUT (made by seed/a0/test.sh)" >&2; exit 2; }
 W=$(cd "$1" && pwd); R=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd); cd "$R"
 V=$W/compiler; rm -rf "$V"; mkdir "$V"; OMC=seed/out/omc
 S="om/tls/sha2.om protocol/omnet/om/sha512/sha512.om protocol/omnet/om/ed25519/ed25519.om aienux/crates/aienos-artifact/artifact.om"
