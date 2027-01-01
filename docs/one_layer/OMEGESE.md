@@ -1123,6 +1123,22 @@ cannot be read). In IR mode (section 11) the same codes apply; a contract line (
 | omc 29 | external layout out of bounds or misplaced |
 | omc 30 | contract syntax misplaced or not supported here (IR mode included) |
 
+### 9.16 Silent-failure warnings (omc, `seed/omc/gate-silent-failure.sh`)
+
+On every compile `omc` names, on stderr, two ways a program can lose data without a trace. The exit code stays 0 and the
+emitted bytes do not change.
+
+- **The result is never checked.** The answer of `write`, `pwrite`, `send`, `sendmsg`, `sendfd`, `fsync`, `fdsync`,
+  `syncfs`, `renames`, `link`, `symlnk`, `ftrunc`, `truncate`, `fcopy` or `fspace` is kept in a name that is not read
+  before the function ends or the name is written again.
+- **The loop stops and nothing after it can tell.** A loop leaves by `break` when that answer is a failure, and no name
+  it wrote is read afterwards, so giving up looks like success.
+
+Test the answer or return it. To drop it on purpose, name it `ign` or `ign...`. A `write` to file 1 or 2 is not reported.
+A `while` without `bound` is not reported either: it stops at the default limit with trap 4. The check is quiet where it
+cannot tell: a loop that stores with `put`, calls a program function or reads input. `--build-app` and `--build-os` build
+sealed sources and print none.
+
 ## 10. Native host extension (2026-10-23)
 
 Implemented by the Omega-written compiler in `seed/omc/omc.om`. The original
