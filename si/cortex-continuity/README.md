@@ -30,7 +30,44 @@ chmod 700 "$home/continuity"
 if [ "$os" = mac ]; then codesign -f -s - "$home/continuity"; fi
 ```
 
-The Linux x86-64 tests use emulation. On Windows use the built-in OpenSSH client (ssh.exe) with the remote example below, or build inside a supported Linux environment. There is no native Windows executable.
+To connect from Windows to a remote server, use ssh.exe as the client command in the remote example below.
+
+## Windows x64 preview
+
+This is the offline server. It uses the experimental x86win backend. The current standard Omega release lacks that target. The following cross-build requires a compiler that supports x86win. The source for that backend is in the omega-mv development history at cf9d58b73f. To reproduce the preview, apply windows-diagnostics.patch from the preview archive to that separate checkout before rebuilding the compiler. The archive includes the combined source as server.om.
+
+```sh
+project=si/cortex-continuity
+{ printf 'target x86win\nom2\n'
+  cat seed/json/json.om "$project/windows.om" "$project/context.om" "$project/offline.om" "$project/continuity.om"
+} > continuity-win.om
+omc --out continuity.exe < continuity-win.om
+```
+
+For testing, create an empty local NTFS directory inside your user profile. In Properties, Security, verify the folder and its new files are private to your account and trusted system administrators. Windows uses inherited access permissions. The server checks the file type, write bit and identity, but cannot check the Windows access list. Avoid shared folders, sync drives and junctions. Use synthetic notes until you have verified the build on Windows.
+
+Use the full path to continuity.exe as the command. Pass the notes folder as its only argument. Use an absolute drive path without a trailing slash. For example, in the JSON below substitute your own locations.
+
+```json
+{
+  "mcpServers": {
+    "continuity": {
+      "command": "C:/Users/Example/Tools/continuity.exe",
+      "args": ["C:/Users/Example/AppData/Local/Continuity/notes"]
+    }
+  }
+}
+```
+
+In Command Prompt, from the directory containing the executable and test files, replace the example path with your empty folder. These checks create a synthetic handoff, try a stale update and read the result in a new process.
+
+```bat
+continuity.exe C:/Users/Example/AppData/Local/Continuity/notes < write.jsonl
+continuity.exe C:/Users/Example/AppData/Local/Continuity/notes < resume.jsonl
+continuity.exe C:/Users/Example/AppData/Local/Continuity/notes session orchard
+```
+
+Look for Saved, a conflict on the stale update, and Irrigation in litres in the final result.
 
 ## Connect two assistants
 
@@ -122,9 +159,9 @@ With the offline build, run search.jsonl against the same test folder. WATERING 
 
 ## Data, safety and recovery
 
-- The first argument is an absolute directory path. Create it with mode 0700 on a local filesystem with reliable advisory locking and atomic rename. Each note is a private `memory-KEY` file. All connected clients can read or change every key. Application access to the folder is equivalent to access to all notes.
+- The first argument is an absolute directory path. On Unix, create it with mode 0700 on a local filesystem with reliable advisory locking and atomic rename. Each note is a private `memory-KEY` file. All connected clients can read or change every key. Application access to the folder is equivalent to access to all notes.
 - Supported keys use lowercase ASCII letters, digits, hyphens and underscores. The filesystem component limit leaves 248 bytes for the key. The untrusted transport accepts newline-delimited JSON frames up to 128 KiB and nesting depth 64. Each nonempty encoded note including JSON quotes can occupy up to 32 KiB, leaving room for the prior value and protocol fields. Oversized input produces a visible refusal.
-- On Linux the server locks the directory. On macOS it creates an exclusive .continuity-lock file. A busy Mac returns an error. After a crash, move a leftover lock aside only after all clients have stopped. The server checks file identities and compares decoded text before writing. It flushes a private pending file, renames it into place and flushes the directory. If a crash leaves `.pending`, stop clients, inspect the file privately and move it aside before resuming. Read the current note after any interrupted save.
+- On Linux the server locks the directory. On macOS and Windows it creates an exclusive .continuity-lock file. A busy lock returns an error. After a crash, move a leftover lock aside only after all clients have stopped. The server checks file identities and compares decoded text before writing. It flushes a private pending file, renames it into place and requests a directory flush where supported. If a crash leaves `.pending`, stop clients, inspect the file privately and move it aside before resuming. Read the current note after any interrupted save.
 - Notes are plain text encoded as JSON. Use encrypted storage where appropriate. When a model reads a note, the model provider may receive its contents. Use separate folders and accounts for separate audiences.
 - To export, stop writers and copy the private folder with permissions preserved. To forget a key, stop clients and remove its file and retained backup copies. Check client history separately. To uninstall, remove the server entry and skill, then keep or erase the folder as appropriate.
 
