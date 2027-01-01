@@ -196,6 +196,20 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = aarch64 ]; then
   check "$w/on" loud || rc=1
   check "$w/off" quiet && { echo "FAIL control: a core that checks nothing passed"; rc=1; }
 fi
+# The agents' compile tool hands the warning on with an accepted unit, and adds nothing to a clean one.
+if [ "$(uname -s)" = Linux ] && command -v bwrap >/dev/null && "$omc" --build-app omega-mcp --out "$w/omega-mcp" 2>/dev/null; then
+  cp "$omc" "$w/omc"; cp -R si/mcp/data "$w/data"; chmod +x "$w/omc" "$w/omega-mcp"
+  for n in dropped checked; do
+    src=$(awk '{printf "%s\\n", $0}' "$w/$n.om" | sed 's/"/\\"/g')
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"gate","version":"1"}}}' \
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"compile","arguments":{"source":"'"$src"'"}}}' | "$w/omega-mcp" > "$w/mcp.$n" 2>/dev/null
+    grep -q '"structuredContent":{"ok":true' "$w/mcp.$n" || { echo "FAIL tool $n: not compiled"; rc=1; }
+  done
+  grep -q '"compiler_warnings":"omc: line [0-9]*: warning: silent failure' "$w/mcp.dropped" || { echo "FAIL tool: the warning was lost"; rc=1; }
+  grep -q compiler_warnings "$w/mcp.checked" && { echo "FAIL tool: a warning for a clean unit"; rc=1; }
+else
+  echo "NOT_RUN agents' tool: needs Linux and bwrap"
+fi
 chmod +x "$w/nolimit.bin"; "$w/nolimit.bin"; r=$?; [ $r = 7 ] || { echo "FAIL nolimit: exit $r, wanted 7"; rc=1; }
 [ $rc = 0 ] && echo "SILENT FAILURE PASS" || echo "SILENT FAILURE FAIL"
 exit $rc
