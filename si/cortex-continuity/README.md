@@ -1,15 +1,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Cortex Continuity
 
-Start a task in one coding assistant and pick it up in another. Two clients point at one private folder through a small [Model Context Protocol](https://modelcontextprotocol.io/) server. The [companion skill](SKILL.md) tells them when to recall a preference, record a tested fix, or leave a handoff.
+Start in one coding assistant and resume in another. Point both clients at one private folder through the same [Model Context Protocol](https://modelcontextprotocol.io/) server. A startup hook can supply context before the first turn. Test runners can record successful checks directly. The [companion skill](SKILL.md) covers the judgment calls, including which preferences, decisions and discoveries deserve to be kept.
 
-For example, ask your first assistant to use project slug `orchard` and remember that the irrigation report uses litres. Start a fresh chat in a second client and ask it to continue the orchard report. Check that it reads the same preference and the latest open step.
-
-The server is a standalone key-value store. Each file holds one JSON string. It runs over standard input and output on Linux ARM64. The included skill supplies the workflow. Automatic recall and saving depend on the client loading and following it. This edition starts empty and works independently of any hosted Cortex service. It provides exact-key reads, conditional writes and portable notes. Semantic search, background transcript capture and access to an existing private Cortex database are outside its scope.
+This edition starts empty. It stores JSON strings locally, independently of any hosted Cortex account. It does not scrape conversations. Give each project or trusted group its own directory. The project name selects notes within a directory. It does not restrict access.
 
 ## Build
 
-Use a trusted Linux ARM64 machine with the [Omega](https://omegese.com/) compiler `omc` on PATH. The source archive includes Omega's JSON reader under `seed/json`. Run the following from the archive root or the omega-mv repository root. The commands create a new executable and an empty private folder. Choose a different new directory for each independent trust boundary.
+Use the matching Omega compiler on PATH as omc. In a full checkout, check the compiler for the build host against si/release/CURRENT.tsv. From the archive root or omega-mv root, create a new installation with a private data folder.
 
 ```sh
 set -eu
@@ -18,12 +16,21 @@ project=si/cortex-continuity
 home="$HOME/cortex-continuity"
 mkdir "$home"
 mkdir "$home/notes"
-{ printf 'om2\n'; cat seed/json/json.om "$project/continuity.om"; } > "$home/unit.om"
+case "$(uname -s)-$(uname -m)" in
+  Linux-aarch64) target=a64linux; os=linux ;;
+  Linux-x86_64) target=x86linux; os=linux ;;
+  Darwin-arm64) target=a64macos; os=mac ;;
+  *) echo "Use a supported host over SSH"; exit 1 ;;
+esac
+{ printf 'target %s\nom2\n' "$target"
+  cat seed/json/json.om "$project/$os.om" "$project/context.om" "$project/offline.om" "$project/continuity.om"
+} > "$home/unit.om"
 omc --out "$home/continuity" < "$home/unit.om"
 chmod 700 "$home/continuity"
+if [ "$os" = mac ]; then codesign -f -s - "$home/continuity"; fi
 ```
 
-In a full Omega checkout, the release manifest is `si/release/CURRENT.tsv`. Check the compiler against its `omc_a64_sha256` field. The program uses Linux AArch64 file flags and stat layout. Other platforms can use a trusted SSH connection to that host.
+The Linux x86-64 tests use emulation. On Windows use the built-in OpenSSH client (ssh.exe) with the remote example below, or build inside a supported Linux environment. There is no native Windows executable.
 
 ## Connect two assistants
 
@@ -56,6 +63,43 @@ For another machine, use `/usr/bin/ssh` as the command and the following argumen
 
 Install `SKILL.md` as the `cortex-continuity` skill in each client, or add its body to that client's personal instructions. Start fresh sessions. For hands-free startup, configure each client to always load this skill for the intended private projects. Keep tool approvals appropriate for your environment. If a client asks for trust, review the command and paths first.
 
+## Automatic recall and learning
+
+For a trusted private project, merge the following SessionStart entry into the client's existing hooks. For Codex, use the hooks.json of a dedicated profile. Replace the example paths and orchard slug. The hook always loads these notes before the first prompt, so disable it for fresh starts and shared workspaces. Clients that accept plain startup text can run the same command with recall in place of session. Configure the hook on the same host as the notes or use the SSH command above with session and the project slug appended.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "hooks": [{
+        "type": "command",
+        "command": "/absolute/path/to/continuity /absolute/path/to/notes session orchard"
+      }]
+    }]
+  }
+}
+```
+
+Attach the following command to the success event of a trusted check. A shell runner can put it after the real check with &&. Replace irrigation_regression with a meaningful public-safe label, such as cache_reset_restores_login. The caller is responsible for reporting success truthfully.
+
+```sh
+"$home/continuity" "$home/notes" passed orchard irrigation_regression
+```
+
+This automatically replaces verified_orchard with the latest reported pass and checks it by reading it back. The command takes no logs or chat text. Keep that key for this event. A failed check should skip the event. This is a record of an earlier pass, never proof that the current version works. The other four notes retain the user's preferences, project handoff, decisions and lessons. Saving arbitrary discoveries still requires an assistant that follows the skill or another trusted producer.
+
+## Search
+
+Call memory_search with project and query. Search covers preferences and the project's handoff_, decisions_, lessons_ and verified_ keys. Each result is a key followed by its text. Custom keys remain available through memory_get. The offline build uses whole ASCII words and the small concept vocabulary in context.om. It never connects to an encoder.
+
+For neural search on Linux ARM64, start the trusted Omega BGE worker from realizer/embed_worker in a full Omega checkout. Use its build instructions, a compatible local OMBG01 model and vocabulary. The source ZIP excludes model weights. Verify the worker on the same machine first.
+
+```sh
+curl -fsS http://127.0.0.1:18081/health
+```
+
+Check for weightsLoaded true and neural_bert_cpu mode. To opt in, replace offline.om with neural.om in the build command. Only enable this on a private machine where you control that port. Each search sends the query and the five scoped notes to that local process. The server ranks the available notes by the dot product of the worker's normalized vectors and returns them in order. Ranking can be wrong, especially for short notes. Check the text before using it. Inputs over 4095 bytes, unavailable weights and invalid responses produce an error. The worker tokenizes up to its model context length.
+
 ## Verify the installation
 
 Use an empty test folder. The first process saves a handoff. The second reads it and tries a conflicting edit. A final request tries to escape the folder. The check uses `jq` only as an independent test reader.
@@ -65,7 +109,7 @@ mkdir "$home/test"
 "$home/continuity" "$home/test" < "$project/write.jsonl" > "$home/first.out"
 "$home/continuity" "$home/test" < "$project/resume.jsonl" > "$home/second.out"
 jq -es 'length == 3 and .[0].result.capabilities.tools == {} and
-  (.[1].result.tools | map(.name)) == ["memory_get","memory_put"] and
+  (.[1].result.tools | map(.name)) == ["memory_get","memory_put","memory_search"] and
   .[2].result.content[0].text == "Saved"' "$home/first.out"
 jq -es 'length == 4 and .[0].result.content[0].text == "Irrigation in litres" and
   .[1].result.isError == true and .[2].result == .[0].result and
@@ -74,11 +118,13 @@ jq -es 'length == 4 and .[0].result.content[0].text == "Irrigation in litres" an
 
 Both checks print `true`. A real client test should retrieve the same key from a new process without supplying the previous answer.
 
+With the offline build, run search.jsonl against the same test folder. WATERING finds the irrigation handoff. The next two queries give no matches and the last request is refused. Run the passed example against the test folder and run session orchard against it to verify that the hook includes the saved label. With the neural build, run rank.jsonl on a separate empty folder. Check which note comes first for each paraphrase and inspect the alternatives.
+
 ## Data, safety and recovery
 
-- The server accepts a single absolute directory path. Create it with mode 0700 on a local filesystem with reliable advisory locking and atomic rename. Each note is a private `memory-KEY` file. All connected clients can read or change every key. Application access to the folder is equivalent to access to all notes.
+- The first argument is an absolute directory path. Create it with mode 0700 on a local filesystem with reliable advisory locking and atomic rename. Each note is a private `memory-KEY` file. All connected clients can read or change every key. Application access to the folder is equivalent to access to all notes.
 - Supported keys use lowercase ASCII letters, digits, hyphens and underscores. The filesystem component limit leaves 248 bytes for the key. The untrusted transport accepts newline-delimited JSON frames up to 128 KiB and nesting depth 64. Each nonempty encoded note including JSON quotes can occupy up to 32 KiB, leaving room for the prior value and protocol fields. Oversized input produces a visible refusal.
-- The server locks the directory and compares decoded text before writing. It flushes a private pending file, renames it into place and flushes the directory. If a crash leaves `.pending`, stop clients, inspect the file privately and move it aside before resuming. Read the current note after any interrupted save.
+- On Linux the server locks the directory. On macOS it creates an exclusive .continuity-lock file. A busy Mac returns an error. After a crash, move a leftover lock aside only after all clients have stopped. The server checks file identities and compares decoded text before writing. It flushes a private pending file, renames it into place and flushes the directory. If a crash leaves `.pending`, stop clients, inspect the file privately and move it aside before resuming. Read the current note after any interrupted save.
 - Notes are plain text encoded as JSON. Use encrypted storage where appropriate. When a model reads a note, the model provider may receive its contents. Use separate folders and accounts for separate audiences.
 - To export, stop writers and copy the private folder with permissions preserved. To forget a key, stop clients and remove its file and retained backup copies. Check client history separately. To uninstall, remove the server entry and skill, then keep or erase the folder as appropriate.
 
