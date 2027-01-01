@@ -18,7 +18,7 @@ Add `--raw` after the name to get the machine code without the cubin around it.
 - `u32`, `u64`, `f64`, `bool` values and `std.gpu.Ptr` of the three number types
 - `let`, assignment, `+=` and the like, `if` and `else`, `return`
 - `+ - *` on numbers, `/` on `f64`, comparisons of `u32` and `f64`, `&& || !`
-- `.to_u64()`, `.to_u32()`, and the thread, block and global ids of `std.gpu`
+- `.to_u64()`, `.to_u32()`, and `tid`, `bid`, `bdim`, `gdim` and `global_id` of `std.gpu`
 - calls of `@device` functions that only read memory; each call is compiled in place
 
 Everything else is refused with the line and the reason (status 3) and no output. Not there yet:
