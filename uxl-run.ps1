@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One command for the UXL checks. Thin Windows entry.
-# If a WSL distro is installed, hand off to ./uxl-run.sh there (same script, same flags).
+# If a WSL distro is installed and starts, hand off to ./uxl-run.sh there (same script, same flags).
 # Otherwise run the Python checks here. omc stages are NOT_RUN, with the WSL2 hint.
 # If execution policy blocks this file:
 #   powershell -ExecutionPolicy Bypass -File .\uxl-run.ps1
@@ -18,22 +18,24 @@ function Get-WslDistro {
     }
     foreach ($item in @($raw)) {
         $name = (($item -replace "`0", '')).Trim()
-        if ($name) {
+        # The distros of container tools have no shell and no Python for this script.
+        if (-not $name -or $name -match '^(docker-desktop|rancher-desktop|podman-machine)') {
+            continue
+        }
+        # A listed distro may not start, for example when its disk image is gone.
+        $null = & wsl.exe -d $name --exec bash -c 'exit 0' 2>$null
+        if ($LASTEXITCODE -eq 0) {
             return $name
         }
+        Write-Host "WSL distro $name does not start. Skipping it."
     }
     return $null
 }
 
 $distro = Get-WslDistro
 if ($distro) {
-    $dir = (Get-Location).Path.Replace("'", "''")
-    $quoted = @()
-    foreach ($arg in $args) {
-        $quoted += "'" + ($arg -replace "'", "'\''") + "'"
-    }
-    $tail = $quoted -join ' '
-    & wsl.exe -d $distro -- bash -lc "cd `$(wslpath -u '$dir') && ./uxl-run.sh $tail"
+    # --cd takes the Windows path as it is, and --exec passes every word on without another shell.
+    & wsl.exe -d $distro --cd (Get-Location).Path --exec bash -l ./uxl-run.sh @args
     exit $LASTEXITCODE
 }
 
