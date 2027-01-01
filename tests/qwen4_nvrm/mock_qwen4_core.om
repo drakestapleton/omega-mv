@@ -22,6 +22,7 @@ const MS_ROPE_DIMS ulong 15
 const MS_TIE_EMB ulong 16
 
 global engSpec ulong 32
+global engSlotLen ulong 32
 global engModelType uchar 64
 global engModelTypeLen ulong 1
 global engPathTmp uchar 512
@@ -134,8 +135,11 @@ global simB8StepsRun ulong 1
 global simMaxIters ulong 1
 global simNextHandle uint 1
 global simMmuTrapOnFault ulong 1
+global simToolSlot ulong 8
 text simMmuFaultMsg "KV_MMU_FAULT_UNCOMMITTED\n"
 
+text simTcTok300 "<function=get_weather>\n<parameter=city>"
+text simTcTok301 "Boston</parameter>\n</function>\n"
 text simModelNm "qwen4_moe_text_mock"
 text simStatPfx "[SIM_STATS] chunks="
 text simStatSt " single_steps="
@@ -322,6 +326,12 @@ end
 end
 
 fn engGpuCopy srcVa ulong dstVa ulong nBytes ulong to bool
+if and eq srcVa SIM_VA_GDN_B1 and ge dstVa SIM_VA_GDN_B8 lt dstVa add SIM_VA_GDN_B8 mul 8 SIM_GDN_BYTES
+put simToolSlot div sub dstVa SIM_VA_GDN_B8 SIM_GDN_BYTES get simToolSlot 0
+end
+if and eq dstVa SIM_VA_GDN_B1 and ge srcVa SIM_VA_GDN_B8 lt srcVa add SIM_VA_GDN_B8 mul 8 SIM_GDN_BYTES
+put simToolSlot 0 get simToolSlot div sub srcVa SIM_VA_GDN_B8 SIM_GDN_BYTES
+end
 for i ulong nBytes bound 33554432
 simWriteByte add dstVa i simReadByte add srcVa i
 end
@@ -376,6 +386,9 @@ for i ulong 8
 put simKv add kOff i uchar and shr kvVal mul i 8 255
 put simKv add vOff i uchar and shr xor kvVal 0x5555555555555555 mul i 8 255
 end
+if eq tok 298
+put simToolSlot kvSlot 1
+end
 if not needLogits
 ret 0
 end
@@ -397,7 +410,39 @@ v0 = or v0 shl ulong get simKv add baseV i mul i 8
 vMid = or vMid shl ulong get simKv add baseV add mul midP SIM_KV_TOK_BYTES i mul i 8
 kLast = or kLast shl ulong get simKv add baseK add mul pos SIM_KV_TOK_BYTES i mul i 8
 end
-outH = simMix64 simMix64 h0 xor k0 v0 simMix64 vMid kLast
+k16 = ulong 0
+if gt pos 16
+simCheckKvMapped add baseK mul 16 SIM_KV_TOK_BYTES
+for i ulong 8
+k16 = or k16 shl ulong get simKv add baseK add mul 16 SIM_KV_TOK_BYTES i mul i 8
+end
+end
+k4k = ulong 0
+if gt pos 4096
+simCheckKvMapped add baseK mul 4096 SIM_KV_TOK_BYTES
+for i ulong 8
+k4k = or k4k shl ulong get simKv add baseK add mul 4096 SIM_KV_TOK_BYTES i mul i 8
+end
+end
+if and needLogits eq get simToolSlot kvSlot 1
+if eq tok 248069
+ret 248058
+end
+if eq tok 248058
+ret 300
+end
+if eq tok 300
+ret 301
+end
+if eq tok 301
+ret 248059
+end
+if eq tok 248059
+put simToolSlot kvSlot 0
+ret 248046
+end
+end
+outH = simMix64 simMix64 h0 xor xor k0 v0 xor k4k k16 simMix64 vMid kLast
 note Map to printable mock token IDs 10..265 (never EOS so max_tokens controls exact length)
 ret add 10 rem outH 256
 end
@@ -409,18 +454,24 @@ ok2 = engGpuZero SIM_VA_PLE_B1 SIM_PLE_BYTES
 put q4PleHist 0 248044
 put q4PleHist 1 248044
 put q4PleSegPos 0 0
+put q4B1DirtyForPfx 0 0
+put simToolSlot 0 0
 end
 
 fn q4B8ResetStream b ulong to void
 put q4B8PleHist mul b 2 248044
 put q4B8PleHist add mul b 2 1 248044
 put q4B8PleSegPos b 0
+put simToolSlot b 0
 ok0 = engGpuZero add SIM_VA_GDN_B8 mul b SIM_GDN_BYTES SIM_GDN_BYTES
 ok1 = engGpuZero add SIM_VA_TAIL_B8 mul b SIM_TAIL_BYTES SIM_TAIL_BYTES
 ok2 = engGpuZero add SIM_VA_PLE_B8 mul b SIM_PLE_BYTES SIM_PLE_BYTES
 end
 
 fn q4StepToken tok ulong pos ulong needLogits bool to ulong
+if eq tok 299
+ret 999999
+end
 if not q4KvEnsureTokens 0 add pos 1
 ret 999999
 end
@@ -452,13 +503,28 @@ simSleepUs add cu extra
 end
 for b ulong Q4_B8
 tok = ulong get engTokSeq add pos0 b
+if eq tok 299
+ret false
+end
 d = simStepSlot SIM_VA_GDN_B1 SIM_VA_TAIL_B1 SIM_VA_PLE_B1 0 tok add pos0 b false
 end
 ret true
 end
 
 fn q4B8StepDecode needLogits bool to bool
-if not q4KvPrepareB8Batch Q4_B8
+useB4 = gt get engSlotLen 19 0
+if useB4
+for b ulong Q4_B8
+if and ge b 4 ne get q4B8Active b 0
+useB4 = false
+end
+end
+end
+bLim = Q4_B8
+if useB4
+bLim = ulong 4
+end
+if not q4KvPrepareB8Batch bLim
 ret false
 end
 put simB8StepsRun 0 add get simB8StepsRun 0 1
@@ -466,9 +532,13 @@ su = get simStepUs 0
 if gt su 0
 simSleepUs su
 end
-for b ulong Q4_B8
+for b ulong bLim
 if ne get q4B8Active b 0
 tok = get q4B8InTok b
+if eq tok 299
+put q4KvLastFailSlot 0 long b
+ret false
+end
 pos = get q4B8InPos b
 gVa = add SIM_VA_GDN_B8 mul b SIM_GDN_BYTES
 tVa = add SIM_VA_TAIL_B8 mul b SIM_TAIL_BYTES
@@ -508,6 +578,18 @@ cnt = cnt0
 note Pack 4 input bytes per token (approx 4 chars/token, matching real Qwen4 BPE ratio: 160 KB -> ~40k tokens!)
 pos = ulong 0
 while and lt pos tlen lt cnt 131072 bound 16777216
+if and le add pos 8 tlen and eq get q36TokInBuf pos 70 and eq get q36TokInBuf add pos 1 65 and eq get q36TokInBuf add pos 2 73 and eq get q36TokInBuf add pos 3 76 and eq get q36TokInBuf add pos 4 83 and eq get q36TokInBuf add pos 5 84 and eq get q36TokInBuf add pos 6 69 eq get q36TokInBuf add pos 7 80
+put q36TokOutIds cnt 299
+cnt = add cnt 1
+pos = add pos 8
+continue
+end
+if and le add pos 12 tlen and eq get q36TokInBuf pos 77 and eq get q36TokInBuf add pos 1 79 and eq get q36TokInBuf add pos 2 67 and eq get q36TokInBuf add pos 3 75 and eq get q36TokInBuf add pos 4 84 and eq get q36TokInBuf add pos 5 79 and eq get q36TokInBuf add pos 6 79 and eq get q36TokInBuf add pos 7 76 and eq get q36TokInBuf add pos 8 67 and eq get q36TokInBuf add pos 9 65 and eq get q36TokInBuf add pos 10 76 eq get q36TokInBuf add pos 11 76
+put q36TokOutIds cnt 298
+cnt = add cnt 1
+pos = add pos 12
+continue
+end
 h = ulong 2166136261
 lim = add pos 4
 if gt lim tlen
@@ -662,6 +744,7 @@ put q4B8GdnTailStride 0 SIM_TAIL_BYTES
 put q4B8PleConvVa 0 SIM_VA_PLE_B8
 put q4B8PleConvStride 0 SIM_PLE_BYTES
 put q4B8Ready 0 1
+put engSlotLen 19 1
 put q36MrgCount 0 1
 put engUseNvfp4 0 1
 note Build printable vocab table for token IDs 10..265 ("t000 ".."t255 ")
@@ -677,5 +760,17 @@ put q36TokPool add poolP 4 32
 put q36TokLen tid 5
 poolP = add poolP 5
 end
+put q36TokOff 300 uint poolP
+for i ulong len simTcTok300 bound 128
+put q36TokPool add poolP i get simTcTok300 i
+end
+put q36TokLen 300 uint len simTcTok300
+poolP = add poolP len simTcTok300
+put q36TokOff 301 uint poolP
+for i ulong len simTcTok301 bound 128
+put q36TokPool add poolP i get simTcTok301 i
+end
+put q36TokLen 301 uint len simTcTok301
+poolP = add poolP len simTcTok301
 ret true
 end
