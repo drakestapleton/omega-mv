@@ -190,6 +190,7 @@ extern "libc.so.6" fn labs x long to long
 extern "libc.so.6" "getpid" fn cpid to int
 extern "libc.so.6" fn strlen s view uchar * to ulong
 extern "libvulkan.so.1" fn vkCmdPipelineBarrier packed 10 to void
+extern "libc.so.6" "getpid" fn cmp_at callback cmp to ulong
 ```
 
 - The name after the library is the symbol; without it the symbol is the function's own name.
@@ -197,6 +198,10 @@ extern "libvulkan.so.1" fn vkCmdPipelineBarrier packed 10 to void
 - The named form takes up to six argument slots, and an array uses two. `packed N` (1 to 16) takes one
   `view ulong *` whose word k is C argument k: whole numbers and addresses, sign- or zero-extended to 64 bits.
   An array shorter than N stops with 103 before the call.
+- `callback TARGET` makes NAME return an address that C can call. TARGET is a function of the same unit that takes six
+  `ulong` and returns `ulong`, so a C function pointer with up to six whole-number or address arguments fits. The library
+  and symbol on that line are placeholders, but both must exist. C must call it on the program's own main stack, so not
+  from a thread a library started.
 - `seed/omc/uni/uni_import.om` turns each line into a stub at the top of the unit, and diagnostics keep the
   source's line numbers. `seed/uncol/uncol_dynlink.om` turns every stub into a call through the GOT and writes
   the dynamic ELF. Other targets refuse the line with status 2.
@@ -204,6 +209,8 @@ extern "libvulkan.so.1" fn vkCmdPipelineBarrier packed 10 to void
   other live register itself. The linker finds the stub by its marker and refuses any entry of another shape.
 - On AArch64 the slots arrive in X0 to X5 and the result leaves in X0. The compiler keeps live values in any
   register the stub does not write, so the wrapper gives back X1 to X15, X17, X18 and all of Q0 to Q31.
+- A callback line becomes a stub that calls a small wrapper around TARGET. Both stand after the source. The linker reads
+  that call to find the wrapper, and writes a thunk that saves the registers C expects back.
 - The code keeps the addresses the compiler gave it; program headers, symbols and wrappers follow it in the
   file. The fixed stack and globals segment is carried over as a sixth program header.
 - Each call gets a 16-byte aligned stack with at least 128 KiB free, or the program stops with 106.
