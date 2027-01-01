@@ -7,9 +7,10 @@ are no files, no process copying, no Linux-style calls and no outside system ben
 
 - Every input, output and program is an object, known by its SHA-256 fingerprint. Names exist only inside a list.
 - A program is a signed Aienux program with no rights of its own. It gets its input as memory, leaves its output in
-  memory, and is cleared away when it ends.
-- A list is one step per line: `take`, `join`, `run`, `fails`, `same`, `differ`, `is`, `say`. The first failed step ends it.
-  `visor.om` describes each one.
+  memory, and is cleared away when it ends. Before a list has built a signer, `trust NAME SHA256` lets one program run
+  without a signature, if it has exactly that fingerprint.
+- A list is one step per line: `take`, `join`, `run`, `fails`, `same`, `differ`, `is`, `trust`, `say`. The first failed
+  step ends it. `visor.om` describes each one.
 
 `seed.list` is the first list. It takes the place of the checks in `seed/a0/test.sh`: the seed builds itself (448
 bytes), `seed0` (408 bytes) and `hex1` (776 bytes), and eight bad or hostile programs are refused or stopped.
@@ -30,17 +31,40 @@ is `once.om`, which drops repeated `om2` lines from joined source files.
 result has to equal, byte for byte, what Linux built. Six more lists have to fail, among them one with a changed
 compiler and one with a broken program.
 
+## From the seed to the compiler
+
+`chain.sh` boots one list that starts with the 448-byte seed and ends with the Omega compiler, the signer and the kernel
+it runs on. The steps are those of the Linux ladder (`seed/README.md`), made for Aienux:
+
+| Step | Made from | By |
+|---|---|---|
+| `editA0`, the editor, 65 instructions | `chain/editA0.hex` | `seedA0` |
+| `hexA1` | `seed/rung1/hex1.hex` and `chain/hexA1.edit` | `seedA0` |
+| `asmA2` | `seed/rung2/asm2.hex1` and `chain/asmA2.edit` | `hexA1` |
+| `omA4` | `seed/rung4/om4.s`, `chain/om4-out.edit` and `chain/om4-in.edit` | `asmA2` |
+| the compiler, unsigned | `seed/omc/omc.om` | `omA4` |
+| the signer, then the compiler, signed, then the kernel | their sources | that compiler |
+
+The seed sources are not copied. An edit file holds only what differs on Aienux: the program header, where memory is,
+and how input, output and the end work. The editor applies it inside the list. A line that changes in a seed source and
+no longer fits its edit file ends the test.
+
+The list names the fingerprint of each program it trusts. Linux works those out separately: with the 408-byte seed's
+own ladder, and with `chain/check.awk` in place of the editor. Nine more lists have to fail.
+
 ## State
 
 Verified on 2026-12-31 (UTC), emulated only (QEMU `virt`): `sh aienux/visor/test.sh TEST_OUT` runs `seed.list` (normal
 and reversed object order, 41 steps) and 21 negative and adversarial lists. `sh aienux/visor/compiler.sh TEST_OUT` runs
 the compiler lists. Physical hardware: `NOT_RUN`.
 
+Verified on 2027-01-01 (UTC), emulated only (QEMU `virt`), with `trust` in Visor: both of the above again, and
+`sh aienux/visor/chain.sh TEST_OUT`, 54 steps and nine lists that fail. Physical hardware: `NOT_RUN`.
+
 Not done yet:
 
-- The first compiler and signer that Visor runs are made on Linux, and so is the boot disk. The seed programs do not yet
-  lead up to the compiler inside one list.
-- `compiler.sh` gets the kernel's source as one file, joined on Linux.
+- The kernel that runs the first list is made on Linux, and so is the boot disk. The list then makes the same kernel.
+- The kernel's source and the signer's arrive as one file each, joined on Linux.
 - Visor runs the core compiler (`seed/omc/omc.om`), not the larger one in `seed/out`.
 - Signing uses the public test key, so a signature shows that a file is unchanged, not who made it.
 - Objects live in memory. They are not yet kept in the Aienux store, and there is no capability check, typed message or
