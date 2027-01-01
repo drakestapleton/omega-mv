@@ -99,6 +99,10 @@ sh "$ROOT/tests/arboris/bugfix-gate.sh"
 
 echo "=== [6/10] Run TensorFold-Omega ABI v2 & tf_abba_bench self/mutate tests ==="
 sh "$ROOT/bridge/tensorfold-omega/gate_tf_omega.sh"
+# A fresh clone has no built bench, so build the one this step checks.
+mkdir -p "$(dirname "$TF_BENCH")"
+"$OMC" < "$ROOT/bridge/tensorfold-omega/bench/tf_abba_bench.om" > "$TF_BENCH"
+chmod +x "$TF_BENCH"
 "$TF_BENCH" --self-test
 "$TF_BENCH" --mutate-test
 
