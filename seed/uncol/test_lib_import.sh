@@ -67,6 +67,28 @@ printf '%s\n' "target $T" om2 'extern "libab.so" fn f1 a ulong to ulong' 'global
 expect 106 "stack guard" deep
 pass "a call with less than 128 KiB of stack left stops with 106"
 
+for f in callback callback6; do
+  sed "1s/.*/target $T/" "$SRC/$f.om" | "$OMC" > "$TMP/$f" || fail "compile $f.om"
+  expect 0 "$f.om" $f
+done
+pass "callbacks: libc qsort with an Omega comparator, six arguments, a nested call, every register C expects back"
+sed "1s/.*/target $T/; s/^ret ulong 1\$/ret ulong X/; s/^ret ulong 4294967295\$/ret ulong 1/; s/^ret ulong X\$/ret ulong 4294967295/" \
+  "$SRC/callback.om" | "$OMC" > "$TMP/cbad" || fail "compile the swapped comparator"
+expect 1 "swapped comparator" cbad
+pass "negative control: a comparator with its two answers swapped leaves the numbers unsorted"
+
+# cbk LINE...: a unit whose line 3 is a callback line for t, then LINEs, then main
+cbk() { printf '%s\n' "target $T" om2 'extern "libc.so.6" "getpid" fn cb callback t to ulong' "$@" 'fn main to int' 'ret 0' end; }
+T6='a ulong b ulong c ulong d ulong e ulong f ulong'
+cbk | refuse 16 "callback target missing"; grep -q 'line 3' "$TMP/err" || fail "missing target: wrong line"
+cbk "fn t a ulong to ulong" 'ret a' end | refuse 16 "callback target with one argument"
+cbk "fn t $T6 to long" 'ret 0' end | refuse 16 "callback target with another result"
+cbk "fn t $T6 to ulong" 'ret a' end 'fn u to int' 'x = ulong 1' 'ret x' end | refuse 7 "type error after a callback line"
+grep -q 'line 9' "$TMP/err" || fail "a diagnostic after a callback line names the wrong line: $(cat "$TMP/err")"
+{ printf '%s\n' "target $T" om2; i=0; while [ $i -lt 65 ]; do echo "extern \"libc.so.6\" \"getpid\" fn c$i callback t to ulong"; i=$((i + 1)); done
+  printf '%s\n' "fn t $T6 to ulong" 'ret a' end 'fn main to int' 'ret 0' end; } | refuse 2 "65 callbacks"
+pass "callback refusals: missing or unfit target, more than 64; line numbers stay right"
+
 printf '%s\n' 'target a64macos' om2 'extern "libc.so.6" fn labs x long to long' 'fn main to int' 'ret 0' end | refuse 2 "another target"
 printf '%s\n' "target $T" om2 'extern "libc.so.6" fn labs x long' 'fn main to int' 'ret 0' end | refuse 16 "no result type"
 grep -q 'line 3' "$TMP/err" || fail "refusal names the wrong line"
