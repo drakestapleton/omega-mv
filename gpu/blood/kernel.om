@@ -1,0 +1,2582 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/blood/kernel.om: Blood @kernel functions to SM121 machine code, with no Clang, PTX or ptxas.
+note Library unit (no om2 header, no fn main; prefix bg_ / BG_). Composes with nothing.
+note Call bg_compile, then read bg_code, bg_nbytes, bg_regs and the bg_p* parameter table.
+note Everything outside the supported subset is refused with a line number. Nothing is guessed.
+note Supported: u32, u64, f64, bool, std.gpu.Ptr of those, let, assignment, if / else, return,
+note + - * on numbers, / on f64, comparisons, && || !, .to_u64() .to_u32(), the std.gpu id functions,
+note and calls of @device functions that only read memory (each call is compiled in place).
+
+const BG_U32 ulong 1
+const BG_U64 ulong 2
+const BG_F64 ulong 3
+const BG_BOOL ulong 4
+const BG_LIT ulong 5
+const BG_PTR ulong 8
+
+const BG_ID ulong 1
+const BG_INT ulong 2
+const BG_FLT ulong 3
+const BG_STR ulong 4
+const BG_OP ulong 5
+const BG_NL ulong 6
+const BG_EOF ulong 7
+
+const BG_RZ ulong 1000000
+
+const BGI_IMM ulong 1
+const BGI_LDC ulong 2
+const BGI_LDC64 ulong 3
+const BGI_S2R ulong 4
+const BGI_IMAD ulong 5
+const BGI_WIDE ulong 6
+const BGI_IADD ulong 7
+const BGI_ISUB ulong 8
+const BGI_ADD64 ulong 9
+const BGI_SUB64 ulong 10
+const BGI_DADD ulong 11
+const BGI_DSUB ulong 12
+const BGI_DMUL ulong 13
+const BGI_LDG ulong 14
+const BGI_STG ulong 15
+const BGI_ICMP ulong 16
+const BGI_DCMP ulong 17
+const BGI_LOP ulong 18
+const BGI_MOV ulong 19
+const BGI_SHR ulong 20
+const BGI_SEL ulong 21
+const BGI_DFMA ulong 22
+const BGI_DFNMA ulong 23
+const BGI_RCP ulong 24
+const BGI_EXITIF ulong 25
+const BGI_EXIT ulong 26
+const BGI_IFNOT ulong 27
+const BGI_JUMP ulong 28
+const BGI_LABEL ulong 29
+const BGI_OPEN ulong 30
+const BGI_CLOSE ulong 31
+
+const BG_NOBAR ulong 99
+
+global bg_src uchar *
+global bg_tk ulong *
+global bg_ntk ulong 1
+global bg_cur ulong 1
+note bg_st: 0 error line, 1 instruction count, 2 value count, 3 variable count, 4 label count, 5 barrier depth,
+note 6 first visible name, 7 finished calls, 8 calls in progress, 9 the last statement gave a value
+global bg_st ulong 16
+global bg_msg uchar 160
+global bg_msgn ulong 1
+note one instruction: op, dst, a, b, c, imm, size, line. An operand is value * 2 + high half.
+global bg_in ulong *
+note value: size in registers, first def, last use, register
+global bg_v ulong *
+note variable: name start, name length, type, operand, scope depth, parameter
+global bg_var ulong 1536
+note expression stacks: operand type, operand, literal; operator, detail
+global bg_et ulong 256
+global bg_eo ulong 256
+global bg_el ulong 256
+global bg_op ulong 256
+global bg_od ulong 256
+global bg_ne ulong 1
+global bg_no ulong 1
+note blocks: kind (1 if, 2 else), else label, end label, variable count, barrier
+global bg_bk ulong 320
+note call in progress: statement cursor, call token, cursor after the call, result type, result operand,
+note end label, blocks, names, first visible name, finished calls, function token
+global bg_fr ulong 256
+note finished call: token, type, operand, cursor after the call
+global bg_memo ulong 1024
+global bg_at4 ulong 64
+global bg_nb ulong 1
+global bg_lab ulong *
+global bg_fix ulong *
+global bg_nfix ulong 1
+global bg_pn ulong 1
+global bg_poff ulong 64
+global bg_psz ulong 64
+global bg_pptr ulong 64
+global bg_code uchar *
+global bg_nbytes ulong 1
+global bg_regs ulong 1
+note scoreboards: pending write and pending read mask per register
+global bg_pw ulong 256
+global bg_pr ulong 256
+global bg_sb ulong 1
+global bg_busy ulong 256
+
+text bg_k_fn "fn"
+text bg_k_kernel "kernel"
+text bg_k_device "device"
+text bg_k_pub "pub"
+text bg_k_priv "priv"
+text bg_k_let "let"
+text bg_k_mut "mut"
+text bg_k_if "if"
+text bg_k_else "else"
+text bg_k_return "return"
+text bg_k_while "while"
+text bg_k_for "for"
+text bg_k_loop "loop"
+text bg_k_true "true"
+text bg_k_false "false"
+text bg_k_std "std"
+text bg_k_gpu "gpu"
+text bg_k_ptr "Ptr"
+text bg_k_u32 "u32"
+text bg_k_u64 "u64"
+text bg_k_f64 "f64"
+text bg_k_bool "bool"
+text bg_k_tou64 "to_u64"
+text bg_k_tou32 "to_u32"
+text bg_k_gx "global_id_x"
+text bg_k_gy "global_id_y"
+text bg_k_gz "global_id_z"
+text bg_k_tx "thread_id_x"
+text bg_k_ty "thread_id_y"
+text bg_k_tz "thread_id_z"
+text bg_k_bx "block_id_x"
+text bg_k_by "block_id_y"
+text bg_k_bz "block_id_z"
+text bg_m01 "a string does not end on its line"
+text bg_m02 "expected std.gpu.Ptr"
+text bg_m03 "expected < after Ptr"
+text bg_m04 "this pointer element type is not supported yet (u32, u64 and f64 are)"
+text bg_m05 "expected > after the element type"
+text bg_m06 "this type is not supported yet (u32, u64, f64, bool and std.gpu.Ptr are)"
+text bg_m07 "more than 256 names in one kernel"
+text bg_m08 "the expression is nested too deeply"
+text bg_m09 "this number does not fit in u32"
+text bg_m10 "a whole number is used where another type is needed"
+text bg_m11 "! needs a bool"
+text bg_m12 "unary minus is supported on f64 only"
+text bg_m13 "an expression of whole numbers only needs a type"
+text bg_m14 "the two sides have different types"
+text bg_m15 "&& and || need bool on both sides"
+text bg_m16 "this operator needs numbers"
+text bg_m17 "comparing u64 values is not supported yet"
+text bg_m19 "an index must be u32 or u64"
+text bg_m20 "only a std.gpu.Ptr can be indexed"
+text bg_m21 "expected std.gpu"
+text bg_m22 "only std.gpu is supported in a kernel"
+text bg_m23 "expected a std.gpu function"
+text bg_m24 "this std.gpu function is not supported yet"
+text bg_m25 "expected ()"
+text bg_m26 "this whole number form is not supported"
+text bg_m27 "this whole number is too large"
+text bg_m28 "this decimal form is not supported yet"
+text bg_m29 "unknown name, or a call that is not supported yet"
+text bg_m30 "expected a value"
+text bg_m31 "this method is not supported yet on this type"
+text bg_m32 "] without ["
+text bg_m33 ") without ("
+text bg_m35 "a bracket is not closed"
+text bg_m36 "a condition must be a bool"
+text bg_m37 "reading memory inside && or || is not supported yet"
+text bg_m39 "expected { after the condition"
+text bg_m41 "else if is not supported yet; put the if inside else { }"
+text bg_m42 "expected { after else"
+text bg_m43 "expected a name after let"
+text bg_m44 "expected = in let"
+text bg_m45 "give this whole number a type: let name: u32 = ..."
+text bg_m46 "the value does not have the declared type"
+text bg_m47 "unknown name, or a statement that is not supported yet"
+text bg_m48 "expected ]"
+text bg_m49 "a parameter cannot be assigned"
+text bg_m50 "expected an assignment"
+text bg_m51 "the value does not have the type of its target"
+text bg_m56 "expected ( after the kernel name"
+text bg_m57 "expected at most 16 parameters"
+text bg_m58 "expected : after the parameter name"
+text bg_m59 "a bool parameter is not supported yet"
+text bg_m60 "expected , or ) after a parameter"
+text bg_m61 "expected @kernel(\"name\")"
+text bg_m62 "options on @kernel are not supported yet"
+text bg_m63 "no @kernel with this name"
+text bg_m64 "this kernel needs more registers than the GPU has"
+text bg_m65 "internal: a branch does not go forward"
+text bg_m66 "a kernel has no result type: expected {"
+text bg_m67 "dividing whole numbers is not supported yet"
+text bg_m68 "blocks are nested too deeply"
+text bg_m69 "the ifs are nested too deeply"
+text bg_m70 "a @device function that writes memory is not supported yet"
+text bg_m71 "no @device function with this name, or a call that is not supported yet"
+text bg_m72 "a call in a statement with && or || is not supported yet"
+text bg_m73 "calls are nested too deeply"
+text bg_m74 "a function that calls itself is not supported"
+text bg_m75 "expected at most 16 parameters"
+text bg_m76 "expected : after the parameter name"
+text bg_m77 "an argument does not have the type of its parameter"
+text bg_m78 "the call has too many arguments"
+text bg_m79 "a @device function needs a result type"
+text bg_m80 "expected { before the function body"
+text bg_m81 "the value does not have the result type of the function"
+text bg_m82 "the function can end without a value"
+text bg_m83 "too many calls in one statement"
+text bg_m84 "a kernel returns nothing"
+text bg_m85 "loops are not supported yet"
+text bg_m86 "this value is not used"
+text bg_m87 "the kernel does not end"
+text bg_m88 "expected the end of the line"
+
+fn bg_fail line ulong m view uchar * to void
+  if ne get bg_msgn 0 0
+    ret
+  end
+  put bg_st 0 line
+  n = len m
+  if gt n 160
+    n = ulong 160
+  end
+  for i ulong n bound 160
+    put bg_msg i get m i
+  end
+  put bg_msgn 0 n
+end
+
+fn bg_bad to bool
+  ret ne get bg_msgn 0 0
+end
+
+fn bg_grow_u need ulong to void
+  c = len bg_in
+  if lt c need
+    r = enlarge bg_in add mul need 2 4096
+    if lt r 0
+      trap 11
+    end
+  end
+end
+
+note ---- tokens: kind, start, length, line ----
+
+fn bg_push k ulong s ulong n ulong line ulong to void
+  t = get bg_ntk 0
+  b = mul t 4
+  if lt len bg_tk add b 4
+    r = enlarge bg_tk add mul b 2 4096
+    if lt r 0
+      trap 11
+    end
+  end
+  put bg_tk b k
+  put bg_tk add b 1 s
+  put bg_tk add b 2 n
+  put bg_tk add b 3 line
+  put bg_ntk 0 add t 1
+end
+
+fn bg_at p ulong n ulong to ulong
+  if ge p n
+    ret 0
+  end
+  ret ulong get bg_src p
+end
+
+fn bg_digit c ulong to bool
+  ret and ge c 48 le c 57
+end
+
+fn bg_word c ulong to bool
+  if or and ge c 97 le c 122 and ge c 65 le c 90
+    ret true
+  end
+  ret or eq c 95 bg_digit c
+end
+
+note two-character operators
+fn bg_two a ulong b ulong to bool
+  if eq b 61
+    if or or eq a 61 eq a 33 or eq a 60 eq a 62
+      ret true
+    end
+    ret or or eq a 43 eq a 45 eq a 42
+  end
+  ret or and eq a 38 eq b 38 or and eq a 124 eq b 124 and eq a 45 eq b 62
+end
+
+fn bg_num p0 ulong n ulong line ulong to ulong
+  p = p0
+  k = BG_INT
+  while bg_word bg_at p n bound 4096
+    p = add p 1
+  end
+  if and eq bg_at p n 46 bg_digit bg_at add p 1 n
+    k = BG_FLT
+    p = add p 1
+    while bg_word bg_at p n bound 4096
+      p = add p 1
+    end
+  end
+  bg_push k p0 sub p p0 line
+  ret p
+end
+
+fn bg_lex n ulong to void
+  p = ulong 0
+  line = ulong 1
+  while lt p n bound 16777216
+    c = bg_at p n
+    q = p
+    if eq c 10
+      bg_push BG_NL p 1 line
+      line = add line 1
+      p = add p 1
+    else
+      if or eq c 32 or eq c 9 eq c 13
+        p = add p 1
+      else
+        if and eq c 47 eq bg_at add p 1 n 47
+          while and lt p n ne bg_at p n 10 bound 16777216
+            p = add p 1
+          end
+        else
+          if bg_digit c
+            p = bg_num p n line
+          else
+            if bg_word c
+              while bg_word bg_at p n bound 65536
+                p = add p 1
+              end
+              bg_push BG_ID q sub p q line
+            else
+              if eq c 34
+                p = add p 1
+                while and lt p n and ne bg_at p n 34 ne bg_at p n 10 bound 65536
+                  p = add p 1
+                end
+                if ne bg_at p n 34
+                  bg_fail line bg_m01
+                  ret
+                end
+                p = add p 1
+                bg_push BG_STR q sub p q line
+              else
+                w = ulong 1
+                if bg_two c bg_at add p 1 n
+                  w = ulong 2
+                end
+                bg_push BG_OP p w line
+                p = add p w
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  bg_push BG_EOF n 0 line
+  bg_push BG_EOF n 0 line
+end
+
+fn bg_kind to ulong
+  ret get bg_tk mul get bg_cur 0 4
+end
+
+fn bg_line to ulong
+  ret get bg_tk add mul get bg_cur 0 4 3
+end
+
+fn bg_next to void
+  if ne bg_kind BG_EOF
+    put bg_cur 0 add get bg_cur 0 1
+  end
+end
+
+fn bg_skip to void
+  while eq bg_kind BG_NL bound 16777216
+    bg_next
+  end
+end
+
+note the operator at the cursor as first + second * 256, or 0
+fn bg_opc to ulong
+  if ne bg_kind BG_OP
+    ret 0
+  end
+  b = mul get bg_cur 0 4
+  s = get bg_tk add b 1
+  c = ulong get bg_src s
+  if eq get bg_tk add b 2 2
+    c = add c mul 256 ulong get bg_src add s 1
+  end
+  ret c
+end
+
+fn bg_same s ulong n ulong w view uchar * to bool
+  if ne n len w
+    ret false
+  end
+  for i ulong n bound 256
+    if ne get bg_src add s i get w i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn bg_is w view uchar * to bool
+  if ne bg_kind BG_ID
+    ret false
+  end
+  b = mul get bg_cur 0 4
+  ret bg_same get bg_tk add b 1 get bg_tk add b 2 w
+end
+
+fn bg_want c ulong m view uchar * to void
+  if ne bg_opc c
+    bg_fail bg_line m
+    ret
+  end
+  bg_next
+end
+
+note ---- instructions and values ----
+
+fn bg_new size ulong to ulong
+  v = get bg_st 2
+  b = mul v 4
+  if lt len bg_v add b 4
+    r = enlarge bg_v add mul b 2 4096
+    if lt r 0
+      trap 11
+    end
+  end
+  put bg_v b size
+  put bg_v add b 1 BG_RZ
+  put bg_v add b 2 0
+  put bg_v add b 3 0
+  put bg_st 2 add v 1
+  ret mul v 2
+end
+
+fn bg_emit op ulong d ulong a ulong b ulong c ulong imm ulong sz ulong to void
+  i = get bg_st 1
+  k = mul i 8
+  bg_grow_u add k 8
+  put bg_in k op
+  put bg_in add k 1 d
+  put bg_in add k 2 a
+  put bg_in add k 3 b
+  put bg_in add k 4 c
+  put bg_in add k 5 imm
+  put bg_in add k 6 sz
+  put bg_in add k 7 bg_line
+  put bg_st 1 add i 1
+end
+
+fn bg_size t ulong to ulong
+  if or eq t BG_U32 eq t BG_BOOL
+    ret 1
+  end
+  ret 2
+end
+
+fn bg_imm t ulong v ulong to ulong
+  d = bg_new bg_size t
+  bg_emit BGI_IMM d BG_RZ BG_RZ BG_RZ and v 4294967295 1
+  if eq bg_size t 2
+    bg_emit BGI_IMM add d 1 BG_RZ BG_RZ BG_RZ shr v 32 1
+  end
+  ret d
+end
+
+fn bg_label to ulong
+  n = get bg_st 4
+  put bg_st 4 add n 1
+  ret n
+end
+
+note ---- types ----
+
+fn bg_base to ulong
+  t = ulong 0
+  if bg_is bg_k_u32
+    t = BG_U32
+  end
+  if bg_is bg_k_u64
+    t = BG_U64
+  end
+  if bg_is bg_k_f64
+    t = BG_F64
+  end
+  if bg_is bg_k_bool
+    t = BG_BOOL
+  end
+  ret t
+end
+
+fn bg_type to ulong
+  t = bg_base
+  if ne t 0
+    bg_next
+    ret t
+  end
+  if bg_is bg_k_std
+    bg_next
+    bg_want 46 bg_m02
+    if bg_is bg_k_gpu
+      bg_next
+      bg_want 46 bg_m02
+      if bg_is bg_k_ptr
+        bg_next
+        bg_want 60 bg_m03
+        t = bg_base
+        if or eq t 0 eq t BG_BOOL
+          bg_fail bg_line bg_m04
+          ret 0
+        end
+        bg_next
+        bg_want 62 bg_m05
+        ret add BG_PTR t
+      end
+    end
+  end
+  bg_fail bg_line bg_m06
+  ret 0
+end
+
+note ---- variables ----
+
+fn bg_bind s ulong n ulong t ulong o ulong to void
+  k = get bg_st 3
+  if ge k 256
+    bg_fail bg_line bg_m07
+    ret
+  end
+  b = mul k 6
+  put bg_var b s
+  put bg_var add b 1 n
+  put bg_var add b 2 t
+  put bg_var add b 3 o
+  put bg_var add b 5 0
+  put bg_st 3 add k 1
+end
+
+note index + 1 of the innermost variable with this name, or 0
+fn bg_find s ulong n ulong to ulong
+  k = get bg_st 3
+  while gt k get bg_st 6 bound 256
+    k = sub k 1
+    b = mul k 6
+    if eq get bg_var add b 1 n
+      same = true
+      for i ulong n bound 4096
+        if ne get bg_src add s i get bg_src add get bg_var b i
+          same = false
+        end
+      end
+      if same
+        ret add k 1
+      end
+    end
+  end
+  ret 0
+end
+
+note ---- expressions: two explicit stacks, no recursion ----
+
+fn bg_pushv t ulong o ulong lit ulong to void
+  n = get bg_ne 0
+  if ge n 256
+    bg_fail bg_line bg_m08
+    ret
+  end
+  put bg_et n t
+  put bg_eo n o
+  put bg_el n lit
+  put bg_ne 0 add n 1
+end
+
+fn bg_pusho c ulong d ulong to void
+  n = get bg_no 0
+  if ge n 256
+    bg_fail bg_line bg_m08
+    ret
+  end
+  put bg_op n c
+  put bg_od n d
+  put bg_no 0 add n 1
+end
+
+fn bg_prec c ulong to ulong
+  if eq c 31868
+    ret 1
+  end
+  if eq c 9766
+    ret 2
+  end
+  if or or eq c 15677 eq c 15649 or or eq c 60 eq c 62 or eq c 15676 eq c 15678
+    ret 3
+  end
+  if or eq c 43 eq c 45
+    ret 5
+  end
+  if or eq c 42 or eq c 47 eq c 37
+    ret 6
+  end
+  if or eq c 1000 eq c 1001
+    ret 7
+  end
+  ret 0
+end
+
+note turn the literal in slot k into a value of type t
+fn bg_settle k ulong t ulong to void
+  if ne get bg_et k BG_LIT
+    ret
+  end
+  v = get bg_el k
+  if or eq t BG_U32 eq t BG_U64
+    if and eq t BG_U32 gt v 4294967295
+      bg_fail bg_line bg_m09
+      ret
+    end
+    put bg_eo k bg_imm t v
+    put bg_et k t
+    ret
+  end
+  bg_fail bg_line bg_m10
+end
+
+fn bg_arith c ulong t ulong a ulong b ulong to ulong
+  d = bg_new bg_size t
+  if eq t BG_F64
+    op = BGI_DADD
+    if eq c 45
+      op = BGI_DSUB
+    end
+    if eq c 42
+      op = BGI_DMUL
+    end
+    bg_emit op d a b BG_RZ 0 2
+    ret d
+  end
+  if eq t BG_U32
+    if eq c 42
+      bg_emit BGI_IMAD d a b BG_RZ 0 1
+    else
+      op = BGI_IADD
+      if eq c 45
+        op = BGI_ISUB
+      end
+      bg_emit op d a b BG_RZ 0 1
+    end
+    ret d
+  end
+  if eq c 42
+    note low 64 bits: lo*lo wide, then both cross products into the high half
+    bg_emit BGI_WIDE d a b BG_RZ 0 2
+    bg_emit BGI_IMAD add d 1 a add b 1 add d 1 0 1
+    bg_emit BGI_IMAD add d 1 add a 1 b add d 1 0 1
+    ret d
+  end
+  op = BGI_ADD64
+  if eq c 45
+    op = BGI_SUB64
+  end
+  bg_emit op d a b BG_RZ 0 2
+  ret d
+end
+
+note SM121 comparison codes: LT 1, EQ 2, LE 3, GT 4, NE 5, GE 6
+fn bg_cc c ulong to ulong
+  if eq c 60
+    ret 1
+  end
+  if eq c 15677
+    ret 2
+  end
+  if eq c 15676
+    ret 3
+  end
+  if eq c 62
+    ret 4
+  end
+  if eq c 15649
+    ret 5
+  end
+  ret 6
+end
+
+fn bg_unary c ulong to void
+  k = sub get bg_ne 0 1
+  t = get bg_et k
+  a = get bg_eo k
+  if eq c 1001
+    if ne t BG_BOOL
+      bg_fail bg_line bg_m11
+      ret
+    end
+    d = bg_new 1
+    bg_emit BGI_LOP d a bg_imm BG_BOOL 1 BG_RZ 60 1
+    put bg_eo k d
+    ret
+  end
+  if ne t BG_F64
+    bg_fail bg_line bg_m12
+    ret
+  end
+  note flip the sign bit, so that zeros and NaN payloads behave as a negation
+  d = bg_new 2
+  bg_emit BGI_MOV d a BG_RZ BG_RZ 0 1
+  bg_emit BGI_LOP add d 1 add a 1 bg_imm BG_U32 2147483648 BG_RZ 60 1
+  put bg_eo k d
+end
+
+fn bg_copy t ulong d ulong a ulong to void
+  bg_emit BGI_MOV d a BG_RZ BG_RZ 0 1
+  if eq bg_size t 2
+    bg_emit BGI_MOV add d 1 add a 1 BG_RZ BG_RZ 0 1
+  end
+end
+
+note ---- f64 division, rounded exactly as IEEE 754 asks ----
+note The GPU has a reciprocal estimate and a fused multiply-add, and no divide instruction.
+
+fn bg_u op ulong a ulong b ulong c ulong imm ulong to ulong
+  d = bg_new 1
+  bg_emit op d a b c imm 1
+  ret d
+end
+
+fn bg_ui v ulong to ulong
+  ret bg_imm BG_U32 v
+end
+
+fn bg_and a ulong m ulong to ulong
+  ret bg_u BGI_LOP a bg_ui m BG_RZ 192
+end
+
+fn bg_or a ulong b ulong to ulong
+  ret bg_u BGI_LOP a b BG_RZ 252
+end
+
+fn bg_addi a ulong v ulong to ulong
+  ret bg_u BGI_IADD a bg_ui and v 4294967295 BG_RZ 0
+end
+
+note a unsigned-compared with a constant; cc is an SM121 comparison code
+fn bg_cmpi a ulong cc ulong v ulong to ulong
+  ret bg_u BGI_ICMP a bg_ui v BG_RZ cc
+end
+
+fn bg_field hi ulong to ulong
+  ret bg_and bg_u BGI_SHR hi BG_RZ BG_RZ 20 2047
+end
+
+fn bg_pair lo ulong hi ulong to ulong
+  d = bg_new 2
+  bg_emit BGI_MOV d lo BG_RZ BG_RZ 0 1
+  bg_emit BGI_MOV add d 1 hi BG_RZ BG_RZ 0 1
+  ret d
+end
+
+fn bg_d op ulong a ulong b ulong c ulong to ulong
+  d = bg_new 2
+  bg_emit op d a b c 0 2
+  ret d
+end
+
+fn bg_rcp hi ulong lo ulong to ulong
+  e = bg_u BGI_RCP hi BG_RZ BG_RZ 0
+  ret bg_pair bg_ui lo e
+end
+
+note structured branches for generated code
+fn bg_when c ulong to ulong
+  el = bg_label
+  en = bg_label
+  k = get bg_st 5
+  bg_emit BGI_OPEN BG_RZ BG_RZ BG_RZ BG_RZ en k
+  bg_emit BGI_IFNOT BG_RZ c BG_RZ BG_RZ el 1
+  put bg_st 5 add k 1
+  ret el
+end
+
+fn bg_other el ulong to void
+  bg_emit BGI_JUMP BG_RZ BG_RZ BG_RZ BG_RZ add el 1 1
+  bg_emit BGI_LABEL BG_RZ BG_RZ BG_RZ BG_RZ el 1
+end
+
+fn bg_done el ulong to void
+  k = sub get bg_st 5 1
+  put bg_st 5 k
+  bg_emit BGI_LABEL BG_RZ BG_RZ BG_RZ BG_RZ add el 1 1
+  bg_emit BGI_CLOSE BG_RZ BG_RZ BG_RZ BG_RZ 0 k
+end
+
+note if the exponent field f of v is zero, multiply v by 2^54 and take 54 from the field
+fn bg_lift v ulong f ulong to void
+  w = bg_when bg_cmpi f 2 0
+  t = bg_d BGI_DMUL v bg_imm BG_F64 4850376798678024192 BG_RZ
+  bg_copy BG_F64 v t
+  g = bg_field add v 1
+  note a true zero takes the field 2047, which marks the operands that need no division
+  z = bg_cmpi g 2 0
+  n = bg_u BGI_SEL z bg_ui 2047 bg_addi g 4294967242 0
+  bg_emit BGI_MOV f n BG_RZ BG_RZ 0 1
+  bg_other w
+  bg_done w
+end
+
+note q = a / b for a, b in [1, 2), correctly rounded.
+note y0 estimates 1/b to about 20 bits, y1 follows with an error near 2^-60 before rounding, and y is
+note then the double nearest to 1/b, except when the fraction of b is all ones (Markstein), which is
+note set by hand. q1 is within one unit of a/b, so its remainder is exact and the last step rounds right.
+fn bg_quot a ulong b ulong to ulong
+  one = bg_imm BG_F64 4607182418800017408
+  y0 = bg_rcp add b 1 0
+  e = bg_d BGI_DFNMA b y0 one
+  e2 = bg_d BGI_DFMA e e e
+  y1 = bg_d BGI_DFMA y0 e2 y0
+  e3 = bg_d BGI_DFNMA b y1 one
+  y2 = bg_d BGI_DFMA y1 e3 y1
+  all1 = bg_u BGI_LOP bg_cmpi b 2 4294967295 bg_cmpi add b 1 2 1073741823 BG_RZ 192
+  yl = bg_u BGI_SEL all1 bg_ui 1 y2 0
+  yh = bg_u BGI_SEL all1 bg_ui 1071644672 add y2 1 0
+  y = bg_pair yl yh
+  q0 = bg_d BGI_DMUL a y BG_RZ
+  r0 = bg_d BGI_DFNMA b q0 a
+  q1 = bg_d BGI_DFMA r0 y q0
+  r1 = bg_d BGI_DFNMA b q1 a
+  ret bg_d BGI_DFMA r1 y q1
+end
+
+note The result is below the normal range: round q (in (1/2, 2)) to a multiple of G = 2^(-1074 - e),
+note then correct by the exact remainder, so that the two roundings act as one. The count of G is the answer.
+fn bg_tiny r ulong a ulong b ulong q ulong e ulong to void
+  low = bg_cmpi bg_addi e 4096 1 3018
+  e = bg_u BGI_SEL low bg_ui 4294966218 e 0
+  note g: exponent field of G
+  g = bg_u BGI_ISUB bg_ui 4294967245 e BG_RZ 0
+  ch = bg_u BGI_IMAD bg_addi g 52 bg_ui 1048576 BG_RZ 0
+  c = bg_pair bg_ui 0 ch
+  t = bg_d BGI_DADD c q BG_RZ
+  k = bg_d BGI_DSUB t c BG_RZ
+  rem1 = bg_d BGI_DFNMA b k a
+  note h = b * G / 2
+  hh = bg_u BGI_IMAD bg_addi g 4294966272 bg_ui 1048576 add b 1 0
+  h = bg_pair b hh
+  nh = bg_pair b bg_u BGI_LOP hh bg_ui 2147483648 BG_RZ 60
+  up = bg_u BGI_DCMP rem1 h BG_RZ 4
+  dn = bg_u BGI_DCMP rem1 nh BG_RZ 1
+  n = bg_d BGI_SUB64 t c BG_RZ
+  n2 = bg_d BGI_ADD64 n bg_pair up bg_ui 0 BG_RZ
+  n3 = bg_d BGI_SUB64 n2 bg_pair dn bg_ui 0 BG_RZ
+  bg_copy BG_F64 r n3
+end
+
+fn bg_div a0 ulong b0 ulong to ulong
+  r = bg_new 2
+  a = bg_new 2
+  b = bg_new 2
+  bg_copy BG_F64 a a0
+  bg_copy BG_F64 b b0
+  fa = bg_field add a 1
+  fb = bg_field add b 1
+  bg_lift a fa
+  bg_lift b fb
+  sign = bg_and bg_u BGI_LOP add a 1 add b 1 BG_RZ 60 2147483648
+  note a field of 2047 is now zero, infinity or NaN. A lifted field may be zero or negative.
+  odd = bg_cmpi fb 2 2047
+  w = bg_when bg_or odd bg_cmpi fa 2 2047
+  note one operand is zero, infinite or NaN: a * (1/b) has the right value and sign for every pair
+  low = bg_cmpi b 5 0
+  nan = bg_u BGI_IMAD low bg_ui 524288 BG_RZ 0
+  est = bg_u BGI_RCP bg_or add b 1 nan BG_RZ BG_RZ 0
+  note an ordinary b only gives its sign here; its estimate could underflow to zero
+  one = bg_or bg_and add b 1 2147483648 bg_ui 1072693248
+  inv = bg_pair bg_ui 0 bg_u BGI_SEL odd est one 0
+  s = bg_d BGI_DMUL a inv BG_RZ
+  bg_copy BG_F64 r s
+  bg_other w
+  ma = bg_pair a bg_or bg_and add a 1 1048575 bg_ui 1072693248
+  mb = bg_pair b bg_or bg_and add b 1 1048575 bg_ui 1072693248
+  q = bg_quot ma mb
+  e = bg_u BGI_ISUB fa fb BG_RZ 0
+  f = bg_u BGI_IADD bg_field add q 1 e BG_RZ 0
+  v = bg_when bg_cmpi bg_addi f 4294967295 1 2046
+  nh = bg_u BGI_IMAD e bg_ui 1048576 add q 1 0
+  bg_copy BG_F64 r bg_pair q nh
+  bg_other v
+  x = bg_when bg_cmpi bg_addi f 4096 6 4097
+  bg_copy BG_F64 r bg_imm BG_F64 9218868437227405312
+  bg_other x
+  bg_tiny r ma mb q e
+  bg_done x
+  bg_done v
+  rs = bg_or add r 1 sign
+  bg_emit BGI_MOV add r 1 rs BG_RZ BG_RZ 0 1
+  bg_done w
+  ret r
+end
+
+fn bg_apply c ulong to void
+  if or eq c 1000 eq c 1001
+    bg_unary c
+    ret
+  end
+  k = sub get bg_ne 0 2
+  m = add k 1
+  ta = get bg_et k
+  tb = get bg_et m
+  if eq ta BG_LIT
+    if eq tb BG_LIT
+      bg_fail bg_line bg_m13
+      ret
+    end
+    bg_settle k tb
+  else
+    bg_settle m ta
+  end
+  if bg_bad
+    ret
+  end
+  t = get bg_et k
+  if ne t get bg_et m
+    bg_fail bg_line bg_m14
+    ret
+  end
+  a = get bg_eo k
+  b = get bg_eo m
+  put bg_ne 0 m
+  p = bg_prec c
+  if le p 2
+    if ne t BG_BOOL
+      bg_fail bg_line bg_m15
+      ret
+    end
+    lut = ulong 192
+    if eq p 1
+      lut = ulong 252
+    end
+    d = bg_new 1
+    bg_emit BGI_LOP d a b BG_RZ lut 1
+    put bg_eo k d
+    ret
+  end
+  if or ge t BG_PTR eq t BG_BOOL
+    bg_fail bg_line bg_m16
+    ret
+  end
+  if eq p 3
+    if eq t BG_U64
+      bg_fail bg_line bg_m17
+      ret
+    end
+    d = bg_new 1
+    op = BGI_ICMP
+    if eq t BG_F64
+      op = BGI_DCMP
+    end
+    bg_emit op d a b BG_RZ bg_cc c 1
+    put bg_eo k d
+    put bg_et k BG_BOOL
+    ret
+  end
+  if and eq c 47 eq t BG_F64
+    put bg_eo k bg_div a b
+    ret
+  end
+  if or eq c 47 eq c 37
+    bg_fail bg_line bg_m67
+    ret
+  end
+  put bg_eo k bg_arith c t a b
+end
+
+note apply every stacked operator of at least this precedence, down to the nearest bracket
+fn bg_reduce p ulong to void
+  while gt get bg_no 0 0 bound 512
+    c = get bg_op sub get bg_no 0 1
+    if or lt bg_prec c p bg_bad
+      ret
+    end
+    put bg_no 0 sub get bg_no 0 1
+    bg_apply c
+  end
+end
+
+note the address of element i (u32 or u64) of a pointer
+fn bg_addr p ulong t ulong it ulong i ulong to ulong
+  sz = ulong 8
+  if eq t add BG_PTR BG_U32
+    sz = ulong 4
+  end
+  s = bg_imm BG_U32 sz
+  d = bg_new 2
+  bg_emit BGI_WIDE d i s p 0 2
+  if eq it BG_U64
+    bg_emit BGI_IMAD add d 1 add i 1 s add d 1 0 1
+  end
+  ret d
+end
+
+fn bg_index to ulong
+  m = sub get bg_ne 0 1
+  k = sub m 1
+  if eq get bg_et m BG_LIT
+    bg_settle m BG_U64
+  end
+  it = get bg_et m
+  if and ne it BG_U32 ne it BG_U64
+    bg_fail bg_line bg_m19
+    ret 0
+  end
+  if lt get bg_et k BG_PTR
+    bg_fail bg_line bg_m20
+    ret 0
+  end
+  put bg_ne 0 m
+  ret bg_addr get bg_eo k get bg_et k it get bg_eo m
+end
+
+fn bg_load to void
+  a = bg_index
+  if bg_bad
+    ret
+  end
+  k = sub get bg_ne 0 1
+  t = sub get bg_et k BG_PTR
+  d = bg_new bg_size t
+  bg_emit BGI_LDG d a BG_RZ BG_RZ 0 bg_size t
+  put bg_et k t
+  put bg_eo k d
+end
+
+fn bg_sreg sr ulong to ulong
+  d = bg_new 1
+  bg_emit BGI_S2R d BG_RZ BG_RZ BG_RZ sr 1
+  ret d
+end
+
+fn bg_gid axis ulong to ulong
+  n = bg_new 1
+  bg_emit BGI_LDC n BG_RZ BG_RZ BG_RZ add 864 mul axis 4 1
+  c = bg_sreg add 37 axis
+  t = bg_sreg add 33 axis
+  d = bg_new 1
+  bg_emit BGI_IMAD d c n t 0 1
+  ret d
+end
+
+note std.gpu.NAME()
+fn bg_std to void
+  bg_next
+  bg_want 46 bg_m21
+  if not bg_is bg_k_gpu
+    bg_fail bg_line bg_m22
+    ret
+  end
+  bg_next
+  bg_want 46 bg_m23
+  o = BG_RZ
+  for a ulong 3
+    if or or and eq a 0 bg_is bg_k_gx and eq a 1 bg_is bg_k_gy and eq a 2 bg_is bg_k_gz
+      o = bg_gid a
+    end
+    if or or and eq a 0 bg_is bg_k_tx and eq a 1 bg_is bg_k_ty and eq a 2 bg_is bg_k_tz
+      o = bg_sreg add 33 a
+    end
+    if or or and eq a 0 bg_is bg_k_bx and eq a 1 bg_is bg_k_by and eq a 2 bg_is bg_k_bz
+      o = bg_sreg add 37 a
+    end
+  end
+  if eq o BG_RZ
+    bg_fail bg_line bg_m24
+    ret
+  end
+  bg_next
+  bg_want 40 bg_m25
+  bg_want 41 bg_m25
+  bg_pushv BG_U32 o 0
+end
+
+fn bg_intlit s ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 4096
+    c = ulong get bg_src add s i
+    if ne c 95
+      if or not bg_digit c gt v 1844674407370955160
+        bg_fail bg_line bg_m26
+        ret 0
+      end
+      w = add mul v 10 sub c 48
+      if lt w mul v 10
+        bg_fail bg_line bg_m27
+        ret 0
+      end
+      v = w
+    end
+  end
+  ret v
+end
+
+note Exact when the digits fit in 2^53 and the scale is at most 10^22: both are exact doubles and
+note one correctly rounded division gives the nearest value. Other spellings are refused.
+fn bg_fltlit s ulong n ulong to ulong
+  v = ulong 0
+  e = ulong 0
+  dot = false
+  for i ulong n bound 4096
+    c = ulong get bg_src add s i
+    if eq c 46
+      dot = true
+    else
+      if ne c 95
+        if or not bg_digit c gt v 900719925474098
+          bg_fail bg_line bg_m28
+          ret 0
+        end
+        v = add mul v 10 sub c 48
+        if dot
+          e = add e 1
+        end
+      end
+    end
+  end
+  if gt e 22
+    bg_fail bg_line bg_m28
+    ret 0
+  end
+  q = f64 1.0
+  for j ulong e bound 22
+    q = mul q f64 10.0
+  end
+  ret bitcast ulong div f64 v q
+end
+
+fn bg_operand to bool
+  k = bg_kind
+  b = mul get bg_cur 0 4
+  s = get bg_tk add b 1
+  n = get bg_tk add b 2
+  if eq k BG_INT
+    bg_pushv BG_LIT 0 bg_intlit s n
+    bg_next
+    ret true
+  end
+  if eq k BG_FLT
+    bg_pushv BG_F64 bg_imm BG_F64 bg_fltlit s n 0
+    bg_next
+    ret true
+  end
+  if eq k BG_ID
+    if bg_is bg_k_std
+      bg_std
+      ret true
+    end
+    for mi ulong get bg_st 7 bound 256
+      mb = mul mi 4
+      if eq get bg_memo mb get bg_cur 0
+        bg_pushv get bg_memo add mb 1 get bg_memo add mb 2 0
+        put bg_cur 0 get bg_memo add mb 3
+        ret true
+      end
+    end
+    if or bg_is bg_k_true bg_is bg_k_false
+      v = ulong 0
+      if bg_is bg_k_true
+        v = ulong 1
+      end
+      bg_pushv BG_BOOL bg_imm BG_BOOL v 0
+      bg_next
+      ret true
+    end
+    f = bg_find s n
+    if eq f 0
+      bg_fail bg_line bg_m29
+      ret true
+    end
+    w = mul sub f 1 6
+    bg_pushv get bg_var add w 2 get bg_var add w 3 0
+    bg_next
+    ret true
+  end
+  c = bg_opc
+  if eq c 40
+    bg_pusho 40 0
+  else
+    if eq c 45
+      bg_pusho 1000 0
+    else
+      if eq c 33
+        bg_pusho 1001 0
+      else
+        bg_fail bg_line bg_m30
+      end
+    end
+  end
+  bg_next
+  ret false
+end
+
+note .to_u64() and .to_u32() bind tighter than any operator
+fn bg_method to void
+  bg_next
+  k = sub get bg_ne 0 1
+  t = get bg_et k
+  o = get bg_eo k
+  if and bg_is bg_k_tou64 eq t BG_U32
+    d = bg_new 2
+    bg_emit BGI_MOV d o BG_RZ BG_RZ 0 1
+    bg_emit BGI_IMM add d 1 BG_RZ BG_RZ BG_RZ 0 1
+    put bg_eo k d
+    put bg_et k BG_U64
+  else
+    if and bg_is bg_k_tou32 eq t BG_U64
+      put bg_et k BG_U32
+    else
+      bg_fail bg_line bg_m31
+      ret
+    end
+  end
+  bg_next
+  bg_want 40 bg_m25
+  bg_want 41 bg_m25
+end
+
+note a line may continue with && || or a method
+fn bg_carry to bool
+  c0 = get bg_cur 0
+  bg_skip
+  c = bg_opc
+  if or eq c 46 or eq c 31868 eq c 9766
+    ret true
+  end
+  put bg_cur 0 c0
+  ret false
+end
+
+note how many brackets are open above slot z
+fn bg_depth z ulong to ulong
+  d = ulong 0
+  for i ulong get bg_no 0 bound 256
+    if and ge i z or eq get bg_op i 40 eq get bg_op i 91
+      d = add d 1
+    end
+  end
+  ret d
+end
+
+fn bg_close c ulong to void
+  bg_reduce 1
+  if bg_bad
+    ret
+  end
+  put bg_no 0 sub get bg_no 0 1
+  o = get bg_op get bg_no 0
+  if eq c 93
+    if ne o 91
+      bg_fail bg_line bg_m32
+      ret
+    end
+    bg_load
+  else
+    if ne o 40
+      bg_fail bg_line bg_m33
+    end
+  end
+  bg_next
+end
+
+note Parse one expression; its type, operand and literal are left in slot 0 of the stacks.
+fn bg_expr to void
+  put bg_ne 0 0
+  put bg_no 0 0
+  want = true
+  while not bg_bad bound 1000000
+    if want
+      bg_skip
+      if bg_operand
+        want = false
+      end
+    else
+      if eq bg_kind BG_NL
+        if gt bg_depth 0 0
+          bg_skip
+        else
+          if not bg_carry
+            break
+          end
+        end
+      end
+      c = bg_opc
+      p = bg_prec c
+      if gt p 0
+        bg_reduce p
+        bg_pusho c 0
+        bg_next
+        want = true
+      else
+        if eq c 46
+          bg_method
+        else
+          if eq c 91
+            bg_pusho 91 0
+            bg_next
+            want = true
+          else
+            if and or eq c 41 eq c 93 gt bg_depth 0 0
+              bg_close c
+            else
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+  if bg_bad
+    ret
+  end
+  bg_reduce 1
+  if and not bg_bad ne get bg_no 0 0
+    bg_fail bg_line bg_m35
+  end
+end
+
+note ---- statements ----
+
+note a load on the right of && or || must not run when the left decides; refuse it until it is a branch
+fn bg_cond to ulong
+  i0 = get bg_st 1
+  bg_expr
+  if bg_bad
+    ret 0
+  end
+  if ne get bg_et 0 BG_BOOL
+    bg_fail bg_line bg_m36
+    ret 0
+  end
+  lg = false
+  ld = false
+  for i ulong get bg_st 1 bound 1048576
+    if ge i i0
+      if eq get bg_in mul i 8 BGI_LOP
+        lg = true
+      end
+      if eq get bg_in mul i 8 BGI_LDG
+        ld = true
+      end
+    end
+  end
+  if and lg ld
+    bg_fail bg_line bg_m37
+  end
+  ret get bg_eo 0
+end
+
+fn bg_open kind ulong el ulong en ulong bar ulong to void
+  n = get bg_nb 0
+  if ge n 60
+    bg_fail bg_line bg_m68
+    ret
+  end
+  b = mul n 5
+  put bg_bk b kind
+  put bg_bk add b 1 el
+  put bg_bk add b 2 en
+  put bg_bk add b 3 get bg_st 3
+  put bg_bk add b 4 bar
+  put bg_nb 0 add n 1
+end
+
+note the opcode of token t, as bg_opc
+fn bg_opat t ulong to ulong
+  c0 = get bg_cur 0
+  put bg_cur 0 t
+  c = bg_opc
+  put bg_cur 0 c0
+  ret c
+end
+
+note From the { before the cursor: does this if, with its else, leave the function early?
+fn bg_leaves to bool
+  c0 = get bg_cur 0
+  d = ulong 1
+  hit = false
+  while and gt d 0 ne bg_kind BG_EOF bound 16777216
+    c = bg_opc
+    if eq c 123
+      d = add d 1
+    end
+    if eq c 125
+      d = sub d 1
+    end
+    if bg_is bg_k_return
+      hit = true
+    end
+    bg_next
+    if eq d 0
+      bg_skip
+      if bg_is bg_k_else
+        while and ne bg_opc 123 ne bg_kind BG_EOF bound 64
+          bg_next
+        end
+        bg_next
+        d = ulong 1
+      end
+    end
+  end
+  put bg_cur 0 c0
+  ret hit
+end
+
+fn bg_if to void
+  bg_next
+  a = bg_cond
+  bg_skip
+  bg_want 123 bg_m39
+  if bg_bad
+    ret
+  end
+  note if c { return } ends the thread: no branch is needed
+  c0 = get bg_cur 0
+  bg_skip
+  if and bg_is bg_k_return eq get bg_st 8 0
+    bg_next
+    bg_skip
+    if eq bg_opc 125
+      bg_next
+      c1 = get bg_cur 0
+      bg_skip
+      if not bg_is bg_k_else
+        put bg_cur 0 c1
+        bg_emit BGI_EXITIF BG_RZ a BG_RZ BG_RZ 0 1
+        ret
+      end
+    end
+  end
+  put bg_cur 0 c0
+  if ge get bg_st 5 14
+    bg_fail bg_line bg_m69
+    ret
+  end
+  el = bg_label
+  en = bg_label
+  note A branch that returns from a called function must not wait at the end of this if:
+  note the threads meet again at the end of the function.
+  bar = BG_NOBAR
+  if or eq get bg_st 8 0 not bg_leaves
+    bar = get bg_st 5
+    put bg_st 5 add bar 1
+    bg_emit BGI_OPEN BG_RZ BG_RZ BG_RZ BG_RZ en bar
+  end
+  bg_emit BGI_IFNOT BG_RZ a BG_RZ BG_RZ el 1
+  bg_open 1 el en bar
+end
+
+fn bg_end to void
+  n = sub get bg_nb 0 1
+  b = mul n 5
+  kind = get bg_bk b
+  el = get bg_bk add b 1
+  en = get bg_bk add b 2
+  bar = get bg_bk add b 4
+  put bg_st 3 get bg_bk add b 3
+  put bg_nb 0 n
+  bg_next
+  if eq kind 1
+    c0 = get bg_cur 0
+    bg_skip
+    if bg_is bg_k_else
+      bg_next
+      bg_emit BGI_JUMP BG_RZ BG_RZ BG_RZ BG_RZ en 1
+      bg_emit BGI_LABEL BG_RZ BG_RZ BG_RZ BG_RZ el 1
+      bg_skip
+      if bg_is bg_k_if
+        bg_fail bg_line bg_m41
+        ret
+      end
+      bg_want 123 bg_m42
+      bg_open 2 el en bar
+      ret
+    end
+    put bg_cur 0 c0
+    bg_emit BGI_LABEL BG_RZ BG_RZ BG_RZ BG_RZ el 1
+  end
+  bg_emit BGI_LABEL BG_RZ BG_RZ BG_RZ BG_RZ en 1
+  if ne bar BG_NOBAR
+    put bg_st 5 bar
+    bg_emit BGI_CLOSE BG_RZ BG_RZ BG_RZ BG_RZ 0 bar
+  end
+end
+
+fn bg_let to void
+  bg_next
+  if bg_is bg_k_mut
+    bg_next
+  end
+  if ne bg_kind BG_ID
+    bg_fail bg_line bg_m43
+    ret
+  end
+  b = mul get bg_cur 0 4
+  bg_next
+  t = ulong 0
+  if eq bg_opc 58
+    bg_next
+    t = bg_type
+  end
+  bg_want 61 bg_m44
+  if bg_bad
+    ret
+  end
+  bg_expr
+  if bg_bad
+    ret
+  end
+  if eq get bg_et 0 BG_LIT
+    if eq t 0
+      bg_fail bg_line bg_m45
+      ret
+    end
+    bg_settle 0 t
+  end
+  if and ne t 0 ne t get bg_et 0
+    bg_fail bg_line bg_m46
+    ret
+  end
+  t = get bg_et 0
+  d = bg_new bg_size t
+  bg_copy t d get bg_eo 0
+  bg_bind get bg_tk add b 1 get bg_tk add b 2 t d
+end
+
+note NAME = e, NAME op= e, NAME[i] = e, NAME[i] op= e
+fn bg_assign to void
+  b = mul get bg_cur 0 4
+  f = bg_find get bg_tk add b 1 get bg_tk add b 2
+  if eq f 0
+    bg_fail bg_line bg_m47
+    ret
+  end
+  w = mul sub f 1 6
+  t = get bg_var add w 2
+  o = get bg_var add w 3
+  bg_next
+  mem = eq bg_opc 91
+  if mem
+    if gt get bg_st 8 0
+      bg_fail bg_line bg_m70
+      ret
+    end
+    if lt t BG_PTR
+      bg_fail bg_line bg_m20
+      ret
+    end
+    bg_next
+    bg_expr
+    bg_want 93 bg_m48
+    if bg_bad
+      ret
+    end
+    bg_settle 0 BG_U64
+    it = get bg_et 0
+    if and ne it BG_U32 ne it BG_U64
+      bg_fail bg_line bg_m19
+      ret
+    end
+    o = bg_addr o t it get bg_eo 0
+    t = sub t BG_PTR
+  else
+    if eq get bg_var add w 5 1
+      bg_fail bg_line bg_m49
+      ret
+    end
+  end
+  c = bg_opc
+  if and ne c 61 ne shr c 8 61
+    bg_fail bg_line bg_m50
+    ret
+  end
+  if or eq c 15677 or eq c 15649 or eq c 15676 eq c 15678
+    bg_fail bg_line bg_m50
+    ret
+  end
+  bg_next
+  bg_expr
+  if bg_bad
+    ret
+  end
+  bg_settle 0 t
+  if and not bg_bad ne get bg_et 0 t
+    bg_fail bg_line bg_m51
+  end
+  if bg_bad
+    ret
+  end
+  v = get bg_eo 0
+  if ne c 61
+    old = o
+    if mem
+      old = bg_new bg_size t
+      bg_emit BGI_LDG old o BG_RZ BG_RZ 0 bg_size t
+    end
+    v = bg_arith and c 255 t old v
+  end
+  if mem
+    bg_emit BGI_STG BG_RZ o v BG_RZ 0 bg_size t
+  else
+    bg_copy t o v
+  end
+end
+
+note ---- calls of @device functions, compiled in place ----
+
+fn bg_tkind t ulong to ulong
+  ret get bg_tk mul t 4
+end
+
+note is token t this word
+fn bg_tis t ulong w view uchar * to bool
+  c0 = get bg_cur 0
+  put bg_cur 0 t
+  y = bg_is w
+  put bg_cur 0 c0
+  ret y
+end
+
+note Look ahead over one statement. Returns the last call in it that is not compiled yet, plus 1, or 0.
+note The last call cannot hold another call in its arguments. bg_at4 0: the statement assigns.
+note bg_at4 1: it uses && or ||.
+fn bg_scan to ulong
+  t = get bg_cur 0
+  d = ulong 0
+  found = ulong 0
+  put bg_at4 0 0
+  put bg_at4 1 0
+  go = true
+  while go bound 16777216
+    k = bg_tkind t
+    c = bg_opat t
+    if or eq k BG_EOF and eq d 0 or eq c 125 or eq c 59 eq c 123
+      go = false
+    end
+    if and eq k BG_NL eq d 0
+      u = t
+      while eq bg_tkind u BG_NL bound 16777216
+        u = add u 1
+      end
+      cu = bg_opat u
+      if not or eq cu 46 or eq cu 31868 eq cu 9766
+        go = false
+      end
+    end
+    if or eq c 40 eq c 91
+      d = add d 1
+    end
+    if and gt d 0 or eq c 41 eq c 93
+      d = sub d 1
+    end
+    if and eq d 0 or eq c 61 eq shr c 8 61
+      if not or or eq c 15677 eq c 15649 or eq c 15676 eq c 15678
+        put bg_at4 0 1
+      end
+    end
+    if or eq c 31868 eq c 9766
+      put bg_at4 1 1
+    end
+    if and and go eq k BG_ID eq bg_opat add t 1 40
+      dot = false
+      if gt t 0
+        dot = eq bg_opat sub t 1 46
+      end
+      if not or dot or bg_tis t bg_k_if bg_tis t bg_k_return
+        done = false
+        for i ulong get bg_st 7 bound 256
+          if eq get bg_memo mul i 4 t
+            done = true
+          end
+        end
+        if not done
+          found = add t 1
+        end
+      end
+    end
+    t = add t 1
+  end
+  ret found
+end
+
+note the name token of @device fn NAME, or 0
+fn bg_device s ulong n ulong to ulong
+  for t ulong get bg_ntk 0 bound 16777216
+    if and gt t 2 eq bg_tkind t BG_ID
+      b = mul t 4
+      if and eq get bg_tk add b 2 n bg_tis sub t 1 bg_k_fn
+        same = true
+        for i ulong n bound 4096
+          if ne get bg_src add s i get bg_src add get bg_tk add b 1 i
+            same = false
+          end
+        end
+        if same
+          u = sub t 2
+          while and gt u 0 or eq bg_tkind u BG_NL or bg_tis u bg_k_pub bg_tis u bg_k_priv bound 65536
+            u = sub u 1
+          end
+          if and gt u 0 bg_tis u bg_k_device
+            if eq bg_opat sub u 1 64
+              ret t
+            end
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+note Start compiling the call at token t. Its arguments are evaluated first, in the scope of the caller.
+fn bg_call t ulong to void
+  at0 = get bg_cur 0
+  b = mul t 4
+  put bg_cur 0 t
+  fnt = bg_device get bg_tk add b 1 get bg_tk add b 2
+  if eq fnt 0
+    bg_fail bg_line bg_m71
+    ret
+  end
+  if ne get bg_at4 1 0
+    bg_fail bg_line bg_m72
+    ret
+  end
+  fr = get bg_st 8
+  if ge fr 16
+    bg_fail bg_line bg_m73
+    ret
+  end
+  for i ulong fr bound 16
+    if eq get bg_fr add mul i 16 10 fnt
+      bg_fail bg_line bg_m74
+      ret
+    end
+  end
+  names = new ulong 64 0
+  na = ulong 0
+  p = add fnt 2
+  q = add t 2
+  put bg_cur 0 p
+  bg_skip
+  while and ne bg_opc 41 not bg_bad bound 64
+    if or ne bg_kind BG_ID ge na 16
+      bg_fail bg_line bg_m75
+      ret
+    end
+    nb = mul get bg_cur 0 4
+    bg_next
+    bg_want 58 bg_m76
+    ty = bg_type
+    bg_skip
+    if eq bg_opc 44
+      bg_next
+      bg_skip
+    end
+    p = get bg_cur 0
+    put bg_cur 0 q
+    if bg_bad
+      ret
+    end
+    bg_expr
+    if bg_bad
+      ret
+    end
+    bg_settle 0 ty
+    if bg_bad
+      ret
+    end
+    if ne get bg_et 0 ty
+      bg_fail bg_line bg_m77
+      ret
+    end
+    w = mul na 4
+    put names w get bg_tk add nb 1
+    put names add w 1 get bg_tk add nb 2
+    put names add w 2 ty
+    d = bg_new bg_size ty
+    bg_copy ty d get bg_eo 0
+    put names add w 3 d
+    na = add na 1
+    bg_skip
+    if eq bg_opc 44
+      bg_next
+    end
+    q = get bg_cur 0
+    put bg_cur 0 p
+  end
+  put bg_cur 0 q
+  bg_skip
+  bg_want 41 bg_m78
+  if bg_bad
+    ret
+  end
+  f = mul fr 16
+  put bg_fr f at0
+  put bg_fr add f 1 t
+  put bg_fr add f 2 get bg_cur 0
+  put bg_cur 0 p
+  bg_next
+  bg_skip
+  bg_want 15917 bg_m79
+  rt = bg_type
+  bg_skip
+  bg_want 123 bg_m80
+  if bg_bad
+    ret
+  end
+  res = bg_new bg_size rt
+  en = bg_label
+  bar = get bg_st 5
+  if ge bar 14
+    bg_fail bg_line bg_m73
+    ret
+  end
+  bg_emit BGI_OPEN BG_RZ BG_RZ BG_RZ BG_RZ en bar
+  put bg_st 5 add bar 1
+  put bg_fr add f 3 rt
+  put bg_fr add f 4 res
+  put bg_fr add f 5 en
+  put bg_fr add f 6 get bg_nb 0
+  put bg_fr add f 7 get bg_st 3
+  put bg_fr add f 8 get bg_st 6
+  put bg_fr add f 9 get bg_st 7
+  put bg_fr add f 10 fnt
+  put bg_fr add f 11 bar
+  put bg_st 6 get bg_st 3
+  put bg_st 8 add fr 1
+  put bg_st 9 0
+  for j ulong na bound 16
+    v = mul j 4
+    bg_bind get names v get names add v 1 get names add v 2 get names add v 3
+    put bg_var add mul sub get bg_st 3 1 6 5 1
+  end
+end
+
+note the value of a called function: return e, or a last line that is only e
+fn bg_give to void
+  f = mul sub get bg_st 8 1 16
+  rt = get bg_fr add f 3
+  bg_expr
+  if bg_bad
+    ret
+  end
+  bg_settle 0 rt
+  if and not bg_bad ne get bg_et 0 rt
+    bg_fail bg_line bg_m81
+  end
+  if bg_bad
+    ret
+  end
+  bg_copy rt get bg_fr add f 4 get bg_eo 0
+  bg_emit BGI_JUMP BG_RZ BG_RZ BG_RZ BG_RZ get bg_fr add f 5 1
+  put bg_st 9 1
+end
+
+note the } of a called function: back to the statement that holds the call
+fn bg_back to void
+  if eq get bg_st 9 0
+    bg_fail bg_line bg_m82
+    ret
+  end
+  n = sub get bg_st 8 1
+  f = mul n 16
+  bg_emit BGI_LABEL BG_RZ BG_RZ BG_RZ BG_RZ get bg_fr add f 5 1
+  bg_emit BGI_CLOSE BG_RZ BG_RZ BG_RZ BG_RZ 0 get bg_fr add f 11
+  put bg_st 5 get bg_fr add f 11
+  put bg_st 3 get bg_fr add f 7
+  put bg_st 6 get bg_fr add f 8
+  put bg_st 8 n
+  m = get bg_fr add f 9
+  if ge m 256
+    bg_fail bg_line bg_m83
+    ret
+  end
+  w = mul m 4
+  put bg_memo w get bg_fr add f 1
+  put bg_memo add w 1 get bg_fr add f 3
+  put bg_memo add w 2 get bg_fr add f 4
+  put bg_memo add w 3 get bg_fr add f 2
+  put bg_st 7 add m 1
+  put bg_cur 0 get bg_fr f
+  put bg_st 9 0
+end
+
+fn bg_return to void
+  bg_next
+  if gt get bg_st 8 0
+    bg_give
+    ret
+  end
+  if and ne bg_kind BG_NL and ne bg_opc 125 ne bg_opc 59
+    bg_fail bg_line bg_m84
+  end
+  bg_emit BGI_EXIT BG_RZ BG_RZ BG_RZ BG_RZ 0 1
+end
+
+fn bg_stmt to void
+  if bg_is bg_k_let
+    bg_let
+    ret
+  end
+  if bg_is bg_k_if
+    bg_if
+    ret
+  end
+  if bg_is bg_k_return
+    bg_return
+    ret
+  end
+  if or bg_is bg_k_while or bg_is bg_k_for bg_is bg_k_loop
+    bg_fail bg_line bg_m85
+    ret
+  end
+  if and gt get bg_st 8 0 eq get bg_at4 0 0
+    bg_give
+    bg_skip
+    if ne bg_opc 125
+      bg_fail bg_line bg_m86
+    end
+    ret
+  end
+  bg_assign
+end
+
+note the finished calls of the statement in progress: those after the ones its caller holds
+fn bg_floor to ulong
+  n = get bg_st 8
+  if eq n 0
+    ret 0
+  end
+  ret get bg_fr add mul sub n 1 16 9
+end
+
+fn bg_body to void
+  put bg_nb 0 0
+  newst = true
+  while not bg_bad bound 1000000
+    while or eq bg_kind BG_NL eq bg_opc 59 bound 1000000
+      bg_next
+    end
+    if eq bg_kind BG_EOF
+      bg_fail bg_line bg_m87
+      ret
+    end
+    if newst
+      put bg_st 7 bg_floor
+    end
+    newst = true
+    base = ulong 0
+    if gt get bg_st 8 0
+      base = get bg_fr add mul sub get bg_st 8 1 16 6
+    end
+    if eq bg_opc 125
+      if eq get bg_nb 0 base
+        if eq get bg_st 8 0
+          bg_next
+          bg_emit BGI_EXIT BG_RZ BG_RZ BG_RZ BG_RZ 0 1
+          ret
+        end
+        bg_back
+        newst = false
+      else
+        bg_end
+        put bg_st 9 0
+      end
+    else
+      c = bg_scan
+      if ne c 0
+        bg_call sub c 1
+      else
+        put bg_st 9 0
+        bg_stmt
+        if and not bg_bad and ne bg_kind BG_NL and ne bg_opc 125 ne bg_opc 59
+          if ne get bg_tk sub mul get bg_cur 0 4 4 BG_OP
+            bg_fail bg_line bg_m88
+          end
+        end
+      end
+    end
+  end
+end
+
+fn bg_params to void
+  bg_want 40 bg_m56
+  off = ulong 896
+  n = ulong 0
+  bg_skip
+  while and ne bg_opc 41 not bg_bad bound 64
+    if or ne bg_kind BG_ID ge n 16
+      bg_fail bg_line bg_m57
+      ret
+    end
+    b = mul get bg_cur 0 4
+    bg_next
+    bg_want 58 bg_m58
+    t = bg_type
+    if eq t BG_BOOL
+      bg_fail bg_line bg_m59
+    end
+    if bg_bad
+      ret
+    end
+    sz = mul bg_size t 4
+    off = mul div sub add off sz 1 sz sz
+    d = bg_new bg_size t
+    op = BGI_LDC
+    if eq sz 8
+      op = BGI_LDC64
+    end
+    bg_emit op d BG_RZ BG_RZ BG_RZ off bg_size t
+    bg_bind get bg_tk add b 1 get bg_tk add b 2 t d
+    put bg_var add mul sub get bg_st 3 1 6 5 1
+    put bg_poff n off
+    put bg_psz n sz
+    put bg_pptr n ulong 0
+    if ge t BG_PTR
+      put bg_pptr n ulong 1
+    end
+    off = add off sz
+    n = add n 1
+    put bg_pn 0 n
+    bg_skip
+    if eq bg_opc 44
+      bg_next
+      bg_skip
+    else
+      if ne bg_opc 41
+        bg_fail bg_line bg_m60
+      end
+    end
+  end
+  bg_next
+end
+
+note Find @kernel("name") and compile it. Other items are passed over without being read.
+fn bg_pick name view uchar * nn ulong to bool
+  while ne bg_kind BG_EOF bound 16777216
+    if eq bg_opc 64
+      bg_next
+      if bg_is bg_k_kernel
+        line = bg_line
+        bg_next
+        bg_want 40 bg_m61
+        b = mul get bg_cur 0 4
+        if ne bg_kind BG_STR
+          bg_fail line bg_m61
+          ret false
+        end
+        s = add get bg_tk add b 1 1
+        n = sub get bg_tk add b 2 2
+        bg_next
+        hit = eq n nn
+        if hit
+          for i ulong n bound 256
+            if ne get bg_src add s i get name i
+              hit = false
+            end
+          end
+        end
+        if hit
+          bg_want 41 bg_m62
+          while and not bg_is bg_k_fn ne bg_kind BG_EOF bound 64
+            bg_next
+          end
+          bg_next
+          bg_next
+          ret not bg_bad
+        end
+      end
+    else
+      bg_next
+    end
+  end
+  bg_fail 0 bg_m63
+  ret false
+end
+
+note ---- registers: one pass over straight code, pairs aligned to even numbers ----
+
+fn bg_touch o ulong i ulong def bool to void
+  if ge o BG_RZ
+    ret
+  end
+  b = mul div o 2 4
+  if def
+    if eq get bg_v add b 1 BG_RZ
+      put bg_v add b 1 i
+    end
+  end
+  put bg_v add b 2 i
+end
+
+fn bg_alloc to void
+  n = get bg_st 1
+  for i ulong n bound 1048576
+    k = mul i 8
+    bg_touch get bg_in add k 2 i false
+    bg_touch get bg_in add k 3 i false
+    bg_touch get bg_in add k 4 i false
+    bg_touch get bg_in add k 1 i true
+  end
+  for r ulong 256
+    put bg_busy r 0
+  end
+  top = ulong 0
+  for j ulong n bound 1048576
+    d = get bg_in add mul j 8 1
+    if lt d BG_RZ
+      b = mul div d 2 4
+      if eq get bg_v add b 1 j
+        sz = get bg_v b
+        got = BG_RZ
+        q = ulong 2
+        while and lt q 252 eq got BG_RZ bound 256
+          fr = le get bg_busy q j
+          if and eq sz 2 gt get bg_busy add q 1 j
+            fr = false
+          end
+          if fr
+            got = q
+          end
+          q = add q sz
+        end
+        if eq got BG_RZ
+          bg_fail get bg_in add mul j 8 7 bg_m64
+          ret
+        end
+        e = get bg_v add b 2
+        if le e j
+          e = add j 1
+        end
+        put bg_v add b 3 got
+        put bg_busy got e
+        if eq sz 2
+          put bg_busy add got 1 e
+        end
+        if gt add got sz top
+          top = add got sz
+        end
+      end
+    end
+  end
+  note the hardware keeps two registers of every allocation; without them the GPU raises Out Of Range Register
+  put bg_regs 0 add top 2
+end
+
+note ---- encoding ----
+
+note control word: stall, write barrier, read barrier, wait mask
+fn bg_ctl st ulong wb ulong rb ulong wt ulong to ulong
+  ret or or or shl st 9 shl wb 14 shl rb 17 shl wt 20
+end
+
+fn bg_raw a ulong b ulong c ulong d ulong to void
+  n = get bg_nbytes 0
+  if lt len bg_code add n 16
+    r = enlarge bg_code add mul n 2 4096
+    if lt r 0
+      trap 11
+    end
+  end
+  for i ulong 4
+    s = mul i 8
+    put bg_code add n i uchar and shr a s 255
+    put bg_code add add n 4 i uchar and shr b s 255
+    put bg_code add add n 8 i uchar and shr c s 255
+    put bg_code add add n 12 i uchar and shr d s 255
+  end
+  put bg_nbytes 0 add n 16
+end
+
+fn bg_reg o ulong to ulong
+  if ge o BG_RZ
+    ret 255
+  end
+  ret add get bg_v add mul div o 2 4 3 rem o 2
+end
+
+note Wait for pending writes of every register read, and for pending writes and reads of every register written.
+fn bg_waits r ulong w ulong wr bool to ulong
+  if ge r 254
+    ret 0
+  end
+  m = ulong 0
+  for i ulong w bound 2
+    m = or m get bg_pw add r i
+    if wr
+      m = or m get bg_pr add r i
+    end
+  end
+  ret m
+end
+
+fn bg_clear m ulong to void
+  for r ulong 256
+    put bg_pw r sub get bg_pw r and get bg_pw r m
+    put bg_pr r sub get bg_pr r and get bg_pr r m
+  end
+end
+
+fn bg_mark r ulong w ulong m ulong wr bool to void
+  if ge r 254
+    ret
+  end
+  for i ulong w bound 2
+    if wr
+      put bg_pw add r i m
+    else
+      put bg_pr add r i or get bg_pr add r i m
+    end
+  end
+end
+
+fn bg_pend to ulong
+  m = ulong 0
+  for r ulong 256
+    m = or or m get bg_pw r get bg_pr r
+  end
+  ret m
+end
+
+fn bg_sbnext to ulong
+  s = get bg_sb 0
+  put bg_sb 0 rem add s 1 5
+  ret s
+end
+
+note w0 with destination and first source
+fn bg_w0 op ulong d ulong a ulong to ulong
+  ret or or op shl d 16 shl a 24
+end
+
+fn bg_fixup label ulong to void
+  n = get bg_nfix 0
+  b = mul n 2
+  if lt len bg_fix add b 2
+    r = enlarge bg_fix add mul b 2 512
+    if lt r 0
+      trap 11
+    end
+  end
+  put bg_fix b div get bg_nbytes 0 16
+  put bg_fix add b 1 label
+  put bg_nfix 0 add n 1
+end
+
+note P0 = a is true. Thirteen cycles before a predicate can be used.
+fn bg_pred a ulong wt ulong to void
+  bg_raw bg_w0 29196 0 a 255 66081392 bg_ctl 13 7 7 wt
+end
+
+note Double precision: the unit takes one operation every 64 cycles on this chip, and the threads of a core
+note queue for it. An operation can read its sources late, so they stay reserved until its result is written.
+fn bg_dbl w0 ulong w1 ulong w2 ulong a ulong b ulong c ulong d ulong wt ulong to void
+  s = bg_sbnext
+  bg_raw w0 w1 w2 bg_ctl 15 s 7 wt
+  for i ulong 3
+    bg_raw 31000 0 0 bg_ctl 15 7 7 0
+  end
+  bg_raw 31000 0 0 bg_ctl 4 7 7 0
+  bg_mark a 2 shl 1 s false
+  bg_mark b 2 shl 1 s false
+  bg_mark c 2 shl 1 s false
+  bg_mark d 2 shl 1 s true
+end
+
+fn bg_flow op ulong a ulong imm ulong sz ulong to void
+  m = bg_pend
+  bg_clear m
+  if eq op BGI_EXITIF
+    bg_pred a m
+    bg_raw 2381 0 58720256 bg_ctl 5 7 7 0
+  end
+  if eq op BGI_EXIT
+    bg_raw 31053 0 58720256 bg_ctl 5 7 7 m
+  end
+  if eq op BGI_IFNOT
+    bg_pred a m
+    bg_fixup imm
+    bg_raw 35143 0 58720256 bg_ctl 5 7 7 0
+  end
+  if eq op BGI_JUMP
+    bg_fixup imm
+    bg_raw 31047 0 58720256 bg_ctl 5 7 7 m
+  end
+  if eq op BGI_LABEL
+    if ne m 0
+      bg_raw 31000 0 0 bg_ctl 2 7 7 m
+    end
+    put bg_lab imm div get bg_nbytes 0 16
+  end
+  if eq op BGI_OPEN
+    bg_fixup add imm 1048576
+    bg_raw or 31045 shl sz 16 0 58720768 bg_ctl 5 7 7 m
+  end
+  if eq op BGI_CLOSE
+    bg_raw or 31041 shl sz 16 0 58720768 bg_ctl 5 7 7 m
+  end
+end
+
+fn bg_memop op ulong d ulong a ulong b ulong sz ulong wt ulong to void
+  ty = ulong 6400
+  if eq sz 2
+    ty = ulong 6912
+  end
+  if eq op BGI_LDG
+    s = bg_sbnext
+    bg_raw bg_w0 31105 d a 4 or 203292672 ty bg_ctl 2 s 5 wt
+    bg_mark a 2 32 false
+    bg_mark d sz shl 1 s true
+  else
+    bg_raw bg_w0 31110 0 a b or 202375172 ty bg_ctl 2 7 5 wt
+    bg_mark a 2 32 false
+    bg_mark b sz 32 false
+  end
+end
+
+fn bg_simple op ulong d ulong a ulong b ulong c ulong imm ulong wt ulong to void
+  z = bg_ctl 6 7 7 wt
+  if eq op BGI_IMM
+    bg_raw bg_w0 30722 d 0 imm 3840 z
+  end
+  if eq op BGI_MOV
+    bg_raw bg_w0 29186 d 0 a 3840 z
+  end
+  if eq op BGI_IMAD
+    bg_raw bg_w0 29220 d a b or 126747136 c z
+  end
+  if eq op BGI_WIDE
+    bg_raw bg_w0 29221 d a b or 126746624 c z
+  end
+  if eq op BGI_IADD
+    bg_raw bg_w0 29200 d a b 134209791 z
+  end
+  if eq op BGI_ISUB
+    bg_raw bg_w0 29200 d a or b 2147483648 134209791 z
+  end
+  if eq op BGI_ADD64
+    bg_raw bg_w0 29237 d a b 126747136 z
+  end
+  if eq op BGI_SUB64
+    bg_raw bg_w0 29237 d a or b 2147483648 126747136 z
+  end
+  if eq op BGI_SHR
+    bg_raw bg_w0 30745 d 255 imm or 71168 a z
+  end
+  if eq op BGI_LOP
+    bg_raw bg_w0 29202 d a b or 126746879 shl imm 8 z
+  end
+end
+
+fn bg_cmp op ulong d ulong a ulong b ulong cc ulong wt ulong to void
+  if eq op BGI_ICMP
+    bg_raw bg_w0 29196 0 a b or 66060400 shl cc 12 bg_ctl 13 7 7 wt
+  else
+    note a NaN makes != true and every other comparison false
+    k = cc
+    if eq cc 5
+      k = ulong 13
+    end
+    s = bg_sbnext
+    bg_raw bg_w0 29226 0 a b or 66060288 shl k 12 bg_ctl 15 s 7 wt
+    for i ulong 3
+      bg_raw 31000 0 0 bg_ctl 15 7 7 0
+    end
+    bg_raw 31000 0 0 bg_ctl 13 7 7 shl 1 s
+  end
+  bg_raw bg_w0 30722 d 0 0 3840 bg_ctl 6 7 7 0
+  bg_raw bg_w0 2050 d 0 1 3840 bg_ctl 6 7 7 0
+end
+
+fn bg_one i ulong to void
+  k = mul i 8
+  op = get bg_in k
+  o1 = get bg_in add k 1
+  d = bg_reg o1
+  a = bg_reg get bg_in add k 2
+  b = bg_reg get bg_in add k 3
+  c = bg_reg get bg_in add k 4
+  imm = get bg_in add k 5
+  sz = get bg_in add k 6
+  if ge op BGI_EXITIF
+    bg_flow op a imm sz
+    ret
+  end
+  note widths of the sources
+  wa = ulong 1
+  wb = ulong 1
+  wc = ulong 1
+  if or and ge op BGI_ADD64 le op BGI_STG eq op BGI_DCMP
+    wa = ulong 2
+    wb = ulong 2
+  end
+  if eq op BGI_STG
+    wb = sz
+  end
+  if eq op BGI_WIDE
+    wc = ulong 2
+  end
+  if or eq op BGI_DFMA eq op BGI_DFNMA
+    wa = ulong 2
+    wb = ulong 2
+    wc = ulong 2
+  end
+  wt = or or bg_waits a wa false bg_waits b wb false or bg_waits c wc false bg_waits d sz true
+  bg_clear wt
+  if or eq op BGI_LDC eq op BGI_LDC64
+    s = bg_sbnext
+    f = ulong 2048
+    if eq op BGI_LDC64
+      f = ulong 2560
+    end
+    bg_raw bg_w0 31618 d 255 shl imm 6 f bg_ctl 2 s 7 wt
+    bg_mark d sz shl 1 s true
+    ret
+  end
+  if eq op BGI_S2R
+    s = bg_sbnext
+    bg_raw bg_w0 31001 d 0 0 shl imm 8 bg_ctl 2 s 7 wt
+    bg_mark d 1 shl 1 s true
+    ret
+  end
+  if or eq op BGI_LDG eq op BGI_STG
+    bg_memop op d a b sz wt
+    ret
+  end
+  if or eq op BGI_ICMP eq op BGI_DCMP
+    bg_cmp op d a b imm wt
+    ret
+  end
+  if eq op BGI_DADD
+    bg_dbl bg_w0 29225 d a 0 b a b 255 d wt
+    ret
+  end
+  if eq op BGI_DSUB
+    bg_dbl bg_w0 29225 d a 0 or b 2048 a b 255 d wt
+    ret
+  end
+  if eq op BGI_DMUL
+    bg_dbl bg_w0 29224 d a b 0 a b 255 d wt
+    ret
+  end
+  if eq op BGI_DFMA
+    bg_dbl bg_w0 29227 d a b c a b c d wt
+    ret
+  end
+  note DFNMA is c - a * b with one rounding
+  if eq op BGI_DFNMA
+    bg_dbl bg_w0 29227 d a b or c 256 a b c d wt
+    ret
+  end
+  if eq op BGI_RCP
+    sr = bg_sbnext
+    bg_raw bg_w0 29448 d 0 a 6144 bg_ctl 15 sr 7 wt
+    for ri ulong 4
+      bg_raw 31000 0 0 bg_ctl 15 7 7 0
+    end
+    bg_mark a 1 shl 1 sr false
+    bg_mark d 1 shl 1 sr true
+    ret
+  end
+  if eq op BGI_SEL
+    bg_raw bg_w0 29196 0 a 255 66081392 bg_ctl 13 7 7 wt
+    bg_raw bg_w0 514 d 0 b 3840 bg_ctl 6 7 7 0
+    bg_raw bg_w0 33282 d 0 c 3840 bg_ctl 6 7 7 0
+    ret
+  end
+  bg_simple op d a b c imm wt
+end
+
+note fill in forward distances, counted from the next instruction
+fn bg_patch to void
+  for i ulong get bg_nfix 0 bound 1048576
+    src = get bg_fix mul i 2
+    l = get bg_fix add mul i 2 1
+    sync = ge l 1048576
+    dst = get bg_lab rem l 1048576
+    if le dst src
+      bg_fail 0 bg_m65
+      ret
+    end
+    rel = sub sub dst src 1
+    b = mul src 16
+    w1 = shl shr rel 6 2
+    if sync
+      w1 = mul rel 16
+    else
+      w0 = or ulong get bg_code add b 2 shl and rel 63 2
+      put bg_code add b 2 uchar w0
+    end
+    for j ulong 4
+      put bg_code add add b 4 j uchar and shr w1 mul j 8 255
+    end
+  end
+end
+
+fn bg_encode to void
+  put bg_nbytes 0 0
+  put bg_nfix 0 0
+  put bg_sb 0 0
+  for r ulong 256
+    put bg_pw r 0
+    put bg_pr r 0
+  end
+  nl = get bg_st 4
+  if lt len bg_lab add nl 1
+    e = enlarge bg_lab add nl 64
+    if lt e 0
+      trap 11
+    end
+  end
+  note UR4 holds the global memory descriptor
+  bg_raw 4278482860 27392 134220288 bg_ctl 7 0 7 0
+  bg_raw 31000 0 0 bg_ctl 6 7 7 1
+  for i ulong get bg_st 1 bound 1048576
+    bg_one i
+  end
+  bg_patch
+  bg_raw 16546119 4294967292 58982399 bg_ctl 0 7 7 0
+  while or ne rem get bg_nbytes 0 128 0 lt get bg_nbytes 0 512 bound 64
+    bg_raw 31000 0 0 bg_ctl 0 7 7 0
+  end
+end
+
+note Compile kernel name from bg_src[0..n). True on success; otherwise bg_msg and bg_st 0 say why and where.
+fn bg_compile n ulong name view uchar * nn ulong to bool
+  for i ulong 16
+    put bg_st i 0
+  end
+  put bg_msgn 0 0
+  put bg_ntk 0 0
+  put bg_cur 0 0
+  put bg_pn 0 0
+  put bg_nbytes 0 0
+  bg_lex n
+  if bg_bad
+    ret false
+  end
+  if not bg_pick name nn
+    ret false
+  end
+  bg_params
+  bg_skip
+  bg_want 123 bg_m66
+  if bg_bad
+    ret false
+  end
+  bg_body
+  if bg_bad
+    ret false
+  end
+  bg_alloc
+  if bg_bad
+    ret false
+  end
+  bg_encode
+  ret not bg_bad
+end

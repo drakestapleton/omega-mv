@@ -1,0 +1,283 @@
+
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/blood/run_grid.om: compile the CUDA.blood grid kernels in this process and run them on the Spark GPU.
+note Composes after: om2, driver spark, gpu/blood/kernel.om
+note Usage: run_grid KERNELS.blood INPUT.bin > OUTPUT.bin
+note Input: nx ny nz n (u32), scale rate (f64), x[n], y[n] (f64). Output: one field of n doubles per kernel.
+note Status: 2 usage or input, 3 a kernel was refused, 4 the GPU failed, 5 a kernel wrote past its field.
+
+const RN_BLOCK ulong 64
+
+global rn_path uchar 4096
+note fixed buffers: this is a test program, and larger inputs are refused
+global rn_in uchar 1048576
+global rn_out uchar 1048576
+global rn_code uchar 65536
+global rn_h long 3
+global rn_num uchar 24
+
+text rn_daxpy "daxpy"
+text rn_heat "heat_step"
+text rn_limit "limit_slopes"
+text rn_use "usage: run_grid KERNELS.blood INPUT.bin > OUTPUT.bin\n"
+text rn_bad "run_grid: the input file is not a valid grid\n"
+text rn_ref "run_grid: refused "
+text rn_line ": line "
+text rn_sep ": "
+text rn_ok "run_grid: ran "
+text rn_cb " code_bytes="
+text rn_rg " registers="
+text rn_gpu "run_grid: the GPU run failed at step "
+text rn_grd "run_grid: a kernel wrote past its field\n"
+text rn_nl "\n"
+
+fn rn_say s view uchar * n ulong to void
+  ign write 2 s 0 n
+end
+
+fn rn_dec v ulong to void
+  i = ulong 24
+  x = v
+  more = true
+  while more bound 24
+    i = sub i 1
+    put rn_num i uchar add 48 rem x 10
+    x = div x 10
+    more = gt x 0
+  end
+  ign write 2 rn_num i sub 24 i
+end
+
+fn rn_read n ulong to ulong
+  fd = fopen rn_path 0 n 0 0
+  if lt fd 0
+    ret 0
+  end
+  tot = ulong 0
+  cap = len rn_in
+  go = true
+  while go bound 16777216
+    r = read int fd rn_in tot sub cap tot
+    if le r 0
+      go = false
+    else
+      tot = add tot ulong r
+    end
+  end
+  ign fclose int fd
+  ret tot
+end
+
+fn rn_word off ulong to uint
+  ret get uint rn_in off
+end
+
+fn rn_up h long a view uchar * off ulong n ulong to bool
+  ret eq mapwrite h 0 a off n long n
+end
+
+fn rn_down h long n ulong to bool
+  ret eq mapread h 0 rn_out 0 n long n
+end
+
+fn rn_put a view uchar * n ulong to bool
+  ret eq write 1 a 0 n long n
+end
+
+note pad to the offset the compiler chose, so the layouts cannot drift apart
+fn rn_to k ulong to void
+  while lt add 896 mul 4 get spk_arg_st 0 get bg_poff k bound 32
+    spark_arg 0
+  end
+end
+
+fn rn_arg32 k ulong v uint to void
+  rn_to k
+  spark_arg v
+end
+
+fn rn_arg64 k ulong v ulong to void
+  rn_to k
+  spark_arg_ptr v
+end
+
+fn rn_gpuerr step ulong to int
+  rn_say rn_gpu len rn_gpu
+  rn_dec step
+  rn_say rn_nl 1
+  ret 4
+end
+
+fn rn_field srcn ulong which ulong nx ulong ny ulong nz ulong n ulong to int
+  bytes = mul n 8
+  off1 = add 32 bytes
+  ok = false
+  if eq which 0
+    ok = bg_compile srcn rn_daxpy len rn_daxpy
+  end
+  if eq which 1
+    ok = bg_compile srcn rn_heat len rn_heat
+  end
+  if eq which 2
+    ok = bg_compile srcn rn_limit len rn_limit
+  end
+  if not ok
+    rn_say rn_ref len rn_ref
+    rn_dec which
+    rn_say rn_line len rn_line
+    rn_dec get bg_st 0
+    rn_say rn_sep len rn_sep
+    rn_say bg_msg get bg_msgn 0
+    rn_say rn_nl 1
+    ret 3
+  end
+  note the third buffer starts as a copy of y, with one guard element after it
+  if not rn_up get rn_h 2 rn_in off1 bytes
+    ret rn_gpuerr 1
+  end
+  s0 = mapset get rn_h 2 bytes 4 0
+  s1 = mapset get rn_h 2 add bytes 4 4 3234340032
+  cn = get bg_nbytes 0
+  if gt cn 65536
+    ret rn_gpuerr 2
+  end
+  for ci ulong cn
+    put rn_code ci get bg_code ci
+  end
+  if not spark_load_sass rn_code cn
+    ret rn_gpuerr 2
+  end
+  x = spark_addr get rn_h 0
+  y = spark_addr get rn_h 1
+  d = spark_addr get rn_h 2
+  spark_arg_reset
+  gx = div add n sub RN_BLOCK 1 RN_BLOCK
+  gy = ulong 1
+  gz = ulong 1
+  if eq which 0
+    rn_arg64 0 get ulong rn_in 16
+    rn_arg64 1 x
+    rn_arg64 2 d
+    rn_arg32 3 uint n
+  end
+  if eq which 1
+    rn_arg64 0 x
+    rn_arg64 1 d
+    rn_arg32 2 uint nx
+    rn_arg32 3 uint ny
+    rn_arg32 4 uint nz
+    rn_arg64 5 get ulong rn_in 24
+    gx = div add nx sub RN_BLOCK 1 RN_BLOCK
+    gy = ny
+    gz = nz
+  end
+  if eq which 2
+    rn_arg64 0 x
+    rn_arg64 1 y
+    rn_arg64 2 d
+    rn_arg32 3 uint n
+  end
+  spark_set_grid uint gx uint gy uint gz uint RN_BLOCK
+  spark_set_cfg uint get bg_regs 0 0
+  if not spark_launch_at 0
+    ret rn_gpuerr 3
+  end
+  if not rn_down get rn_h 2 add bytes 8
+    ret rn_gpuerr 4
+  end
+  if ne get ulong rn_out bytes 13891384661583593472
+    rn_say rn_grd len rn_grd
+    ret 5
+  end
+  if not rn_put rn_out bytes
+    ret 6
+  end
+  rn_say rn_ok len rn_ok
+  rn_dec which
+  rn_say rn_cb len rn_cb
+  rn_dec get bg_nbytes 0
+  rn_say rn_rg len rn_rg
+  rn_dec get bg_regs 0
+  rn_say rn_nl 1
+  ret 0
+end
+
+fn rn_all srcn ulong nx ulong ny ulong nz ulong n ulong to int
+  bytes = mul n 8
+  off1 = add 32 bytes
+  for i ulong 3
+    h = spark_alloc add bytes 8 true
+    if le h 0
+      ret rn_gpuerr 5
+    end
+    put rn_h i h
+  end
+  if not rn_up get rn_h 0 rn_in 32 bytes
+    ret rn_gpuerr 6
+  end
+  if not rn_up get rn_h 1 rn_in off1 bytes
+    ret rn_gpuerr 7
+  end
+  for w ulong 3
+    rc = rn_field srcn w nx ny nz n
+    if ne rc 0
+      ret rc
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  if ne argcnt 3
+    rn_say rn_use len rn_use
+    ret 2
+  end
+  e1 = enlarge bg_src 1048576
+  if lt e1 0
+    ret 2
+  end
+  a = argread 1 rn_path 0 4095
+  srcn = ulong 0
+  if gt a 0
+    srcn = rn_read ulong a
+  end
+  for q ulong srcn
+    put bg_src q get rn_in q
+  end
+  for i ulong 4096
+    put rn_path i 0
+  end
+  b = argread 2 rn_path 0 4095
+  got = ulong 0
+  if gt b 0
+    got = rn_read ulong b
+  end
+  nx = ulong 0
+  ny = ulong 0
+  nz = ulong 0
+  n = ulong 0
+  if ge got 32
+    nx = ulong rn_word 0
+    ny = ulong rn_word 4
+    nz = ulong rn_word 8
+    n = ulong rn_word 12
+  end
+  if or or eq n 0 ne mul mul nx ny nz n or ne got add 32 mul 16 n eq srcn 0
+    rn_say rn_bad len rn_bad
+    ret 2
+  end
+  if not spark_open 65536
+    ret rn_gpuerr 0
+  end
+  rc = rn_all srcn nx ny nz n
+  for j ulong 3
+    if gt get rn_h j 0
+      ign spark_free get rn_h j
+    end
+  end
+  if not spark_close
+    ret rn_gpuerr 8
+  end
+  ret rc
+end
